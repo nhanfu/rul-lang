@@ -4,6 +4,7 @@ const lex = @import("lex.zig");
 const parse = @import("parse.zig");
 const dump = @import("dump.zig");
 const lower = @import("lower.zig");
+const mods = @import("mods.zig");
 const ast = @import("ast.zig");
 
 pub const src_cap: usize = 64 * 1024 * 1024;
@@ -22,8 +23,9 @@ fn readAll(alloc: std.mem.Allocator, io: Io) ![]u8 {
     return list.items;
 }
 
-fn report(io: Io, name: []const u8, d: lex.Diag) void {
+fn report(io: Io, name0: []const u8, d: lex.Diag) void {
     _ = io;
+    const name = if (d.file.len > 0) d.file else name0;
     if (d.detail.len > 0) {
         std.debug.print("{s}:{d}:{d}: {s} `{s}`\n", .{ name, d.line, d.col, d.msg, d.detail });
     } else {
@@ -65,18 +67,29 @@ pub fn main(init: std.process.Init) !u8 {
         try w.interface.flush();
         return 0;
     }
-    const file = parse.parse(alloc, src, toks, &d) catch |e| switch (e) {
+    var file = parse.parse(alloc, src, toks, &d) catch |e| switch (e) {
         error.Syntax => {
             report(io, name, d);
             return 1;
         },
         else => return e,
     };
+    if (mods.hasUse(file)) {
+        var lk: mods.Linker = .{ .alloc = alloc, .io = io, .diag = &d, .prog_name = name, .prog_dir = std.fs.path.dirname(name) orelse ".", .libs = libs.items };
+        file = lk.link(file) catch |e| switch (e) {
+            error.Syntax => {
+                report(io, name, d);
+                return 1;
+            },
+            else => return e,
+        };
+    }
     if (mode == .ast) {
         try dump.dump(&w.interface, file);
         try w.interface.flush();
         return 0;
     }
+    file = try mods.prune(alloc, file);
     var warn: ?ast.Pos = null;
     const out = lower.lower(alloc, file, name, opts, &d, &warn) catch |e| switch (e) {
         error.Syntax => {

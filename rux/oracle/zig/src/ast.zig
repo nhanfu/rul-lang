@@ -145,6 +145,10 @@ pub const Fn = struct {
     requires: []*Expr = &.{},
     ensures: []*Expr = &.{},
     pure: bool = false,
+    /// the file of the function, as the `# FILE:LINE` comments name it (empty: the program)
+    file: []const u8 = "",
+    /// the unit of the function: 0 the program, else a module (its functions are lowered only when they are called)
+    unit: usize = 0,
 };
 
 pub const DataEntry = struct { name: []const u8, text: []const u8, hex: bool };
@@ -164,12 +168,14 @@ pub const Item = struct {
         record: struct { name: []const u8, fields: []Param },
         enum_: struct { name: []const u8, members: []const []const u8 },
         data: struct { name: []const u8, entries: []DataEntry, raw: []const u8 },
-        region: struct { name: []const u8, ty: Ty, slot: *Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool },
+        region: struct { name: []const u8, ty: Ty, slot: ?*Expr, lo: *Expr, hi: *Expr, io: RegionIo, exported: bool, imported: bool },
         arena: struct { name: []const u8, len: *Expr, mut: bool, align_: ?*Expr, ver: ?*Expr },
         chan: struct { name: []const u8, slot: ?*Expr, cap: *Expr, region_ty: ?Ty, region_max: ?*Expr, exported: bool, imported: bool },
         extern_: struct { name_pos: Pos, lib: []const u8, name: []const u8, params: []const []const u8, ret: Ty, worker_safe: bool },
         fntable: struct { name: []const u8, members: []const []const u8, member_pos: []Pos },
         fn_: Fn,
+        /// `use DIR.FILE [as NAME] [{ A, B }]`: a module (doc/design/module-state.md)
+        use_: struct { path: []const u8, path_pos: Pos, alias: ?[]const u8, names: []const []const u8 },
     };
 };
 

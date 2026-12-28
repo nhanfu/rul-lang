@@ -200,6 +200,7 @@ pub const Lower = struct {
 
     label_counter: usize = 1,
     last_comment: u32 = 0,
+    last_comment_file: []const u8 = "",
     n_data: usize = 0,
     n_calltable: usize = 0,
     n_brtable: usize = 0,
@@ -233,13 +234,17 @@ pub const Lower = struct {
         return .{ .alloc = alloc, .file = file, .name = name, .opts = opts, .diag = diag, .body = .{ .alloc = alloc }, .hdr_funcs = .{ .alloc = alloc }, .sized = file.sized };
     }
 
+    fn curFile(self: *Lower) []const u8 {
+        return if (self.f) |f| f.decl.file else "";
+    }
+
     fn fail(self: *Lower, p: Pos, msg: []const u8) Error {
-        self.diag.* = .{ .line = p.line, .col = p.col, .msg = msg };
+        self.diag.* = .{ .line = p.line, .col = p.col, .msg = msg, .file = self.curFile() };
         return error.Syntax;
     }
 
     fn failD(self: *Lower, p: Pos, msg: []const u8, detail: []const u8) Error {
-        self.diag.* = .{ .line = p.line, .col = p.col, .msg = msg, .detail = detail };
+        self.diag.* = .{ .line = p.line, .col = p.col, .msg = msg, .detail = detail, .file = self.curFile() };
         return error.Syntax;
     }
 
@@ -416,13 +421,14 @@ pub const Lower = struct {
                     try self.groups.append(self.alloc, .{ .name = d.name, .seg = self.groups.items.len, .entries = d.entries });
                 },
                 .region => |r| {
-                    const slot = try self.numOf(r.slot);
+                    const sx = r.slot.?;
+                    const slot = try self.numOf(sx);
                     const lo = try self.numOf(r.lo);
                     const hi = try self.numOf(r.hi);
-                    if (slot < 0 or slot > 63) return self.fail(r.slot.pos, "a region slot must be in 0..63");
+                    if (slot < 0 or slot > 63) return self.fail(sx.pos, "a region slot must be in 0..63");
                     for (self.regions.items) |o| {
                         if (std.mem.eql(u8, o.name, r.name)) return self.fail(it.pos, "duplicate region");
-                        if (o.slot == slot) return self.fail(r.slot.pos, "this region slot is already used");
+                        if (o.slot == slot) return self.fail(sx.pos, "this region slot is already used");
                     }
                     if (self.regions.items.len >= 64) return self.fail(it.pos, "too many regions (64 at most)");
                     try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .slot = slot, .lo = lo, .hi = hi, .lo_text = simpleText(r.lo), .hi_text = simpleText(r.hi), .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported });
@@ -437,6 +443,7 @@ pub const Lower = struct {
                     if (x.ret != .i64 and x.ret != .f64 and x.ret != .void) try self.softD(x.name_pos, "an extern function returns i64, f64 or void", x.name);
                     try self.externs.append(self.alloc, .{ .name = x.name, .idx = self.externs.items.len, .lib = x.lib, .params = x.params, .ret = x.ret, .worker_safe = x.worker_safe });
                 },
+                .use_ => {},
                 .fntable => |ft| {
                     if (self.tables.items.len >= 8) return self.fail(it.pos, "too many fntables (8 at most)");
                     try self.tables.append(self.alloc, .{ .name = ft.name, .idx = self.tables.items.len, .members = ft.members, .pos = ft.member_pos, .ids = &.{} });
@@ -562,9 +569,11 @@ pub const Lower = struct {
     }
 
     fn comment(self: *Lower, p: Pos) !void {
-        if (self.last_comment == p.line) return;
+        const file = self.curFile();
+        if (self.last_comment == p.line and std.mem.eql(u8, self.last_comment_file, file)) return;
         self.last_comment = p.line;
-        try self.emitLine("# {s}:{d}", .{ self.name, p.line });
+        self.last_comment_file = file;
+        try self.emitLine("# {s}:{d}", .{ if (file.len > 0) file else self.name, p.line });
     }
 
     fn newTemp(self: *Lower) ![]const u8 {

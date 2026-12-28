@@ -1,0 +1,424 @@
+// Modules (doc/design/module-state.md): `use DIR.FILE` reads DIR/FILE.rux from the directory of the program or a
+// `--lib` directory. Written from the rules of the language, not from the compiler's token tables:
+//   - units are numbered in the order they are first met, depth first (the program is unit 0);
+//   - the items of the program are the items of the modules, each module after the modules it uses (a depth-first
+//     post-order), then the items of the program;
+//   - a name of unit u is qualified: a function of a module DIR.FILE is DIR::FILE::NAME, a function of the program
+//     is program::NAME (an entry, export, worker, kernel or pipeline fn keeps its name), a constant or a region is
+//     m<u>_NAME;
+//   - another unit's name is written ALIAS::NAME, ALIAS being the last word of the path or the name after `as`;
+//     a name listed in `{ }` is written bare;
+//   - a region of a module has no slot: it gets the highest slot (63 down) that no region declares.
+// prune() keeps only the module functions that the program reaches by calls (the AST dump shows all of them).
+const std = @import("std");
+const Io = std.Io;
+const lex = @import("lex.zig");
+const parse = @import("parse.zig");
+const ast = @import("ast.zig");
+const Diag = lex.Diag;
+const Pos = ast.Pos;
+
+pub const Error = error{ Syntax, OutOfMemory };
+
+const Unit = struct {
+    path: []const u8,
+    /// DIR/FILE.rux, as the `# FILE:LINE` comments and the errors name it
+    rel: []const u8,
+    num: usize,
+    file: ast.File,
+    /// qualifier -> unit
+    aliases: std.StringHashMapUnmanaged(usize) = .empty,
+    /// name listed in `{ }` -> unit
+    imports: std.StringHashMapUnmanaged(usize) = .empty,
+    /// own name -> qualified name
+    names: std.StringHashMapUnmanaged([]const u8) = .empty,
+    done: bool = false,
+};
+
+pub const Linker = struct {
+    alloc: std.mem.Allocator,
+    io: Io,
+    diag: *Diag,
+    prog_name: []const u8,
+    prog_dir: []const u8,
+    libs: []const []const u8,
+    units: std.ArrayList(*Unit) = .empty,
+    order: std.ArrayList(usize) = .empty,
+
+    fn fmt(self: *Linker, comptime f: []const u8, args: anytype) ![]const u8 {
+        return std.fmt.allocPrint(self.alloc, f, args);
+    }
+
+    fn failAt(self: *Linker, file: []const u8, p: Pos, msg: []const u8, detail: []const u8) Error {
+        self.diag.* = .{ .line = p.line, .col = p.col, .msg = msg, .detail = detail, .file = file };
+        return error.Syntax;
+    }
+
+    fn find(self: *Linker, path: []const u8) ?usize {
+        for (self.units.items, 0..) |u, i| if (std.mem.eql(u8, u.path, path)) return i;
+        return null;
+    }
+
+    fn readModule(self: *Linker, rel: []const u8) ?[]u8 {
+        var dirs: std.ArrayList([]const u8) = .empty;
+        dirs.append(self.alloc, self.prog_dir) catch return null;
+        for (self.libs) |l| dirs.append(self.alloc, l) catch return null;
+        for (dirs.items) |d| {
+            const full = std.fs.path.join(self.alloc, &.{ d, rel }) catch return null;
+            const src = Io.Dir.cwd().readFileAlloc(self.io, full, self.alloc, .limited(64 * 1024 * 1024)) catch continue;
+            return src;
+        }
+        return null;
+    }
+
+    /// the unit of `use PATH` met in unit `from`: read, parsed and its own uses followed (depth first)
+    fn useUnit(self: *Linker, from: *Unit, path: []const u8, at: Pos) Error!usize {
+        if (self.find(path)) |i| return i;
+        const rel = try std.mem.concat(self.alloc, u8, &.{ try std.mem.replaceOwned(u8, self.alloc, path, ".", "/"), ".rux" });
+        const src = self.readModule(rel) orelse return self.failAt(from.rel, at, "no file for this module in the directory of the program or in a `--lib` directory:", path);
+        var d: Diag = .{};
+        const toks = lex.lex(self.alloc, src, &d) catch |e| switch (e) {
+            error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
+            else => return error.OutOfMemory,
+        };
+        const file = parse.parseModule(self.alloc, src, toks, &d) catch |e| switch (e) {
+            error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
+            else => return error.OutOfMemory,
+        };
+        const u = try self.alloc.create(Unit);
+        u.* = .{ .path = path, .rel = rel, .num = self.units.items.len, .file = file };
+        try self.units.append(self.alloc, u);
+        try self.visit(u);
+        return u.num;
+    }
+
+    fn visit(self: *Linker, u: *Unit) Error!void {
+        for (u.file.items) |it| {
+            switch (it.data) {
+                .use_ => |us| {
+                    const t = try self.useUnit(u, us.path, us.path_pos);
+                    const last = if (std.mem.lastIndexOfScalar(u8, us.path, '.')) |d| us.path[d + 1 ..] else us.path;
+                    try u.aliases.put(self.alloc, us.alias orelse last, t);
+                    try u.aliases.put(self.alloc, try std.mem.replaceOwned(u8, self.alloc, us.path, ".", "::"), t);
+                    for (us.names) |n| try u.imports.put(self.alloc, n, t);
+                },
+                .cap, .module => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, region, data, extern, record, enum, struct, trait, impl and fn, not:", if (it.data == .cap) "cap" else "module"),
+                else => {},
+            }
+        }
+        if (u.num != 0) try self.order.append(self.alloc, u.num);
+    }
+
+    fn keeps(f: *const ast.Fn) bool {
+        return f.kind != .plain or f.exported or f.imported;
+    }
+
+    /// the qualified names of the items of unit u
+    fn nameItems(self: *Linker, u: *Unit) Error!void {
+        const prefix = if (u.num == 0) "program::" else try self.fmt("{s}::", .{try std.mem.replaceOwned(u8, self.alloc, u.path, ".", "::")});
+        for (u.file.items) |*it| {
+            switch (it.data) {
+                .fn_ => |*f| {
+                    const q = if (u.num == 0 and keeps(f)) f.name else try self.fmt("{s}{s}", .{ prefix, f.name });
+                    try u.names.put(self.alloc, f.name, q);
+                },
+                .const_ => |c| try u.names.put(self.alloc, c.name, try self.fmt("m{d}_{s}", .{ u.num, c.name })),
+                .region => |r| try u.names.put(self.alloc, r.name, try self.fmt("m{d}_{s}", .{ u.num, r.name })),
+                else => {},
+            }
+        }
+    }
+
+    const Scope = struct {
+        names: std.ArrayList([]const u8) = .empty,
+        fn has(s: *const Scope, n: []const u8) bool {
+            for (s.names.items) |x| if (std.mem.eql(u8, x, n)) return true;
+            return false;
+        }
+    };
+
+    fn resolve(self: *Linker, u: *Unit, sc: *const Scope, s: []const u8) []const u8 {
+        if (std.mem.lastIndexOf(u8, s, "::")) |d| {
+            const q = s[0..d];
+            const n = s[d + 2 ..];
+            if (u.aliases.get(q)) |t| {
+                if (self.units.items[t].names.get(n)) |x| return x;
+            }
+            return s;
+        }
+        if (sc.has(s)) return s;
+        if (u.names.get(s)) |x| return x;
+        if (u.imports.get(s)) |t| {
+            if (self.units.items[t].names.get(s)) |x| return x;
+        }
+        return s;
+    }
+
+    fn expr(self: *Linker, u: *Unit, sc: *Scope, e: *ast.Expr) Error!void {
+        switch (e.data) {
+            .int, .float, .str => {},
+            .name => |*s| s.* = self.resolve(u, sc, s.*),
+            .unary => |x| try self.expr(u, sc, x.a),
+            .binary => |x| {
+                try self.expr(u, sc, x.a);
+                try self.expr(u, sc, x.b);
+            },
+            .call => |*c| {
+                c.name = self.resolve(u, sc, c.name);
+                for (c.args) |a| try self.expr(u, sc, a);
+            },
+            .index => |*ix| {
+                ix.base = self.resolve(u, sc, ix.base);
+                try self.expr(u, sc, ix.idx);
+            },
+            .call_table => |*c| {
+                c.table = self.resolve(u, sc, c.table);
+                try self.expr(u, sc, c.idx);
+                for (c.args) |a| try self.expr(u, sc, a);
+            },
+            .value_if => |v| {
+                try self.expr(u, sc, v.cond);
+                try self.expr(u, sc, v.a);
+                try self.expr(u, sc, v.b);
+            },
+            .forall => |fa| {
+                try self.expr(u, sc, fa.hi);
+                const n = sc.names.items.len;
+                try sc.names.append(self.alloc, fa.var_);
+                try self.expr(u, sc, fa.body);
+                sc.names.shrinkRetainingCapacity(n);
+            },
+        }
+    }
+
+    fn block(self: *Linker, u: *Unit, sc: *Scope, list: []ast.Stmt) Error!void {
+        const n = sc.names.items.len;
+        defer sc.names.shrinkRetainingCapacity(n);
+        for (list) |*s| try self.stmt(u, sc, s);
+    }
+
+    fn stmt(self: *Linker, u: *Unit, sc: *Scope, s: *ast.Stmt) Error!void {
+        switch (s.data) {
+            .let => |l| {
+                try self.expr(u, sc, l.init);
+                try sc.names.append(self.alloc, l.name);
+            },
+            .var_ => |v| {
+                if (v.init) |i| try self.expr(u, sc, i);
+                try sc.names.append(self.alloc, v.name);
+            },
+            .assign => |a| {
+                try self.expr(u, sc, a.lhs);
+                try self.expr(u, sc, a.rhs);
+            },
+            .if_ => |i| {
+                try self.expr(u, sc, i.cond);
+                try self.block(u, sc, i.then);
+                if (i.els) |e| try self.block(u, sc, e);
+            },
+            .while_ => |w| {
+                try self.expr(u, sc, w.cond);
+                if (w.inv) |x| try self.expr(u, sc, x);
+                try self.block(u, sc, w.body);
+            },
+            .loop => |l| {
+                if (l.inv) |x| try self.expr(u, sc, x);
+                try self.block(u, sc, l.body);
+            },
+            .break_ => |b| if (b.cond) |c| try self.expr(u, sc, c),
+            .continue_ => |b| if (b.cond) |c| try self.expr(u, sc, c),
+            .ret => |r| if (r) |e| try self.expr(u, sc, e),
+            .expr => |e| try self.expr(u, sc, e),
+            .switch_ => |sw| {
+                try self.expr(u, sc, sw.value);
+                for (sw.arms) |*a| {
+                    try self.expr(u, sc, a.value);
+                    try self.block(u, sc, a.body);
+                }
+                if (sw.els) |e| try self.block(u, sc, e);
+            },
+            .lease => |*l| {
+                l.name = self.resolve(u, sc, l.name);
+                try self.block(u, sc, l.body);
+            },
+        }
+    }
+
+    fn rewrite(self: *Linker, u: *Unit) Error!void {
+        var empty: Scope = .{};
+        for (u.file.items) |*it| {
+            switch (it.data) {
+                .fn_ => |*f| {
+                    f.name = u.names.get(f.name).?;
+                    f.unit = u.num;
+                    f.file = if (u.num == 0) "" else u.rel;
+                    var sc: Scope = .{};
+                    for (f.params) |p| try sc.names.append(self.alloc, p.name);
+                    for (f.requires) |c| try self.expr(u, &sc, c);
+                    try sc.names.append(self.alloc, "result");
+                    for (f.ensures) |c| try self.expr(u, &sc, c);
+                    _ = sc.names.pop();
+                    try self.block(u, &sc, f.body);
+                },
+                .const_ => |*c| {
+                    c.name = u.names.get(c.name).?;
+                    try self.expr(u, &empty, c.value);
+                },
+                .region => |*r| {
+                    r.name = u.names.get(r.name).?;
+                    if (r.slot) |x| try self.expr(u, &empty, x);
+                    try self.expr(u, &empty, r.lo);
+                    if (r.hi != r.lo) try self.expr(u, &empty, r.hi);
+                },
+                .fntable => |*ft| {
+                    const m = try self.alloc.alloc([]const u8, ft.members.len);
+                    for (ft.members, 0..) |x, i| m[i] = self.resolve(u, &empty, x);
+                    ft.members = m;
+                },
+                else => {},
+            }
+        }
+    }
+
+    /// the program and its modules as one file
+    pub fn link(self: *Linker, prog: ast.File) Error!ast.File {
+        const prog_unit = try self.alloc.create(Unit);
+        prog_unit.* = .{ .path = "", .rel = self.prog_name, .num = 0, .file = prog };
+        try self.units.append(self.alloc, prog_unit);
+        try self.visit(prog_unit);
+        for (self.units.items) |u| try self.nameItems(u);
+        for (self.units.items) |u| try self.rewrite(u);
+        var items: std.ArrayList(ast.Item) = .empty;
+        var sized = prog.sized;
+        for (self.order.items) |i| {
+            const u = self.units.items[i];
+            sized = sized or u.file.sized;
+            for (u.file.items) |it| if (it.data != .use_) try items.append(self.alloc, it);
+        }
+        for (prog.items) |it| if (it.data != .use_) try items.append(self.alloc, it);
+        // a region of a module gets the highest slot (63 down) that no region declares
+        var used: [64]bool = @splat(false);
+        for (items.items) |it| if (it.data == .region) if (it.data.region.slot) |x| if (x.data == .int) {
+            const v = std.fmt.parseInt(i64, x.data.int, 0) catch -1;
+            if (v >= 0 and v < 64) used[@intCast(v)] = true;
+        };
+        for (items.items) |*it| if (it.data == .region and it.data.region.slot == null) {
+            var s: usize = 64;
+            while (s > 0) {
+                s -= 1;
+                if (!used[s]) break;
+            }
+            used[s] = true;
+            const e = try self.alloc.create(ast.Expr);
+            e.* = .{ .pos = it.pos, .data = .{ .int = try self.fmt("{d}", .{s}) } };
+            it.data.region.slot = e;
+        };
+        return .{ .items = items.items, .first_name = prog.first_name, .sized = sized };
+    }
+};
+
+pub fn hasUse(f: ast.File) bool {
+    for (f.items) |it| if (it.data == .use_) return true;
+    return false;
+}
+
+fn callsIn(e: *const ast.Expr, out: *std.ArrayList([]const u8), alloc: std.mem.Allocator) Error!void {
+    switch (e.data) {
+        .int, .float, .str => {},
+        .name => |s| try out.append(alloc, s),
+        .unary => |x| try callsIn(x.a, out, alloc),
+        .binary => |x| {
+            try callsIn(x.a, out, alloc);
+            try callsIn(x.b, out, alloc);
+        },
+        .call => |c| {
+            try out.append(alloc, c.name);
+            for (c.args) |a| try callsIn(a, out, alloc);
+        },
+        .index => |ix| try callsIn(ix.idx, out, alloc),
+        .call_table => |c| {
+            try callsIn(c.idx, out, alloc);
+            for (c.args) |a| try callsIn(a, out, alloc);
+        },
+        .value_if => |v| {
+            try callsIn(v.cond, out, alloc);
+            try callsIn(v.a, out, alloc);
+            try callsIn(v.b, out, alloc);
+        },
+        .forall => |fa| {
+            try callsIn(fa.hi, out, alloc);
+            try callsIn(fa.body, out, alloc);
+        },
+    }
+}
+
+fn callsInBlock(list: []const ast.Stmt, out: *std.ArrayList([]const u8), alloc: std.mem.Allocator) Error!void {
+    for (list) |s| switch (s.data) {
+        .let => |l| try callsIn(l.init, out, alloc),
+        .var_ => |v| if (v.init) |i| try callsIn(i, out, alloc),
+        .assign => |a| {
+            try callsIn(a.lhs, out, alloc);
+            try callsIn(a.rhs, out, alloc);
+        },
+        .if_ => |i| {
+            try callsIn(i.cond, out, alloc);
+            try callsInBlock(i.then, out, alloc);
+            if (i.els) |e| try callsInBlock(e, out, alloc);
+        },
+        .while_ => |w| {
+            try callsIn(w.cond, out, alloc);
+            if (w.inv) |x| try callsIn(x, out, alloc);
+            try callsInBlock(w.body, out, alloc);
+        },
+        .loop => |l| {
+            if (l.inv) |x| try callsIn(x, out, alloc);
+            try callsInBlock(l.body, out, alloc);
+        },
+        .break_ => |b| if (b.cond) |c| try callsIn(c, out, alloc),
+        .continue_ => |b| if (b.cond) |c| try callsIn(c, out, alloc),
+        .ret => |r| if (r) |e| try callsIn(e, out, alloc),
+        .expr => |e| try callsIn(e, out, alloc),
+        .switch_ => |sw| {
+            try callsIn(sw.value, out, alloc);
+            for (sw.arms) |a| try callsInBlock(a.body, out, alloc);
+            if (sw.els) |e| try callsInBlock(e, out, alloc);
+        },
+        .lease => |l| try callsInBlock(l.body, out, alloc),
+    };
+}
+
+/// the file without the module functions that no kept function reaches
+pub fn prune(alloc: std.mem.Allocator, f: ast.File) Error!ast.File {
+    var index: std.StringHashMapUnmanaged(usize) = .empty;
+    for (f.items, 0..) |it, i| if (it.data == .fn_) try index.put(alloc, it.data.fn_.name, i);
+    const live = try alloc.alloc(bool, f.items.len);
+    @memset(live, false);
+    var work: std.ArrayList(usize) = .empty;
+    for (f.items, 0..) |it, i| {
+        switch (it.data) {
+            .fn_ => |fun| if (fun.unit == 0) {
+                live[i] = true;
+                try work.append(alloc, i);
+            },
+            .fntable => |ft| for (ft.members) |m| if (index.get(m)) |j| if (!live[j]) {
+                live[j] = true;
+                try work.append(alloc, j);
+            },
+            else => live[i] = true,
+        }
+    }
+    while (work.pop()) |i| {
+        const fun = f.items[i].data.fn_;
+        var names: std.ArrayList([]const u8) = .empty;
+        for (fun.requires) |c| try callsIn(c, &names, alloc);
+        for (fun.ensures) |c| try callsIn(c, &names, alloc);
+        try callsInBlock(fun.body, &names, alloc);
+        for (names.items) |n| if (index.get(n)) |j| if (!live[j]) {
+            live[j] = true;
+            try work.append(alloc, j);
+        };
+    }
+    var items: std.ArrayList(ast.Item) = .empty;
+    for (f.items, 0..) |it, i| if (live[i]) try items.append(alloc, it);
+    return .{ .items = items.items, .first_name = f.first_name, .sized = f.sized };
+}

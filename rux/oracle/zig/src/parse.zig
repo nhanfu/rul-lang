@@ -19,6 +19,8 @@ pub const Parser = struct {
     p: usize = 0,
     diag: *Diag,
     no_idx_bound: bool = false,
+    /// the file is a module: a region has no `slot` (the compiler gives it one)
+    in_module: bool = false,
     /// a sized integer type was named somewhere (the output then says that the program must be proved)
     sized: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
@@ -300,13 +302,51 @@ pub const Parser = struct {
                 return self.failFound("expected a declaration: module, cap, const, region or fn; found");
             }
         }
+        if (self.isKw("use") and self.peekKind(1) == .ident and std.mem.indexOfScalar(u8, self.text(self.toks[self.p + 1]), '.') != null) {
+            self.p += 1;
+            const pp = self.pos();
+            const path = self.curText();
+            self.p += 1;
+            var alias: ?[]const u8 = null;
+            if (self.isKw("as") and self.peekKind(1) == .ident) {
+                self.p += 1;
+                const at = self.cur();
+                const a = self.text(at);
+                if (std.mem.indexOfScalar(u8, a, '.') != null or std.mem.indexOf(u8, a, "::") != null) return self.failTok(at, "the name after `as` is one word without `.` and `::`:");
+                alias = a;
+                self.p += 1;
+            }
+            var names: std.ArrayList([]const u8) = .empty;
+            if (self.eat(.lbrace)) {
+                while (self.cur().kind != .rbrace) {
+                    if (self.cur().kind != .ident) return self.failHere("expected a name");
+                    try names.append(self.alloc, self.curText());
+                    self.p += 1;
+                    if (self.eat(.comma)) continue;
+                    if (self.cur().kind != .rbrace) return self.failHere("expected `}`");
+                }
+                self.p += 1;
+            }
+            return .{ .pos = p, .data = .{ .use_ = .{ .path = path, .path_pos = pp, .alias = alias, .names = names.items } } };
+        }
         if (self.isKw("region")) {
             self.p += 1;
             const name = try self.expectName();
             _ = try self.expect(.colon, "expected `:`");
+            if (self.cur().kind == .lbracket) {
+                // `[T; N]`: a fixed array of N elements
+                self.p += 1;
+                const ty = try self.parseTy();
+                _ = try self.expect(.semi, "expected `;`");
+                const nt = self.cur();
+                if (nt.kind != .int) return self.fail(nt, "expected the length of the array");
+                const n = try self.numOrConst();
+                _ = try self.expect(.rbracket, "expected `]`");
+                const slot = try self.regionSlot();
+                return .{ .pos = p, .data = .{ .region = .{ .name = name, .ty = ty, .slot = slot, .lo = n, .hi = n, .io = .plain, .exported = exported, .imported = imported } } };
+            }
             const ty = try self.parseTy();
-            if (!self.eatKw("slot")) return self.failHere("expected `slot`");
-            const slot = try self.numOrConst();
+            const slot = try self.regionSlot();
             var lo: *ast.Expr = undefined;
             var hi: *ast.Expr = undefined;
             if (self.eatKw("len")) {
@@ -426,6 +466,16 @@ pub const Parser = struct {
         }
         if (imported or exported) return self.failFound("expected a declaration: module, cap, const, region or fn; found");
         return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+    }
+
+    /// `slot S` of a region; a region of a module has none (the compiler gives it a free slot)
+    fn regionSlot(self: *Parser) Error!?*ast.Expr {
+        if (self.in_module) {
+            if (self.isKw("slot")) return self.failHere("a region of a module has no `slot`: the compiler gives it one that no other region has");
+            return null;
+        }
+        if (!self.eatKw("slot")) return self.failHere("expected `slot`");
+        return try self.numOrConst();
     }
 
     fn expectNameFor(self: *Parser, msg: []const u8) Error![]const u8 {
@@ -858,5 +908,10 @@ fn parseIntLit(s: []const u8) ?i64 {
 
 pub fn parse(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag) Error!ast.File {
     var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag };
+    return ps.parseFile();
+}
+
+pub fn parseModule(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag) Error!ast.File {
+    var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag, .in_module = true };
     return ps.parseFile();
 }

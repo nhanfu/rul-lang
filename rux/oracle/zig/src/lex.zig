@@ -69,6 +69,8 @@ pub const Diag = struct {
     col: u32 = 0,
     msg: []const u8 = "",
     detail: []const u8 = "",
+    /// the file of the error when it is not the program (a module)
+    file: []const u8 = "",
 };
 
 pub const Error = error{ Syntax, OutOfMemory };

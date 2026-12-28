@@ -129,6 +129,7 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
     for (file.items) |it| {
         switch (it.data) {
             .module => |m| try w.print("module {s}\n", .{m}),
+            .use_ => {},
             .cap => |c| {
                 try w.writeAll("cap ");
                 for (c.names, 0..) |n, i| {
@@ -148,7 +149,7 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
             .data => |r| try w.print("data {s}\n", .{r.name}),
             .region => |r| {
                 try w.print("region {s} {s} slot ", .{ r.name, tyName(r.ty) });
-                try expr(w, r.slot);
+                if (r.slot) |sl| try expr(w, sl) else try w.writeAll("-1");
                 try w.writeAll(" lo ");
                 try expr(w, r.lo);
                 try w.writeAll(" hi ");
