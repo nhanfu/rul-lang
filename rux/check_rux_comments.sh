@@ -38,6 +38,9 @@ cat > "$T/removed" <<'REMOVED'
 # (init), switches to the Rul stack, calls the Rul function and returns. A trap in shared mode
 # finish_so(ro): shared-object tail: hash, symbols, names, dynamic section, header, patches.
 # in rax, bits in rdx). It saves the C callee-saved registers, initialises the runtime once
+# ILT of kernel32: the used imports 0..7 in order, then 0
+# SysExit. Refused: arena, columnar RCOL/RCOLST, SysOpenAt/Read/Write/Stat/Clock/Close (no Win32 file or
+# clock lowering yet), sockets, channels, tasks, FFI and table-call opcodes.
 # jumps to the shared epilogue with rax = trap code and rdx = 0.
 # pass 5: the accumulators of each reduction start at +0.0
 # sh_init(): once per process: runtime block, Rul stack, constant base

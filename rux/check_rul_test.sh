@@ -21,6 +21,7 @@ rux/tests/ruxtest/fixtures/basic.rux
   ok    regions start at zero again
   ok    division by zero is trap 72
   FAIL  a trap without @exit fails: trap 72
+        trap 72: integer division by zero, or the least i64 divided by -1
   ok    sys_exit with @exit passes
   FAIL  sys_exit without @exit fails: ended with exit code 6
   FAIL  @exit wants an end that does not come: ended normally, @exit wants 3
