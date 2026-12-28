@@ -6,6 +6,7 @@ use rx.defs
 use rx.base
 
 const NAR_MAX = 4096
+const KEY_TAG = 1099511627776
 const SZL_MAX = 8192
 const G_GNTC = 3685
 
@@ -713,6 +714,80 @@ fn md_verb(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena 
     }
   }
   return 0
+}
+
+# key_len(t): the number of bytes of the data key that the token t names with `.len` ("KEY.len" or KEY.len), -1 when it is no such name or the
+# value is not one string. The assembler counts the same way (am/ffi.rux put_string): \xHH is one byte, \ and any other character one,
+# and it refuses a key that two entries have.
+fn key_len(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_ob: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  let q = i64(i64(r_src[r_toks[(t << 2) + defs::TK_START]]) == 34)
+  let s = r_toks[(t << 2) + defs::TK_START] + q
+  let e = r_toks[(t << 2) + defs::TK_END] - q
+  if e - s < 5 || i64(r_src[e - 4]) != 46 || i64(r_src[e - 3]) != 108 || i64(r_src[e - 2]) != 101 || i64(r_src[e - 1]) != 110 {
+    return -1
+  }
+  let u = tok_unit(r_mod, t)
+  var g = 0
+  loop {
+    break if !(g < r_globals[defs::G_NDATA])
+    if r_ob[defs::OB_DU + g] == u + 1 {
+      let dn = r_ob[defs::OB_DN + g]
+      var k = r_ast[(dn << 3) + defs::A_A] + 1
+      loop {
+        break if !(k + 2 < r_ast[(dn << 3) + defs::A_B])
+        let ks = r_toks[(k << 2) + defs::TK_START]
+        if r_toks[(k << 2) + defs::TK_KIND] == defs::T_IDENT && r_toks[((k + 1) << 2) + defs::TK_KIND] == defs::T_ASSIGN && r_toks[(k << 2) + defs::TK_END] - ks == e - 4 - s {
+          if base::md_same(r_src, ks, s, e - 4 - s) == 1 {
+            return str_bytes(r_src, r_toks, k + 2)
+          }
+        }
+        k = k + 1
+      }
+    }
+    g = g + 1
+  }
+  return -1
+}
+
+# str_bytes(t): the number of bytes that the string token t stands for, -1 when t is no string
+fn str_bytes(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  let e = r_toks[(t << 2) + defs::TK_END] - 1
+  var i = r_toks[(t << 2) + defs::TK_START]
+  if r_toks[(t << 2) + defs::TK_KIND] != defs::T_STR || i64(r_src[i]) != 34 {
+    return -1
+  }
+  i = i + 1
+  var n = 0
+  loop {
+    break if !(i < e)
+    if i64(r_src[i]) == 92 {
+      i = i + 1
+      if i64(r_src[i]) == 120 {
+        i = i + 2
+      }
+    }
+    i = i + 1
+    n = n + 1
+  }
+  return n
+}
+
+# key_set(n), key_val(n): the lowering keeps the length of the data key that the name or string node n stands for in its A_C, for
+# the proof obligations; -1: none
+fn key_set(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_ob: arena i64, r_mod: arena i64, n: i64) -> i64 {
+  let v = key_len(r_src, r_globals, r_toks, r_ast, r_ob, r_mod, r_ast[(n << 3) + defs::A_TOK])
+  if 0 <= v {
+    r_ast[(n << 3) + defs::A_C] = KEY_TAG + v
+  }
+  return 0
+}
+
+fn key_val(r_ast: arena i64, n: i64) -> i64 {
+  let k = r_ast[(n << 3) + defs::A_KIND]
+  if (k == defs::E_IDENT || k == defs::E_VERB) && KEY_TAG <= r_ast[(n << 3) + defs::A_C] {
+    return r_ast[(n << 3) + defs::A_C] - KEY_TAG
+  }
+  return -1
 }
 
 fn find_const(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_consts: arena i64, p0: i64) -> i64 {

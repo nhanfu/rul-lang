@@ -139,7 +139,7 @@ Mỗi dòng đã đối chiếu với code và chạy bằng một chương trì
 |---|---|---|---|
 | 63 | `requires`, `ensures`, `invariant` sai lúc chạy | **Đã chứng minh**, gồm cả `requires` của `worker fn` ở nơi khởi động nó (D-P112). Dạng không mô hình được (ví dụ so sánh `f64`) thì chương trình bị từ chối. Bản đã chứng minh không còn kiểm tra này lúc chạy | `c63_ens_ne`, `c63_inv_ne`, `c63_worker_spawn`, `c63_worker_async`, `c63_worker_conc`, `c63_worker_group`, `s63_worker_start` |
 | 63 | `sys_exit(n)` với n > 63 | Không phải lỗi: mã của chương trình bị kẹp vào 0..63 nên không trùng mã trap, nhưng không phân biệt được với dòng trên | `o63_exit_clamp` |
-| 70 | Vòng lặp vượt `@bound(N)` | **Đã chứng minh** (D-P109) | `c70_bound_small`, `c70_bound_free`, `s70_bound_forms` |
+| 70 | Vòng lặp vượt `@bound(N)` | **Đã chứng minh** (D-P109, D-P115) | `c70_bound_small`, `c70_bound_free`, `s70_bound_forms`, `s70_bound_step`, `s70_bound_key` |
 | 70 | Đệ quy vượt `@depth(N)` | **Đã chứng minh** (D-P110) | `c70_depth_small`, `c70_depth_free`, `s70_depth_forms` |
 | 70 | Dừng do chương trình tự viết: `std::panic()`, `loop @bound(N) { }` rỗng | Chỉ lúc chạy, **chủ ý** (D-P108): không có nghĩa vụ rằng không tới được | `o70_panic` |
 | 70 | `assert_finite` của pipeline gặp NaN hoặc vô cực | Chỉ lúc chạy: giá trị đến từ dữ liệu vào | `o70_finite` |

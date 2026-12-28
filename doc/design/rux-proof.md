@@ -2801,3 +2801,10 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   cells and the lengths are forgotten as at any call, also when the call stands in a loop. The value is unknown: an `ensures` of the functions gives no fact. No kernel rule is added.
   A function with `cost` still refuses the call. A circle through a table needs `cap DIVERGE` even with `@depth`, since vfy takes a table with a later function as unbounded; `cap auto` now adds it
   for that circle too (`ft_edges`, and the oracle). Tests: `rux/tests/crash/c76_*`, `s76_guarded`, `c63_table_requires`, `c71_table_*`, `c70_depth_table`, `s70_depth_table`.
+- D-P115 (crash-proof plan P4, code 70). Two gaps of the bound prover (D-P109), closed in the generator alone; the kernel checks the same rule R1 with the same limits.
+  (1) A step of 4096 below 2^23 was refused with `@bound(2048)`, its exact count. The certificate exists (coefficient 4096 for the negated goal, sum -1), but the simplex met an entry above 2^31,
+  and its retries divide the constants by 2^6 and 2^12, which loses that last unit. After them `ob_lp` now tries once more with the negated goal multiplied by the coefficient of its symbol in another fact
+  (`ob_lp_factor`), so the entries stay small. `ob_coef_ok` and the kernel check the coefficients as before. Still refused: a limit of 2^24, since the kernel takes no number above it.
+  (2) `KEY.len` of a data key was unknown to the prover. When the value is one string the lowering counts its bytes as the assembler does (`size::key_len`) and the generator takes that constant, in a loop
+  test, a contract or an index. `KEY.off` and `KEY = hex "..."` stay unknown. The count is a fact that the generator states, like the value of a `const` or the length of a region: the kernel does not see the source.
+  Tests: `rux/tests/crash/s70_bound_step`, `c70_bound_step`, `s70_bound_key`, `c70_bound_key`; `rux/tests/traps/t74_memory.rux` has its exact bound now.
