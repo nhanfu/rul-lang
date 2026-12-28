@@ -22,6 +22,8 @@ pub const Ty = enum {
     future,
     cfuture,
     group,
+    /// a value of the type parameter of a generic function (carried as an i64 word)
+    t,
 
     pub fn sizedInt(t: Ty) bool {
         return switch (t) {
@@ -50,7 +52,7 @@ pub const Ty = enum {
     /// model are i64 words, f32 is an f64
     pub fn wire(t: Ty) []const u8 {
         return switch (t) {
-            .io, .future, .cfuture, .group, .i8, .i16, .i32, .u16, .u32, .u64 => "i64",
+            .io, .future, .cfuture, .group, .i8, .i16, .i32, .u16, .u32, .u64, .t => "i64",
             .f32 => "f64",
             else => t.name(),
         };
@@ -73,6 +75,7 @@ pub const Ty = enum {
             .future => "Future",
             .cfuture => "ConcFuture",
             .group => "Group",
+            .t => "T",
         };
     }
 };
@@ -170,7 +173,15 @@ pub const Fn = struct {
     dead: bool = false,
     /// the struct that the function returns (its IR result is void: the value is in a region)
     ret_rec: ?[]const u8 = null,
+    /// `fn NAME<T>` or `fn NAME<T: TRAIT>`: the type parameter and its bound (D-D19, D-D25)
+    tparam: ?[]const u8 = null,
+    tparam_pos: Pos = .{ .line = 0, .col = 0 },
+    tbound: ?[]const u8 = null,
+    /// an operation of a trait (a declaration with no body)
+    op_of: ?[]const u8 = null,
 };
+
+pub const ImplPair = struct { op: []const u8, op_pos: Pos, func: []const u8, func_pos: Pos };
 
 pub const DataEntry = struct { name: []const u8, text: []const u8, hex: bool };
 
@@ -199,6 +210,10 @@ pub const Item = struct {
         struct_: struct { name: []const u8, name_pos: Pos, fields: []StructField },
         /// `use DIR.FILE [as NAME] [{ A, B }]`: a module (doc/design/module-state.md)
         use_: struct { path: []const u8, path_pos: Pos, alias: ?[]const u8, names: []const []const u8 },
+        /// `trait NAME { fn OP(a: Self, ..) -> i64 [requires ..] [ensures ..] .. }`
+        trait_: struct { name: []const u8, name_pos: Pos, ops: []Fn },
+        /// `impl TRAIT for TYPE { OP = FN, .. }`
+        impl_: struct { trait: []const u8, trait_pos: Pos, ty: []const u8, ty_pos: Pos, pairs: []ImplPair, end_pos: Pos },
     };
 };
 

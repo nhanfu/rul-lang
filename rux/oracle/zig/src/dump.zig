@@ -168,6 +168,8 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
             .chan => |r| try w.print("fn {s}()\n", .{r.name}),
             .extern_ => |r| try w.print("fn {s}()\n", .{r.name}),
             .fntable => |r| try w.print("fn {s}()\n", .{r.name}),
+            .trait_ => |r| try w.print("trait {s}\n", .{r.name}),
+            .impl_ => |r| try w.print("impl {s}\n", .{r.trait}),
             .fn_ => |f| {
                 if (f.imported) {
                     try w.print("fn {s}()\n", .{f.name});

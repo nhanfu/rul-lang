@@ -24,6 +24,11 @@ pub const Parser = struct {
     /// the function being parsed is noreturn
     cur_nr: bool = false,
     cur_pure: bool = false,
+    /// the type parameter of the function being parsed, and `Self` in the operations of a trait
+    cur_tparam: ?[]const u8 = null,
+    cur_self: bool = false,
+    /// an operation of a trait: a declaration with no body
+    cur_op: bool = false,
     /// a sized integer type was named somewhere (the output then says that the program must be proved)
     sized: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
@@ -170,6 +175,8 @@ pub const Parser = struct {
             return e.t;
         };
         if (std.mem.eql(u8, s, "SysResult")) return self.failTok(t, "SysResult is only the result type of a function:");
+        if (self.cur_tparam) |tp| if (std.mem.eql(u8, s, tp)) return .t;
+        if (self.cur_self and std.mem.eql(u8, s, "Self")) return .t;
         return self.failTok(t, "unknown type");
     }
 
@@ -509,8 +516,58 @@ pub const Parser = struct {
             if (pure and f.sr) return self.failTok(self.toks[name_tok], "only an ordinary function can have the result SysResult:");
             return .{ .pos = p, .data = .{ .fn_ = f } };
         }
+        if (!imported and !exported and self.isKw("trait") and self.peekKind(1) == .ident) return self.parseTrait(p);
+        if (!imported and !exported and self.isKw("impl") and self.peekKind(1) == .ident) return self.parseImpl(p);
         if (imported or exported) return self.failFound("expected a declaration: module, cap, const, region or fn; found");
         return self.failFound("expected a declaration: module, cap, const, region or fn; found");
+    }
+
+    fn parseTrait(self: *Parser, p: Pos) Error!ast.Item {
+        self.p += 1;
+        const np = self.pos();
+        const name = try self.expectName();
+        _ = try self.expect(.lbrace, "expected `{`");
+        var ops: std.ArrayList(ast.Fn) = .empty;
+        self.cur_self = true;
+        defer self.cur_self = false;
+        while (self.cur().kind != .rbrace) {
+            if (!self.isKw("fn")) return self.failHere("a trait holds `fn NAME(..) -> i64` declarations");
+            const fp = self.pos();
+            self.p += 1;
+            self.cur_op = true;
+            defer self.cur_op = false;
+            var f = try self.parseFn(fp, .plain, false, true);
+            f.imported = false;
+            f.op_of = name;
+            try ops.append(self.alloc, f);
+        }
+        self.p += 1;
+        if (ops.items.len == 0 or ops.items.len > 8) return self.failD(np, "a trait has 1 to 8 operations:", name);
+        return .{ .pos = p, .data = .{ .trait_ = .{ .name = name, .name_pos = np, .ops = ops.items } } };
+    }
+
+    fn parseImpl(self: *Parser, p: Pos) Error!ast.Item {
+        self.p += 1;
+        const tp = self.pos();
+        const tr = try self.expectName();
+        if (!self.isKw("for")) return self.failHere("expected `for` in `impl TRAIT for TYPE`");
+        self.p += 1;
+        const yp = self.pos();
+        const ty = try self.expectName();
+        _ = try self.expect(.lbrace, "expected `{`");
+        var pairs: std.ArrayList(ast.ImplPair) = .empty;
+        while (self.cur().kind != .rbrace) {
+            const op_pos = self.pos();
+            const op = try self.expectName();
+            _ = try self.expect(.assign, "expected `=`");
+            const fp = self.pos();
+            const func = try self.expectName();
+            try pairs.append(self.alloc, .{ .op = op, .op_pos = op_pos, .func = func, .func_pos = fp });
+            _ = self.eat(.comma);
+        }
+        const ep = self.pos();
+        self.p += 1;
+        return .{ .pos = p, .data = .{ .impl_ = .{ .trait = tr, .trait_pos = tp, .ty = ty, .ty_pos = yp, .pairs = pairs.items, .end_pos = ep } } };
     }
 
     /// `struct NAME { a: TYPE, b: [ELEM; N] }`: the types are checked when the struct is laid out
@@ -684,6 +741,20 @@ pub const Parser = struct {
         const np_tok = self.p;
         try self.langName(self.cur());
         const name = try self.expectName();
+        var tparam: ?[]const u8 = null;
+        var tparam_pos = np;
+        var tbound: ?[]const u8 = null;
+        if (self.cur().kind == .lt) {
+            self.p += 1;
+            tparam_pos = self.pos();
+            tparam = try self.expectName();
+            if (self.eat(.colon)) tbound = try self.expectName();
+            if (self.cur().kind != .gt) return self.failHere("expected `>` (one type parameter or one type argument)");
+            self.p += 1;
+        }
+        const saved_tp = self.cur_tparam;
+        if (tparam != null) self.cur_tparam = tparam;
+        defer self.cur_tparam = saved_tp;
         _ = try self.expect(.lparen, "expected `(`");
         var params: std.ArrayList(ast.Param) = .empty;
         while (self.cur().kind != .rparen) {
@@ -799,7 +870,7 @@ pub const Parser = struct {
             body = r.stmts;
             end_pos = r.end;
         }
-        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr, .nr = nr, .ret_rec = ret_rec };
+        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items, .sr = sr, .nr = nr, .ret_rec = ret_rec, .tparam = tparam, .tparam_pos = tparam_pos, .tbound = tbound };
     }
 
     const Block = struct { stmts: []ast.Stmt, end: Pos };

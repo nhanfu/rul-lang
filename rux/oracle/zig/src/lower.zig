@@ -9,7 +9,7 @@ pub const Error = error{ Syntax, OutOfMemory };
 
 pub const Options = struct { check: bool = true, target_any: bool = false, proved: bool = false };
 
-pub const T = enum { i64, u8, f64, bool, void, col, mask, i8, i16, i32, u16, u32, u64, f32, io, future, cfuture, group };
+pub const T = enum { i64, u8, f64, bool, void, col, mask, i8, i16, i32, u16, u32, u64, f32, io, future, cfuture, group, t };
 
 fn fromAst(t: ast.Ty) T {
     return switch (t) {
@@ -142,6 +142,13 @@ pub const Arena = struct { name: []const u8, idx: usize, len: []const u8, mut: b
 
 pub const DataGroup = struct { name: []const u8, seg: usize, entries: []const ast.DataEntry };
 
+/// a trait (D-D25): its operations, and for each operation the functions of the impls for i64 and u8
+pub const Trait = struct { name: []const u8, ops: []ast.Fn, impl: [2][]?[]const u8, impl_pos: [2]?Pos = .{ null, null } };
+
+/// a call of a generic function with its type argument (D-D24): `who` is the caller (a generic one, when the type
+/// argument is its own T), -1 a call with a record, -2 a call with u8, -3 a mark: the callee makes T from an i64
+pub const GnEdge = struct { who: i64, callee: usize, pos: Pos };
+
 pub const FnInfo = struct {
     name: []const u8,
     full: []const u8,
@@ -258,6 +265,20 @@ pub const Lower = struct {
     f_unreach: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
     calls: std.ArrayList([2]usize) = .empty,
+    /// generics (rux-data-types-plan.md D-D19 to D-D27): the program has a generic declaration, the traits, the words
+    /// of the type descriptor table, the word of the descriptor of each type argument (0 i64, 1 u8, 2 + k the struct k,
+    /// 18 + k the enum k), the calls between generic functions and the functions that read or write values of T
+    gn_use: bool = false,
+    traits: std.ArrayList(Trait) = .empty,
+    dsw: std.ArrayList(i64) = .empty,
+    dso: std.AutoHashMapUnmanaged(i64, usize) = .empty,
+    rec_order: std.ArrayList([]const u8) = .empty,
+    enum_order: std.ArrayList(ast.Item) = .empty,
+    gn_edges: std.ArrayList(GnEdge) = .empty,
+    gn_v: []bool = &.{},
+    /// the descriptor parameter of the function being lowered, and the type argument of the last generic call
+    f_desc: []const u8 = "",
+    gn_ta: i64 = -1,
 
     regions: std.ArrayList(Region) = .empty,
     region_lines: std.ArrayList([]const u8) = .empty,
@@ -497,6 +518,7 @@ pub const Lower = struct {
                     try self.const_lines.append(self.alloc, b.list.items);
                 },
                 .enum_ => |en| {
+                    try self.enum_order.append(self.alloc, it.*);
                     try self.enums.put(self.alloc, en.name, {});
                     for (en.members, 0..) |m, i| {
                         const nm = try self.fmt("{s}_{s}", .{ en.name, m });
@@ -550,7 +572,36 @@ pub const Lower = struct {
                     try self.externs.append(self.alloc, .{ .name = x.name, .idx = self.externs.items.len, .lib = x.lib, .params = x.params, .ret = x.ret, .worker_safe = x.worker_safe });
                 },
                 .use_ => {},
-                .struct_ => |st| _ = try self.layoutStruct(st.name),
+                .struct_ => |st| {
+                    _ = try self.layoutStruct(st.name);
+                    try self.rec_order.append(self.alloc, st.name);
+                },
+                .trait_ => |tr| {
+                    if (self.traits.items.len >= 8) return self.failD(tr.name_pos, "too many generic declarations or uses:", tr.name);
+                    var im: [2][]?[]const u8 = undefined;
+                    for (0..2) |a| {
+                        im[a] = try self.alloc.alloc(?[]const u8, tr.ops.len);
+                        @memset(im[a], null);
+                    }
+                    try self.traits.append(self.alloc, .{ .name = tr.name, .ops = tr.ops, .impl = im });
+                },
+                .impl_ => |im| {
+                    const k = self.traitIndex(im.trait) orelse return self.failD(im.trait_pos, "unknown trait:", im.trait);
+                    const a: usize = if (std.mem.eql(u8, im.ty, "i64")) 0 else if (std.mem.eql(u8, im.ty, "u8")) 1 else return self.failD(im.ty_pos, "an impl is for `i64` or `u8`, not:", im.ty);
+                    const tr = &self.traits.items[k];
+                    if (tr.impl_pos[a] != null) return self.failD(im.ty_pos, "a second impl of the same trait or operation:", im.ty);
+                    tr.impl_pos[a] = im.ty_pos;
+                    for (im.pairs) |pr| {
+                        var oi: ?usize = null;
+                        for (tr.ops, 0..) |op, i| if (std.mem.eql(u8, op.name, pr.op)) {
+                            oi = i;
+                        };
+                        const i = oi orelse return self.failD(pr.op_pos, "not an operation of this trait:", pr.op);
+                        if (tr.impl[a][i] != null) return self.failD(pr.op_pos, "a second impl of the same trait or operation:", pr.op);
+                        tr.impl[a][i] = pr.func;
+                    }
+                    for (tr.ops, 0..) |op, i| if (tr.impl[a][i] == null) return self.failD(op.name_pos, "the impl gives no function for the operation:", op.name);
+                },
                 .fntable => |ft| {
                     if (self.tables.items.len >= 8) return self.fail(it.pos, "too many fntables (8 at most)");
                     try self.tables.append(self.alloc, .{ .name = ft.name, .idx = self.tables.items.len, .members = ft.members, .pos = ft.member_pos, .ids = &.{} });
@@ -567,7 +618,16 @@ pub const Lower = struct {
                         f.name;
                     if (self.fn_index.contains(f.name)) return self.fail(f.name_pos, "duplicate function");
                     try self.fn_index.put(self.alloc, f.name, self.fns.items.len);
-                    try self.fns.append(self.alloc, .{ .name = f.name, .full = full, .id = self.fns.items.len, .decl = f, .params = try self.plainParams(f.params), .ret = f.ret, .imported = f.imported, .idx = self.fns.items.len });
+                    var pl = try self.plainParams(f.params);
+                    if (f.tparam != null) {
+                        self.gn_use = true;
+                        try self.gnParams(f);
+                        var l2: std.ArrayList(ast.Param) = .empty;
+                        try l2.appendSlice(self.alloc, pl);
+                        try l2.append(self.alloc, .{ .name = "", .ty = .i64, .pos = f.tparam_pos });
+                        pl = l2.items;
+                    }
+                    try self.fns.append(self.alloc, .{ .name = f.name, .full = full, .id = self.fns.items.len, .decl = f, .params = pl, .ret = f.ret, .imported = f.imported, .idx = self.fns.items.len });
                 },
             }
         }
@@ -898,6 +958,7 @@ pub const Lower = struct {
     fn binaryOps(self: *Lower, e: *const ast.Expr, op: []const u8, a: Op, b: Op, dest: Dest) Error!Op {
         const eq = std.mem.eql;
         if (self.colMode(a.ty, b.ty, op)) return self.colBinary(e, op, a, b, dest);
+        if (a.ty == .t or b.ty == .t) return self.failD(e.pos, "an operator does not take a value of a type parameter, give the parameter a bound and call an operation of the trait:", op);
         if (a.ty != b.ty) try self.soft(e.pos, "the operands have different types");
         const arith = eq(u8, op, "+") or eq(u8, op, "-") or eq(u8, op, "*") or eq(u8, op, "/");
         const is_cmp = eq(u8, op, "<") or eq(u8, op, ">") or eq(u8, op, "<=") or eq(u8, op, ">=") or eq(u8, op, "==") or eq(u8, op, "!=");
@@ -1420,8 +1481,13 @@ pub const Lower = struct {
             return .{ .text = "0", .ty = to, .lit = 0 };
         }
         const a = args[0];
-        const x = try self.expr(a, .none);
+        var x = try self.expr(a, .none);
         const t = x.ty;
+        if (t == .t and to == .i64) {
+            x.ty = .i64;
+            return x;
+        }
+        if (t == .t) return self.failD(e.pos, "an operator does not take a value of a type parameter, give the parameter a bound and call an operation of the trait:", name);
         if (isIntTy(t) or isIntTy(to) or (to == .u8 and (t == .i64 or t == .f64))) return self.sizedConv(e, a, x, to, name, dest);
         if (t == .f32 and to != .f32 and to != .f64) try self.softD(e.pos, "f32 converts only to f64, use f64() first:", name);
         if (to == .f32) {
@@ -1594,6 +1660,9 @@ pub const Lower = struct {
         if (convTarget(name)) |to| return self.convert(e, to, name, args, dest);
         const ufi = self.fn_index.get(name);
         if (ufi == null) {
+            if (self.f) |cf| if (cf.decl.tparam) |tp| if (std.mem.eql(u8, name, tp) or std.mem.eql(u8, name, "truncate_t")) return self.tconv(e, name, args, dest);
+            if (std.mem.eql(u8, name, "size_of")) return self.sizeOf(e, args, dest);
+            if (self.traitOp(name)) |ko| return self.traitCall(e, ko, args, dest);
             if (truncTarget(name)) |to| return self.truncate(e, name, fromAst(to), args, dest);
             if (std.mem.eql(u8, name, "i64_sat")) return self.saturate(e, args, dest);
             if (wrapOp(name)) |op| return self.wrapping(e, name, op, args, dest);
@@ -1958,6 +2027,7 @@ pub const Lower = struct {
     }
 
     fn userCall(self: *Lower, e: *const ast.Expr, fi: *const FnInfo, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (fi.decl.tparam != null) return self.genCall(e, fi, args, dest);
         if (fi.decl.nr and self.stmt_call != e) try self.softD(e.pos, "a noreturn function has no value:", written(e));
         const dps = fi.decl.params;
         if (args.len != dps.len) try self.softD(e.pos, "wrong number of arguments for", fi.name);
@@ -2546,7 +2616,7 @@ pub const Lower = struct {
     }
 
     fn proofPos(self: *Lower, lab: usize) usize {
-        return lab + self.n_data + self.n_calltable + self.n_brtable;
+        return lab + self.n_data + self.n_calltable + self.n_brtable + @intFromBool(self.gn_use);
     }
 
     fn newProofLabel(self: *Lower) usize {
@@ -2774,6 +2844,10 @@ pub const Lower = struct {
                 continue;
             }
             try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = try self.fmt("%{d}", .{pi}), .ty = fromAst(p.ty), .local = true }, .is_let = false });
+            pi += 1;
+        }
+        if (d.tparam != null) {
+            self.f_desc = try self.fmt("%{d}", .{pi});
             pi += 1;
         }
         self.f_next_slot = pi;
@@ -3317,6 +3391,398 @@ pub const Lower = struct {
             return try self.node(dest, .i64, "ConstI64 0", .{});
         }
         return null;
+    }
+
+    // ---------------------------------------------------------------- generics (rux-data-types-plan.md D-D19 to D-D27)
+
+    fn traitIndex(self: *Lower, name: []const u8) ?usize {
+        for (self.traits.items, 0..) |t, i| if (std.mem.eql(u8, t.name, name)) return i;
+        return null;
+    }
+
+    /// an operation of a trait: (trait, operation)
+    fn traitOp(self: *Lower, name: []const u8) ?[2]usize {
+        for (self.traits.items, 0..) |t, k| for (t.ops, 0..) |op, i| if (std.mem.eql(u8, op.name, name)) return .{ k, i };
+        return null;
+    }
+
+    /// the parameters of a generic function: no record value, T in the type of a parameter, at most 3 (D-D19, D-D20)
+    fn gnParams(self: *Lower, f: *const ast.Fn) Error!void {
+        var used = false;
+        for (f.params) |p| {
+            if (p.ty == .t) used = true;
+            if (p.rec != null) return self.failD(f.name_pos, "a generic function takes no record value, pass its fields:", f.name);
+        }
+        if (!used) return self.failD(f.tparam_pos, "the type parameter must be in the type of a parameter, a call takes it from there:", f.tparam.?);
+        if (f.params.len > 3) return self.failD(f.name_pos, "a generic function takes at most 3 parameters (the type descriptor is the fourth):", f.name);
+        if (f.tbound) |b| if (self.traitIndex(b) == null) return self.failD(f.tparam_pos, "unknown trait:", b);
+    }
+
+    /// the type argument named by a type: 0 i64, 1 u8, 2 + k a struct, 18 + k an enum, 63 the type parameter
+    fn gnTarg(self: *Lower, name: []const u8) ?i64 {
+        if (std.mem.eql(u8, name, "i64")) return 0;
+        if (std.mem.eql(u8, name, "u8")) return 1;
+        if (self.f) |fi| if (fi.decl.tparam) |tp| if (std.mem.eql(u8, tp, name)) return 63;
+        for (self.rec_order.items, 0..) |r, k| if (std.mem.eql(u8, r, name)) return @intCast(2 + k);
+        for (self.enum_order.items, 0..) |en, k| if (std.mem.eql(u8, en.data.enum_.name, name)) return @intCast(18 + k);
+        return null;
+    }
+
+    fn gnPush(self: *Lower, v: i64) Error!usize {
+        try self.dsw.append(self.alloc, v);
+        return self.dsw.items.len - 1;
+    }
+
+    fn gnHead(self: *Lower, targ: i64, kind: i64, count: i64) Error!usize {
+        const d = try self.gnPush(0);
+        try self.dso.put(self.alloc, targ, d);
+        _ = try self.gnPush(0);
+        _ = try self.gnPush(kind);
+        _ = try self.gnPush(count);
+        _ = try self.gnPush(0);
+        const ord: i64 = if (targ < 18) targ else targ - 18 + 2 + @as(i64, @intCast(self.rec_order.items.len));
+        _ = try self.gnPush(ord);
+        return d;
+    }
+
+    fn gnSize(self: *Lower, targ: i64) i64 {
+        const d = self.dso.get(targ) orelse 0;
+        return self.dsw.items[d];
+    }
+
+    fn gnRound(x: i64, al: i64) i64 {
+        return @divTrunc(x + al - 1, al) * al;
+    }
+
+    /// a struct whose layout holds an array, directly or in a nested struct: it has no fields in the table (D-D55)
+    fn gnHasArr(self: *Lower, name: []const u8) bool {
+        const it = self.struct_items.get(name) orelse return false;
+        for (it.data.struct_.fields) |f| {
+            if (f.arr != null) return true;
+            if (self.struct_items.contains(f.ty) and self.gnHasArr(f.ty)) return true;
+        }
+        return false;
+    }
+
+    fn gnCode(self: *Lower, f: ast.StructField) i64 {
+        if (f.arr != null) return 62;
+        if (std.mem.eql(u8, f.ty, "i64")) return 0;
+        if (std.mem.eql(u8, f.ty, "u8")) return 1;
+        for (self.rec_order.items, 0..) |r, k| if (std.mem.eql(u8, r, f.ty)) return @intCast(2 + k);
+        return 62;
+    }
+
+    /// the type descriptor table (D-D21): the count, then for i64, u8, each struct and each enum its declaration and its
+    /// descriptor (size, alignment, kind, count, payload size, number, field offsets)
+    fn gnBuild(self: *Lower) Error!void {
+        _ = try self.gnPush(@intCast(2 + self.rec_order.items.len + self.enum_order.items.len));
+        for (0..2) |a| {
+            _ = try self.gnPush(0);
+            _ = try self.gnPush(0);
+            const d = try self.gnHead(@intCast(a), 0, 0);
+            const sz: i64 = if (a == 0) 8 else 1;
+            self.dsw.items[d] = sz;
+            self.dsw.items[d + 1] = sz;
+        }
+        for (self.rec_order.items, 0..) |rn, k| {
+            const st = self.struct_items.get(rn).?.data.struct_;
+            const nf: usize = if (self.gnHasArr(rn)) 0 else st.fields.len;
+            _ = try self.gnPush(1);
+            _ = try self.gnPush(@intCast(nf));
+            for (st.fields[0..nf]) |f| _ = try self.gnPush(self.gnCode(f));
+            const d = try self.gnHead(@intCast(2 + k), 1, @intCast(nf));
+            var at: i64 = 0;
+            var al: i64 = 1;
+            for (st.fields[0..nf]) |f| {
+                const c = self.gnCode(f);
+                var fs: i64 = 8;
+                var fa: i64 = 8;
+                if (c != 62) {
+                    fs = self.gnSize(c);
+                    fa = self.dsw.items[(self.dso.get(c) orelse 0) + 1];
+                }
+                at = gnRound(at, fa);
+                _ = try self.gnPush(at);
+                at += fs;
+                if (al < fa) al = fa;
+            }
+            self.dsw.items[d] = gnRound(at, al);
+            self.dsw.items[d + 1] = al;
+        }
+        for (self.enum_order.items, 0..) |it, k| {
+            const en = it.data.enum_;
+            _ = try self.gnPush(2);
+            _ = try self.gnPush(@intCast(en.members.len));
+            for (en.members) |_| _ = try self.gnPush(0);
+            const d = try self.gnHead(@intCast(18 + k), 2, @intCast(en.members.len));
+            self.dsw.items[d] = 8;
+            self.dsw.items[d + 1] = 8;
+        }
+    }
+
+    /// the checks and the joins of the impls (D-D25), the table, and the functions that take values of T (D-D24)
+    fn gnSetup(self: *Lower) Error!void {
+        for (0..2) |pass| for (self.traits.items) |tr| for (0..2) |a| for (tr.ops, 0..) |*op, i| {
+            const fname = tr.impl[a][i] orelse continue;
+            const fx = self.fn_index.get(fname) orelse return self.failD(op.name_pos, "unknown function", fname);
+            const f: *ast.Fn = @constCast(self.fns.items[fx].decl);
+            if (pass == 0) {
+                const at = f.name_pos;
+                var hasrec = false;
+                for (f.params) |p| if (p.rec != null or p.rp) {
+                    hasrec = true;
+                };
+                if (f.tparam != null or hasrec or f.ret_rec != null or f.kind != .plain or f.exported or f.imported or f.pure) return self.failD(at, "the function of an impl is an ordinary function without type parameters or records:", fname);
+                if (f.requires.len > 0) return self.failD(at, "the function of an impl takes its `requires` from the trait:", fname);
+                const ctr = op.requires.len > 0 or op.ensures.len > 0;
+                if (f.params.len != op.params.len or f.ret != op.ret) return self.failD(at, "the function of this impl has another signature than the operation of the trait:", fname);
+                for (op.params, 0..) |pp, j| {
+                    const w: ast.Ty = if (pp.ty == .t) (if (a == 0) .i64 else .u8) else pp.ty;
+                    if (f.params[j].ty != w) return self.failD(at, "the function of this impl has another signature than the operation of the trait:", fname);
+                    if (ctr and !std.mem.eql(u8, f.params[j].name, pp.name)) return self.failD(at, "the parameters of this function need the names of the trait, its contract uses them:", fname);
+                }
+            } else {
+                var rq: std.ArrayList(*ast.Expr) = .empty;
+                var k = op.requires.len;
+                while (k > 0) : (k -= 1) try rq.append(self.alloc, op.requires[k - 1]);
+                try rq.appendSlice(self.alloc, f.requires);
+                f.requires = rq.items;
+                var en: std.ArrayList(*ast.Expr) = .empty;
+                k = op.ensures.len;
+                while (k > 0) : (k -= 1) try en.append(self.alloc, op.ensures[k - 1]);
+                try en.appendSlice(self.alloc, f.ensures);
+                f.ensures = en.items;
+            }
+        };
+        self.gn_v = try self.alloc.alloc(bool, self.fns.items.len);
+        @memset(self.gn_v, false);
+        if (!self.gn_use) return;
+        try self.gnBuild();
+        try self.data_lines.append(self.alloc, try self.gnHexLine());
+        for (self.fns.items, 0..) |fi, f| {
+            const d = fi.decl;
+            if (d.tparam != null) {
+                if (d.kind != .plain or d.exported or d.imported or d.effects != null or d.effects_none or d.pure or d.ret_rec != null)
+                    return self.failD(d.name_pos, "a generic function or a function that takes a generic struct is an ordinary function without `effects`:", d.name);
+            }
+            if (d.ret == .t) self.gn_v[f] = true;
+            for (d.params) |p| if (p.ty == .t) {
+                self.gn_v[f] = true;
+            };
+            if (d.tparam) |tp| {
+                var calls: std.ArrayList(*const ast.Expr) = .empty;
+                for (d.body) |*st| try stmtCalls(st, &calls, self.alloc);
+                for (calls.items) |c| {
+                    const n = c.data.call.name;
+                    if (std.mem.eql(u8, n, tp) or (std.mem.eql(u8, n, "truncate_t") and !self.fn_index.contains(n))) self.gn_v[f] = true;
+                }
+            }
+        }
+    }
+
+    fn stmtCalls(st: *const ast.Stmt, out: *std.ArrayList(*const ast.Expr), alloc: std.mem.Allocator) Error!void {
+        const list = [_]ast.Stmt{st.*};
+        try eachExpr(&list, CallsCtx{ .out = out, .alloc = alloc }, CallsCtx.add);
+    }
+
+    const CallsCtx = struct {
+        out: *std.ArrayList(*const ast.Expr),
+        alloc: std.mem.Allocator,
+        fn add(ctx: CallsCtx, e: *const ast.Expr) Error!void {
+            try callsIn(e, ctx.out, ctx.alloc);
+        }
+    };
+
+    fn gnHexLine(self: *Lower) Error![]const u8 {
+        var b: Buf = .{ .alloc = self.alloc };
+        try b.print("data seg {d} types hex \"", .{self.groups.items.len});
+        for (self.dsw.items) |w| {
+            const u: u64 = @bitCast(w);
+            for (0..8) |j| try b.print("{x:0>2}", .{@as(u8, @truncate(u >> @intCast(8 * j)))});
+        }
+        try b.str("\"");
+        return b.list.items;
+    }
+
+    /// D-D24: a function that reads or writes values of T takes i64 or u8, not a record (after the lowering)
+    fn gnValues(self: *Lower) Error!void {
+        var more = true;
+        while (more) {
+            more = false;
+            for (self.gn_edges.items) |ed| if (ed.who >= 0 and self.gn_v[ed.callee] and !self.gn_v[@intCast(ed.who)]) {
+                self.gn_v[@intCast(ed.who)] = true;
+                more = true;
+            };
+        }
+        for (self.gn_edges.items) |ed| if (ed.who == -1 and self.gn_v[ed.callee]) return self.failD(ed.pos, "this function reads or writes values of its type parameter, so it takes i64 or u8, not a record:", self.fns.items[ed.callee].name);
+    }
+
+    fn gnMarked(self: *Lower, who: i64, callee: usize) bool {
+        for (self.gn_edges.items) |ed| if (ed.who == who and ed.callee == callee) return true;
+        return false;
+    }
+
+    fn gnMark(self: *Lower, who: i64, callee: usize, at: Pos) Error!void {
+        if (self.gnMarked(who, callee)) return;
+        try self.gn_edges.append(self.alloc, .{ .who = who, .callee = callee, .pos = at });
+    }
+
+    /// D-D28: `T(x)` of a value that may not fit in a byte, in a function that a call with u8 reaches
+    fn gnBytes(self: *Lower) Error!void {
+        var more = true;
+        while (more) {
+            more = false;
+            var i: usize = 0;
+            while (i < self.gn_edges.items.len) : (i += 1) {
+                const ed = self.gn_edges.items[i];
+                if (ed.who >= 0 and self.gnMarked(-3, ed.callee) and !self.gnMarked(-3, @intCast(ed.who))) {
+                    try self.gnMark(-3, @intCast(ed.who), ed.pos);
+                    more = true;
+                }
+            }
+        }
+        for (self.gn_edges.items) |ed| if (ed.who == -2 and self.gnMarked(-3, ed.callee)) return self.failD(ed.pos, "`T(x)` keeps only the low 8 bits when T = u8, write `truncate_t(x)` to ask for that:", self.fns.items[ed.callee].name);
+    }
+
+    /// the descriptor of a type argument: the offset of its descriptor, or the descriptor parameter for T
+    fn gnDesc(self: *Lower, targ: i64) Error!Op {
+        if (targ == 63) return .{ .text = self.f_desc, .ty = .i64, .local = true };
+        const d = self.dso.get(targ) orelse 0;
+        return self.lit(try self.fmt("{d}", .{8 * d}), @intCast(8 * d));
+    }
+
+    /// a word of the descriptor of T: `ConstDataLoad` at the descriptor parameter plus off
+    fn gnLoad(self: *Lower, off: i64, dest: Dest) Error!Op {
+        var at = Op{ .text = self.f_desc, .ty = .i64, .local = true };
+        if (off > 0) at = try self.node(.none, .i64, "Add {s} {d}", .{ self.f_desc, off });
+        return self.node(dest, .i64, "ConstDataLoad i64x1 {d} {s}", .{ self.groups.items.len, at.text });
+    }
+
+    /// the mask of the low size_of(T) bytes: -1 >>u (64 - 8 * size)
+    fn gnMask(self: *Lower, size: Op) Error!Op {
+        const bits = try self.node(.none, .i64, "Shl {s} 3", .{size.text});
+        const left = try self.node(.none, .i64, "Sub 64 {s}", .{bits.text});
+        return self.node(.none, .i64, "ShrU -1 {s}", .{left.text});
+    }
+
+    /// `size_of(TYPE)`
+    fn sizeOf(self: *Lower, e: *const ast.Expr, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (args.len != 1 or args[0].data != .name) return self.failD(e.pos, "size_of takes the name of a type:", "size_of");
+        const nm = args[0].data.name;
+        const targ = self.gnTarg(nm) orelse return self.failD(args[0].pos, "unknown type", nm);
+        if (targ >= 2 and targ < 18 and self.gnHasArr(self.rec_order.items[@intCast(targ - 2)])) return self.failD(args[0].pos, "a struct with an array field is not a type argument:", nm);
+        if (targ == 63) return self.gnLoad(0, dest);
+        const v = self.gnSize(targ);
+        return self.lit(try self.fmt("{d}", .{v}), v);
+    }
+
+    /// `T(x)` and `truncate_t(x)`: the low size_of(T) bytes of an i64 (D-D28)
+    fn tconv(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (args.len != 1) return self.failD(e.pos, "a value of a type parameter is made from an i64:", name);
+        const x = try self.expr(args[0], .none);
+        if (x.ty != .i64) return self.failD(e.pos, "a value of a type parameter is made from an i64:", name);
+        if (!std.mem.eql(u8, name, "truncate_t") and !self.u8Static(args[0])) try self.gnMark(-3, self.f.?.idx, e.pos);
+        const sz = try self.gnLoad(0, .none);
+        const m = try self.gnMask(sz);
+        var r = try self.node(dest, .t, "BitAnd {s} {s}", .{ x.text, m.text });
+        r.ty = .t;
+        return r;
+    }
+
+    /// a call of a generic function (D-D19): the type argument from the arguments, the descriptor as the last argument,
+    /// a u8 argument widened and a u8 result cast back
+    fn genCall(self: *Lower, e: *const ast.Expr, fi: *const FnInfo, args: []*ast.Expr, dest: Dest) Error!Op {
+        const d = fi.decl;
+        if (args.len != d.params.len) return self.failD(e.pos, "wrong number of arguments for", fi.name);
+        try self.calls.append(self.alloc, .{ self.f.?.idx, fi.idx });
+        var ops: std.ArrayList(Op) = .empty;
+        for (args) |a| try ops.append(self.alloc, try self.expr(a, .none));
+        var targ: i64 = -1;
+        for (d.params, 0..) |p, i| {
+            const g = ops.items[i].ty;
+            if (p.ty == .t) {
+                var got: i64 = undefined;
+                if (g == .t) {
+                    got = 63;
+                } else if (g == .i64) {
+                    got = 0;
+                } else if (g == .u8) {
+                    ops.items[i] = try self.node(.none, .i64, "Cast {s}", .{ops.items[i].text});
+                    got = 1;
+                } else return self.failD(args[i].pos, "a value of a type parameter is i64 or u8:", exprText(args[i]));
+                if (targ >= 0 and targ != got) return self.failD(args[i].pos, "the arguments give two different types for the type parameter:", tyName(toAst(g) orelse .i64));
+                targ = got;
+            } else if (g != fromAst(p.ty)) try self.softD(e.pos, "an argument has the wrong type in a call to", fi.name);
+        }
+        if (d.tbound) |b| {
+            const k = self.traitIndex(b).?;
+            if (targ == 63) {
+                const cb = self.f.?.decl.tbound;
+                if (cb == null or !std.mem.eql(u8, cb.?, b)) return self.failD(e.pos, "the type parameter of the caller has no such bound, it is needed by:", fi.name);
+            } else if (!(targ < 2 and self.traits.items[k].impl_pos[@intCast(targ)] != null)) return self.failD(e.pos, "the type of this call has no impl of a trait that bounds the type parameter of:", fi.name);
+        }
+        if (targ == 63) {
+            try self.gn_edges.append(self.alloc, .{ .who = @intCast(self.f.?.idx), .callee = fi.idx, .pos = e.pos });
+        } else if (targ == 1) {
+            try self.gnMark(-2, fi.idx, e.pos);
+        } else if (targ >= 2) try self.gn_edges.append(self.alloc, .{ .who = -1, .callee = fi.idx, .pos = e.pos });
+        try ops.append(self.alloc, try self.gnDesc(targ));
+        var txt: std.ArrayList(u8) = .empty;
+        for (ops.items, 0..) |o, i| {
+            if (i > 0) try txt.appendSlice(self.alloc, ", ");
+            try txt.appendSlice(self.alloc, o.text);
+        }
+        try self.recHeal();
+        self.gn_ta = targ;
+        var rt = fromAst(fi.ret);
+        if (rt == .t and targ == 0) rt = .i64;
+        if (rt == .t and targ == 1) {
+            const r = try self.node(.none, .i64, "Call {s}({s})", .{ fi.full, txt.items });
+            return self.node(dest, .u8, "Cast u8x1 {s}", .{r.text});
+        }
+        return self.node(dest, if (rt == .void) .void else rt, "Call {s}{s}({s})", .{ laneOpt(rt), fi.full, txt.items });
+    }
+
+    /// a call of an operation of a trait in a generic function with that bound (D-D26): the impl, or a branch on the
+    /// number of the type in the descriptor when both i64 and u8 have one
+    fn traitCall(self: *Lower, e: *const ast.Expr, ko: [2]usize, args: []*ast.Expr, dest: Dest) Error!Op {
+        const tr = self.traits.items[ko[0]];
+        const op = tr.ops[ko[1]];
+        const cf = self.f.?.decl;
+        if (cf.tparam == null or cf.tbound == null or !std.mem.eql(u8, cf.tbound.?, tr.name)) return self.failD(e.pos, "an operation of a trait is called in a generic function whose type parameter has that bound:", op.name);
+        var ops: std.ArrayList(Op) = .empty;
+        for (args) |a| try ops.append(self.alloc, try self.expr(a, .none));
+        if (ops.items.len != op.params.len) return self.failD(e.pos, "wrong number of arguments for", op.name);
+        for (op.params, 0..) |p, i| if (fromAst(p.ty) != ops.items[i].ty) return self.failD(e.pos, "an argument has the wrong type in a call to", op.name);
+        const f0 = tr.impl[0][ko[1]];
+        const f1 = tr.impl[1][ko[1]];
+        if (f0 == null and f1 == null) return self.failD(e.pos, "the trait has no impl in this program:", op.name);
+        if (f0 == null) return self.opCall(f1.?, ops.items, dest);
+        if (f1 == null) return self.opCall(f0.?, ops.items, dest);
+        const num = try self.gnLoad(40, .none);
+        const c = try self.node(.none, .bool, "CmpEq {s} 1", .{num.text});
+        const lab = self.newProofLabel();
+        try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=block_sig target=0 lo=0 hi=0 witness=33", .{lab}));
+        try self.emitLine("If proof={d} {s}", .{ self.proofPos(lab), c.text });
+        const a = try self.opCall(f1.?, ops.items, .none);
+        try self.emitLine("Else {s}", .{a.text});
+        const b = try self.opCall(f0.?, ops.items, .none);
+        return self.node(dest, .i64, "End {s}", .{b.text});
+    }
+
+    fn opCall(self: *Lower, fname: []const u8, ops: []const Op, dest: Dest) Error!Op {
+        const fx = self.fn_index.get(fname).?;
+        const fi = &self.fns.items[fx];
+        try self.calls.append(self.alloc, .{ self.f.?.idx, fx });
+        var txt: std.ArrayList(u8) = .empty;
+        for (ops, 0..) |o0, i| {
+            var o = o0;
+            if (fi.params[i].ty == .u8 and o.ty == .t) o = try self.node(.none, .u8, "Cast u8x1 {s}", .{o.text});
+            if (i > 0) try txt.appendSlice(self.alloc, ", ");
+            try txt.appendSlice(self.alloc, o.text);
+        }
+        const rt = fromAst(fi.ret);
+        return self.node(dest, rt, "Call {s}{s}({s})", .{ laneOpt(rt), fi.full, txt.items });
     }
 
     /// the hidden cancel channel of worker f (D-L5), if its body reads cancellation
@@ -4690,6 +5156,7 @@ pub const Lower = struct {
 
     pub fn run(self: *Lower) Error![]const u8 {
         try self.collect();
+        try self.gnSetup();
         for (self.tables.items) |*t| {
             var ids: std.ArrayList(usize) = .empty;
             var first: ?usize = null;
@@ -4782,6 +5249,8 @@ pub const Lower = struct {
             }
             if (fi.decl.dead) try self.lowerDead(fi) else try self.lowerFn(fi);
         }
+        try self.gnValues();
+        try self.gnBytes();
         for (self.chans.items) |c| if (c.recvd and !c.sent and !c.open) try self.softD(c.pos, "a receive needs a send, and the program has none for the channel:", c.name);
         if (self.mut_warn_n > 0) self.warn_line = try self.fmt("{s}:{d}:{d}: warning: `{s}` is written by the called function: write `mut {s}`; such places in the program: {d}", .{ self.mut_warn_file, self.mut_warn_pos.line, self.mut_warn_pos.col, self.mut_warn_name, self.mut_warn_name, self.mut_warn_n });
         if (!has_entry and !self.pipeline and self.fns.items.len > 0) {
