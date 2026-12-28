@@ -429,6 +429,57 @@ fn g_rw(r_image: region u8, r_out: region u8, r_globals: region i64, r_12: regio
   return 0
 }
 
+# g_write_win(i, r): SysWrite fd, slot, offset, length on the Windows target. fd 1 and fd 2 are
+# standard output and error (WriteFile on GetStdHandle(-11) and (-12)); any other fd is EBADF (-9),
+# since files are not lowered yet. The result, the number of bytes written or -9, goes to node r.
+# Frame of 0x40 bytes below rsp: the length at [rsp+0x38], the handle at [rsp+0x28], nWritten at [rsp+0x30].
+fn g_write_win(r_image: region u8, r_out: region u8, r_globals: region i64, r_12: region i64, i: i64, r: i64) -> i64 {
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let fdn = a & "0xFFFF"
+  let slot = a >> 16
+  let offn = b & "0xFFFF"
+  let lenn = b >> 16
+  base::ldn(r_out, r_globals, defs::RAX, offn)
+  base::ldn(r_out, r_globals, defs::RDX, lenn)
+  base::slice_chk(r_out, r_globals, r_12, slot)
+  base::ldn(r_out, r_globals, defs::RDI, fdn)
+  base::ldg(r_out, r_globals, defs::RSI, base::rdisp(slot, 0))
+  base::eh(r_out, r_globals, "0x4801C6", 3)
+  base::eh(r_out, r_globals, "0x4883EC40", 4)
+  base::eh(r_out, r_globals, "0x4889542438", 5)
+  base::eh(r_out, r_globals, "0x4883FF01", 4)
+  let not1 = base::jcc(r_out, r_globals, "0x85")
+  base::eh(r_out, r_globals, "0xB9F5FFFFFF", 5)
+  let to_call = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, not1)
+  base::eh(r_out, r_globals, "0x4883FF02", 4)
+  let bad2 = base::jcc(r_out, r_globals, "0x85")
+  base::eh(r_out, r_globals, "0xB9F4FFFFFF", 5)
+  base::patch_here(r_out, r_globals, to_call)
+  base::win_call(r_out, r_globals, r_12, 7)
+  base::eh(r_out, r_globals, "0x4889442428", 5)
+  base::eh(r_out, r_globals, "0xC744243000000000", 8)
+  base::eh(r_out, r_globals, "0x488B4C2428", 5)
+  base::eh(r_out, r_globals, "0x4889F2", 3)
+  base::eh(r_out, r_globals, "0x4C8B442438", 5)
+  base::eh(r_out, r_globals, "0x4C8D4C2430", 5)
+  base::win_call5(r_out, r_globals, r_12, 8)
+  base::eh(r_out, r_globals, "0x8B4C2430", 4)
+  base::eh(r_out, r_globals, "0x85C0", 2)
+  let ok_j = base::jcc(r_out, r_globals, "0x85")
+  base::movi(r_out, r_globals, defs::RCX, -9)
+  base::patch_here(r_out, r_globals, ok_j)
+  base::eh(r_out, r_globals, "0x4889C8", 3)
+  let done_j = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, bad2)
+  base::movi(r_out, r_globals, defs::RAX, -9)
+  base::patch_here(r_out, r_globals, done_j)
+  base::eh(r_out, r_globals, "0x4883C440", 4)
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}
+
 # g_argv(i, r): SysArgv index, slot, offset, max length (argv[0] is skipped)
 fn g_argv(r_image: region u8, r_out: region u8, r_globals: region i64, r_12: region i64, i: i64, r: i64) -> i64 {
   var slot
@@ -882,7 +933,23 @@ fn g_sys(r_image: region u8, r_out: region u8, r_globals: region i64, r_err: reg
     e_v = RTE_STAT
   }
   let base = r_globals[defs::G_RTSYS]
-  let tgt = (base + e_v)
+  var tgt = 0
+  tgt = (base + e_v)
+  if r_globals[defs::G_PE] == 1 {
+    # Windows target: the file routines emitted by start_win (pe.rux pe_rt_emit), same convention
+    if e_v == RTE_READ {
+      tgt = r_globals[defs::G_PRT_READ]
+    }
+    if e_v == RTE_OPENAT {
+      tgt = r_globals[defs::G_PRT_OPEN]
+    }
+    if e_v == RTE_CLOSE {
+      tgt = r_globals[defs::G_PRT_CLOSE]
+    }
+    if e_v == RTE_STAT {
+      tgt = r_globals[defs::G_PRT_STAT]
+    }
+  }
   base::e1(r_out, r_globals, 0xE8)
   let at = base::pos(r_globals)
   base::e4(r_out, r_globals, 0)

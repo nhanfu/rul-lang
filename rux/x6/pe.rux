@@ -19,7 +19,11 @@ const WI_LFREE = 5
 const WI_VPROT = 6
 const WI_GETSTD = 7
 const WI_WRITE = 8
-const WI_CMDARGV = 9
+const WI_READ = 10
+const WI_CREATEFILE = 11
+const WI_CLOSEH = 12
+const WI_GETATTR = 13
+const WI_CMDARGV = 14
 
 data d0 {
 K_HN_EXIT = "\x00\x00\x45\x78\x69\x74\x50\x72\x6f\x63\x65\x73\x73\x00"
@@ -31,6 +35,10 @@ K_HN_LFREE = "\x00\x00\x4c\x6f\x63\x61\x6c\x46\x72\x65\x65\x00"
 K_HN_VPROT = "\x00\x00\x56\x69\x72\x74\x75\x61\x6c\x50\x72\x6f\x74\x65\x63\x74\x00\x00"
 K_HN_GETSTD = "\x00\x00\x47\x65\x74\x53\x74\x64\x48\x61\x6e\x64\x6c\x65\x00\x00"
 K_HN_WRITE = "\x00\x00\x57\x72\x69\x74\x65\x46\x69\x6c\x65\x00"
+K_HN_READ = "\x00\x00\x52\x65\x61\x64\x46\x69\x6c\x65\x00\x00"
+K_HN_CREATEFILE = "\x00\x00\x43\x72\x65\x61\x74\x65\x46\x69\x6c\x65\x41\x00"
+K_HN_CLOSEH = "\x00\x00\x43\x6c\x6f\x73\x65\x48\x61\x6e\x64\x6c\x65\x00"
+K_HN_GETATTR = "\x00\x00\x47\x65\x74\x46\x69\x6c\x65\x41\x74\x74\x72\x69\x62\x75\x74\x65\x73\x41\x00\x00"
 K_HN_CMDARGV = "\x00\x00\x43\x6f\x6d\x6d\x61\x6e\x64\x4c\x69\x6e\x65\x54\x6f\x41\x72\x67\x76\x57\x00\x00"
 K_DLL_K32 = "\x6b\x65\x72\x6e\x65\x6c\x33\x32\x2e\x64\x6c\x6c\x00"
 K_DLL_S32 = "\x73\x68\x65\x6c\x6c\x33\x32\x2e\x64\x6c\x6c\x00"
@@ -256,9 +264,14 @@ fn node(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: re
     gen::g_argv(r_image, r_out, r_globals, r_12, p0, r_v)
     done_v = 1
   }
+  let pe_wr = (r_globals[defs::G_PE] == 1) && (op_v == opcode::WRITE)
+  if pe_wr {
+    gen::g_write_win(r_image, r_out, r_globals, r_12, p0, r_v)
+    done_v = 1
+  }
   let sys_lo = (0x71 < op_v)
   let sys_hi = (op_v < 0x78)
-  let is_sys = (sys_lo && sys_hi)
+  let is_sys = (sys_lo && sys_hi) && !pe_wr
   if is_sys {
     gen::g_sys(r_image, r_out, r_globals, r_err, p0, r_v, op_v)
     done_v = 1
@@ -576,7 +589,19 @@ fn hn_len(i: i64) -> i64 effects(none) {
   if i == 8 {
     r = 12
   }
-  if i == 9 {
+  if i == 10 {
+    r = 12
+  }
+  if i == 11 {
+    r = 14
+  }
+  if i == 12 {
+    r = 14
+  }
+  if i == 13 {
+    r = 22
+  }
+  if i == 14 {
     r = 22
   }
   return r
@@ -611,7 +636,19 @@ fn hn_emit(r_out: region u8, r_globals: region i64, i: i64) -> i64 {
   if i == 8 {
     gen::eblob(r_out, r_globals, "K_HN_WRITE.off", "K_HN_WRITE.len")
   }
-  if i == 9 {
+  if i == 10 {
+    gen::eblob(r_out, r_globals, "K_HN_READ.off", "K_HN_READ.len")
+  }
+  if i == 11 {
+    gen::eblob(r_out, r_globals, "K_HN_CREATEFILE.off", "K_HN_CREATEFILE.len")
+  }
+  if i == 12 {
+    gen::eblob(r_out, r_globals, "K_HN_CLOSEH.off", "K_HN_CLOSEH.len")
+  }
+  if i == 13 {
+    gen::eblob(r_out, r_globals, "K_HN_GETATTR.off", "K_HN_GETATTR.len")
+  }
+  if i == 14 {
     gen::eblob(r_out, r_globals, "K_HN_CMDARGV.off", "K_HN_CMDARGV.len")
   }
   return 0
@@ -637,7 +674,7 @@ fn pe_off(p0: i64, p1: i64, p2: i64) -> i64 effects(none) {
     }
     j = j + 1
   }
-  if p1 == 9 {
+  if p1 == 14 {
     if p2 == 1 {
       acc = acc + 8
     }
@@ -738,6 +775,447 @@ fn argv_win(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
   return 0
 }
 
+# stdin_win(in_v): read stdin into the input region in_v, as the Linux start does: ReadFile on
+# GetStdHandle(STD_INPUT_HANDLE) into the free space [base+len, base+max) and len += bytes read,
+# until ReadFile reads 0 bytes. A full region is probed with one byte: input that does not fit traps 74.
+# Frame of 0x40 bytes below rsp: nread at [rsp+0x30], the overflow flag at [rsp+0x34], the probe byte
+# at [rsp+0x38]. win_call5 aligns the stack itself and leaves the frame alone.
+fn stdin_win(r_out: region u8, r_globals: region i64, r_12: region i64, in_v: i64) -> i64 {
+  let idb = base::rdisp(in_v, 0)
+  let idl = base::rdisp(in_v, 1)
+  let idm = base::rdisp(in_v, 2)
+  base::eh(r_out, r_globals, "0x4883EC40", 4)
+  base::eh(r_out, r_globals, "0xB9F6FFFFFF", 5)
+  base::win_call(r_out, r_globals, r_12, "WI_GETSTD")
+  base::eh(r_out, r_globals, "0x4889C3", 3)
+  let top_p = base::pos(r_globals)
+  base::ldg(r_out, r_globals, defs::RDX, idm)
+  base::r15op(r_out, r_globals, 0x2B, defs::RDX, idl)
+  base::eh(r_out, r_globals, "0x4885D2", 3)
+  let full_j = base::jcc(r_out, r_globals, "0x84")
+  base::ldg(r_out, r_globals, defs::RSI, idb)
+  base::r15op(r_out, r_globals, 0x03, defs::RSI, idl)
+  base::eh(r_out, r_globals, "0xC744243400000000", 8)
+  let call_j = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, full_j)
+  base::eh(r_out, r_globals, "0xBA01000000", 5)
+  base::eh(r_out, r_globals, "0x488D742438", 5)
+  base::eh(r_out, r_globals, "0xC744243401000000", 8)
+  base::patch_here(r_out, r_globals, call_j)
+  base::eh(r_out, r_globals, "0x4889D9", 3)
+  base::eh(r_out, r_globals, "0x4989D0", 3)
+  base::eh(r_out, r_globals, "0x4889F2", 3)
+  base::eh(r_out, r_globals, "0x4C8D4C2430", 5)
+  base::eh(r_out, r_globals, "0xC744243000000000", 8)
+  base::win_call5(r_out, r_globals, r_12, "WI_READ")
+  base::eh(r_out, r_globals, "0x8B442430", 4)
+  base::eh(r_out, r_globals, "0x4885C0", 3)
+  let done_j = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x837C243400", 5)
+  let ovf_j = base::jcc(r_out, r_globals, "0x85")
+  base::r15op(r_out, r_globals, 0x01, defs::RAX, idl)
+  let back_j = base::jmp(r_out, r_globals)
+  base::patch(r_out, back_j, top_p)
+  base::patch_here(r_out, r_globals, ovf_j)
+  base::trap(r_out, r_globals, r_12, 74)
+  base::patch_here(r_out, r_globals, done_j)
+  base::eh(r_out, r_globals, "0x4883C440", 4)
+  return 0
+}
+
+# ---- file runtime routines of the Windows target (the counterparts of rux/rt/sys.S: rt_path, rt_openat,
+# rt_read, rt_close, rt_stat). Calling convention as in sys.S: the node code stores the operands at
+# [r15 + A0..A6] (sarg in gen.rux) and calls the routine; rax holds the result. Same results and errno values
+# where they are reachable here: -1 no capability, -2 no such file, -9 bad fd, -22 invalid argument,
+# -24 no free descriptor, -36 name too long, -5 read failed. Files are read-only; a descriptor is the
+# Windows HANDLE, kept in the virtual fd table (RT_VFDTAB: os handle, tag as in sys.S). Only fds 0 (stdin)
+# and table entries of kind 1 (file) are read. stat reports the path only: S_IFLNK for a reparse point
+# (symbolic link or junction), S_IFDIR for a directory, S_IFREG otherwise; fd stat is refused (-9).
+const PRT_A0 = 2304
+const PRT_A1 = 2312
+const PRT_A2 = 2320
+const PRT_A3 = 2328
+const PRT_A4 = 2336
+const PRT_A5 = 2344
+const PRT_A6 = 2352
+const PRT_NREAD = 2112
+const PRT_PATH = 4096
+
+# win_in7 / win_out7: win_in and win_out with a 0x40 frame, for calls with seven arguments (the stack
+# arguments at rsp+0x20, +0x28, +0x30; the saved rsp at +0x38)
+fn win_in7(r_out: region u8, r_globals: region i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4989E3", 3)
+  base::eh(r_out, r_globals, "0x4883E4F0", 4)
+  base::eh(r_out, r_globals, "0x4883EC40", 4)
+  base::eh(r_out, r_globals, "0x4C895C2438", 5)
+  return 0
+}
+
+fn win_out7(r_out: region u8, r_globals: region i64) -> i64 {
+  base::eh(r_out, r_globals, "0x488B642438", 5)
+  return 0
+}
+
+# pe_fail(code): rax = code; ret
+fn pe_fail(r_out: region u8, r_globals: region i64, code: i64) -> i64 {
+  base::movi(r_out, r_globals, defs::RAX, code)
+  base::eh(r_out, r_globals, "0xC3", 1)
+  return 0
+}
+
+# pe_desc(off): the region descriptor of the slot at [r15 + off]: rbx = base, r8 = length (rt_desc)
+fn pe_desc(r_out: region u8, r_globals: region i64, off: i64) -> i64 {
+  base::eh(r_out, r_globals, "0x498B87", 3)
+  base::e4(r_out, r_globals, off)
+  base::eh(r_out, r_globals, "0x48C1E005", 4)
+  base::eh(r_out, r_globals, "0x4D8D8C0740000000", 8)
+  base::eh(r_out, r_globals, "0x498B19", 3)
+  base::eh(r_out, r_globals, "0x4D8B4108", 4)
+  return 0
+}
+
+# pe_slice(): r12 = offset, r13 = length, r8 = region length: exit 71 unless the range fits (rt_slice)
+fn pe_slice(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4D85E4", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x88", 71)
+  base::eh(r_out, r_globals, "0x4D85ED", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x88", 71)
+  base::eh(r_out, r_globals, "0x4D89E1", 3)
+  base::eh(r_out, r_globals, "0x4D01E9", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x82", 71)
+  base::eh(r_out, r_globals, "0x4D39C1", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x87", 71)
+  return 0
+}
+
+# pe_load12(off1) / pe_load13(off2): r12 = [r15 + off1], r13 = [r15 + off2]
+fn pe_load12(r_out: region u8, r_globals: region i64, off1: i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4D8BA7", 3)
+  base::e4(r_out, r_globals, off1)
+  return 0
+}
+
+fn pe_load13(r_out: region u8, r_globals: region i64, off2: i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4D8BAF", 3)
+  base::e4(r_out, r_globals, off2)
+  return 0
+}
+
+# pe_path_call(): rsi = rbx + r12, rcx = r13, then the path copy; rax = 0 or an error (rt_path)
+fn pe_path_call(r_out: region u8, r_globals: region i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4889DE", 3)
+  base::eh(r_out, r_globals, "0x4C01E6", 3)
+  base::eh(r_out, r_globals, "0x4C89E9", 3)
+  base::e1(r_out, r_globals, "0xE8")
+  let at = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  base::patch(r_out, at, r_globals[defs::G_PRT_PATH])
+  return 0
+}
+
+# pe_dirfd(): the path at [r15+PATH] is absolute or dirfd is AT_FDCWD (rt_dirfd); otherwise -9 is returned
+fn pe_dirfd(r_out: region u8, r_globals: region i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4180BF001000002F", 8)
+  let j1 = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x498BBF", 3)
+  base::e4(r_out, r_globals, PRT_A0)
+  base::eh(r_out, r_globals, "0x4883FF9C", 4)
+  let j2 = base::jcc(r_out, r_globals, "0x84")
+  pe_fail(r_out, r_globals, -9)
+  base::patch_here(r_out, r_globals, j1)
+  base::patch_here(r_out, r_globals, j2)
+  return 0
+}
+
+# pe_rt_path: copy the bytes at rsi (rcx of them) to [r15+PATH] with a NUL (rt_path)
+fn pe_rt_path(r_out: region u8, r_globals: region i64) -> i64 {
+  r_globals[defs::G_PRT_PATH] = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x4885C9", 3)
+  let j_z = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x4881F900100000", 7)
+  let j_big = base::jcc(r_out, r_globals, "0x83")
+  base::eh(r_out, r_globals, "0x498DBF00100000", 7)
+  base::eh(r_out, r_globals, "0x31D2", 2)
+  let top = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x4839CA", 3)
+  let j_end = base::jcc(r_out, r_globals, "0x83")
+  base::eh(r_out, r_globals, "0x0FB60416", 4)
+  base::eh(r_out, r_globals, "0x84C0", 2)
+  let j_nul = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x880417", 3)
+  base::eh(r_out, r_globals, "0x48FFC2", 3)
+  let jb = base::jmp(r_out, r_globals)
+  base::patch(r_out, jb, top)
+  base::patch_here(r_out, r_globals, j_end)
+  base::eh(r_out, r_globals, "0xC6041700", 4)
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::eh(r_out, r_globals, "0xC3", 1)
+  base::patch_here(r_out, r_globals, j_z)
+  pe_fail(r_out, r_globals, -2)
+  base::patch_here(r_out, r_globals, j_big)
+  pe_fail(r_out, r_globals, -36)
+  base::patch_here(r_out, r_globals, j_nul)
+  pe_fail(r_out, r_globals, -22)
+  return 0
+}
+
+# pe_rt_open: openat(A0 dirfd, A1 path offset, A2 path length, A3 flags, A5 path slot) (rt_openat).
+# Read-only opens: CreateFileA with the handle kept in the virtual fd table as a kind-1 readable entry.
+fn pe_rt_open(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
+  r_globals[defs::G_PRT_OPEN] = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x498B97", 3)
+  base::e4(r_out, r_globals, PRT_A3)
+  base::movi(r_out, r_globals, defs::RCX, -593604)
+  base::eh(r_out, r_globals, "0x4885CA", 3)
+  let j_inv1 = base::jcc(r_out, r_globals, "0x85")
+  base::eh(r_out, r_globals, "0x89D0", 2)
+  base::eh(r_out, r_globals, "0x83E003", 3)
+  base::eh(r_out, r_globals, "0x85C0", 2)
+  let j_inv2 = base::jcc(r_out, r_globals, "0x85")
+  base::eh(r_out, r_globals, "0x49F7473010000000", 8)
+  let j_perm = base::jcc(r_out, r_globals, "0x84")
+  pe_desc(r_out, r_globals, PRT_A5)
+  pe_load12(r_out, r_globals, PRT_A1)
+  pe_load13(r_out, r_globals, PRT_A2)
+  pe_slice(r_out, r_globals, r_12)
+  pe_path_call(r_out, r_globals)
+  base::eh(r_out, r_globals, "0x4885C0", 3)
+  let j_pe = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0xC3", 1)
+  base::patch_here(r_out, r_globals, j_pe)
+  pe_dirfd(r_out, r_globals)
+  base::eh(r_out, r_globals, "0x498D8F00100000", 7)
+  base::eh(r_out, r_globals, "0xBA00000080", 5)
+  base::eh(r_out, r_globals, "0x41B807000000", 6)
+  base::eh(r_out, r_globals, "0x4531C9", 3)
+  win_in7(r_out, r_globals)
+  base::eh(r_out, r_globals, "0x48C7442420", 5)
+  base::eh(r_out, r_globals, "0x03000000", 4)
+  base::eh(r_out, r_globals, "0x48C7442428", 5)
+  base::eh(r_out, r_globals, "0x80000000", 4)
+  base::eh(r_out, r_globals, "0x48C7442430", 5)
+  base::eh(r_out, r_globals, "0x00000000", 4)
+  base::win_iat(r_out, r_globals, r_12, WI_CREATEFILE)
+  win_out7(r_out, r_globals)
+  base::eh(r_out, r_globals, "0x4883F8FF", 4)
+  let j_ok = base::jcc(r_out, r_globals, "0x85")
+  pe_fail(r_out, r_globals, -2)
+  base::patch_here(r_out, r_globals, j_ok)
+  base::eh(r_out, r_globals, "0x4889C2", 3)
+  base::eh(r_out, r_globals, "0x498B4F38", 4)
+  base::eh(r_out, r_globals, "0x41B803000000", 6)
+  let top = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x4981F800040000", 7)
+  let j_full = base::jcc(r_out, r_globals, "0x83")
+  base::eh(r_out, r_globals, "0x428B44C104", 5)
+  base::eh(r_out, r_globals, "0x85C0", 2)
+  let j_claim = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x49FFC0", 3)
+  let jt = base::jmp(r_out, r_globals)
+  base::patch(r_out, jt, top)
+  base::patch_here(r_out, r_globals, j_claim)
+  base::eh(r_out, r_globals, "0x428914C1", 4)
+  base::eh(r_out, r_globals, "0x42C744C104", 5)
+  base::eh(r_out, r_globals, "0x11000000", 4)
+  base::eh(r_out, r_globals, "0x4C89C0", 3)
+  base::eh(r_out, r_globals, "0xC3", 1)
+  base::patch_here(r_out, r_globals, j_full)
+  base::eh(r_out, r_globals, "0x4889D1", 3)
+  base::win_call(r_out, r_globals, r_12, WI_CLOSEH)
+  pe_fail(r_out, r_globals, -24)
+  base::patch_here(r_out, r_globals, j_inv1)
+  base::patch_here(r_out, r_globals, j_inv2)
+  pe_fail(r_out, r_globals, -22)
+  base::patch_here(r_out, r_globals, j_perm)
+  pe_fail(r_out, r_globals, -1)
+  return 0
+}
+
+# pe_rt_read: read(A0 fd, A1 offset, A2 length, A3 region slot) (rt_read). fd 0 is stdin; other fds are
+# table entries of kind 1 that can be read. The byte count comes from ReadFile through [r15+PRT_NREAD].
+fn pe_rt_read(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
+  r_globals[defs::G_PRT_READ] = base::pos(r_globals)
+  pe_desc(r_out, r_globals, PRT_A3)
+  pe_load12(r_out, r_globals, PRT_A1)
+  pe_load13(r_out, r_globals, PRT_A2)
+  pe_slice(r_out, r_globals, r_12)
+  base::eh(r_out, r_globals, "0x4D8BB7", 3)
+  base::e4(r_out, r_globals, PRT_A0)
+  base::eh(r_out, r_globals, "0x4D85F6", 3)
+  let j_neg = base::jcc(r_out, r_globals, "0x88")
+  base::eh(r_out, r_globals, "0x4983FE01", 4)
+  let j_1 = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x4983FE02", 4)
+  let j_2 = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x4D85F6", 3)
+  let j_fd = base::jcc(r_out, r_globals, "0x85")
+  base::eh(r_out, r_globals, "0x49F7473000010000", 8)
+  let j_cap0 = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0xB9F6FFFFFF", 5)
+  base::win_call(r_out, r_globals, r_12, WI_GETSTD)
+  base::eh(r_out, r_globals, "0x4889C7", 3)
+  let j_do0 = base::jmp(r_out, r_globals)
+  base::patch_here(r_out, r_globals, j_fd)
+  base::eh(r_out, r_globals, "0x4981FE00040000", 7)
+  let j_big = base::jcc(r_out, r_globals, "0x83")
+  base::eh(r_out, r_globals, "0x498B4F38", 4)
+  base::eh(r_out, r_globals, "0x4885C9", 3)
+  let j_novfd = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x4A8D0CF1", 4)
+  base::eh(r_out, r_globals, "0x8B4104", 3)
+  base::eh(r_out, r_globals, "0x85C0", 2)
+  let j_tag = base::jcc(r_out, r_globals, "0x8E")
+  base::eh(r_out, r_globals, "0x89C2", 2)
+  base::eh(r_out, r_globals, "0x83E20F", 3)
+  base::eh(r_out, r_globals, "0x49F7473010000000", 8)
+  let j_cap1 = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x83FA01", 3)
+  let j_kind = base::jcc(r_out, r_globals, "0x85")
+  base::eh(r_out, r_globals, "0xA810", 2)
+  let j_rd = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x486339", 3)
+  base::patch_here(r_out, r_globals, j_do0)
+  base::eh(r_out, r_globals, "0x4889DE", 3)
+  base::eh(r_out, r_globals, "0x4C01E6", 3)
+  base::eh(r_out, r_globals, "0x4889F9", 3)
+  base::eh(r_out, r_globals, "0x4889F2", 3)
+  base::eh(r_out, r_globals, "0x4D89E8", 3)
+  base::eh(r_out, r_globals, "0x4D8D8F40080000", 7)
+  base::eh(r_out, r_globals, "0x41C787400800", 6)
+  base::eh(r_out, r_globals, "0x0000000000", 5)
+  base::win_call5(r_out, r_globals, r_12, WI_READ)
+  base::eh(r_out, r_globals, "0x85C0", 2)
+  let j_rf = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x418B874008", 5)
+  base::eh(r_out, r_globals, "0x0000", 2)
+  base::eh(r_out, r_globals, "0xC3", 1)
+  base::patch_here(r_out, r_globals, j_neg)
+  base::patch_here(r_out, r_globals, j_1)
+  base::patch_here(r_out, r_globals, j_2)
+  base::patch_here(r_out, r_globals, j_big)
+  base::patch_here(r_out, r_globals, j_novfd)
+  base::patch_here(r_out, r_globals, j_tag)
+  base::patch_here(r_out, r_globals, j_kind)
+  base::patch_here(r_out, r_globals, j_rd)
+  pe_fail(r_out, r_globals, -9)
+  base::patch_here(r_out, r_globals, j_cap0)
+  base::patch_here(r_out, r_globals, j_cap1)
+  pe_fail(r_out, r_globals, -1)
+  # ReadFile fails at the end of a pipe (ERROR_BROKEN_PIPE): that is end of file, 0 bytes, as read(2) gives
+  base::patch_here(r_out, r_globals, j_rf)
+  pe_fail(r_out, r_globals, 0)
+  return 0
+}
+
+# pe_rt_close: close(A0 fd) (rt_close): fds 0 to 2 are refused (-1), others must be table entries
+fn pe_rt_close(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
+  r_globals[defs::G_PRT_CLOSE] = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x498BBF", 3)
+  base::e4(r_out, r_globals, PRT_A0)
+  base::eh(r_out, r_globals, "0x4885FF", 3)
+  let j_neg = base::jcc(r_out, r_globals, "0x88")
+  base::eh(r_out, r_globals, "0x4883FF02", 4)
+  let j_std = base::jcc(r_out, r_globals, "0x86")
+  base::eh(r_out, r_globals, "0x498B4F38", 4)
+  base::eh(r_out, r_globals, "0x4885C9", 3)
+  let j_novfd = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x4881FF00040000", 7)
+  let j_big = base::jcc(r_out, r_globals, "0x83")
+  base::eh(r_out, r_globals, "0x488D0CF9", 4)
+  base::eh(r_out, r_globals, "0x8B4104", 3)
+  base::eh(r_out, r_globals, "0x85C0", 2)
+  let j_tag = base::jcc(r_out, r_globals, "0x8E")
+  base::eh(r_out, r_globals, "0x4989C8", 3)
+  base::eh(r_out, r_globals, "0x41C7400400000000", 8)
+  base::win_call(r_out, r_globals, r_12, WI_CLOSEH)
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::eh(r_out, r_globals, "0xC3", 1)
+  base::patch_here(r_out, r_globals, j_neg)
+  base::patch_here(r_out, r_globals, j_novfd)
+  base::patch_here(r_out, r_globals, j_big)
+  base::patch_here(r_out, r_globals, j_tag)
+  pe_fail(r_out, r_globals, -9)
+  base::patch_here(r_out, r_globals, j_std)
+  pe_fail(r_out, r_globals, -1)
+  return 0
+}
+
+# pe_rt_stat: stat(A0 dirfd, A1 out index, A2 path offset, A3 path length, A4 flags, A5 path slot, A6 out
+# slot) (rt_stat), path form only. Fills the eight words of the struct: word 1 is st_mode.
+fn pe_rt_stat(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
+  r_globals[defs::G_PRT_STAT] = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x498B87", 3)
+  base::e4(r_out, r_globals, PRT_A5)
+  base::eh(r_out, r_globals, "0x4885C0", 3)
+  let j_fd = base::jcc(r_out, r_globals, "0x88")
+  base::eh(r_out, r_globals, "0x498B87", 3)
+  base::e4(r_out, r_globals, PRT_A4)
+  base::movi(r_out, r_globals, defs::RCX, -257)
+  base::eh(r_out, r_globals, "0x4885C8", 3)
+  let j_fl = base::jcc(r_out, r_globals, "0x85")
+  pe_desc(r_out, r_globals, PRT_A5)
+  pe_load12(r_out, r_globals, PRT_A2)
+  pe_load13(r_out, r_globals, PRT_A3)
+  pe_slice(r_out, r_globals, r_12)
+  pe_path_call(r_out, r_globals)
+  base::eh(r_out, r_globals, "0x4885C0", 3)
+  let j_pe = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0xC3", 1)
+  base::patch_here(r_out, r_globals, j_pe)
+  pe_dirfd(r_out, r_globals)
+  base::eh(r_out, r_globals, "0x498D8F00100000", 7)
+  base::win_call(r_out, r_globals, r_12, WI_GETATTR)
+  base::eh(r_out, r_globals, "0x83F8FF", 3)
+  let j_ok = base::jcc(r_out, r_globals, "0x85")
+  pe_fail(r_out, r_globals, -2)
+  base::patch_here(r_out, r_globals, j_ok)
+  base::eh(r_out, r_globals, "0xBAA4810000", 5)
+  base::eh(r_out, r_globals, "0xA910000000", 5)
+  let j_dir = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0xBAED410000", 5)
+  base::patch_here(r_out, r_globals, j_dir)
+  base::eh(r_out, r_globals, "0xA900040000", 5)
+  let j_lnk = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0xBAFFA10000", 5)
+  base::patch_here(r_out, r_globals, j_lnk)
+  base::eh(r_out, r_globals, "0x4889D1", 3)
+  pe_desc(r_out, r_globals, PRT_A6)
+  base::eh(r_out, r_globals, "0x4D8BA7", 3)
+  base::e4(r_out, r_globals, PRT_A1)
+  base::eh(r_out, r_globals, "0x49C7C508000000", 7)
+  pe_slice(r_out, r_globals, r_12)
+  base::eh(r_out, r_globals, "0x498B8F", 3)
+  base::e4(r_out, r_globals, PRT_A1)
+  base::eh(r_out, r_globals, "0x488D3CCB", 4)
+  base::eh(r_out, r_globals, "0x48C70700000000", 7)
+  base::eh(r_out, r_globals, "0x48895708", 4)
+  base::eh(r_out, r_globals, "0x48C7471000000000", 8)
+  base::eh(r_out, r_globals, "0x48C7471800000000", 8)
+  base::eh(r_out, r_globals, "0x48C7472000000000", 8)
+  base::eh(r_out, r_globals, "0x48C7472800000000", 8)
+  base::eh(r_out, r_globals, "0x48C7473000000000", 8)
+  base::eh(r_out, r_globals, "0x48C7473800000000", 8)
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::eh(r_out, r_globals, "0xC3", 1)
+  base::patch_here(r_out, r_globals, j_fd)
+  pe_fail(r_out, r_globals, -9)
+  base::patch_here(r_out, r_globals, j_fl)
+  pe_fail(r_out, r_globals, -22)
+  return 0
+}
+
+# pe_rt_emit(): the file routines, jumped over by the start code
+fn pe_rt_emit(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
+  let jo = base::jmp(r_out, r_globals)
+  pe_rt_path(r_out, r_globals)
+  pe_rt_open(r_out, r_globals, r_12)
+  pe_rt_read(r_out, r_globals, r_12)
+  pe_rt_close(r_out, r_globals, r_12)
+  pe_rt_stat(r_out, r_globals, r_12)
+  base::patch_here(r_out, r_globals, jo)
+  return 0
+}
+
 # start_win(): the PE entry point (the first code of the image, at PE_CODE_START, so its RVA is
 # PE_TEXT_RVA). Regions and the runtime block are VirtualAlloc'd when the program needs them
 # (function mode, argv, or any region); then argv, the entry function, the result written to
@@ -750,14 +1228,8 @@ fn start_win(r_image: region u8, r_out: region u8, r_globals: region i64, r_regd
   var sz
   var len0
   out = r_globals[defs::G_OUTREG]
-  if (-1) < r_globals[defs::G_INREG] {
-    base::bad_shape(r_globals, r_err, 43)
-  }
   if 0 < gen::chan_off(r_image, r_globals, -1) {
     base::bad_shape(r_globals, r_err, 44)
-  }
-  if r_globals[defs::G_VFD] == 1 {
-    base::bad_shape(r_globals, r_err, 45)
   }
   any = 0
   s = 0
@@ -770,7 +1242,7 @@ fn start_win(r_image: region u8, r_out: region u8, r_globals: region i64, r_regd
   }
   let fm1 = r_globals[defs::G_FUNCMODE] == 1
   let wa1 = r_globals[defs::G_WARGV] == 1
-  let an1 = any == 1
+  let an1 = (any == 1) || (r_globals[defs::G_VFD] == 1)
   if (fm1 || wa1) || an1 {
     mmap_win(r_out, r_globals, r_12, 24576)
     base::eh(r_out, r_globals, "0x4989C7", 3)
@@ -833,6 +1305,15 @@ fn start_win(r_image: region u8, r_out: region u8, r_globals: region i64, r_regd
       base::eh(r_out, r_globals, "0x4989E7", 3)
     }
   }
+  pe_rt_emit(r_out, r_globals, r_12)
+  if r_globals[defs::G_VFD] == 1 {
+    base::eh(r_out, r_globals, "0x498D87", 3)
+    base::e4(r_out, r_globals, RT_VFDTAB)
+    base::stg(r_out, r_globals, defs::RAX, RT_VFD)
+  }
+  if (-1) < r_globals[defs::G_INREG] {
+    stdin_win(r_out, r_globals, r_12, r_globals[defs::G_INREG])
+  }
   base::e1(r_out, r_globals, "0xE8")
   r_globals[defs::G_ENTRY] = base::pos(r_globals)
   base::e4(r_out, r_globals, 0)
@@ -887,15 +1368,15 @@ fn pe_finish(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
   nk = 0
   k = 0
   loop {
-    break if k == 9
+    break if k == 14
     nk = nk + ((mask >> k) & 1)
     k = k + 1
   }
-  let ss = (mask >> 9) & 1
+  let ss = (mask >> 14) & 1
   let desc_b = (2 + ss) * 20
   let ilt_kb = (nk + 1) * 8
   let ilt_sb = ss * 16
-  let hnt = pe_off(mask, 10, 0)
+  let hnt = pe_off(mask, 15, 0)
   let dllb = (ss * 13) + 13
   let rvs2 = (desc_b + ilt_kb) + ilt_sb
   let rvsize2 = (rvs2 + hnt) + dllb
@@ -945,7 +1426,9 @@ fn pe_finish(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
   base::w4at(r_out, "0xD0", soi)
   base::w4at(r_out, "0xD4", "0x400")
   pe_w2(r_out, "0xDC", 3)
-  pe_w2(r_out, "0xDE", "0x8140")
+  # DllCharacteristics: NX_COMPAT and TERMINAL_SERVER_AWARE; no DYNAMIC_BASE. The code holds absolute
+  # addresses and the .reloc block is padding, so the image must load at its ImageBase (0x140000000).
+  pe_w2(r_out, "0xDE", "0x8100")
   base::w8at(r_out, "0xE0", "0x100000")
   base::w8at(r_out, "0xE8", "0x1000")
   base::w8at(r_out, "0xF0", "0x100000")
@@ -989,7 +1472,7 @@ fn pe_finish(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
   let dll_s_rva = dll_k_rva + 13
   let oft_s = oft_k + ilt_kb
   let iat_s = dva + ilt_kb
-  let hn8 = base_hn + pe_off(mask, 9, 0)
+  let hn8 = base_hn + pe_off(mask, 14, 0)
   # import descriptors: kernel32, shell32 (when used), terminator
   base::e4(r_out, r_globals, oft_k)
   base::e4(r_out, r_globals, 0)
@@ -1006,10 +1489,10 @@ fn pe_finish(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
   base::e8(r_out, r_globals, 0)
   base::e8(r_out, r_globals, 0)
   base::e4(r_out, r_globals, 0)
-  # ILT of kernel32: the used imports 0..7 in order, then 0
+  # ILT of kernel32: the used imports 0..13 in order, then 0
   k = 0
   loop {
-    break if k == 9
+    break if k == 14
     if (mask & (1 << k)) == 0 {
     } else {
       base::e8(r_out, r_globals, base_hn + pe_off(mask, k, 0))
@@ -1024,7 +1507,7 @@ fn pe_finish(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
   # hint/name entries (id order), then the DLL names
   k = 0
   loop {
-    break if k == 10
+    break if k == 15
     if (mask & (1 << k)) == 0 {
     } else {
       hn_emit(r_out, r_globals, k)
@@ -1039,7 +1522,7 @@ fn pe_finish(r_out: region u8, r_globals: region i64, r_12: region i64) -> i64 {
   # IAT (.data): the same RVAs as the ILT
   k = 0
   loop {
-    break if k == 9
+    break if k == 14
     if (mask & (1 << k)) == 0 {
     } else {
       base::e8(r_out, r_globals, base_hn + pe_off(mask, k, 0))
