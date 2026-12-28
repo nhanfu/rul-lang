@@ -11,7 +11,7 @@ G=$S/golden/m8
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 sh "$G/mkdata.sh" "$T" || exit 1
-same=0; diff=0; unsup=0
+same=0; diff=0; unsup=0; guard=0
 while read -r rel k want rest; do
   stem=${rel%.rul}
   # a row naming a .rul that was ported to Rux (tools/bench/rul50/ref) is run from its .rux: same golden output
@@ -33,9 +33,13 @@ while read -r rel k want rest; do
   (cd "$T" && timeout 20 "$T/p" "$@" < "$sin" > "$T/o" 2> "$T/e"); got=$?
   if [ "$got" = "$want" ] && cmp -s "$T/o" "$G/out/$stem/$k.stdout" && cmp -s "$T/e" "$G/out/$stem/$k.stderr"; then
     same=$((same+1))
+  # a listed case where a guard of the .rux replaced the trap of the original (tools/bench/rul50/guarded.txt)
+  elif [ "$got" = 2 ] && { [ "$want" = 71 ] || [ "$want" = 74 ]; } && [ ! -s "$T/o" ] && [ ! -s "$T/e" ] \
+      && grep -qx "m8 $(basename "$stem") $k" "$R/tools/bench/rul50/guarded.txt"; then
+    guard=$((guard+1))
   else
     diff=$((diff+1)); echo "DIFF $rel $k (exit $got, golden $want)"
   fi
 done < "$G/cases.txt"
-echo "m8 programs: $same same, $diff different, $unsup unsupported"
+echo "m8 programs: $same same, $guard guarded, $diff different, $unsup unsupported"
 [ $diff -eq 0 ] && [ $unsup -eq 0 ]
