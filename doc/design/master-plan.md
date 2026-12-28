@@ -21,7 +21,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Cost coverage; `cost_min` for straight code, branches, calls, fixed loops | `cost-coverage.md`, `cost-clauses.md` | DONE | the other lower bounds: `sort/ok_selection`, heap sort, bottom-up merge sort |
 | Data-dependent cost (T6) | `cost-t6.md` | NOT STARTED | its plan document |
 | Sorting and join examples | `examples/sort`, `examples/join` | DONE | none |
-| Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1, Q2 DONE; rest of P4, Q3 to Q8 PLANNED | next phase |
+| Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1 to Q6 DONE; Q7, Q8 put off by the owner, Q9 PLANNED | next phase |
 | Allocation errors and `try` (N5) | `error-handling.md` 12 | PLANNED | E10 to E15; then Q9a, Q9b |
 | Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | IN PROGRESS: P0, P1 for 72, 73, 74 and `!=`, P3 for Linux x86_64, P3b Q1 and Q2 done | decide 78 and `@bound`, P2 (`mem <N>`), P3 for the other backends |
 | Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | NOT STARTED; reproduced on 2026-12-28: a `!=` part of `ensures` or `invariant` gets no obligation | B1 |

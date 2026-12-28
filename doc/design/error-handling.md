@@ -1,6 +1,6 @@
 # Plan: errors of system calls as values that must be handled
 
-Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4), and since 2026-12-27 also R7' and phases Q1 and Q2 (section 11), and since 2026-12-28 phases Q3 to Q5. The rest is a plan. Section 12 (2026-12-28, planned) adds allocation errors as values and `try` (phase Q9). Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
+Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4), and since 2026-12-27 also R7' and phases Q1 and Q2 (section 11), and since 2026-12-28 phases Q3 to Q6. The rest is a plan. Section 12 (2026-12-28, planned) adds allocation errors as values and `try` (phase Q9). Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
 
 Revised 2026-12-27 at head `db7227f5` (section 11): the owner decided that an error that comes from outside the program must come back as a value that the program can handle
 and recover from, and must not end the program. So rule R7 is replaced by R7' (section 2.3), the list of calls grows into phases Q1 to Q8 (sections 3.2 and 7), and section 9 has new
@@ -295,7 +295,7 @@ The goal of E3': every error that the operating system reports to the program co
 | Q3 | `res_socket`, `res_setsockopt`, `res_bind`, `res_listen`, `res_accept`, `res_connect`, `res_getsockname` | descriptor or 0 | setting up a connection; `ECONNREFUSED` and `EADDRINUSE` are ordinary outcomes |
 | Q4 | `res_sendto`, `res_recvfrom`, `res_epoll_create`, `res_epoll_ctl`, `res_epoll_wait`, `res_eventfd` | count, count, descriptor, 0, number of events, descriptor | moving data; `EAGAIN` on a non-blocking socket is the normal "not yet", so these need R7' most |
 | Q5 | channel calls that return a code today (`-32`, `-11`, `rux-io.md`) and the receive of a region, whose `mmap` traps 74 today (`rux/x64.rux`, around line 2790) | as today | the codes become `Err`; an `mmap` that the OS refuses during a receive becomes `Err(ENOMEM)` instead of trap 74. Built: section 3.3 |
-| Q6 | `sys_argv` | length | a missing argument is bad input, not an OS error; it may stay `-errno`, decide after Q2 |
+| Q6 | `sys_argv` | length | a missing argument is bad input, not an OS error. Built 2026-12-28 as `res_argv`: `Ok(length)`, `Err(EINVAL)` for no such argument, `Err(ERANGE)` when it does not fit |
 
 Not moved, with the reason:
 
@@ -445,7 +445,7 @@ Phases of the revision (plan, 2026-12-27). Same rule: red test first, its failur
 | Q3 socket set-up calls | loopback: bind, listen, connect, accept; a refused connection gives `Err(ECONNREFUSED)` and the program goes on; a range test for each address | the same |
 | Q4 data and event calls | a non-blocking `recvfrom` that gets `EAGAIN` and tries again after `epoll_wait`; range tests | the program does not exit on `EAGAIN` |
 | Q5 channel codes and the receive of a region | `res_chan`, `res_chan_region`, `res_recv_retry`, `res_spawn_full`; `enomem_recv` under `ulimit -v` | built 2026-12-28 (section 3.3) |
-| Q6 `sys_argv` | decide after Q2 | |
+| Q6 `sys_argv` | `res_argv`, `tests/crash/c71_res_argv_range` | built 2026-12-28 |
 | Q7 optional: a result with a payload other than `i64` | see section 9, E8 | |
 | Q8 optional: a short form that passes the error on | see section 9, E9 | |
 | Q9 allocation errors as values and `try` | section 12.3 | section 12.3 |
@@ -519,6 +519,9 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 - 2026-12-28: Q5 is built (chore plan C5), section 3.3. Tests: `res_chan`, `res_chan_region`, `res_recv_retry`, `res_spawn_full`, `err_res_chan_dropped`, `err_res_name_chan`, `err_res_recv_{read_err,join,next,return,stale_len}`,
   `tests/crash/{c63_worker_res_spawn,s74_worker_res_spawned}`, `tests/traps/enomem_recv` in `check_traps.sh` (`ulimit -v`: `Err(ENOMEM)`, then the item is received into another region), and four images in
   `golden/vfy/mutants/rux/recvres_*` that `vfy` must refuse.
+- 2026-12-28: Q6 is built (chore plan C6). `res_argv(i, r, off, max)` writes the node of `sys_argv`, with its capability and its range obligation; `sys_argv` stays, as every `-errno` call does (E4). A missing or
+  too long argument comes from outside the program, so the owner's rule of 2026-12-27 (such an error is a value that the program handles) decides that the form exists; the two errors are those that `sys_argv`
+  has today. New constants in the prelude: `EINVAL` -22 and `ERANGE` -34.
 
 ## 12. Allocation errors as values, and `try` (phase Q9, planned 2026-12-28)
 

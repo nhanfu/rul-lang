@@ -13,7 +13,7 @@ fn isLabel(src: []const u8, t: Token) bool {
 }
 
 /// the calls `sys_X` that also have a form `res_X`, which gives a SysResult (error-handling.md section 3.2)
-const res_calls = [_][]const u8{ "sys_open_at", "sys_read", "sys_write", "sys_close", "sys_stat", "sys_fstat", "sys_socket", "sys_setsockopt", "sys_bind", "sys_listen", "sys_accept", "sys_getsockname", "sys_connect", "sys_sendto", "sys_recvfrom", "sys_epoll_create", "sys_epoll_ctl", "sys_epoll_wait", "sys_eventfd" };
+const res_calls = [_][]const u8{ "sys_argv", "sys_open_at", "sys_read", "sys_write", "sys_close", "sys_stat", "sys_fstat", "sys_socket", "sys_setsockopt", "sys_bind", "sys_listen", "sys_accept", "sys_getsockname", "sys_connect", "sys_sendto", "sys_recvfrom", "sys_epoll_create", "sys_epoll_ctl", "sys_epoll_wait", "sys_eventfd" };
 
 /// the channel and task calls `X` that also have a form `res_X` (error-handling.md, phase Q5)
 const res_chan = [_][]const u8{ "send", "try_send", "recv", "try_recv", "spawn" };
