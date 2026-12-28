@@ -73,15 +73,17 @@ echo "Z2 lowering: same=$same nocheck_same=$nc diff=$diff"; [ $diff -eq 0 ] || f
 # verify-refuse case through rulc, and many of them are refused there, before vfy: their IR passes vfy. The
 # oracle has no obligation generator, so such a case is counted apart (OBLIG) when rulc refuses it; it fails here
 # only when neither vfy refuses the oracle's output nor rulc refuses the source.
-vok=0; vbad=0; vob=0
+vok=0; vbad=0; vob=0; vhand=0
 for n in $names; do
   case_flag "$n" verify-refuse || continue
+  # a case with `hand:` checks a hand-written .rul, not the lowering of its source
+  [ -n "$(case_key "$n" hand)" ] && { vhand=$((vhand+1)); continue; }
   sf=$(source_of "$n"); xa=$(case_key "$n" args)
   if (cd "$T" && "$Z" "$n.rux" $xa $LIBS < "$sf") 2> /dev/null | "$B/asm" 2> /dev/null > "$W/v.rl" && ! "$B/vfy" < "$W/v.rl" > /dev/null 2> /dev/null; then vok=$((vok+1))
   elif ! (cd "$T" && PATH="$B:$PATH" "$B/rulc" "$n.rux" "$W/v.exe") > /dev/null 2>&1; then echo "OBLIG Z2v $n: refused by the obligations of rux, which the oracle does not make"; vob=$((vob+1))
   else echo "FAIL Z2v $n: vfy accepted or the pipeline broke"; vbad=$((vbad+1)); fi
 done
-echo "Z2v verifier rejects: rejected=$vok refused_by_obligations=$vob accepted=$vbad"; [ $vbad -eq 0 ] || fail=1
+echo "Z2v verifier rejects: rejected=$vok refused_by_obligations=$vob hand_written=$vhand accepted=$vbad"; [ $vbad -eq 0 ] || fail=1
 
 # ---- Z3
 PROOFRE='^(proof|func_region_effect|br_table|call_table|chan|arena|ffi|c_export|data seg|import|export)|proof='

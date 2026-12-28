@@ -56,3 +56,25 @@ on the branch `claude/zig-oracle-port`, merged into develop only on the owner's 
   prints its own AST. `--tokens` is the same on all tests.
 - Z2v: since rulc runs the obligation generator (rux --oblig) and the kernel, 28 verify-refuse cases are refused
   there and their IR passes vfy. The oracle has no obligation generator; the gate counts these apart (OBLIG).
+
+## The gate on 2026-12-28 (`rux/check_rux_zig.sh`, full run)
+
+- Z0 unit tests pass. Z1 `--tokens` the same on every test; `--ast` differs on 335 (see above).
+- Z2 lowering: 750 of 753 the same. Z3 proof lines: 751 of 754. Z4: 138 of 139 coverage rows (one row has only a
+  corpus file).
+- Z5a source mutants: 2882 mutants, 5764 runs; 260 differed on the first run, 122 after the fixes of the same day.
+  The rest are mostly `--no-check` runs, where rux skips a check (cfailt) that the oracle still makes, and mutants of
+  the three tests above.
+- Z5b proof-line mutants (3755 of 18315 accepted by vfy, listed in `rux/build/rux_zig_gaps.txt`):
+
+  | Rule | Mutation | Accepted | Reading |
+  |---|---|---|---|
+  | loop_bound | hi up / hi down | 1354 / 1458 | to check whether the backend enforces the bound itself |
+  | region_decl | hi up / lo up / hi down | 781 / 78 / 68 | hi down is a candidate hole: a smaller region than the code uses |
+  | depth_bound | hi up / hi down | 3 / 3 | the depth is counted at run time |
+  | slice_bounds, gather_bounds | lo, hi, witness | 4 + 3 | pipelines: candidates |
+  | region_index_in_bounds | hi down | 1 | a stronger claim than needed; candidate |
+  | const_data_in_bounds | hi up | 1 | `data_bound`: 9 is still inside the 11 bytes, not a hole |
+
+  None of these is confirmed as a hole yet; each candidate needs a program that the mutated proof lets through and
+  that then reads or writes outside its memory.
