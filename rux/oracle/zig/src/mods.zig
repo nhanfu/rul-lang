@@ -52,6 +52,8 @@ pub const Linker = struct {
     seg0: []const u8 = "",
     /// the module functions that the body being rewritten spells as local names
     spelled: std.ArrayList([]const u8) = .empty,
+    /// the files read as parts of a module (D-N44: none of them is used as a module)
+    parts: std.StringHashMapUnmanaged(void) = .empty,
 
     fn fmt(self: *Linker, comptime f: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(self.alloc, f, args);
@@ -94,6 +96,7 @@ pub const Linker = struct {
 
     /// the unit of `use PATH` met in unit `from`: read, parsed and its own uses followed (depth first)
     fn useUnit(self: *Linker, from: *Unit, path: []const u8, at: Pos) Error!usize {
+        if (self.parts.contains(path)) return self.failAt(from.rel, at, "this file is a part of a module; it is not used as a module:", path);
         if (self.find(path)) |i| {
             if (self.units.items[i].open) return self.failAt(from.rel, at, "modules use each other in a cycle, through:", path);
             return i;
@@ -124,7 +127,58 @@ pub const Linker = struct {
         return u.num;
     }
 
+    /// the parts of unit u: their items follow its own, in the order of the `part` lines (D-N42 to D-N45)
+    fn readParts(self: *Linker, u: *Unit) Error!void {
+        var items: std.ArrayList(ast.Item) = .empty;
+        var seen: std.StringHashMapUnmanaged(void) = .empty;
+        var any = false;
+        try items.appendSlice(self.alloc, u.file.items);
+        for (u.file.items) |it| if (it.data == .part_) {
+            any = true;
+            const pt = it.data.part_;
+            if (u.num == 0) return self.failAt(u.rel, it.pos, "only a module has parts, a program or a package has none:", "part");
+            if (seen.contains(pt.path)) return self.failAt(u.rel, pt.path_pos, "the module names this part twice:", pt.path);
+            try seen.put(self.alloc, pt.path, {});
+            const stem = try std.mem.replaceOwned(u8, self.alloc, pt.path, ".", "/");
+            const rel = try std.mem.concat(self.alloc, u8, &.{ stem, ".rux" });
+            const src = self.readModule(rel) orelse return self.failAt(u.rel, pt.path_pos, "no file for this part in the directory of the program or in a `--lib` directory:", pt.path);
+            var d: Diag = .{};
+            const toks = lex.lex(self.alloc, src, &d) catch |e| switch (e) {
+                error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
+                else => return error.OutOfMemory,
+            };
+            const file = parse.parseModule(self.alloc, src, toks, &d) catch |e| switch (e) {
+                error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
+                else => return error.OutOfMemory,
+            };
+            const msg = "a part holds only fn, const, record, struct, enum, trait and impl, not:";
+            for (file.items) |pi| {
+                var x = pi;
+                switch (pi.data) {
+                    .fn_ => {
+                        if (pi.data.fn_.kind == .entry) return self.failAt(rel, pi.pos, msg, "entry");
+                        if (pi.data.fn_.exported) return self.failAt(rel, pi.pos, msg, "export");
+                        x.data.fn_.file = rel;
+                    },
+                    .const_, .struct_, .enum_, .trait_, .impl_ => {},
+                    .region => return self.failAt(rel, pi.pos, msg, "region"),
+                    .use_ => return self.failAt(rel, pi.pos, msg, "use"),
+                    .part_ => return self.failAt(rel, pi.pos, msg, "part"),
+                    .data => return self.failAt(rel, pi.pos, msg, "data"),
+                    .extern_ => return self.failAt(rel, pi.pos, msg, "extern"),
+                    .chan => return self.failAt(rel, pi.pos, msg, "chan"),
+                    .cap => return self.failAt(rel, pi.pos, msg, "cap"),
+                    else => return self.failAt(rel, pi.pos, msg, "this declaration"),
+                }
+                try items.append(self.alloc, x);
+            }
+            try self.parts.put(self.alloc, pt.path, {});
+        };
+        if (any) u.file.items = items.items;
+    }
+
     fn visit(self: *Linker, u: *Unit) Error!void {
+        try self.readParts(u);
         u.open = true;
         defer u.open = false;
         for (u.file.items) |it| {
@@ -365,7 +419,7 @@ pub const Linker = struct {
                 .fn_ => |*f| {
                     f.name = u.names.get(f.name).?.q;
                     f.unit = u.num;
-                    f.file = if (u.num == 0) "" else u.rel;
+                    if (f.file.len == 0) f.file = if (u.num == 0) "" else u.rel;
                     var sc: Scope = .{};
                     for (f.params) |p| try sc.names.append(self.alloc, p.name);
                     for (f.requires) |c| try self.expr(u, &sc, c);
@@ -513,7 +567,7 @@ pub const Linker = struct {
         for (self.order.items) |i| {
             const u = self.units.items[i];
             sized = sized or u.file.sized;
-            for (u.file.items) |it| if (it.data != .use_ and it.data != .data) {
+            for (u.file.items) |it| if (it.data != .use_ and it.data != .data and it.data != .part_) {
                 if (try self.sameExtern(items.items, it, u.rel)) continue;
                 try items.append(self.alloc, it);
             };

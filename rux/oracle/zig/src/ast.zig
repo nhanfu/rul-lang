@@ -222,6 +222,8 @@ pub const Item = struct {
         struct_: struct { name: []const u8, name_pos: Pos, fields: []StructField, tparam: ?[]const u8 = null, tparam_pos: Pos = .{ .line = 0, .col = 0 }, own: u8 = 0, rec_name: []const u8 = "" },
         /// `use DIR.FILE [as NAME] [{ A, B }]`: a module (doc/design/module-state.md)
         use_: struct { path: []const u8, path_pos: Pos, alias: ?[]const u8, names: []const []const u8 },
+        /// `part DIR.FILE`: more text of the module, in another file (D-N42)
+        part_: struct { path: []const u8, path_pos: Pos },
         /// `trait NAME { fn OP(a: Self, ..) -> i64 [requires ..] [ensures ..] .. }`
         trait_: struct { name: []const u8, name_pos: Pos, ops: []Fn },
         /// `impl TRAIT for TYPE { OP = FN, .. }`

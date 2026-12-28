@@ -365,6 +365,13 @@ pub const Parser = struct {
                 return self.failFound("expected a declaration: module, cap, const, region or fn; found");
             }
         }
+        if (self.isKw("part") and self.peekKind(1) == .ident and std.mem.indexOfScalar(u8, self.text(self.toks[self.p + 1]), '.') != null) {
+            self.p += 1;
+            const pp = self.pos();
+            const path = self.curText();
+            self.p += 1;
+            return .{ .pos = p, .data = .{ .part_ = .{ .path = path, .path_pos = pp } } };
+        }
         if (self.isKw("use") and self.peekKind(1) == .ident and std.mem.indexOfScalar(u8, self.text(self.toks[self.p + 1]), '.') != null) {
             self.p += 1;
             const pp = self.pos();
