@@ -967,6 +967,12 @@ pub const Lower = struct {
 
     // ---------------------------------------------------------------- expressions
 
+    /// the value rux gives a refused expression under --no-check: its literal operand 0 is written as the text
+    /// of token 0, the first token of the program
+    fn noValue(self: *Lower) Op {
+        return .{ .text = self.file.first_text, .ty = .i64 };
+    }
+
     fn lit(self: *Lower, text: []const u8, v: ?i64) Op {
         _ = self;
         return .{ .text = text, .ty = .i64, .lit = v };
@@ -1054,7 +1060,10 @@ pub const Lower = struct {
             if (self.co_rec != null) if (b.co_seg) |sg| if (sg != self.co_seg) try self.softD(e.pos, "a local of a type other than i64 is used after a suspend point:", s);
             return b.op;
         }
-        if (self.f_rp != null and self.regionIndex(s) != null) return self.failD(e.pos, "this expression has no value", s);
+        if (self.f_rp != null and self.regionIndex(s) != null) {
+            if (self.opts.check) return self.failD(e.pos, "this expression has no value", s);
+            return .{ .text = s, .ty = .i64 };
+        }
         if (self.consts.get(s)) |v| return .{ .text = s, .ty = .i64, .lit = v };
         if (self.const_names.contains(s)) return .{ .text = s, .ty = .i64 };
         if (builtinIndex(s)) |i| {
@@ -1467,6 +1476,7 @@ pub const Lower = struct {
             }
             return self.node(dest, .u8, "ConstDataLoad u8x1 {d} {s}", .{ g.seg, i.text });
         }
+        if (!self.opts.check) return self.noValue();
         return self.fail(e.pos, "only a region can be indexed");
     }
 
@@ -2943,7 +2953,10 @@ pub const Lower = struct {
                     try self.fieldStore(at, v);
                     return;
                 }
-                const r = self.findRegion(ix.base) orelse return self.fail(lhs.pos, "only a region can be indexed");
+                const r = self.findRegion(ix.base) orelse {
+                    if (!self.opts.check) return;
+                    return self.fail(lhs.pos, "only a region can be indexed");
+                };
                 if (r.uni != null and !compound) return self.unionStore(r, ix.idx, rhs);
                 try self.checkOwned(lhs.pos, ix.base);
                 if (self.isLeased(self.regionIndex(ix.base).?)) try self.softD(lhs.pos, "write to a leased region:", ix.base);
@@ -3573,7 +3586,7 @@ pub const Lower = struct {
     }
 
     fn ioBad(self: *Lower) Op {
-        return self.lit("0", 0);
+        return self.noValue();
     }
 
     /// `ConstI64 0; ConstI64 1; BitAnd io 1; CmpEq .. 0`: the Io is blocking (or evented)

@@ -657,7 +657,7 @@ pub const Linker = struct {
             e.* = .{ .pos = it.pos, .data = .{ .int = try self.fmt("{d}", .{s}) } };
             it.data.region.slot = e;
         };
-        return .{ .items = items.items, .first_name = prog.first_name, .sized = sized, .first = if (prog.items.len > 0) prog.items[0].pos else .{ .line = 1, .col = 1 } };
+        return .{ .items = items.items, .first_name = prog.first_name, .sized = sized, .first = if (prog.items.len > 0) prog.items[0].pos else .{ .line = 1, .col = 1 }, .first_text = prog.first_text };
     }
 };
 
@@ -779,5 +779,5 @@ pub fn prune(alloc: std.mem.Allocator, f: ast.File) Error!ast.File {
     for (items, 0..) |*it, i| if (it.data == .fn_ and !live[i]) {
         it.data.fn_.dead = true;
     };
-    return .{ .items = items, .first_name = f.first_name, .sized = f.sized, .first = f.first };
+    return .{ .items = items, .first_name = f.first_name, .sized = f.sized, .first = f.first, .first_text = f.first_text };
 }
