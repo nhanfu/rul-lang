@@ -2853,6 +2853,9 @@ pub const Lower = struct {
             }
             const hi: []const u8 = if (fi.params.len == 0) "0" else ps.items;
             try out.print("proof auto rule=func_sig target={s} lo={d} hi={s} witness={s}\n", .{ fi.full, fi.params.len, hi, if (fi.ret == .void) "void" else tyName(fi.ret) });
+            for (fi.decl.attrs) |at| if (std.mem.eql(u8, at.name, "depth")) {
+                try out.print("proof auto rule=depth_bound target={s} lo=0 hi={s} witness=0\n", .{ fi.full, at.args[0] });
+            };
             if (fi.imported) continue;
             const d = fi.decl;
             if (d.effects_none) {

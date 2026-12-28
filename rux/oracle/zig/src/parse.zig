@@ -188,6 +188,18 @@ pub const Parser = struct {
             const name = self.text(nm);
             try self.leakAttr(name, nm);
             var args: std.ArrayList([]const u8) = .empty;
+            if (std.mem.eql(u8, name, "depth")) {
+                // @depth(N): the bound on the chain of calls from this function (1 to 4096)
+                _ = try self.expect(.lparen, "expected `(`");
+                const nt = self.cur();
+                const v = if (nt.kind == .int) parseIntLit(self.text(nt)) orelse 0 else 0;
+                if (v < 1 or v > 4096) return self.fail(nt, "@depth(N) needs a whole number N from 1 to 4096");
+                self.p += 1;
+                _ = try self.expect(.rparen, "expected `)`");
+                try args.append(self.alloc, self.text(nt));
+                try list.append(self.alloc, .{ .name = name, .args = args.items, .pos = .{ .line = at.line, .col = at.col } });
+                continue;
+            }
             if (self.eat(.lparen)) {
                 while (self.cur().kind != .rparen) {
                     const t = self.cur();
