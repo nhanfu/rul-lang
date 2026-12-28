@@ -2314,9 +2314,15 @@ pub const Lower = struct {
                 try txt.appendSlice(self.alloc, (try self.gsBase(pr, 0)).text);
                 continue;
             }
-            if (a.data == .name and self.findRegion(a.data.name) != null and self.lookup(a.data.name) == null) return self.fail(a.pos, "a region cannot be passed to a function");
+            if (a.data == .name and self.findRegion(a.data.name) != null and self.lookup(a.data.name) == null) {
+                if (self.opts.check) return self.fail(a.pos, "a region cannot be passed to a function");
+                if (na > 0) try txt.appendSlice(self.alloc, ", ");
+                na += 1;
+                try txt.appendSlice(self.alloc, "0");
+                continue;
+            }
             const x = try self.expr(a, .none);
-            if (i < dps.len and x.ty != fromAst(dps[i].ty)) {
+            if (i < dps.len and x.ty != fromAst(dps[i].ty) and self.opts.check) {
                 var gsig = false;
                 for (dps) |dp| if (dp.gs != null) {
                     gsig = true;
