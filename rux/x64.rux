@@ -37,8 +37,13 @@ use x6.col2
 use x6.colf
 use x6.dyn
 use x6.gen
+use x6.oanal
+use x6.ocom
+use x6.oemit
+use x6.olow
+use x6.oopt
+use x6.ora
 use x6.pe
-use x6.ra
 use x6.rt
 
 region r_image: u8 slot 0 min 0 max 268435456 input
@@ -55,7 +60,18 @@ region r_10: i64 slot 10 min 0 max 8388608
 region r_11: i64 slot 11 min 0 max 4194304
 region r_12: i64 slot 12 min 0 max 8388608
 region r_13: u8 slot 13 min 16 max 16
-region r_ra: i64 slot 14 min 0 max 4194304
+# the optimizing generator (x6/ocom): instructions, vreg facts, labels, fixups, operand lists, open
+# structures, function facts, blocks and End matches, live registers
+region r_ir: i64 slot 14 min 0 max 4194304
+region r_vi: i64 slot 15 min 0 max 8388608
+region r_lab: i64 slot 16 min 0 max 2097152
+region r_fix: i64 slot 17 min 0 max 2097152
+region r_use: i64 slot 18 min 0 max 4194304
+region r_frames: i64 slot 19 min 0 max 524288
+region r_fi: i64 slot 20 min 0 max 1048576
+region r_bb: i64 slot 21 min 0 max 8388608
+region r_match: i64 slot 22 min 0 max 8388608
+region r_act: i64 slot 23 min 0 max 64
 
 const G_FEND = 20
 const G_FRAME = 23
@@ -428,23 +444,33 @@ entry fn cg::main() -> i64 {
     r_globals[defs::G_PLEN] = w_v
     base::prologue(r_out, r_globals, r_12, nn_v)
   }
-  r_globals[defs::G_RAON] = 0
-  if is_fm && shnot && (!pe_m) && (!isdyn2) {
-    r_globals[defs::G_RAON] = ra::usable(r_image, r_globals)
+  # the optimizing generator takes each function it can; the rest stays with the node by node one
+  var opt = 0
+  if is_fm && shnot && !pe_m && !isdyn2 {
+    opt = oanal::usable(r_image, r_globals)
   }
-  var fun_at = -1
-  var fun_end = -1
+  if opt == 1 {
+    oanal::program(r_image, r_globals, r_funcs, r_match, r_fi)
+  }
   i_v = 0
     loop {
       let done = (i_v == nn_v)
       if done { break }
-      if is_fm && (base::nop(r_image, r_globals, i_v) == opcode::FUNC) {
-        ra::plan(r_image, r_globals, r_funcs, r_ra, i_v)
-        fun_at = i_v
-        fun_end = base::ft(r_funcs, base::na(r_image, r_globals, i_v), 1)
+      var taken = 0
+      if opt == 1 {
+        if base::nop(r_image, r_globals, i_v) == opcode::FUNC {
+          let fid = base::na(r_image, r_globals, i_v)
+          if r_fi[fid * 8 + 0] == 1 {
+            olow::func(r_image, r_globals, r_funcs, r_ir, r_use, r_frames, r_match, r_fi, fid)
+            oopt::optimize(r_globals, r_ir, r_use, r_vi)
+            ora::allocate(r_globals, r_ir, r_use, r_lab, r_vi, r_bb, r_act)
+            oemit::func(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, r_ir, r_vi, r_lab, r_fix, r_fi, fid)
+            i_v = base::ft(r_funcs, fid, 1) + 1
+            taken = 1
+          }
+        }
       }
-      if ra::mark(r_globals, r_ra, fun_at, fun_end, i_v) == 1 {
-        i_v = i_v + 1
+      if taken == 1 {
         continue
       }
       i_v = dyn::step(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, i_v)

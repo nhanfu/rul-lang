@@ -167,105 +167,27 @@ fn patch(r_out: region u8, at: i64, target: i64) -> i64 {
 # patch_here(at): point the rel32 at `at` to the current code position
 fn patch_here(r_out: region u8, r_globals: region i64, at: i64) -> i64 {
   patch(r_out, at, pos(r_globals))
-  r_globals[defs::G_FWDPOS] = 0
   return 0
 }
 
 # modrm(op, reg, disp): <rex.w> op modrm(10 reg 101) disp32 for [rbp+disp]
 fn rbpop(r_out: region u8, r_globals: region i64, p0: i64, p1: i64, p2: i64) -> i64 {
-  e1(r_out, r_globals, "0x48" | ((p1 >> 3) << 2))
+  e1(r_out, r_globals, "0x48")
   e1(r_out, r_globals, p0)
-  e1(r_out, r_globals, ((p1 & 7) << 3) | "0x85")
+  e1(r_out, r_globals, (p1 << 3) | "0x85")
   e4(r_out, r_globals, p2)
   return 0
 }
 
-# the x86 number of allocatable register `k`: rbx, r8..r14
-fn ra_reg(k: i64) -> i64 effects(none) {
-  if k == 0 {
-    return 3
-  }
-  return 7 + k
-}
-
-# mov dst, src (64 bit)
-fn movr(r_out: region u8, r_globals: region i64, dst: i64, src: i64) -> i64 {
-  e1(r_out, r_globals, "0x48" | ((src >> 3) << 2) | (dst >> 3))
-  e1(r_out, r_globals, "0x89")
-  e1(r_out, r_globals, "0xC0" | ((src & 7) << 3) | (dst & 7))
-  return 0
-}
-
-# the register that holds the frame slot at `disp`, or -1
-fn ra_of(r_globals: region i64, disp: i64) -> i64 {
-  var k = 0
-  while k < 8 {
-    if r_globals[defs::G_RA + k] == disp {
-      return ra_reg(k)
-    }
-    k = k + 1
-  }
-  return -1
-}
-
 # ld(reg, disp): mov reg, [rbp+disp]
-# reg = the slot at [rbp+disp]. From its register if it has one; from the register that was
-# stored there when no instruction and no label came since (G_FWDPOS); else from memory.
 fn ld(r_out: region u8, r_globals: region i64, reg: i64, disp: i64) -> i64 {
-  let at = pos(r_globals)
-  let fwd = r_globals[defs::G_FWDPOS] == at && 0 < at
-  let src = r_globals[defs::G_FWDREG]
-  let h = ra_of(r_globals, disp)
-  if -1 < h {
-    movr(r_out, r_globals, reg, h)
-  } else {
-    if fwd && r_globals[defs::G_FWDDISP] == disp {
-      if reg != src {
-        movr(r_out, r_globals, reg, src)
-      }
-    } else {
-      rbpop(r_out, r_globals, "0x8B", reg, disp)
-    }
-  }
-  if fwd && reg != src {
-    r_globals[defs::G_FWDPOS] = pos(r_globals)
-  }
-  if reg == src && at != pos(r_globals) {
-    r_globals[defs::G_FWDPOS] = 0
-  }
+  rbpop(r_out, r_globals, "0x8B", reg, disp)
   return 0
 }
 
 # st(reg, disp): mov [rbp+disp], reg
-# into its register when it has one
 fn st(r_out: region u8, r_globals: region i64, reg: i64, disp: i64) -> i64 {
-  let at = pos(r_globals)
-  let h = ra_of(r_globals, disp)
-  if -1 < h {
-    movr(r_out, r_globals, h, reg)
-    if r_globals[defs::G_FWDPOS] == at {
-      r_globals[defs::G_FWDPOS] = pos(r_globals)
-    }
-  } else {
-    if disp != (r_globals[defs::G_DEAD] + 64) * (-8) || r_globals[defs::G_DEAD] == 0 {
-      rbpop(r_out, r_globals, "0x89", reg, disp)
-    }
-    r_globals[defs::G_FWDPOS] = pos(r_globals)
-    r_globals[defs::G_FWDDISP] = disp
-    r_globals[defs::G_FWDREG] = reg
-  }
-  return 0
-}
-
-# save (op 0x89) or restore (op 0x8B) the registers of G_RAMASK in the frame area below G_RABASE
-fn ra_frame(r_out: region u8, r_globals: region i64, op: i64) -> i64 {
-  var k = 0
-  while k < 8 {
-    if ((r_globals[defs::G_RAMASK] >> k) & 1) == 1 {
-      rbpop(r_out, r_globals, op, ra_reg(k), r_globals[defs::G_RABASE] - ((k + 1) << 3))
-    }
-    k = k + 1
-  }
+  rbpop(r_out, r_globals, "0x89", reg, disp)
   return 0
 }
 
@@ -348,13 +270,9 @@ fn stl(r_out: region u8, r_globals: region i64, p0: i64, p1: i64) -> i64 {
 
 # movi(reg, imm): mov reg, imm64
 fn movi(r_out: region u8, r_globals: region i64, reg: i64, imm: i64) -> i64 {
-  let keep = r_globals[defs::G_FWDPOS] == pos(r_globals) && reg != r_globals[defs::G_FWDREG]
   e1(r_out, r_globals, "0x48")
   e1(r_out, r_globals, reg + "0xB8")
   e8(r_out, r_globals, imm)
-  if keep {
-    r_globals[defs::G_FWDPOS] = pos(r_globals)
-  }
   return 0
 }
 
@@ -977,10 +895,6 @@ fn prologue(r_out: region u8, r_globals: region i64, r_12: region i64, n: i64) -
     fr = fr + 16
     r_globals[G_SAVED] = 0 - fr
   }
-  if r_globals[defs::G_RAMASK] != 0 {
-    r_globals[defs::G_RABASE] = 0 - fr
-    fr = fr + 64
-  }
   eh(r_out, r_globals, "0x554889E5", 4)
   eh(r_out, r_globals, "0x4881EC", 3)
   e4(r_out, r_globals, fr)
@@ -994,8 +908,6 @@ fn prologue(r_out: region u8, r_globals: region i64, r_12: region i64, n: i64) -
   r15op(r_out, r_globals, "0x81", 7, defs::RT_UNITS)
   e4(r_out, r_globals, 1048576)
   stack_guard(r_out, r_globals, r_12)
-  ra_frame(r_out, r_globals, "0x89")
-  r_globals[defs::G_FWDPOS] = 0
   stl(r_out, r_globals, defs::RDI, 0)
   stl(r_out, r_globals, defs::RSI, 1)
   stl(r_out, r_globals, defs::RDX, 2)
@@ -1012,7 +924,6 @@ fn epilogue(r_out: region u8, r_globals: region i64) -> i64 {
     ld(r_out, r_globals, defs::RCX, r_globals[G_SAVED])
     stg(r_out, r_globals, defs::RCX, defs::RT_CUT)
   }
-  ra_frame(r_out, r_globals, "0x8B")
   eh(r_out, r_globals, "0xC9C3", 2)
   return 0
 }

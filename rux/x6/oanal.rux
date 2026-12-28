@@ -1,0 +1,206 @@
+# rux/x6/oanal.rux: what the optimizing generator may take, before any code is written.
+# r_match: the End node of each Block, Loop, If and Func (the words from 2 * nn on are its stack).
+# r_fi: 8 words per function id: 0 capable, 1 may be inlined, 2 call depth, 3 frame units, 4 nodes.
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.ocom
+
+const FI_CAP = 0
+const FI_INL = 1
+const FI_DEPTH = 2
+const FI_UNITS = 3
+const FI_NODES = 4
+const FI = 8
+const INLINE_NODES = 80
+
+# 1 when the program can be optimized: functions only, no channel, task, FFI or vector node
+fn usable(r_image: region u8, r_globals: region i64) -> i64 {
+  var i = 0
+  var ok = 1
+  while i < r_globals[defs::G_NN] {
+    let op = base::nop(r_image, r_globals, i)
+    if (0x84 < op && op < 0x93) || op == opcode::RCOL || op == opcode::RCOLST {
+      ok = 0
+    }
+    i = i + 1
+  }
+  return ok
+}
+
+# 1 when node i (of the function at G_FSTART) has no instruction of its own: the old generator emits it
+fn opaque(r_image: region u8, r_globals: region i64, i: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let f = r_globals[defs::G_FSTART]
+  let a = base::na(r_image, r_globals, i)
+  if (0x0F < op && op < 0x15) || op == opcode::CMPLT || op == opcode::CMPEQ || op == opcode::MASKAND || op == opcode::MASKOR || op == opcode::MASKNOT || (0x29 < op && op < 0x30) || op == opcode::SHRS || op == opcode::CMPLTU {
+    let fa = base::nelem(r_image, r_globals, f + a)
+    let fr = base::nelem(r_image, r_globals, i)
+    return i64(fa == 1 || fr == 1)
+  }
+  if op == opcode::CAST {
+    let se = base::nelem(r_image, r_globals, f + a)
+    let de = base::nelem(r_image, r_globals, i)
+    if se == 1 || de == 1 {
+      return 1
+    }
+    let same = se == de
+    let narrow = se == 2 && de == 5
+    let widen = (se == 5 || se == 3) && (de == 2 || de == 5)
+    let test = (se == 2 || se == 5) && de == 3
+    return i64(!(same || narrow || widen || test))
+  }
+  if op == opcode::CDLOAD || op == opcode::CDLEN {
+    return i64(base::seg(r_image, r_globals, a, 2) < 0)
+  }
+  let value = op == opcode::CONSTI64 || op == opcode::CONSTF64 || op == opcode::LOCALGET || op == opcode::LOCALSET
+  let mem = op == opcode::RLOAD || op == opcode::RSTORE || op == opcode::RLEN || op == opcode::RLEASE || op == opcode::RENDLEASE
+  let flow = (0x4F < op && op < 0x57) || op == opcode::RETURN || op == opcode::CALL
+  if op == opcode::CALLARG {
+    return i64(base::nop(r_image, r_globals, i + 1) != opcode::CALL)
+  }
+  return i64(!(value || mem || flow))
+}
+
+# fill r_match and the capable flag of every function
+fn scan(r_image: region u8, r_globals: region i64, r_funcs: region i64, r_match: region i64, r_fi: region i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  if len(r_match) < nn * 3 {
+    grow(r_match, nn * 3 - len(r_match))
+  }
+  var sp = 0
+  var fid = 0
+  var i = 0
+  while i < nn {
+    let op = base::nop(r_image, r_globals, i)
+    let a = base::na(r_image, r_globals, i)
+    if op == opcode::FUNC && sp == 0 {
+      fid = a
+      let need = (fid + 1) * 8
+      if len(r_fi) < need {
+        grow(r_fi, need - len(r_fi))
+      }
+      r_fi[fid * 8 + 0] = 1
+    }
+    if op == opcode::FUNC || op == opcode::BLOCK || op == opcode::LOOP || op == opcode::IF {
+      r_match[nn * 2 + sp] = i
+      sp = sp + 1
+    }
+    if op == opcode::END && 0 < sp {
+      sp = sp - 1
+      let open = r_match[nn * 2 + sp]
+      r_match[open] = i
+      if sp == 0 {
+        r_fi[fid * 8 + 4] = i - open + 1
+      }
+    }
+    var bad = op == opcode::BRTABLE || op == opcode::CALLIND || op == opcode::RCOL || op == opcode::RCOLST
+    # a task-isolated call, a jump to the level of the function, a local out of range: left to the old generator
+    if op == opcode::CALL {
+      bad = (base::in8(r_image, base::nbase(r_globals, i) + 2) >> 4) == 15
+    }
+    if op == opcode::BR {
+      bad = sp - 1 <= a
+    }
+    if op == opcode::BRIF {
+      bad = sp - 1 <= base::nb(r_image, r_globals, i)
+    }
+    if op == opcode::LOCALGET || op == opcode::LOCALSET {
+      bad = 63 < a
+    }
+    # a loop proof outside the window of the function: the old generator reports it
+    if op == opcode::LOOP {
+      bad = base::ft(r_funcs, fid, 4) < base::nproof(r_image, r_globals, i)
+    }
+    if bad {
+      r_fi[fid * 8 + 0] = 0
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the longest chain of calls, in frames and in frame units, per function; returns 1 when the run-time
+# checks of the call stack must stay (a cycle, a call through a table, a @depth, or a chain too long)
+fn depth(r_image: region u8, r_globals: region i64, r_funcs: region i64, r_fi: region i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  let nf = len(r_fi) / 8
+  var need = i64(r_globals[defs::G_HASDEPTH] != 0)
+  var rounds = 0
+  var changed = 1
+  while changed != 0 && rounds <= nf + 1 {
+    changed = 0
+    var fid = 0
+    var i = 0
+    while i < nn {
+      let op = base::nop(r_image, r_globals, i)
+      let a = base::na(r_image, r_globals, i)
+      if op == opcode::FUNC {
+        fid = a
+      }
+      if op == opcode::CALLIND {
+        need = 1
+      }
+      if op == opcode::FUNC || op == opcode::CALL {
+        var d = 1
+        var u = r_fi[fid * 8 + 4] + 72
+        if op == opcode::CALL && a < nf {
+          d = 1 + r_fi[a * 8 + 2]
+          u = u + r_fi[a * 8 + 3]
+        }
+        if 1000000000 < u {
+          u = 1000000000
+        }
+        if r_fi[fid * 8 + 2] < d {
+          r_fi[fid * 8 + 2] = d
+          changed = 1
+        }
+        if r_fi[fid * 8 + 3] < u {
+          r_fi[fid * 8 + 3] = u
+          changed = 1
+        }
+        if 4096 < d || 1048576 < u {
+          need = 1
+        }
+      }
+      i = i + 1
+    }
+    rounds = rounds + 1
+  }
+  if changed != 0 {
+    need = 1
+  }
+  return need
+}
+
+# mark the functions small and simple enough to be copied into their callers
+fn inlinable(r_image: region u8, r_globals: region i64, r_funcs: region i64, r_fi: region i64) -> i64 {
+  let nf = len(r_fi) / 8
+  var fid = 0
+  while fid < nf {
+    var ok = 0
+    if r_fi[fid * 8 + 0] == 1 && r_globals[ocom::G_CHECKS] == 0 && r_fi[fid * 8 + 4] <= INLINE_NODES {
+      ok = 1
+      let f = base::ft(r_funcs, fid, 0)
+      let end = base::ft(r_funcs, fid, 1)
+      r_globals[defs::G_FSTART] = f
+      var i = f + 1
+      while i <= end {
+        if opaque(r_image, r_globals, i) == 1 {
+          ok = 0
+        }
+        i = i + 1
+      }
+    }
+    r_fi[fid * 8 + 1] = ok
+    fid = fid + 1
+  }
+  return 0
+}
+
+fn program(r_image: region u8, r_globals: region i64, r_funcs: region i64, r_match: region i64, r_fi: region i64) -> i64 {
+  scan(r_image, r_globals, r_funcs, r_match, r_fi)
+  r_globals[ocom::G_CHECKS] = depth(r_image, r_globals, r_funcs, r_fi)
+  inlinable(r_image, r_globals, r_funcs, r_fi)
+  return 0
+}

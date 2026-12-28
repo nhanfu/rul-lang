@@ -1,0 +1,190 @@
+# rux/x6/ocom.rux: the intermediate form of the optimizing x86_64 code generator, shared by x6/oanal (what may
+# be optimized), x6/olow (.rl nodes to instructions), x6/oopt (rewrites), x6/ora (register allocation) and
+# x6/oemit (machine code). Design: doc/design/perf-ftlc.md.
+#
+# A function is a list of instructions on virtual registers (vregs). A vreg is either a Rul local (64 per
+# function instance) or the value of a node; its home is the stack slot -(v + 1) * 8, which for the outer
+# instance is the slot the old generator uses, so a node that has no instruction here runs through that
+# generator unchanged (I_OPAQUE).
+#
+# An instruction is 8 words: op, d, a, b, c, flags, e, f. d is the vreg written (-1 none). a, b, e, f are
+# vregs read (-1 none); b is an immediate value when F_IMM is set. c and flags >> 8 depend on the op.
+use x6.defs
+
+const I_NOP = 0
+const I_CONST = 1
+const I_MOV = 2
+const I_BIN = 3
+const I_DIV = 4
+const I_CMP = 5
+const I_NOT = 6
+const I_CAST = 7
+const I_RLOAD = 8
+const I_RSTORE = 9
+const I_RLEN = 10
+const I_CDLOAD = 11
+const I_CALL = 12
+const I_OPAQUE = 13
+const I_LABEL = 14
+const I_JMP = 15
+const I_BRZ = 16
+const I_BRNZ = 17
+const I_JCC = 18
+const I_FUEL = 19
+const I_RET = 20
+
+# flags
+const F_IMM = 1
+const F_U8 = 2
+
+# I_BIN: c
+const B_ADD = 0
+const B_SUB = 1
+const B_AND = 2
+const B_OR = 3
+const B_XOR = 4
+const B_MUL = 5
+const B_SHL = 6
+const B_SHR = 7
+const B_SAR = 8
+
+# I_CAST: c
+const C_COPY = 0
+const C_ZEXT8 = 1
+const C_BOOL = 2
+
+# globals of the optimizing generator (r_globals)
+const G_NIR = 73
+const G_NLAB = 74
+const G_NVR = 75
+const G_CHECKS = 76
+const G_NUSE = 77
+const G_NFIX = 78
+const G_SP = 79
+const G_ROOT = 80
+const G_MASK = 81
+const G_SAVE = 82
+const G_NBB = 83
+const G_FAIL = 84
+
+# vreg info (8 words each): definitions, uses, weight, start, end, register (-1 home), constant, block flag
+const V_DEFS = 0
+const V_USES = 1
+const V_WEIGHT = 2
+const V_START = 3
+const V_END = 4
+const V_REG = 5
+const V_CONST = 6
+const V_FLAG = 7
+const VI = 8
+
+fn ir(r_ir: region i64, i: i64, k: i64) -> i64 {
+  return r_ir[i * 8 + k]
+}
+
+fn set(r_ir: region i64, i: i64, k: i64, v: i64) -> i64 {
+  r_ir[i * 8 + k] = v
+  return 0
+}
+
+# append an instruction with no operands; the caller sets them
+fn put(r_globals: region i64, r_ir: region i64, op: i64, d: i64) -> i64 {
+  let i = r_globals[G_NIR]
+  let need = i * 8 + 8
+  if len(r_ir) < need {
+    grow(r_ir, need - len(r_ir))
+  }
+  r_ir[i * 8] = op
+  r_ir[i * 8 + 1] = d
+  r_ir[i * 8 + 2] = -1
+  r_ir[i * 8 + 3] = -1
+  r_ir[i * 8 + 4] = 0
+  r_ir[i * 8 + 5] = 0
+  r_ir[i * 8 + 6] = -1
+  r_ir[i * 8 + 7] = -1
+  r_globals[G_NIR] = i + 1
+  return i
+}
+
+fn put1(r_globals: region i64, r_ir: region i64, op: i64, d: i64) -> i64 {
+  return put(r_globals, r_ir, op, d)
+}
+
+# op with one operand
+fn put_a(r_globals: region i64, r_ir: region i64, op: i64, a: i64) -> i64 {
+  let i = put(r_globals, r_ir, op, -1)
+  r_ir[i * 8 + 2] = a
+  return i
+}
+
+# d = op(a)
+fn put_da(r_globals: region i64, r_ir: region i64, op: i64, d: i64) -> i64 {
+  return put(r_globals, r_ir, op, d)
+}
+
+# a jump or label
+fn put_l(r_globals: region i64, r_ir: region i64, op: i64, label: i64) -> i64 {
+  let i = put(r_globals, r_ir, op, -1)
+  r_ir[i * 8 + 4] = label
+  return i
+}
+
+fn mov(r_globals: region i64, r_ir: region i64, d: i64, a: i64) -> i64 {
+  let i = put(r_globals, r_ir, I_MOV, d)
+  r_ir[i * 8 + 2] = a
+  return i
+}
+
+# 1 when the instruction has no effect beyond writing d
+fn pure(op: i64) -> i64 effects(none) {
+  return i64(op == I_CONST || op == I_MOV || op == I_BIN || op == I_CMP || op == I_NOT || op == I_CAST || op == I_RLEN)
+}
+
+# the number of operand positions of instruction i
+fn nops(r_ir: region i64, r_use: region i64, i: i64) -> i64 {
+  if r_ir[i * 8] == I_OPAQUE {
+    return r_use[r_ir[i * 8 + 3]]
+  }
+  return 4
+}
+
+# the vreg read at operand position k of instruction i, or -1
+fn use_at(r_ir: region i64, r_use: region i64, i: i64, k: i64) -> i64 {
+  if r_ir[i * 8] == I_OPAQUE {
+    return r_use[r_ir[i * 8 + 3] + 1 + k]
+  }
+  if k == 0 {
+    return r_ir[i * 8 + 2]
+  }
+  if k == 1 {
+    if (r_ir[i * 8 + 5] & F_IMM) != 0 {
+      return -1
+    }
+    return r_ir[i * 8 + 3]
+  }
+  if k == 2 {
+    return r_ir[i * 8 + 6]
+  }
+  return r_ir[i * 8 + 7]
+}
+
+# rewrite the operand at position k (not for I_OPAQUE)
+fn set_use(r_ir: region i64, i: i64, k: i64, v: i64) -> i64 {
+  var f = 2
+  if k == 1 {
+    f = 3
+  }
+  if k == 2 {
+    f = 6
+  }
+  if k == 3 {
+    f = 7
+  }
+  r_ir[i * 8 + f] = v
+  return 0
+}
+
+# 1 when control may leave or enter between instructions
+fn barrier(op: i64) -> i64 effects(none) {
+  return i64(op == I_LABEL || op == I_JMP || op == I_BRZ || op == I_BRNZ || op == I_JCC || op == I_RET || op == I_FUEL)
+}

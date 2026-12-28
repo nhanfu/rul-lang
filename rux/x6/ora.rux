@@ -1,0 +1,377 @@
+# rux/x6/ora.rux: live ranges of the vregs of one function and a linear scan over ten registers.
+# r_vi: 8 words per vreg (x6/ocom), then the vreg of each global id, the loop depth changes per
+# instruction, the heads of the start buckets and the next vreg of each bucket.
+# r_bb: the block of each instruction, then the first and last instruction of each block, then per block
+# the bit sets use, def, in and out over the global vregs (the ones seen in more than one block).
+use x6.defs
+use x6.base
+use x6.ocom
+
+const NREG = 10
+const FAR = 0x7FFFFFFF
+
+fn need(r: region i64, n: i64) -> i64 {
+  if len(r) < n {
+    grow(r, n - len(r))
+  }
+  return 0
+}
+
+# split into blocks; returns their number. r_lab[2 l] becomes the block of label l.
+fn blocks(r_globals: region i64, r_ir: region i64, r_lab: region i64, r_bb: region i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  need(r_bb, n * 3 + 2)
+  need(r_lab, r_globals[ocom::G_NLAB] * 2 + 2)
+  var nb = 0
+  var i = 0
+  while i < n {
+    var lead = i64(i == 0)
+    if 0 < i {
+      lead = ocom::barrier(r_ir[(i - 1) * 8])
+    }
+    if r_ir[i * 8] == ocom::I_LABEL {
+      lead = 1
+    }
+    if lead == 1 {
+      nb = nb + 1
+    }
+    r_bb[i] = nb - 1
+    if r_ir[i * 8] == ocom::I_LABEL {
+      r_lab[r_ir[i * 8 + 4] * 2] = nb - 1
+    }
+    i = i + 1
+  }
+  # first and last instruction of each block, at n + 2 b
+  i = 0
+  while i < n {
+    let b = r_bb[i]
+    if i == 0 {
+      r_bb[n + b * 2] = i
+    } else {
+      if r_bb[i - 1] != b {
+        r_bb[n + b * 2] = i
+      }
+    }
+    r_bb[n + b * 2 + 1] = i
+    i = i + 1
+  }
+  return nb
+}
+
+# note that vreg v occurs in block b: V_CONST holds the first block seen, V_FLAG becomes 0 for a global
+fn seen(r_vi: region i64, v: i64, b: i64, is_use: i64) -> i64 {
+  if r_vi[v * 8 + ocom::V_CONST] == -1 {
+    r_vi[v * 8 + ocom::V_CONST] = b
+    if is_use == 1 {
+      r_vi[v * 8 + ocom::V_FLAG] = 0
+    }
+  } else {
+    if r_vi[v * 8 + ocom::V_CONST] != b {
+      r_vi[v * 8 + ocom::V_FLAG] = 0
+    }
+  }
+  return 0
+}
+
+fn extend(r_vi: region i64, v: i64, at: i64) -> i64 {
+  if at < r_vi[v * 8 + ocom::V_START] {
+    r_vi[v * 8 + ocom::V_START] = at
+  }
+  if r_vi[v * 8 + ocom::V_END] < at {
+    r_vi[v * 8 + ocom::V_END] = at
+  }
+  return 0
+}
+
+# find the global vregs and give them ids; returns their number
+fn globals(r_globals: region i64, r_ir: region i64, r_use: region i64, r_vi: region i64, r_bb: region i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let nv = r_globals[ocom::G_NVR]
+  need(r_vi, nv * 8)
+  var v = 0
+  while v < nv {
+    r_vi[v * 8 + ocom::V_START] = FAR
+    r_vi[v * 8 + ocom::V_END] = -1
+    r_vi[v * 8 + ocom::V_REG] = -1
+    r_vi[v * 8 + ocom::V_WEIGHT] = 0
+    r_vi[v * 8 + ocom::V_CONST] = -1
+    r_vi[v * 8 + ocom::V_FLAG] = -1
+    v = v + 1
+  }
+  var i = 0
+  while i < n {
+    let b = r_bb[i]
+    let cnt = ocom::nops(r_ir, r_use, i)
+    var k = 0
+    while k < cnt {
+      let u = ocom::use_at(r_ir, r_use, i, k)
+      if -1 < u {
+        seen(r_vi, u, b, 1)
+      }
+      k = k + 1
+    }
+    let d = r_ir[i * 8 + 1]
+    if -1 < d {
+      seen(r_vi, d, b, 0)
+    }
+    i = i + 1
+  }
+  var ng = 0
+  v = 0
+  while v < nv {
+    if r_vi[v * 8 + ocom::V_FLAG] == 0 {
+      r_vi[v * 8 + ocom::V_FLAG] = ng
+      need(r_vi, nv * 8 + ng + 1)
+      r_vi[nv * 8 + ng] = v
+      ng = ng + 1
+    }
+    v = v + 1
+  }
+  return ng
+}
+
+# `set |= bit g` in the bit set at `at`
+fn setbit(r_bb: region i64, at: i64, g: i64) -> i64 {
+  r_bb[at + (g >> 6)] = r_bb[at + (g >> 6)] | (1 << (g & 63))
+  return 0
+}
+
+# the use and def sets of every block and the in and out sets, to a fixed point; sets at `sets`
+fn flow(r_globals: region i64, r_ir: region i64, r_use: region i64, r_lab: region i64, r_vi: region i64, r_bb: region i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let nb = r_globals[ocom::G_NBB]
+  let ng = r_globals[ocom::G_SAVE]
+  let w = (ng + 63) / 64
+  let sets = n + nb * 2
+  need(r_bb, sets + nb * 4 * w + 1)
+  var i = 0
+  while i < nb * 4 * w {
+    r_bb[sets + i] = 0
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    let at = sets + r_bb[i] * 4 * w
+    let cnt = ocom::nops(r_ir, r_use, i)
+    var k = 0
+    while k < cnt {
+      let u = ocom::use_at(r_ir, r_use, i, k)
+      if -1 < u {
+        let g = r_vi[u * 8 + ocom::V_FLAG]
+        if -1 < g {
+          if ((r_bb[at + w + (g >> 6)] >> (g & 63)) & 1) == 0 {
+            setbit(r_bb, at, g)
+          }
+        }
+      }
+      k = k + 1
+    }
+    let d = r_ir[i * 8 + 1]
+    if -1 < d {
+      let g = r_vi[d * 8 + ocom::V_FLAG]
+      if -1 < g {
+        setbit(r_bb, at + w, g)
+      }
+    }
+    i = i + 1
+  }
+  var changed = 1
+  while changed != 0 {
+    changed = 0
+    var b = nb - 1
+    while 0 <= b {
+      let at = sets + b * 4 * w
+      let last = r_bb[n + b * 2 + 1]
+      let op = r_ir[last * 8]
+      var s1 = -1
+      var s2 = -1
+      if op != ocom::I_JMP && op != ocom::I_RET && b + 1 < nb {
+        s1 = b + 1
+      }
+      if op == ocom::I_JMP || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC {
+        s2 = r_lab[r_ir[last * 8 + 4] * 2]
+      }
+      var j = 0
+      while j < w {
+        var out = 0
+        if -1 < s1 {
+          out = r_bb[sets + s1 * 4 * w + 2 * w + j]
+        }
+        if -1 < s2 {
+          out = out | r_bb[sets + s2 * 4 * w + 2 * w + j]
+        }
+        let live = r_bb[at + j] | (out & (r_bb[at + w + j] ^ -1))
+        if live != r_bb[at + 2 * w + j] || out != r_bb[at + 3 * w + j] {
+          r_bb[at + 2 * w + j] = live
+          r_bb[at + 3 * w + j] = out
+          changed = 1
+        }
+        j = j + 1
+      }
+      b = b - 1
+    }
+  }
+  return 0
+}
+
+fn ranges(r_globals: region i64, r_ir: region i64, r_use: region i64, r_lab: region i64, r_vi: region i64, r_bb: region i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let nv = r_globals[ocom::G_NVR]
+  let nb = r_globals[ocom::G_NBB]
+  let ng = r_globals[ocom::G_SAVE]
+  let w = (ng + 63) / 64
+  let sets = n + nb * 2
+  # loop depth: +1 at the header of each backward jump, -1 after the jump
+  let diff = nv * 8 + ng
+  need(r_vi, diff + n + 2)
+  var i = 0
+  while i < n + 1 {
+    r_vi[diff + i] = 0
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    let op = r_ir[i * 8]
+    if op == ocom::I_JMP || op == ocom::I_BRNZ || op == ocom::I_JCC || op == ocom::I_BRZ {
+      let head = r_bb[n + r_lab[r_ir[i * 8 + 4] * 2] * 2]
+      if head <= i {
+        r_vi[diff + head] = r_vi[diff + head] + 1
+        r_vi[diff + i + 1] = r_vi[diff + i + 1] - 1
+      }
+    }
+    i = i + 1
+  }
+  var depth = 0
+  i = 0
+  while i < n {
+    depth = depth + r_vi[diff + i]
+    var d5 = depth
+    if 5 < d5 {
+      d5 = 5
+    }
+    let wt = 1 << (d5 * 3)
+    let cnt = ocom::nops(r_ir, r_use, i)
+    var k = 0
+    while k < cnt {
+      let u = ocom::use_at(r_ir, r_use, i, k)
+      if -1 < u {
+        extend(r_vi, u, i * 2)
+        r_vi[u * 8 + ocom::V_WEIGHT] = r_vi[u * 8 + ocom::V_WEIGHT] + wt
+      }
+      k = k + 1
+    }
+    let d = r_ir[i * 8 + 1]
+    if -1 < d {
+      extend(r_vi, d, i * 2 + 1)
+      r_vi[d * 8 + ocom::V_WEIGHT] = r_vi[d * 8 + ocom::V_WEIGHT] + wt
+    }
+    i = i + 1
+  }
+  var b = 0
+  while b < nb {
+    let at = sets + b * 4 * w
+    var j = 0
+    while j < w {
+      let live_in = r_bb[at + 2 * w + j]
+      let live_out = r_bb[at + 3 * w + j]
+      if (live_in | live_out) != 0 {
+        var bit = 0
+        while bit < 64 {
+          if ((live_in >> bit) & 1) == 1 {
+            extend(r_vi, r_vi[nv * 8 + j * 64 + bit], r_bb[n + b * 2] * 2)
+          }
+          if ((live_out >> bit) & 1) == 1 {
+            extend(r_vi, r_vi[nv * 8 + j * 64 + bit], r_bb[n + b * 2 + 1] * 2 + 1)
+          }
+          bit = bit + 1
+        }
+      }
+      j = j + 1
+    }
+    b = b + 1
+  }
+  return 0
+}
+
+# give registers in the order of the starts; when none is free the lightest of the live ones loses its own
+fn scan(r_globals: region i64, r_vi: region i64, r_act: region i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let nv = r_globals[ocom::G_NVR]
+  let ng = r_globals[ocom::G_SAVE]
+  let head = nv * 8 + ng + n + 2
+  let next = head + n * 2 + 2
+  need(r_vi, next + nv + 1)
+  var i = 0
+  while i < n * 2 + 2 {
+    r_vi[head + i] = -1
+    i = i + 1
+  }
+  var v = 0
+  while v < nv {
+    let s = r_vi[v * 8 + ocom::V_START]
+    if s < FAR {
+      r_vi[next + v] = r_vi[head + s]
+      r_vi[head + s] = v
+    }
+    v = v + 1
+  }
+  need(r_act, NREG)
+  var k = 0
+  while k < NREG {
+    r_act[k] = -1
+    k = k + 1
+  }
+  var mask = 0
+  var at = 0
+  while at < n * 2 + 2 {
+    v = r_vi[head + at]
+    while -1 < v {
+      var free = -1
+      var light = -1
+      var least = r_vi[v * 8 + ocom::V_WEIGHT]
+      k = 0
+      while k < NREG {
+        var a = r_act[k]
+        if -1 < a {
+          if r_vi[a * 8 + ocom::V_END] < at {
+            r_act[k] = -1
+            a = -1
+          }
+        }
+        if a == -1 {
+          if free == -1 {
+            free = k
+          }
+        } else {
+          if r_vi[a * 8 + ocom::V_WEIGHT] < least {
+            least = r_vi[a * 8 + ocom::V_WEIGHT]
+            light = k
+          }
+        }
+        k = k + 1
+      }
+      if free == -1 && -1 < light {
+        r_vi[r_act[light] * 8 + ocom::V_REG] = -1
+        free = light
+      }
+      if -1 < free {
+        r_act[free] = v
+        r_vi[v * 8 + ocom::V_REG] = free
+        mask = mask | (1 << free)
+      }
+      v = r_vi[next + v]
+    }
+    at = at + 1
+  }
+  r_globals[ocom::G_MASK] = mask
+  return 0
+}
+
+fn allocate(r_globals: region i64, r_ir: region i64, r_use: region i64, r_lab: region i64, r_vi: region i64, r_bb: region i64, r_act: region i64) -> i64 {
+  r_globals[ocom::G_NBB] = blocks(r_globals, r_ir, r_lab, r_bb)
+  r_globals[ocom::G_SAVE] = globals(r_globals, r_ir, r_use, r_vi, r_bb)
+  flow(r_globals, r_ir, r_use, r_lab, r_vi, r_bb)
+  ranges(r_globals, r_ir, r_use, r_lab, r_vi, r_bb)
+  scan(r_globals, r_vi, r_act)
+  return 0
+}

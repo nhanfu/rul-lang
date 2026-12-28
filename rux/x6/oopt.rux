@@ -1,0 +1,325 @@
+# rux/x6/oopt.rux: rewrites of the instructions of one function before registers are given out: constants
+# into operands, copies removed, a compare joined with the branch on it, dead values dropped. r_vi here:
+# V_DEFS and V_USES counts, V_WEIGHT the index of the (last) definition, V_FLAG 1 for a constant in V_CONST.
+use x6.defs
+use x6.base
+use x6.ocom
+
+fn count(r_globals: region i64, r_ir: region i64, r_use: region i64, r_vi: region i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  if len(r_vi) < nv * 8 {
+    grow(r_vi, nv * 8 - len(r_vi))
+  }
+  var v = 0
+  while v < nv * 8 {
+    r_vi[v] = 0
+    v = v + 1
+  }
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] != ocom::I_NOP {
+      let cnt = ocom::nops(r_ir, r_use, i)
+      var k = 0
+      while k < cnt {
+        let u = ocom::use_at(r_ir, r_use, i, k)
+        if -1 < u {
+          r_vi[u * 8 + ocom::V_USES] = r_vi[u * 8 + ocom::V_USES] + 1
+        }
+        k = k + 1
+      }
+      let d = r_ir[i * 8 + 1]
+      if -1 < d {
+        r_vi[d * 8 + ocom::V_DEFS] = r_vi[d * 8 + ocom::V_DEFS] + 1
+        r_vi[d * 8 + ocom::V_WEIGHT] = i
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# 1 when v is a constant that fits an instruction's 32 bit immediate
+fn small(r_vi: region i64, v: i64) -> i64 {
+  if r_vi[v * 8 + ocom::V_FLAG] != 1 {
+    return 0
+  }
+  let c = r_vi[v * 8 + ocom::V_CONST]
+  return i64(-2147483648 <= c && c <= 2147483647)
+}
+
+# swap the sense of a setcc byte for swapped operands
+fn mirror(cc: i64) -> i64 effects(none) {
+  if cc == 0x9F {
+    return 0x9C
+  }
+  if cc == 0x9C {
+    return 0x9F
+  }
+  if cc == 0x92 {
+    return 0x97
+  }
+  if cc == 0x97 {
+    return 0x92
+  }
+  return cc
+}
+
+fn constants(r_globals: region i64, r_ir: region i64, r_vi: region i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_CONST {
+      let d = r_ir[i * 8 + 1]
+      if r_vi[d * 8 + ocom::V_DEFS] == 1 {
+        r_vi[d * 8 + ocom::V_FLAG] = 1
+        r_vi[d * 8 + ocom::V_CONST] = r_ir[i * 8 + 4]
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    let a = r_ir[i * 8 + 2]
+    let b = r_ir[i * 8 + 3]
+    let flags = r_ir[i * 8 + 5]
+    if (flags & ocom::F_IMM) == 0 && (op == ocom::I_BIN || op == ocom::I_CMP || op == ocom::I_RSTORE) {
+      var left = a
+      var right = b
+      var cf = flags
+      if small(r_vi, right) == 0 && small(r_vi, left) == 1 {
+        let kind = r_ir[i * 8 + 4]
+        if op == ocom::I_BIN && (kind == ocom::B_ADD || kind == ocom::B_AND || kind == ocom::B_OR || kind == ocom::B_XOR || kind == ocom::B_MUL) {
+          left = b
+          right = a
+        }
+        if op == ocom::I_CMP {
+          left = b
+          right = a
+          cf = (flags & 255) | (mirror(flags >> 8) << 8)
+        }
+      }
+      if small(r_vi, right) == 1 {
+        r_ir[i * 8 + 2] = left
+        r_ir[i * 8 + 3] = r_vi[right * 8 + ocom::V_CONST]
+        r_ir[i * 8 + 5] = cf | ocom::F_IMM
+      }
+    }
+    if op == ocom::I_MOV {
+      if r_vi[a * 8 + ocom::V_FLAG] == 1 {
+        r_ir[i * 8] = ocom::I_CONST
+        r_ir[i * 8 + 2] = -1
+        r_ir[i * 8 + 4] = r_vi[a * 8 + ocom::V_CONST]
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# remove instruction i: a NOP reads nothing
+fn drop(r_ir: region i64, i: i64) -> i64 {
+  r_ir[i * 8] = ocom::I_NOP
+  r_ir[i * 8 + 1] = -1
+  r_ir[i * 8 + 2] = -1
+  r_ir[i * 8 + 3] = -1
+  r_ir[i * 8 + 5] = 0
+  r_ir[i * 8 + 6] = -1
+  r_ir[i * 8 + 7] = -1
+  return 0
+}
+
+# drop pure instructions whose value nothing reads, until none is left
+fn dead(r_globals: region i64, r_ir: region i64, r_use: region i64, r_vi: region i64) -> i64 {
+  var changed = 1
+  while changed != 0 {
+    changed = 0
+    var i = r_globals[ocom::G_NIR] - 1
+    while 0 <= i {
+      let op = r_ir[i * 8]
+      if ocom::pure(op) == 1 {
+        let d = r_ir[i * 8 + 1]
+        var gone = i64(r_vi[d * 8 + ocom::V_USES] == 0)
+        if op == ocom::I_MOV && r_ir[i * 8 + 2] == d {
+          gone = 1
+        }
+        if gone == 1 {
+          var k = 0
+          while k < 4 {
+            let u = ocom::use_at(r_ir, r_use, i, k)
+            if -1 < u {
+              r_vi[u * 8 + ocom::V_USES] = r_vi[u * 8 + ocom::V_USES] - 1
+            }
+            k = k + 1
+          }
+          drop(r_ir, i)
+          changed = 1
+        }
+      }
+      i = i - 1
+    }
+  }
+  return 0
+}
+
+# `t = s` where t has this one definition: read s instead of t, when every use of t follows in the same
+# block before s changes
+fn copies(r_globals: region i64, r_ir: region i64, r_use: region i64, r_vi: region i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  var i = 0
+  while i < n {
+    if r_ir[i * 8] == ocom::I_MOV {
+      let t = r_ir[i * 8 + 1]
+      let s = r_ir[i * 8 + 2]
+      if r_vi[t * 8 + ocom::V_DEFS] == 1 && t != s {
+        let want = r_vi[t * 8 + ocom::V_USES]
+        var found = 0
+        var j = i + 1
+        var go = 1
+        while j < n && go == 1 {
+          let op = r_ir[j * 8]
+          if op == ocom::I_LABEL || op == ocom::I_OPAQUE {
+            go = 0
+          } else {
+            var k = 0
+            while k < 4 {
+              if ocom::use_at(r_ir, r_use, j, k) == t {
+                found = found + 1
+              }
+              k = k + 1
+            }
+            if ocom::barrier(op) == 1 || r_ir[j * 8 + 1] == s || found == want {
+              go = 0
+            }
+          }
+          j = j + 1
+        }
+        if found == want {
+          let stop = j
+          j = i + 1
+          while j < stop {
+            if r_ir[j * 8] != ocom::I_OPAQUE {
+              var k = 0
+              while k < 4 {
+                if ocom::use_at(r_ir, r_use, j, k) == t {
+                  ocom::set_use(r_ir, j, k, s)
+                  r_vi[s * 8 + ocom::V_USES] = r_vi[s * 8 + ocom::V_USES] + 1
+                }
+                k = k + 1
+              }
+            }
+            j = j + 1
+          }
+          r_vi[s * 8 + ocom::V_USES] = r_vi[s * 8 + ocom::V_USES] - 1
+          r_vi[t * 8 + ocom::V_USES] = 0
+          r_vi[t * 8 + ocom::V_DEFS] = 0
+          drop(r_ir, i)
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the previous instruction that is not a NOP, or -1
+fn before(r_ir: region i64, i: i64) -> i64 {
+  var p = i - 1
+  while 0 <= p {
+    if r_ir[p * 8] != ocom::I_NOP {
+      return p
+    }
+    p = p - 1
+  }
+  return -1
+}
+
+# `t = op ..` followed by `s = t`, the only use of t: compute into s
+fn retarget(r_globals: region i64, r_ir: region i64, r_vi: region i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_MOV {
+      let t = r_ir[i * 8 + 2]
+      let p = before(r_ir, i)
+      if -1 < p {
+        let op = r_ir[p * 8]
+        if r_ir[p * 8 + 1] == t && r_vi[t * 8 + ocom::V_DEFS] == 1 && r_vi[t * 8 + ocom::V_USES] == 1 && op != ocom::I_OPAQUE && op != ocom::I_FUEL {
+          r_ir[p * 8 + 1] = r_ir[i * 8 + 1]
+          r_vi[t * 8 + ocom::V_DEFS] = 0
+          r_vi[t * 8 + ocom::V_USES] = 0
+          drop(r_ir, i)
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn single(r_vi: region i64, v: i64) -> i64 {
+  return i64(r_vi[v * 8 + ocom::V_DEFS] == 1 && r_vi[v * 8 + ocom::V_USES] == 1)
+}
+
+
+# a branch on a compare or a not: jump on the flags, or on the operand of the not
+fn fuse(r_globals: region i64, r_ir: region i64, r_vi: region i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    if op == ocom::I_BRZ || op == ocom::I_BRNZ {
+      var t = r_ir[i * 8 + 2]
+      var when = i64(op == ocom::I_BRNZ)
+      var p = before(r_ir, i)
+      var more = 1
+      while more == 1 {
+        more = 0
+        if -1 < p && single(r_vi, t) == 1 {
+          if r_ir[p * 8] == ocom::I_NOT && r_ir[p * 8 + 1] == t {
+            t = r_ir[p * 8 + 2]
+            when = 1 - when
+            drop(r_ir, p)
+            p = before(r_ir, p)
+            more = 1
+          }
+        }
+      }
+      r_ir[i * 8 + 2] = t
+      r_ir[i * 8] = ocom::I_BRZ
+      if when == 1 {
+        r_ir[i * 8] = ocom::I_BRNZ
+      }
+      if -1 < p && single(r_vi, t) == 1 {
+        if r_ir[p * 8] == ocom::I_CMP && r_ir[p * 8 + 1] == t {
+          # setcc 0x9x to the jcc 0x8x with the same sense, inverted for a jump on false
+          var cc = (r_ir[p * 8 + 5] >> 8) - 0x10
+          if when == 0 {
+            cc = cc ^ 1
+          }
+          r_ir[i * 8] = ocom::I_JCC
+          r_ir[i * 8 + 2] = r_ir[p * 8 + 2]
+          r_ir[i * 8 + 3] = r_ir[p * 8 + 3]
+          r_ir[i * 8 + 5] = (r_ir[p * 8 + 5] & ocom::F_IMM) | (cc << 8)
+          drop(r_ir, p)
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn optimize(r_globals: region i64, r_ir: region i64, r_use: region i64, r_vi: region i64) -> i64 {
+  count(r_globals, r_ir, r_use, r_vi)
+  constants(r_globals, r_ir, r_vi)
+  count(r_globals, r_ir, r_use, r_vi)
+  dead(r_globals, r_ir, r_use, r_vi)
+  copies(r_globals, r_ir, r_use, r_vi)
+  count(r_globals, r_ir, r_use, r_vi)
+  retarget(r_globals, r_ir, r_vi)
+  count(r_globals, r_ir, r_use, r_vi)
+  dead(r_globals, r_ir, r_use, r_vi)
+  count(r_globals, r_ir, r_use, r_vi)
+  fuse(r_globals, r_ir, r_vi)
+  count(r_globals, r_ir, r_use, r_vi)
+  dead(r_globals, r_ir, r_use, r_vi)
+  return 0
+}
