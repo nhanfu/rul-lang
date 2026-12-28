@@ -156,7 +156,9 @@ pub const Trait = struct { name: []const u8, ops: []ast.Fn, impl: [2][]?[]const 
 
 /// a field of a generic struct (parse_struct_field): kind 0 an i64, 1 an `[i64; N]`, 2 a `[T; N]`, 3 another type
 /// (its cells among the words), 4 a nested `G<T>`; off is the word (kinds 0, 1, 3) or the element of T (kind 2)
-pub const GField = struct { name: []const u8, kind: u8, len: i64, off: i64, ty: []const u8, w: i64 = 1, arr: bool = false };
+/// kind 0 i64, 1 [i64; N], 2 [T; N], 3 a field of a fixed type (u8, bool, f64, their arrays, a struct), 4 a generic
+/// struct of T (D-D58): its fixed words at w4 + off, its words of T at (words of the own [T; N] fields + m) * size
+pub const GField = struct { name: []const u8, kind: u8, len: i64, off: i64, ty: []const u8, w: i64 = 1, arr: bool = false, ng: usize = 0, m: i64 = 0 };
 
 /// a generic struct: its fields, the words that do not depend on T (w4) and the elements of T (w5)
 pub const GStruct = struct { name: []const u8, tparam: []const u8, fields: []GField, w4: i64 = 0, w5: i64 = 0, w6: i64 = 0, w7: i64 = 0, pos: Pos, own: u8 = 0, unit: usize = 0 };
@@ -167,7 +169,7 @@ pub const Pool = struct { name: []const u8, g: usize, targ: i64, word: i64 = 0, 
 
 /// what a name of a pool is in an expression: its struct, its type argument and its first word. For a place inside a
 /// bound struct the first word is base + k, and the Add is written even when k is 0 (force)
-pub const PoolRef = struct { g: usize, targ: i64, base: Op, region: bool, k: i64 = 0, force: bool = false };
+pub const PoolRef = struct { g: usize, targ: i64, base: Op, region: bool, k: i64 = 0, force: bool = false, m: i64 = 0 };
 
 /// a field of a bound struct (D-D62): a scalar, an array of scalars, a plain struct, a bound struct or a generic one
 pub const BField = struct { name: []const u8, kind: enum { scalar, arr, rec, bound, gen }, ty: []const u8, n: u64 = 0, off: i64, words: i64, rec: ?*Layout = null, sub: ?*BLayout = null, g: usize = 0, targ: i64 = 0, pos: Pos };
@@ -4320,8 +4322,15 @@ pub const Lower = struct {
                     w = if (std.mem.eql(u8, f.ty, "f64")) @intCast(n) else @intCast((n + 7) >> 3);
                     gf.len = @intCast(n);
                     gf.arr = true;
-                } else if (self.structs.get(f.ty)) |lay| {
-                    w = @intCast(lay.cells);
+                } else if (std.mem.indexOfScalar(u8, f.ty, '<')) |lt| {
+                    // a generic struct of T: its place is known once every generic struct is read (gsNested)
+                    if (!std.mem.eql(u8, f.ty[lt + 1 .. f.ty.len - 1], g.tparam)) return self.failD(f.ty_pos, "a field is i64, u8, bool, f64, an array of these or a struct, not:", f.ty);
+                    gf.kind = 4;
+                    gf.ty = f.ty[0..lt];
+                    try fl.append(self.alloc, gf);
+                    continue;
+                } else if (self.struct_items.contains(f.ty)) {
+                    w = (try self.blayout(f.ty, f.ty_pos)).words;
                 } else if (!scalarName(f.ty)) return self.failD(f.ty_pos, "a field is i64, u8, bool, f64, an array of these or a struct, not:", f.ty);
                 gf.kind = 3;
                 gf.off = g.w4;
@@ -4332,6 +4341,59 @@ pub const Lower = struct {
         }
         g.fields = fl.items;
         try self.gstructs.append(self.alloc, g);
+    }
+
+    /// the generic structs held by generic structs (st_field kind 4): their fixed words after the own fixed words,
+    /// their words of T after the own [T; N] fields, in the order of the fields
+    fn gsNested(self: *Lower) Error!void {
+        const done = try self.alloc.alloc(u8, self.gstructs.items.len);
+        @memset(done, 0);
+        for (0..self.gstructs.items.len) |g| try self.gsNest(g, done);
+    }
+
+    fn gsNest(self: *Lower, g: usize, done: []u8) Error!void {
+        if (done[g] == 2) return;
+        if (done[g] == 1) return self.failD(self.gstructs.items[g].pos, "a struct cannot contain itself, directly or through another struct:", self.gstructs.items[g].name);
+        done[g] = 1;
+        for (self.gstructs.items[g].fields) |*f| if (f.kind == 4) {
+            const ng = self.gsIndex(f.ty) orelse return self.failD(self.gstructs.items[g].pos, "unknown type", f.ty);
+            try self.gsNest(ng, done);
+            const n = self.gstructs.items[ng];
+            const gs = &self.gstructs.items[g];
+            f.ng = ng;
+            f.off = gs.w6;
+            f.m = gs.w7;
+            gs.w6 += n.w4 + n.w6;
+            gs.w7 += ((n.w5 + 7) >> 3) + n.w7;
+        };
+        done[g] = 2;
+    }
+
+    /// `p.a.b`: the generic structs of T on the way (kind 4) move the place; a struct field (kind 3) ends in a place
+    /// of a bound layout. Gives the place and the rest of the path, or the end inside a struct.
+    const GsAt = union(enum) { gen: struct { pr: PoolRef, rest: []const u8 }, inner: BAt };
+
+    fn gsWalk(self: *Lower, pr0: PoolRef, path0: []const u8, at: Pos) Error!GsAt {
+        var pr = pr0;
+        var path = path0;
+        while (std.mem.indexOfScalar(u8, path, '.')) |d| {
+            const part = path[0..d];
+            const f = self.gsField(pr.g, part) orelse return .{ .gen = .{ .pr = pr, .rest = path } };
+            const g = self.gstructs.items[pr.g];
+            if (f.kind == 4) {
+                pr.k += g.w4 + f.off;
+                pr.m += ((g.w5 + 7) >> 3) + f.m;
+                pr.g = f.ng;
+                path = path[d + 1 ..];
+                continue;
+            }
+            if (f.kind == 3 and !f.arr and self.struct_items.contains(f.ty)) {
+                pr.k += f.off;
+                return .{ .inner = try self.bWalk(try self.blayout(f.ty, at), pr, path[d + 1 ..], at) };
+            }
+            return .{ .gen = .{ .pr = pr, .rest = path } };
+        }
+        return .{ .gen = .{ .pr = pr, .rest = path } };
     }
 
     /// the words of a region of a generic struct with elements of size size (st_words)
@@ -4382,6 +4444,10 @@ pub const Lower = struct {
         var af = false;
         for (self.pools.items) |pl| if (pl.bs) |bn| {
             if (self.bF64(try self.blayout(bn, pl.pos))) af = true;
+        };
+        for (self.gstructs.items) |gs| for (gs.fields) |f| if (f.kind == 3) {
+            if (f.arr and std.mem.eql(u8, f.ty, "f64")) af = true;
+            if (!f.arr and self.struct_items.contains(f.ty) and self.bF64(try self.blayout(f.ty, gs.pos))) af = true;
         };
         var it = self.bvals.valueIterator();
         while (it.next()) |bv| if (self.bF64(try self.blayout(bv.name, bv.pos))) {
@@ -4876,6 +4942,11 @@ pub const Lower = struct {
     fn poolArg(self: *Lower, a: *const ast.Expr) Error!?PoolRef {
         if (a.data == .name) {
             if (try self.bvAt(a.data.name, a.pos)) |b| if (b == .gen and b.gen.rest.len == 0) return b.gen.pr;
+            if (std.mem.indexOfScalar(u8, a.data.name, '.')) |d| if (self.poolRef(a.data.name[0..d])) |pr| {
+                const rest = try self.fmt("{s}.", .{a.data.name[d + 1 ..]});
+                const w = try self.gsWalk(pr, rest, a.pos);
+                if (w == .gen and w.gen.rest.len == 0) return w.gen.pr;
+            };
             return self.poolRef(a.data.name);
         }
         if (a.data == .index and a.data.index.field != null and a.data.index.elem == null) if (self.boundPool(a.data.index.base) != null) {
@@ -4969,12 +5040,18 @@ pub const Lower = struct {
 
     /// gn_base(more): the first word of the pool plus more
     fn gsBase(self: *Lower, pr: PoolRef, more: i64) Error!Op {
-        if (pr.region) {
-            const v = pr.base.lit.? + pr.k + more;
+        if (pr.region and pr.targ != 63) {
+            const v = pr.base.lit.? + pr.k + more + pr.m * self.gnSize(pr.targ);
             return self.lit(try self.fmt("{d}", .{v}), v);
         }
-        if (pr.k + more == 0 and !pr.force) return pr.base;
-        return self.node(.none, .i64, "Add {s} {d}", .{ pr.base.text, pr.k + more });
+        var b = pr.base;
+        if (pr.k + more != 0 or pr.force) b = try self.node(.none, .i64, "Add {s} {d}", .{ pr.base.text, pr.k + more });
+        if (pr.m != 0) {
+            const sz = try self.gsSize(pr.targ);
+            const mm = try self.node(.none, .i64, "Mul {d} {s}", .{ pr.m, sz.text });
+            b = try self.node(.none, .i64, "Add {s} {s}", .{ b.text, mm.text });
+        }
+        return b;
     }
 
     /// the size of the type argument: a literal, or the word of the descriptor of T
@@ -5066,10 +5143,18 @@ pub const Lower = struct {
     }
 
     /// a read of a pool path: `p.f` or `p.f[i]` (gn_node, gp_use, gn_elem)
-    fn gsRead(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, dest: Dest) Error!Op {
-        if (path[0] != 'x' or path[1] != '.') try self.opaqueUse(pr.g, pos, origName(path));
+    fn gsRead(self: *Lower, pr0: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, dest: Dest) Error!Op {
+        if (path[0] != 'x' or path[1] != '.') try self.opaqueUse(pr0.g, pos, origName(path));
         const d = std.mem.indexOfScalar(u8, path, '.').?;
-        const fname = path[d + 1 ..];
+        var pr = pr0;
+        var fname = path[d + 1 ..];
+        if (std.mem.indexOfScalar(u8, fname, '.') != null) switch (try self.gsWalk(pr, fname, pos)) {
+            .inner => |b| return self.bRead(b, idx, path, pos, dest),
+            .gen => |gx| {
+                pr = gx.pr;
+                fname = gx.rest;
+            },
+        };
         const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", origName(path));
         const slot = self.gsSlot();
         if (idx == null) {
@@ -5156,10 +5241,18 @@ pub const Lower = struct {
     }
 
     /// a write of a pool path (lower_assign_index, lower_pstore)
-    fn gsWrite(self: *Lower, pr: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, compound: bool, bop: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr, op_pos: Pos) Error!void {
-        if (path[0] != 'x' or path[1] != '.') try self.opaqueUse(pr.g, pos, origName(path));
+    fn gsWrite(self: *Lower, pr0: PoolRef, path: []const u8, pos: Pos, idx: ?*const ast.Expr, fld: ?[]const u8, fpos: Pos, compound: bool, bop: []const u8, lhs: *const ast.Expr, rhs: *const ast.Expr, op_pos: Pos) Error!void {
+        if (path[0] != 'x' or path[1] != '.') try self.opaqueUse(pr0.g, pos, origName(path));
         const d = std.mem.indexOfScalar(u8, path, '.').?;
-        const fname = path[d + 1 ..];
+        var pr = pr0;
+        var fname = path[d + 1 ..];
+        if (std.mem.indexOfScalar(u8, fname, '.') != null) switch (try self.gsWalk(pr, fname, pos)) {
+            .inner => |b| return self.bWrite(b, idx, path, pos, compound, bop, lhs, rhs, op_pos),
+            .gen => |gx| {
+                pr = gx.pr;
+                fname = gx.rest;
+            },
+        };
         const f = self.gsField(pr.g, fname) orelse return self.failD(pos, "no such field in the generic struct:", origName(path));
         const slot = self.gsSlot();
         if (f.kind == 2) {
@@ -5345,6 +5438,7 @@ pub const Lower = struct {
 
     /// the checks and the joins of the impls (D-D25), the table, and the functions that take values of T (D-D24)
     fn gnSetup(self: *Lower) Error!void {
+        try self.gsNested();
         for (0..2) |pass| for (self.traits.items) |tr| for (0..2) |a| for (tr.ops, 0..) |*op, i| {
             const fname = tr.impl[a][i] orelse continue;
             const fx = self.fn_index.get(fname) orelse return self.failD(op.name_pos, "unknown function", fname);
