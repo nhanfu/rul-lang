@@ -281,6 +281,11 @@ and load of constant data. Tests added: `w6_brtable_{add,sub,mul,default}` (stdi
 `asm/rux/wasm/wasm.rl` and `asm/rux/wasm/tests/*.rl` rebuilt. Tests added: `w7_free`, `w7_drop`,
 `w7_lease`, `w7_move`, `w7_move_fixed`. `asm/SHA256SUMS` lines for `rux/wasm/` regenerated.
 
+### Chore plan U1: proof lines that the wasm backend trusted or misread
+
+`wasm/w6x_constdata_oob`, `wasm/w6x_constdata_i64_oob`, `wasm/w6x_constdata_wrap`: stdout and exit code of the x64 binary
+(71). `wasm/w5x_input_max0`: the same (74). `wasm/w3x_proof_window.backend`: the line with which the backend refuses `func_proof_base`.
+
 ### M4 AArch64 Linux backend: scalar core (WP-arm, branch wp-arm)
 
 `golden/aarch64/` holds the behaviour goldens for `rux/check_aarch64.sh`: `cases.txt`
