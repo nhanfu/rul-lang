@@ -184,7 +184,7 @@ their operands are unchanged, so the ISA and the verifier do not change.
   ConcurrencyUnavailable`: Rux has no sum type, so the unavailable case is a state read with `io_status`.
   Under Io.blocking `io_status` is 1 and the value is 0; `io_concurrent` never runs `f`. Guessed: this encoding.
 - L6. Io.blocking `io_await` of a ConcFuture stops the program with status 63: the lowering asks for 70 (`_ = SysExit`) and
-  `sys_exit` caps the status at 63. Nothing was started, so there is no value.
+  `sys_exit` caps the status at 63. Nothing was started, so there is no value. `cap auto` adds STDIO for it (`io_await_cap`).
 - L7. Io is not linear in v1 (the spec lists it under S3). It is a capability passed to many calls, so it may be
   used many times. Future and ConcFuture are linear. S9 (no escape) is partly in place: an Io or a future cannot
   be a function result, a parameter of a future type, or a region type (K_S600 to K_S602). Channel sends of an Io

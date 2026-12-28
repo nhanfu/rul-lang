@@ -4247,6 +4247,7 @@ pub const Lower = struct {
             try self.ioIfHead(c);
             if (isc) {
                 if (eq(u8, name, "io_await")) {
+                    self.need(Cap.STDIO);
                     const t = try self.node(.none, .i64, "ConstI64 70", .{});
                     try self.emitLine("_ = SysExit {s}", .{t.text});
                 }
