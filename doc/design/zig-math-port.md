@@ -46,14 +46,14 @@ files. An earlier note said these were libm functions with no source; that was w
 | `log1p`, `expm1`, `tanh`, `atanh` | done | fdlibm, bit-exact |
 | `cbrt`, `atan`, `atan2`, `asin`, `acos` | done | bit-exact |
 | `exp`, `log`, `log2`, `log10` | done | compiler_rt, bit-exact |
-| `sin`, `cos`, `tan` | done below 2^20 pi/2 | `rem_pio2_large` (compiler_rt `rem_pio2_large.zig`, a table of 66 entries) is not ported: for larger |x| the result is wrong |
+| `sin`, `cos`, `tan` | done | all finite |x|: `rem_pio2_large` is `zmath_big` (prec 1), its 690-entry table is `zmath_pio2_table` and `zmath_pio2_table_hi` |
 | `sinh`, `cosh`, `asinh`, `acosh` | done | bit-exact |
 | `pow` (f64) | done | bit-exact; `softf64::f2i` covers |x| < 2^53 only, so `zmath_pow` has its own `int63` |
 | `hypot` | done | bit-exact, on the exact fma |
 | `@mulAdd` (fma) | done | exact: 128-bit product, 127-bit frame with a sticky bit, one rounding through `softf64::fpack` |
 | `@round` | done | compiler_rt `round.zig` |
 | `@exp2` | open | compiler_rt `exp2.zig` has a 512-entry table. Reading it as written does not reproduce Zig's results (errors up to 7000 ulp in my reading, 1-2 ulp with a signed tail); a glibc `exp2` agrees with Zig to 1 ulp on 726 inputs. Not ported. |
-| `gamma` | todo | pure Zig (`gamma.zig`), calls the functions above |
+| `gamma` | done | `zmath_gamma`, bit-exact on 676 inputs (`gamma.zig`, f64 case), calls `exp`, `pow`, `sin`, `cos` |
 | `float.zig` (`floatMin`, `floatEps`, ...) | used | constants written as bits where needed |
 | f32 versions | todo | `rux.zmath*` take only binary64 |
 
@@ -66,7 +66,5 @@ Done: `clamp`, `abs`, `sign`, `divTrunc`, `divFloor`, `divCeil`, `rem`, `mod`, `
 
 ## Open items
 
-1. `rem_pio2_large` for sin, cos and tan (|x| >= 2^20 pi/2): compiler_rt's `rem_pio2_large.zig` with its table.
-2. `exp2`: the table reading above does not match Zig's runtime results; the cause is not found.
-3. `gamma` (pure Zig, calls `sin`, `cos`, `log`, `exp`).
-4. f32 versions.
+1. `exp2`: the table reading above does not match Zig's runtime results; the cause is not found.
+2. f32 versions.
