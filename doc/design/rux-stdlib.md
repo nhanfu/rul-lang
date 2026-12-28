@@ -265,7 +265,7 @@ fn deinit<T>(p: ArrayHashMap<T>) -> i64
 ## zig.array_list
 
 ```
-fn width<T>(p: ArrayList<T>) -> i64
+fn width<T>(p: ArrayList<T>) -> i64 ensures result >= 1
 fn ensure<T>(p: ArrayList<T>, n: i64) -> i64
 fn check<T>(p: ArrayList<T>, i: i64) -> i64
 fn store_item<T>(p: ArrayList<T>, i: i64) -> i64
@@ -534,7 +534,7 @@ fn crc64(q: Bytes<u8>) -> i64
 ## zig.deque
 
 ```
-fn width<T>(p: Deque<T>) -> i64
+fn width<T>(p: Deque<T>) -> i64 ensures result >= 1
 fn ensure<T>(p: Deque<T>, n: i64) -> i64
 fn slot<T>(p: Deque<T>, i: i64) -> i64
 fn store_item<T>(p: Deque<T>, i: i64) -> i64
@@ -591,7 +591,7 @@ fn from_seconds(x: i64) -> i64
 fn to_micros(ns: i64) -> i64
 fn to_millis(ns: i64) -> i64
 fn to_seconds(ns: i64) -> i64
-fn unit(k: i64) -> i64
+fn unit(k: i64) -> i64 ensures 1 <= result
 fn letter(k: i64) -> i64
 fn tail(rest: i64, q: Bytes<u8>) -> i64
 fn format(ns: i64, q: Bytes<u8>) -> i64
