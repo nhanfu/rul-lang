@@ -20,7 +20,7 @@ trap 'rm -rf "$T"' EXIT
 (cd "$S" && "$B/rux" wasm.rux "--lib=$R/stdlib" < "$S/wasm.rux" > "$T/be.rul") && "$B/asm" < "$T/be.rul" > "$T/be.rl" && \
   "$B/vfy" < "$T/be.rl" > "$T/be.vrl" && "$B/x64" < "$T/be.vrl" > "$T/wasmbe" && chmod +x "$T/wasmbe" \
   || { echo "backend build failed"; exit 1; }
-same=0; diff=0; np=0
+same=0; diff=0; np=0; traps=0
 for t in "$S"/tests/*.rul; do
   name=$(basename "$t" .rul)
   A=$S/tests/$name.args; I=$S/tests/$name.stdin
@@ -53,9 +53,17 @@ for t in "$S"/tests/*.rul; do
     *)
       "$NODE" "$S/run.js" "$d/p.wasm" -- $args < "$stdin" > "$d/node.out" 2> "$d/nerr"; got=$?
       want=$(cat "$G/$name.exit")
+      # a trap (70 to 77) says on stderr which one it is, with the line that the native binary writes
+      case $got in 7[0-7])
+        "$B/x64" < "$d/p.vrl" > "$d/native" && chmod +x "$d/native" && "$d/native" $args < "$stdin" > /dev/null 2> "$d/nat.err"
+        if ! grep -q "^trap $got: " "$d/nerr" || ! cmp -s "$d/nat.err" "$d/nerr"; then
+          diff=$((diff+1)); echo "DIFF $name: no line of trap $got: $(head -n 1 "$d/nerr")"; continue
+        fi
+        traps=$((traps+1)) ;;
+      esac
       if [ "$want" = "$got" ] && cmp -s "$G/$name.stdout" "$d/node.out"; then same=$((same+1))
       else diff=$((diff+1)); echo "DIFF $name: oracle exit=$want node exit=$got"; fi ;;
   esac
 done
-echo "programs: $same same, $diff different, $np not ported"
+echo "programs: $same same, $diff different, $np not ported; $traps traps with their line"
 [ $diff -eq 0 ]

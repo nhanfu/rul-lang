@@ -324,7 +324,7 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 | A | `type NAME = T where E` cho tham số, kết quả, `let`; chứng minh lúc biên dịch | `var`, phần tử region, trường struct; dùng kiểu ở module khác; `NAME::check`; bị từ chối trên `worker fn` |
 | B | `mut`/`move` ở chỗ gọi (thiếu `mut` chỉ cảnh báo, ghi sai là lỗi); `linear struct` dùng đúng một lần | `linear struct` trong region hoặc trường; nguồn của compiler vẫn thiếu `mut` vì seed chưa đọc được cú pháp này |
 | F1 | `doc/design/rux-diagnostics.md`, `rux-stdlib.md` được sinh; `rux/check_docs.sh` kiểm lệch và giới hạn byte | |
-| E | `packages/verify` (V0) và hai mô hình V1 trong `packages/verify/models`; `rux/check_verify.sh`. Một phát hiện ở runtime: futex tỉnh giả có thể làm thoát 75 sai (xem README) | liveness (V2) |
+| E | `packages/verify` (V0) và hai mô hình V1 trong `packages/verify/models`; `rux/check_verify.sh`. Một phát hiện ở runtime: futex tỉnh giả có thể làm thoát 75 sai (đã sửa, xem README) | liveness (V2) |
 | M | `rul rewrite [--check] FILE...` thêm `mut` vào mã cũ (compiler in lại file với `--add-mut`); `rux/check_rewrite.sh` | part của module (D-N42); nguồn của compiler (seed chưa đọc được `mut`) |
 | C | `rulc` cache theo nội dung: kernel chấp nhận (theo mã băm của kernel và nghĩa vụ), nghĩa vụ cả chương trình (theo mã băm mọi file nguồn); `rux/check_proof_cache.sh` | cache theo chữ ký từng hàm |
 

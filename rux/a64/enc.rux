@@ -9,6 +9,13 @@ use a64.img
 const G_CTL = 2
 const G_NPEND = 3
 const G_ERRLEN = 19
+const G_TRAPSTUB = 35
+
+# the lines of the trap codes that this backend makes, as in rux/x6/base.rux
+data d0 {
+  K_TRAP70 = "trap 70: a loop bound, a requires or assert, or a depth bound does not hold\x0a"
+  K_TRAP72 = "trap 72: integer division by zero, or the least i64 divided by -1\x0a"
+}
 
 # e1(b): append one byte
 fn e1(r_out: region u8, r_globals: region i64, p0: i64) -> i64 {
@@ -393,15 +400,75 @@ fn gotcall(r_out: region u8, r_globals: region i64, r_got: region i64, c: i64) -
   return 0
 }
 
-# trap(code): exit_group(code) with the Linux system call
-fn trap(r_out: region u8, r_globals: region i64, r_got: region i64, code: i64) -> i64 {
-  movi(r_out, r_globals, "defs::X0", code)
+# syscall(nr, c): the system call nr on Linux, the libSystem function with the GOT code c on macOS
+fn syscall(r_out: region u8, r_globals: region i64, r_got: region i64, nr: i64, c: i64) -> i64 {
   if r_globals[defs::G_DARWIN] == 1 {
-    gotcall(r_out, r_globals, r_got, 3)
+    gotcall(r_out, r_globals, r_got, c)
   } else {
-    movi(r_out, r_globals, "defs::X8", 94)
+    movi(r_out, r_globals, "defs::X8", nr)
     svc0(r_out, r_globals)
   }
+  return 0
+}
+
+# trap_case(code, off, len): when x0 = code, x1 and x2 = the address and the length of the line d0[off, off+len), which is
+# here in the code (padded to 4 bytes). Returns the position of the branch to the write.
+fn trap_case(r_out: region u8, r_globals: region i64, code: i64, off: i64, len: i64) -> i64 {
+  e4(r_out, r_globals, "0xF100001F" | (code << 10))
+  let next = bcond(r_out, r_globals, "defs::CC_NE")
+  let adr = pos(r_globals)
+  e4(r_out, r_globals, 0)
+  movi(r_out, r_globals, "defs::X2", len)
+  let write = jmp(r_out, r_globals)
+  w4at(r_out, adr, "0x10000001" | (((pos(r_globals) - adr) >> 2) << 5))
+  var i = 0
+  loop {
+    break if i == len
+    e1(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
+  }
+  loop {
+    break if (pos(r_globals) & 3) == 0
+    e1(r_out, r_globals, 0)
+  }
+  patch_here(r_out, r_globals, next)
+  return write
+}
+
+# trap_stub(): the target of every trap, x0 = the code: writes the line of the code to stderr, then ends the process with
+# the code (kept in x19 across the write; nothing of the program runs after this)
+fn trap_stub(r_out: region u8, r_globals: region i64, r_got: region i64) -> i64 {
+  let w70 = trap_case(r_out, r_globals, 70, "K_TRAP70.off", "K_TRAP70.len")
+  let w72 = trap_case(r_out, r_globals, 72, "K_TRAP72.off", "K_TRAP72.len")
+  let end = jmp(r_out, r_globals)
+  patch_here(r_out, r_globals, w70)
+  patch_here(r_out, r_globals, w72)
+  e4(r_out, r_globals, "0xAA0003F3")
+  movi(r_out, r_globals, "defs::X0", 2)
+  syscall(r_out, r_globals, r_got, 64, 2)
+  e4(r_out, r_globals, "0xAA1303E0")
+  patch_here(r_out, r_globals, end)
+  syscall(r_out, r_globals, r_got, 94, 3)
+  return 0
+}
+
+# trap(code): exit_group(code) with the Linux system call
+# or _exit(code) on macOS. A code from 70 on is a trap: it goes
+# through one stub, written at the first trap of the image (crash-proof-plan.md P3)
+fn trap(r_out: region u8, r_globals: region i64, r_got: region i64, code: i64) -> i64 {
+  if 70 <= code {
+    if r_globals[G_TRAPSTUB] == 0 {
+      let skip = jmp(r_out, r_globals)
+      r_globals[G_TRAPSTUB] = pos(r_globals)
+      trap_stub(r_out, r_globals, r_got)
+      patch_here(r_out, r_globals, skip)
+    }
+    movi(r_out, r_globals, "defs::X0", code)
+    patch(r_out, jmp(r_out, r_globals), r_globals[G_TRAPSTUB])
+    return 0
+  }
+  movi(r_out, r_globals, "defs::X0", code)
+  syscall(r_out, r_globals, r_got, 94, 3)
   return 0
 }
 

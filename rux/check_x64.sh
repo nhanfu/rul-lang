@@ -7,6 +7,7 @@
 #    argument lists, of rux/tests/m3-x64, of rux/tests/col with each data file, a missing file and
 #    none, and of the perf/bench/examples corpus): the program is compiled with asm, vfy, x64
 #    and run with the same stdin and arguments; stdout, stderr and exit code must match the golden.
+# Before them, check_slots.sh: no two globals of a program share a slot.
 # Usage: rux/check_x64.sh
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,6 +17,7 @@ G=$S/golden/x64
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 cd "$T" || exit 1
+sh "$S/check_slots.sh" || exit 1
 "$S/build/rux" x64.rux "--lib=$R/stdlib" "--lib=$S" < "$S/x64.rux" | "$ASM" > x64.rl && "$VFY" < x64.rl > x64.vrl && "$X64" < x64.vrl > x64.s1 && chmod +x x64.s1 \
   || { echo "x64 failed on its own source"; exit 1; }
 ./x64.s1 < x64.vrl > x64.s2 && cmp -s x64.s1 x64.s2 && echo "fixpoint: ok ($(wc -c < x64.s1) bytes)" \

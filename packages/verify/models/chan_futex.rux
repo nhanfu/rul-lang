@@ -6,7 +6,12 @@
 #   body       the channel operation, the join test or the end of the thread, with the lock held
 #   rt_progress PROG (advance the word) PROG2 (if nwait: nwait = 0, wake all)
 #   rt_unlock  UNLOCK xchg 0, UWAKE FUTEX_WAKE 1
-#   rt_wait    WAIT (read the word, exit 75 when nwait + 1 == live, count), W_UNL, W_UWAKE, W_SLEEP FUTEX_WAIT
+#   rt_wait    WAIT (read the word, exit 75 when nwait + 1 == live, count), W_UNL, W_UWAKE, W_SLEEP FUTEX_WAIT and,
+#              after it, the test that the word has moved (W_SLEEP again when it has not)
+#
+# A thread that sleeps in rt_wait may wake at any time without a wake (the kernel allows it for FUTEX_WAIT). It is no
+# help against a lost wake-up: the action is there only when some thread has another one, so a state in which every
+# thread sleeps is still a deadlock.
 #
 # MUTANT puts one known fault in; check_verify.sh runs each and expects VIOLATED. 0 is the runtime as written.
 #   1 the progress word is read after the lock is released (lost wake-up)
@@ -17,7 +22,7 @@
 #   6 after sleeping, rt_lock takes the lock as 1 instead of 2
 #   7 the deadlock test is nwait + 2 >= live
 #   8 a receive does not call rt_progress
-#   9 not a fault of the code: FUTEX_WAIT may return without a wake (the kernel allows it)
+#   9 rt_wait returns to its caller after any wake, also when the word has not moved (the runtime before chore U2)
 
 cap STDIO
 
@@ -138,15 +143,20 @@ fn body(t: i64) -> i64 {
   return goto(t, PROG)
 }
 
+# FUTEX_WAIT of thread t in rt_wait returns without a wake; 1 when the thread sleeps there
+fn spurious(t: i64) -> i64 {
+  if verify::get(at(t, SLEEP)) != ON_PROGRESS {
+    return 0
+  }
+  verify::set(at(t, SLEEP), 0)
+  return 1
+}
+
 # one step of thread t, choice c; 1 when it is enabled (the successor is then in the scratch state)
 fn step(t: i64, c: i64) -> i64 {
   let pc = verify::get(at(t, PC))
   let sleep = verify::get(at(t, SLEEP))
   if sleep != 0 {
-    if MUTANT == 9 && sleep == ON_PROGRESS && c == 0 {
-      verify::set(at(t, SLEEP), 0)
-      return 1
-    }
     return 0
   }
   if pc == DONE {
@@ -269,6 +279,9 @@ fn step(t: i64, c: i64) -> i64 {
     }
     if verify::get(F_WORD) == seq {
       verify::set(at(t, SLEEP), ON_PROGRESS)
+      if MUTANT != 9 {
+        return 1
+      }
     }
     verify::set(at(t, TSEQ), 0)
     return goto(t, L0)
@@ -327,12 +340,24 @@ fn init() -> i64 {
   return 0
 }
 
+# the successor is a new edge with the label a
+fn next(a: i64) -> i64 {
+  if verify::emit(a) == 1 {
+    let bad = check()
+    if bad != 0 {
+      verify::violate(bad)
+    }
+  }
+  return 0
+}
+
 entry fn main() -> i64 {
   verify::start(28, 262144)
   init()
   verify::init()
   while verify::take() == 1 @bound(262144) {
     var finished = 0
+    var moves = 0
     var t = 0
     while t < 4 @bound(4) {
       if verify::get(at(t, PC)) == DONE {
@@ -344,15 +369,19 @@ entry fn main() -> i64 {
         if verify::get(F_EXIT) == 0 {
           verify::begin()
           if step(t, c) == 1 {
-            if verify::emit(t * 4 + c) == 1 {
-              let bad = check()
-              if bad != 0 {
-                verify::violate(bad)
-              }
-            }
+            moves += 1
+            next(t * 4 + c)
           }
         }
         c += 1
+      }
+      t += 1
+    }
+    t = 0
+    while t < 4 && 0 < moves @bound(4) {
+      verify::begin()
+      if spurious(t) == 1 {
+        next(16 + t)
       }
       t += 1
     }
