@@ -57,7 +57,8 @@ switch r {
 ```
 
 A function gives a `SysResult` with `fn f() -> SysResult` and `return SysResult.Ok(n)`, `return SysResult.Err(e)` or `return r`. The rules are
-in `error-handling.md`, section 2.3. `sys_open_at` stays for code that goes on after an error.
+in `error-handling.md`, section 2.3. The other file and network calls have the same form: `res_read`, `res_write`, `res_close`, `res_stat`, `res_fstat`, and
+`res_socket` to `res_eventfd` for `sys_socket` to `sys_eventfd`. `sys_open_at` stays for code that goes on after an error.
 
 ## Build and check
 

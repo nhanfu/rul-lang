@@ -1,6 +1,6 @@
 # Plan: errors of system calls as values that must be handled
 
-Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4), and since 2026-12-27 also R7' and phases Q1 and Q2 (section 11). The rest is a plan. Section 12 (2026-12-28, planned) adds allocation errors as values and `try` (phase Q9). Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
+Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4), and since 2026-12-27 also R7' and phases Q1 and Q2 (section 11), and since 2026-12-28 phases Q3 and Q4. The rest is a plan. Section 12 (2026-12-28, planned) adds allocation errors as values and `try` (phase Q9). Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
 
 Revised 2026-12-27 at head `db7227f5` (section 11): the owner decided that an error that comes from outside the program must come back as a value that the program can handle
 and recover from, and must not end the program. So rule R7 is replaced by R7' (section 2.3), the list of calls grows into phases Q1 to Q8 (sections 3.2 and 7), and section 9 has new
@@ -477,6 +477,11 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
   is `io::ignore(e)`; no payload other than `i64` now (the payload goes into a region of the caller; `Res<T>` waits for union values as locals); `?` is decided
   after Q2 by counting the `Err` arms that only pass the error on.
 - 2026-12-28 (plan, not built): section 12, phase Q9: the owner asked for Zig-style error handling with `try` on arena calls. E9 is answered by that request; E10 to E15 are open.
+- 2026-12-28: Q3 and Q4 are built (chore plan C4). The 13 network calls have one table in the compiler, `K_NET` in `rux/rx/gen3.rux`: `res_X` writes the node of `sys_X`, with the same capability, the
+  same forms (`res_accept` with 2 or 4 arguments, `res_sendto` and `res_recvfrom` with 4 or 7) and the same range obligations. The 13 names belong to the language, as `res_open_at` does. Tests: `res_net_setup` (a
+  refused connection gives `ECONNREFUSED`, the program then listens and connects), `res_net_data` (`EAGAIN`, then `res_epoll_wait` and the read), `err_res_net_dropped`, `err_res_name_net`, and
+  `tests/crash/c71_res_{bind,connect,getsockname,accept,sendto,sendto_addr,recvfrom,epoll_wait}_range`. Not run: a socket over a real network. Found with it: `vfy` kept the address
+  region of `SysSendTo` and `SysRecvFrom` in the word that holds the type of local 1 (`G_PADDR` in `rux/vf/defs.rux`), so a program with two variables was refused, and a wrong `.rul` file could change a type; it has a word of its own now (`net_two_locals`).
 
 ## 12. Allocation errors as values, and `try` (phase Q9, planned 2026-12-28)
 

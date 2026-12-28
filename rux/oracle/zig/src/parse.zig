@@ -12,6 +12,16 @@ fn isLabel(src: []const u8, t: Token) bool {
     return t.kind == .ident and src[t.start] == '\'';
 }
 
+/// the calls `sys_X` that also have a form `res_X`, which gives a SysResult (error-handling.md section 3.2)
+const res_calls = [_][]const u8{ "sys_open_at", "sys_read", "sys_write", "sys_close", "sys_stat", "sys_fstat", "sys_socket", "sys_setsockopt", "sys_bind", "sys_listen", "sys_accept", "sys_getsockname", "sys_connect", "sys_sendto", "sys_recvfrom", "sys_epoll_create", "sys_epoll_ctl", "sys_epoll_wait", "sys_eventfd" };
+
+/// `sys_X` for the name `res_X` of the language, else null
+pub fn resSys(name: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, name, "res_")) return null;
+    for (res_calls) |c| if (std.mem.eql(u8, c[4..], name[4..])) return c;
+    return null;
+}
+
 pub const Parser = struct {
     alloc: std.mem.Allocator,
     src: []const u8,
@@ -819,8 +829,7 @@ pub const Parser = struct {
     fn langName(self: *Parser, t: Token) Error!void {
         if (t.kind != .ident) return;
         const s = self.text(t);
-        const words = [_][]const u8{ "SysResult", "res_open_at", "res_read", "res_write", "res_close", "res_stat", "res_fstat" };
-        for (words) |w| if (std.mem.eql(u8, s, w)) return self.failTok(t, "this name belongs to the language:");
+        if (std.mem.eql(u8, s, "SysResult") or resSys(s) != null) return self.failTok(t, "this name belongs to the language:");
     }
 
     /// a struct type in a signature or a let: the name of a struct of the file (not a generic one)

@@ -1,0 +1,104 @@
+cap auto
+
+# Q3 of error-handling.md: the calls that set up a connection give a SysResult. A refused connection is a value and the
+# program goes on: it listens on the same port and connects.
+region addr: u8 slot 0 min 32 max 32
+
+const AF_INET = 2
+const SOCK_STREAM = 1
+
+fn or_exit(r: i64, code: i64) -> i64 {
+  if r < 0 {
+    sys_exit(code)
+  }
+  return r
+}
+
+fn tcp() -> SysResult {
+  return res_socket(AF_INET, SOCK_STREAM, 0)
+}
+
+fn dial(fd: i64) -> SysResult {
+  return res_connect(fd, addr, 0, 16)
+}
+
+fn loopback() -> i64 {
+  addr[0] = u8(2)
+  addr[1] = u8(0)
+  addr[2] = u8(0)
+  addr[3] = u8(0)
+  addr[4] = u8(127)
+  addr[5] = u8(0)
+  addr[6] = u8(0)
+  addr[7] = u8(1)
+  return 0
+}
+
+fn code(fd: i64) -> i64 {
+  let r = dial(fd)
+  switch r {
+    SysResult.Ok(n) => { return 0 }
+    SysResult.Err(e) => { return e }
+  }
+  return 1
+}
+
+fn socket_or(n: i64) -> i64 {
+  let r = tcp()
+  switch r {
+    SysResult.Ok(fd) => { return fd }
+    SysResult.Err(e) => { sys_exit(n + i64(e == 0)) }
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  var bits = 0
+  loopback()
+  let ls = socket_or(50)
+  let o = res_setsockopt(ls, 1, 2)
+  switch o {
+    SysResult.Ok(n) => { bits = bits | 1 }
+    SysResult.Err(e) => { sys_exit(51 + i64(e == 0)) }
+  }
+  let b = res_bind(ls, addr, 0, 16)
+  switch b {
+    SysResult.Ok(n) => { bits = bits | i64(n == 0) * 2 }
+    SysResult.Err(e) => { sys_exit(53 + i64(e == 0)) }
+  }
+  let g = res_getsockname(ls, addr, 0, 28)
+  switch g {
+    SysResult.Ok(n) => { bits = bits | 4 }
+    SysResult.Err(e) => { sys_exit(55 + i64(e == 0)) }
+  }
+  # bound but it does not listen yet
+  if code(socket_or(50)) == ECONNREFUSED {
+    bits = bits | 8
+  }
+  let l = res_listen(ls, 8)
+  switch l {
+    SysResult.Ok(n) => { bits = bits | i64(n == 0) * 16 }
+    SysResult.Err(e) => { sys_exit(57 + i64(e == 0)) }
+  }
+  let c = code(socket_or(50))
+  let a = res_accept(ls, 0)
+  switch a {
+    SysResult.Ok(fd) => { bits = bits | i64(c == 0 && 2 < fd) * 32 }
+    SysResult.Err(e) => { sys_exit(59 + i64(e == 0)) }
+  }
+  let a2 = res_accept(77, 0)
+  switch a2 {
+    SysResult.Ok(fd) => { sys_exit(61) }
+    SysResult.Err(e) => {
+      if e != EBADF {
+        sys_exit(62)
+      }
+    }
+  }
+  sys_exit(bits)
+  return 0
+}
+
+# case
+# exit: 63
+# --- stdout

@@ -2044,9 +2044,16 @@ pub const Lower = struct {
             .{ .n = "sys_epoll_create", .op = "SysEpollCreate", .shape = "v" },
             .{ .n = "sys_eventfd", .op = "SysEventfd", .shape = "vv" },
         };
+        // sys_accept(fd, flags): the address of the peer is not wanted
+        if (eq(u8, name, "sys_accept") and args.len == 2) {
+            try self.checkCap(e, name, Cap.NET, null);
+            const fd = try self.matArg(args[0]);
+            const fl = try self.matArg(args[1]);
+            return try self.nodePrefixed(dest, "SysAccept i64x1 a={s} b=none c=none d={s}", .{ fd.text, fl.text });
+        }
         for (table) |t| {
             if (!eq(u8, t.n, name)) continue;
-            if (args.len != t.shape.len) return self.failD(e.pos, "wrong number of arguments for", name);
+            if (args.len != t.shape.len) return self.failD(e.pos, "wrong number of arguments for", self.cap_name orelse name);
             try self.checkCap(e, name, Cap.NET, null);
             var keys: std.ArrayList(u8) = .empty;
             var k: u8 = 'a';
@@ -2063,7 +2070,7 @@ pub const Lower = struct {
             return try self.nodePrefixed(dest, "{s} i64x1{s}", .{ t.op, keys.items });
         }
         if (eq(u8, name, "sys_sendto") or eq(u8, name, "sys_recvfrom")) {
-            if (args.len != 4 and args.len != 7) return self.failD(e.pos, "wrong number of arguments for", name);
+            if (args.len != 4 and args.len != 7) return self.failD(e.pos, "wrong number of arguments for", self.cap_name orelse name);
             try self.checkCap(e, name, Cap.NET, null);
             const fd = try self.matArg(args[0]);
             const r = try self.regionArg(args[1]);
@@ -2081,7 +2088,7 @@ pub const Lower = struct {
             return try self.nodePrefixed(dest, "{s} i64x1 a={s} b={d} c={s} d={s}", .{ op, fd.text, r.slot, off.text, len.text });
         }
         if (eq(u8, name, "sys_epoll_ctl")) {
-            if (args.len != 5) return self.failD(e.pos, "wrong number of arguments for", name);
+            if (args.len != 5) return self.failD(e.pos, "wrong number of arguments for", self.cap_name orelse name);
             try self.checkCap(e, name, Cap.NET, null);
             const ep = try self.matArg(args[0]);
             const op = try self.matArg(args[1]);
@@ -2092,7 +2099,7 @@ pub const Lower = struct {
             return try self.nodePrefixed(dest, "SysEpollCtl i64x1 a={s} b={s} c={s}", .{ ep.text, op.text, fd.text });
         }
         if (eq(u8, name, "sys_epoll_wait")) {
-            if (args.len != 5) return self.failD(e.pos, "wrong number of arguments for", name);
+            if (args.len != 5) return self.failD(e.pos, "wrong number of arguments for", self.cap_name orelse name);
             try self.checkCap(e, name, Cap.NET, null);
             const ep = try self.matArg(args[0]);
             const r = try self.regionArg(args[1]);
@@ -7681,16 +7688,12 @@ pub const Lower = struct {
     }
 
     fn srBuiltin(name: []const u8) bool {
-        const words = [_][]const u8{ "res_open_at", "res_read", "res_write", "res_close", "res_stat", "res_fstat" };
-        for (words) |w| if (std.mem.eql(u8, name, w)) return true;
-        return false;
+        return parse.resSys(name) != null;
     }
 
     /// res_X is sys_X that gives a SysResult
     fn srSys(name: []const u8) []const u8 {
-        const pairs = [_][2][]const u8{ .{ "res_open_at", "sys_open_at" }, .{ "res_read", "sys_read" }, .{ "res_write", "sys_write" }, .{ "res_close", "sys_close" }, .{ "res_stat", "sys_stat" }, .{ "res_fstat", "sys_fstat" } };
-        for (pairs) |p| if (std.mem.eql(u8, name, p[0])) return p[1];
-        return name;
+        return parse.resSys(name) orelse name;
     }
 
     /// a call that gives a SysResult: a function with that result, or a res_ builtin

@@ -36,7 +36,7 @@ Chủ dự án yêu cầu ngày 2026-12-28: gom các lỗi đang ghi nhận, ph�
 | C1 | P2: ngân sách bộ nhớ `mem <N>` | chưa có: `mem 1024` báo "expected a declaration". Cần D-CH2 | front end |
 | C2 | P3: dòng `trap NN:` trên backend khác | `a64`, `wasm`, `tier0` không có chuỗi thông báo trap. `--shared` và Windows: theo tài liệu là chưa đổi, chưa kiểm | backend |
 | C3 | P3: trap 74 do OS từ chối bộ nhớ | chưa thử được (cần cgroup hoặc máy ảo ít RAM). Không làm được thì ghi "chưa kiểm chứng" | độc lập |
-| C4 | P3b Q3, Q4: `res_socket`, `res_bind`, `res_connect`, ..., `res_sendto`, `res_epoll_*` | chưa có trong compiler | front end |
+| C4 | P3b Q3, Q4: `res_socket`, `res_bind`, `res_connect`, ..., `res_sendto`, `res_epoll_*` | chưa có trong compiler. **DONE** (commit `C4`): 13 lệnh mạng `res_socket` .. `res_eventfd`. Tìm ra và sửa một lỗi của `vfy` (`G_PADDR` trùng ô kiểu của biến cục bộ 1) | front end |
 | C5 | P3b Q5: mã lỗi channel thành `Err`; nhận region qua channel còn trap 74 | chưa làm, phải thiết kế cùng `rux-io.md` trước | front end, backend |
 | C6 | P3b Q6: `sys_argv` | chờ quyết định | front end |
 | C7 | P4: bảng mã trap nào có nghĩa vụ lúc compile, mã nào chỉ kiểm lúc chạy; 75, 76, 77 ghi "chưa kiểm chứng" | chưa làm. Làm sau B1 đến B3 để bảng đúng | độc lập (tài liệu và test) |
