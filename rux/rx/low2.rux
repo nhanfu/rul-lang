@@ -454,16 +454,28 @@ fn coro_save(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: r
   return 0
 }
 
-# coro_suspend(s, rg, seg): `let v = io_await_fd(ep, fd)` at a suspend point (V2-4): the zero-timeout re-check of the epoll set;
-# not ready: store the state and the descriptors, return 1 (pending); ready: read one event of fd (the eventfd counter drops
-# by one, so a level-triggered descriptor is not ready again for this reader), and bind v to the count
+# coro_pend(rg, seg): the poll returns 1 (pending): the state goes to the record, the descriptors are there
+fn coro_pend(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, rg: i64, seg: i64) -> i64 {
+  gen1::co_setk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, defs::CO_STATE, seg)
+  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 1)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S447.off", "K_S447.len")
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r_globals[defs::G_RK], r_globals[defs::G_RV])
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+}
+
+# coro_suspend(s, rg, seg): `let v = io_await_fd(ep, fd)` at a suspend point. The word of v in the record holds the result:
+#   - the coroutine was cancelled (V2-7, looked at first): -125, and the cancel is used up;
+#   - the zero-timeout re-check of the epoll set (V2-4) or the read fails: the error number;
+#   - 8 bytes came from fd: the eventfd counter; another length: -22, fd has no counter.
+# No event, or the event was of another descriptor of the set (the read gives -11): the poll returns 1 (pending).
 fn coro_suspend(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_vars: region i64, r_funs: region i64, r_regs: region i64, r_consts: region i64, r_args: region i64, r_frames: region i64, r_text: region u8, r_names: region i64, r_grp: region i64, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64, rg: i64, seg: i64) -> i64 {
   let x = r_ast[(s << 3) + defs::A_A]
   let tok = r_ast[(s << 3) + defs::A_TOK]
   let ea = r_ast[(x << 3) + defs::A_A]
   let fa = r_ast[(ea << 3) + defs::A_NEXT]
-  let vtok = r_ast[(s << 3) + defs::A_TOK]
-  dump::cmt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, vtok)
+  dump::cmt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok)
   gen2::need_cap(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 64)
   low::lower_val(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, ea)
   let epk = r_globals[defs::G_RK]
@@ -471,51 +483,22 @@ fn coro_suspend(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals
   low::lower_val(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, fa)
   let fdk = r_globals[defs::G_RK]
   let fdv = r_globals[defs::G_RV]
+  let e = gen3::var_push(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, tok, defs::VK_LET, defs::Y_I64, seg)
+  let w = defs::CO_P0 + (e - r_globals[defs::G_CORO_E0])
+  gen1::co_set(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, defs::CO_EP, epk, epv)
+  gen1::co_set(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, defs::CO_FD, fdk, fdv)
+  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::CO_CANCEL)
+  gen1::reg_load(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, r_globals[defs::G_RK], r_globals[defs::G_RV])
+  let ck = r_globals[defs::G_RK]
+  let cv = r_globals[defs::G_RV]
+  gen1::co_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 2, 0, ck, cv)
   gen3::epoll_wait(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_text, r_ob, r_path, r_mod, epk, epv, 0)
   let nk = r_globals[defs::G_RK]
   let nv = r_globals[defs::G_RV]
-  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 0)
-  let zk = r_globals[defs::G_RK]
-  let zv = r_globals[defs::G_RV]
-  r_globals[defs::G_DEST] = defs::D_NONE
-  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
-  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S250.off", "K_S250.len")
-  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
-  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, nk, nv)
-  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
-  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, zk, zv)
-  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
-  let pk = r_globals[defs::G_RK]
-  let pv = r_globals[defs::G_RV]
-  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S427.off", "K_S427.len")
-  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, pk, pv)
-  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
-  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::CO_STATE)
-  let ik0 = r_globals[defs::G_RK]
-  let iv0 = r_globals[defs::G_RV]
-  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, seg)
-  r_globals[defs::G_CORO_VK] = r_globals[defs::G_RK]
-  r_globals[defs::G_CORO_VV] = r_globals[defs::G_RV]
-  gen1::reg_store(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, ik0, iv0)
-  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::CO_EP)
-  let ik1 = r_globals[defs::G_RK]
-  let iv1 = r_globals[defs::G_RV]
-  r_globals[defs::G_CORO_VK] = epk
-  r_globals[defs::G_CORO_VV] = epv
-  gen1::reg_store(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, ik1, iv1)
-  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::CO_FD)
-  let ik2 = r_globals[defs::G_RK]
-  let iv2 = r_globals[defs::G_RV]
-  r_globals[defs::G_CORO_VK] = fdk
-  r_globals[defs::G_CORO_VV] = fdv
-  gen1::reg_store(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, ik2, iv2)
-  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 1)
-  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S447.off", "K_S447.len")
-  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
-  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r_globals[defs::G_RK], r_globals[defs::G_RV])
-  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
-  gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
-  gen2::need_cap(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 64)
+  gen1::co_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 2, 0, nk, nv)
+  coro_pend(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, seg)
+  gen1::co_set(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, w, nk, nv)
+  gen1::co_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 1, 0, nk, nv)
   r_globals[defs::G_DEST] = defs::D_NONE
   size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
   base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S665.off", "K_S665.len")
@@ -528,8 +511,27 @@ fn coro_suspend(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals
   base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
   base::putn(r_hdr, r_body, r_globals, r_text, r_ob, 8)
   base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  let gk = r_globals[defs::G_RK]
+  let gv = r_globals[defs::G_RV]
+  gen1::co_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 2, -11, gk, gv)
+  coro_pend(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, seg)
+  gen1::co_set(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, w, gk, gv)
+  gen1::co_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 1, -1, gk, gv)
+  gen1::co_setk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, w, -22)
+  gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen1::co_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 2, 8, gk, gv)
   count_word(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r_globals[defs::G_CORO_U8])
-  let e = gen3::var_push(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, tok, defs::VK_LET, defs::Y_I64, seg)
+  gen1::co_set(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, w, r_globals[defs::G_RK], r_globals[defs::G_RV])
+  gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen1::co_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 1, 0, ck, cv)
+  gen1::co_setk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, defs::CO_CANCEL, 0)
+  gen1::co_setk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, w, -125)
+  gen1::guard_close(r_hdr, r_body, r_globals, r_text, r_ob)
+  gen1::co_setk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, defs::CO_FD, defs::CO_NOFD)
+  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, w)
+  gen1::reg_load(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, rg, r_globals[defs::G_RK], r_globals[defs::G_RV])
   r_vars[(e << 3) + defs::V_OK] = r_globals[defs::G_RK]
   r_vars[(e << 3) + defs::V_OV] = r_globals[defs::G_RV]
   return 0

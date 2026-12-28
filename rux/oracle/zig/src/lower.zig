@@ -3738,7 +3738,9 @@ pub const Lower = struct {
 
     // ---------------------------------------------------------------- coroutines (rux-io-v2)
 
-    const CO_P0: i64 = 4;
+    const CO_CANCEL: i64 = 4;
+    const CO_P0: i64 = 5;
+    const CO_NOFD: i64 = -4096;
     const CO_DONE: i64 = 4095;
 
     /// the regions of the coroutines, at the highest free slots: the close result, the resume result, an 8-byte read
@@ -3869,6 +3871,7 @@ pub const Lower = struct {
             try self.coStore(rg, CO_P0 + @as(i64, @intCast(j)), v);
         }
         try self.coStoreK(rg, 0, 0);
+        try self.coStoreK(rg, CO_CANCEL, 0);
         _ = try self.coroCall(f);
         self.co_fn = f;
         return self.node(.none, .coro, "ConstI64 {d}", .{self.fns.items[f].id + 1});
@@ -3902,6 +3905,8 @@ pub const Lower = struct {
         }
         if (b.fut.?.depth != self.depth) try self.softD(args[1].pos, "a future must be awaited in the scope that created it:", args[1].data.name);
         b.fut.?.done = true;
+        // V2-7: the coroutine sees the cancel at its next suspend point, then it is awaited
+        if (std.mem.eql(u8, name, "io_cancel")) try self.coStoreK(self.coroRec(f), CO_CANCEL, 1);
         try self.coroIoOk(args[0], e.pos, name);
         try self.coroLoop(e, f);
         return self.coWord(self.coroRec(f), 1);
@@ -4026,7 +4031,24 @@ pub const Lower = struct {
         }
     }
 
-    /// `let v = io_await_fd(ep, fd)`: wait without blocking; when nothing is ready, save the state and return 1
+    /// `If k < v` or `If v == k`
+    fn coIf(self: *Lower, comptime op: enum { above, equal }, k: i64, v: Op) Error!void {
+        const c = try self.coConst(k);
+        const m = if (op == .above) try self.node(.none, .bool, "CmpLt {s} {s}", .{ c.text, v.text }) else try self.node(.none, .bool, "CmpEq {s} {s}", .{ v.text, c.text });
+        try self.emitLine("If {s}", .{m.text});
+    }
+
+    /// the state goes to the record and the poll returns 1
+    fn coPend(self: *Lower, rg: usize) Error!void {
+        try self.coStoreK(rg, 0, @intCast(self.co_seg));
+        const one = try self.coConst(1);
+        try self.emitLine("Return {s}", .{one.text});
+        try self.emitLine("End", .{});
+    }
+
+    /// `let v = io_await_fd(ep, fd)`: the word of v in the record gets -125 when the coroutine was cancelled, a negative error of
+    /// the system, the counter of an eventfd (8 bytes read) or -22 (another length); when nothing is ready, or the event was of
+    /// another descriptor, the poll saves its state and returns 1
     fn coroSuspend(self: *Lower, s: *const ast.Stmt) Error!void {
         const rg = self.co_rec.?;
         const l = s.data.let;
@@ -4039,17 +4061,24 @@ pub const Lower = struct {
         }
         const ep = try self.expr(args[0], .none);
         const fd = try self.expr(args[1], .none);
-        const n = try self.coroEpoll(ep, 0);
-        const z = try self.coConst(0);
-        const p = try self.node(.none, .bool, "CmpEq {s} {s}", .{ n.text, z.text });
-        try self.emitLine("If {s}", .{p.text});
-        try self.coStoreK(rg, 0, @intCast(self.co_seg));
+        const w = CO_P0 + @as(i64, @intCast(self.co_vars.items.len));
         try self.coStore(rg, 2, ep);
         try self.coStore(rg, 3, fd);
-        const one = try self.coConst(1);
-        try self.emitLine("Return {s}", .{one.text});
+        const cn = try self.coWord(rg, CO_CANCEL);
+        try self.coIf(.equal, 0, cn);
+        const n = try self.coroEpoll(ep, 0);
+        try self.coIf(.equal, 0, n);
+        try self.coPend(rg);
+        try self.coStore(rg, w, n);
+        try self.coIf(.above, 0, n);
+        const got = try self.node(.none, .i64, "SysRead {s} {d} 0 8", .{ fd.text, self.coSlot(self.co_u8) });
+        try self.coIf(.equal, -11, got);
+        try self.coPend(rg);
+        try self.coStore(rg, w, got);
+        try self.coIf(.above, -1, got);
+        try self.coStoreK(rg, w, -22);
         try self.emitLine("End", .{});
-        _ = try self.node(.none, .i64, "SysRead {s} {d} 0 8", .{ fd.text, self.coSlot(self.co_u8) });
+        try self.coIf(.equal, 8, got);
         var acc: Op = undefined;
         for (0..8) |j| {
             const ij = try self.coConst(@intCast(j));
@@ -4064,7 +4093,15 @@ pub const Lower = struct {
             _ = try self.coConst(0);
             acc = try self.node(.none, .i64, "BitOr {s} {s}", .{ acc.text, h.text });
         }
-        try self.bind(.{ .name = l.name, .kind = .label, .op = acc, .is_let = true, .co_seg = self.co_seg });
+        try self.coStore(rg, w, acc);
+        for (0..3) |_| try self.emitLine("End", .{});
+        try self.coIf(.above, 0, cn);
+        try self.coStoreK(rg, CO_CANCEL, 0);
+        try self.coStoreK(rg, w, -125);
+        try self.emitLine("End", .{});
+        try self.coStoreK(rg, 3, CO_NOFD);
+        const v = try self.coWord(rg, w);
+        try self.bind(.{ .name = l.name, .kind = .label, .op = v, .is_let = true, .co_seg = self.co_seg });
         try self.co_vars.append(self.alloc, l.name);
     }
 
@@ -4153,7 +4190,7 @@ pub const Lower = struct {
             }
             const io = try self.ioIo(e, name, args[0]);
             const b = try self.ioFuture(e, name, args[1]) orelse return self.ioBad();
-            if (b.op.ty == .coro and !eq(u8, name, "io_cancel")) return try self.coroAwait(e, name, args, b);
+            if (b.op.ty == .coro) return try self.coroAwait(e, name, args, b);
             const f = b.op;
             const isc = f.ty == .cfuture;
             if (eq(u8, name, "io_status")) {

@@ -235,15 +235,11 @@ Any step that breaks an existing test stops, and the cause is written here befor
   operation (`rux-io.md` section 9), documented, not checked.
 - Fairness among coroutines on one `Io.evented` loop. Not specified.
 - The descriptor-reuse rule (5.3) is a proposal. It has no negative test yet.
-- Cancellation at a suspend point. `rux-io.md` section 6 says any waiting operation is a cancel point, and section 22
-  (D-P2) says that is not met even for threaded blocking operations. For coroutines it is undecided (section 9, question 3).
 - Platforms other than Linux x86_64. Pending CI, as in `rux-io.md` section 14.
 - The state transform for suspend points inside nested calls and loops: out of v2 by 4.1.
 - Timing of the readiness re-check under load.
-- Concurrency of the shared scratch cells (D12-17, D12-28, D12-31). The eventfd buffer, the epoll output, the sys_close
-  cell and the coro_resume cell are one region each for all coroutines. Two threads that resume two different handles at
-  the same time share them. Not tested. Per-coroutine cells are the fix if this is needed.
-- Cancellation (V2-7) is not built (D12-29).
+- The scratch cells (D12-17, D12-28, D12-31) are one region each for all coroutines. Two threads cannot share them: the verifier refuses a thread that
+  resumes a coroutine (D12-40).
 
 ## 9. Open questions for the user
 
@@ -266,7 +262,7 @@ Implemented on branch `rux-io-v2-impl` (W2 to W6, one commit per step; see secti
 section-6 tests pass, except that `coro_move_evented` was corrected (D12-34). Gates at the end of W6: `check_rux` 214
 pass, 0 fail; `check_x64` 291/0; `check_vfy` 217/0 and 684/0; `check_cli` 115/0; `check_summary` 1169 same, 0 different;
 `check_bench` 83/0; tier0 30/0 and 20/0; `bootstrap.sh` stage 2 == stage 3, sizes unchanged (asm 391009, vfy 506997,
-x64 318470). Not done: cancellation (V2-7, D12-29); the shared scratch cells are not per coroutine (section 8).
+x64 318470). Done on 2026-12-28: cancellation (V2-7, D12-38) and the results of a failed wait (D12-39).
 No new Rul opcode was added, so section 5 has no ISA change record.
 
 ## 11. Decisions on section 9 (lead, final)
@@ -390,7 +386,7 @@ tests pass with their text. The six run tests stay red, now for run reasons (the
   runs only while the cell is 0; the value of the expression is the cell. Programs without coroutines compile as before.
   Rul has no integer select, so the cell carries the result. The result is a temporary (the destination of the `let` is
   not used by this path).
-- D12-29. W5, V2-7 (cancellation at each re-check, `io_cancelled`) is NOT implemented. It needs the Io value in the record
+- D12-29. (Done later, D12-38.) W5, V2-7 (cancellation at each re-check, `io_cancelled`) is NOT implemented. It needs the Io value in the record
   and the io_cancelled lowering, and no test of section 6 covers it. It stays open; section 9 of this document is the place
   to decide it. A cancelled suspended coroutine currently waits like a blocking operation.
 - D12-30. Test state after W5: check_rux pass 213, fail 1 (`coro_move_evented`, W6). `coro_rewait_evented` (23),
@@ -421,3 +417,18 @@ tests pass with their text. The six run tests stay red, now for run reasons (the
   default list is given to a function without an `effects` clause that a spawned worker can reach through calls. A worker
   that receives a coroutine handle runs inline only: it keeps the generated regions, and `io_async` or `io_concurrent`
   with a handle emits no `TaskSpawn` and requires an `Io.evented` value.
+- D12-38. V2-7, cancellation (2026-12-28). `io_cancel(io, h)` on a coroutine sets the word CO_CANCEL (4) of the record and then waits for the end of the coroutine,
+  as `io_await` does. `io_await_fd` looks at that word before the epoll set; when it is set it clears it and gives -125 (ECANCELED), and the coroutine goes on, so it
+  can close its descriptors and return early. Like the token of a worker (D-L5c) one cancel is seen once: a coroutine that ignores -125 and waits again does wait. An event
+  that is there at that moment stays in the descriptor. `io_coroutine` clears the word (D-L5h). Consequence example: `if n < 0 { return sys_close(ev) }`. Other choice: the hidden
+  channel of D-L5. Not taken: a coroutine runs only on the thread of its handle (D12-37), so a word of the record does the same without one of the 16 channels, and no Io value is needed
+  in the record. Parameters now start at CO_P0 = 5.
+- D12-39. The value of `io_await_fd`. A positive number is the counter of the eventfd. A negative one is an error: -125 cancelled, the error number of the epoll wait
+  or of the read, or -22 when the read did not give the 8 bytes of a counter. Before this a failed read gave the bytes that an earlier read, perhaps of another coroutine, had left in the shared
+  buffer: with two descriptors in one epoll set, the event of the second woke the coroutine of the first with a wrong count (test `coro_two_fds`). Now a read that gives -11 (a non-blocking
+  eventfd without an event) leaves the coroutine pending. CO_FD is reset after the wait, so a coroutine may close the descriptor it had waited for.
+- D12-40. The shared scratch cells stay shared (chore plan I2). They could be in use twice at the same time only in two threads. A coroutine handle given to `io_async` runs the worker
+  inline (D12-37), and a worker started in a thread cannot poll a coroutine: the regions of a coroutine have a minimum length above 0, which a thread does not have, so vfy refuses the program. Tests:
+  `err_coro_thread_spawn`, `err_coro_thread_both`. Cells of its own for each coroutine would cost two of the 64 region slots and change nothing. If coroutines ever move to
+  threads, this must be done first.
+- Tests of D12-38 and D12-39: `coro_cancel_evented`, `coro_cancel_stop`, `coro_cancel_ready`, `coro_cancel_again`, `coro_two_fds`, `coro_bad_fd`. All but `coro_cancel_again` were red before.

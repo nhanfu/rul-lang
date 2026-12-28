@@ -51,8 +51,8 @@ Ba chỗ trong `crash-proof-plan.md` đã cũ: trap 72 nay có in dòng stderr (
 
 | Mã | Việc | Chi tiết |
 |---|---|---|
-| I1 | Huỷ coroutine đang treo (V2-7; `rux-io-v2.md` D12-29) | mỗi lần kiểm tra lại, coroutine gọi `io_cancelled` trước; cần giá trị `Io` trong bản ghi của coroutine và lowering cho `io_cancelled`. Hiện coroutine bị huỷ vẫn chờ như thao tác chặn. Mục 6 của plan không có test cho việc này, phải viết test đỏ trước |
-| I2 | (tìm thêm) Ô nháp dùng chung giữa các coroutine (D12-17, D12-28, D12-31; `rux-io-v2.md` mục 8) | eventfd, đầu ra epoll, ô `sys_close`, ô `coro_resume` là một region chung; hai thread resume hai handle cùng lúc sẽ dùng chung. Chưa thử. Sửa: ô riêng cho mỗi coroutine |
+| I1 | Huỷ coroutine đang treo (V2-7; `rux-io-v2.md` D12-29) | mỗi lần kiểm tra lại, coroutine gọi `io_cancelled` trước; cần giá trị `Io` trong bản ghi của coroutine và lowering cho `io_cancelled`. Hiện coroutine bị huỷ vẫn chờ như thao tác chặn. Mục 6 của plan không có test cho việc này, phải viết test đỏ trước. **DONE** (commit `I1, I2`, D12-38): `io_cancel` trên coroutine đặt một ô trong bản ghi, `io_await_fd` xem ô đó trước và trả -125 một lần |
+| I2 | (tìm thêm) Ô nháp dùng chung giữa các coroutine (D12-17, D12-28, D12-31; `rux-io-v2.md` mục 8) | eventfd, đầu ra epoll, ô `sys_close`, ô `coro_resume` là một region chung; hai thread resume hai handle cùng lúc sẽ dùng chung. Chưa thử. Sửa: ô riêng cho mỗi coroutine. **DONE** (cùng commit): thử rồi, hai thread không dùng chung được vì `vfy` từ chối thread poll coroutine (D12-40), nên giữ ô chung. Tìm ra và sửa lỗi thật của ô chung: đọc hỏng thì trả số đếm cũ của coroutine khác (D12-39) |
 
 Làm I2 cùng đợt với I1, một agent, vì cùng sửa bản ghi coroutine (`rux/rx/cs.rux`).
 
