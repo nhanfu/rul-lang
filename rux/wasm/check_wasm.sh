@@ -6,6 +6,7 @@
 # every program: stdout and exit code of the native binary from `rul build` (<name>.stdout, <name>.exit).
 # A program with a <name>.refused golden must be refused by vfy with that line; the backend then gets
 # the unverified image, so that its own run-time check is still compared.
+# A program with a <name>.backend golden passes vfy, and the backend must refuse it with exactly that line (exit 2).
 # A program the backend does not cover (`ERR unsupported opcode`, exit 2) is "not ported", not "different".
 # Needs rux/build (rux/bootstrap.sh) and node. Usage: rux/wasm/check_wasm.sh
 set -u
@@ -40,6 +41,11 @@ for t in "$S"/tests/*.rul; do
     diff=$((diff+1)); echo "DIFF $name: front end: $(head -n 1 "$d/err")"; continue
   fi
   "$T/wasmbe" < "$d/p.vrl" > "$d/p.wasm" 2> "$d/werr"; bc=$?
+  if [ -f "$G/$name.backend" ]; then
+    if [ "$bc" = 2 ] && [ ! -s "$d/p.wasm" ] && cmp -s "$d/werr" "$G/$name.backend"; then same=$((same+1))
+    else diff=$((diff+1)); echo "DIFF $name: the backend must refuse it, exit $bc: $(head -n 1 "$d/werr")"; fi
+    continue
+  fi
   if [ "$bc" = 2 ] && grep -q '^ERR unsupported' "$d/werr"; then
     np=$((np+1)); echo "NOTPORTED $name: $(head -n 1 "$d/werr")"; continue
   fi
