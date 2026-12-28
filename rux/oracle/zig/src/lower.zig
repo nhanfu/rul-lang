@@ -2653,18 +2653,22 @@ pub const Lower = struct {
         const count = self.unions.get(en).?.data.enum_.members.len;
         const k = arms.len;
         var mems = try self.alloc.alloc(UMember, k);
+        var cvs = try self.alloc.alloc(i64, k);
         for (arms, 0..) |a, i| {
             const um = self.unionMember(a.value) orelse return self.failD(a.pos, "an arm of a switch on a union must name a member of that union's enum", "case");
-            if (!std.mem.eql(u8, um.en, en)) return self.failD(a.pos, "an arm of a switch on a union must name a member of that union's enum", um.full);
+            if (!std.mem.eql(u8, um.en, en)) if (self.opts.check) return self.failD(a.pos, "an arm of a switch on a union must name a member of that union's enum", um.full);
             const m = um.m orelse return self.failD(a.pos, "unknown enum member", um.full);
             const n = self.unionArity(en, m.idx);
-            var names_ok = m.args.len == n;
+            var all_names = true;
             for (m.args) |x| if (x.data != .name) {
-                names_ok = false;
+                all_names = false;
             };
+            // under --no-check rux binds the names that the arm gives
+            const names_ok = all_names and (m.args.len == n or !self.opts.check);
             if (!names_ok) return self.failD(a.pos, "a payload pattern needs one name per payload value of the member", um.full);
             for (mems[0..i]) |o| if (o.idx == m.idx) try self.softD(a.pos, "this switch case appears twice; found", um.full);
             mems[i] = m;
+            cvs[i] = if (std.mem.eql(u8, um.en, en)) @intCast(m.idx) else -1;
         }
         _ = s;
         for (0..k + 2) |_| {
@@ -2675,17 +2679,32 @@ pub const Lower = struct {
         self.n_brtable_idx += 1;
         var line: std.ArrayList(u8) = .empty;
         try line.print(self.alloc, "br_table {d} default={d} targets=", .{ tidx, k });
-        for (0..count) |c| {
+        // the table covers the tags of the arms, lo..hi, as for any switch (rx/low3.rux lower_switch)
+        // (an arm of another enum, kept under --no-check, has the case value -1)
+        _ = count;
+        var lo: i64 = 1000000;
+        var hi: i64 = 0;
+        for (cvs) |cv| {
+            lo = @min(lo, cv);
+            hi = @max(hi, cv);
+        }
+        var c = lo;
+        while (c <= hi) : (c += 1) {
             var tgt: usize = k;
-            for (mems, 0..) |m, ai| if (m.idx == c) {
+            for (cvs, 0..) |cv, ai| if (cv == c) {
                 tgt = ai;
             };
-            if (c > 0) try line.append(self.alloc, ',');
+            if (c > lo) try line.append(self.alloc, ',');
             try line.print(self.alloc, "{d}", .{tgt});
         }
         try self.hdr_body.append(self.alloc, line.items);
         self.n_brtable += 1;
-        try self.emitLine("_ = BrTable {s} {d}", .{ tag.text, tidx });
+        var sel = tag;
+        if (lo > 0) {
+            const lc = try self.node(.none, .i64, "ConstI64 {d}", .{lo});
+            sel = try self.node(.none, .i64, "Sub {s} {s}", .{ tag.text, lc.text });
+        }
+        try self.emitLine("_ = BrTable {s} {d}", .{ sel.text, tidx });
         try self.emitLine("End", .{});
         _ = self.f_frames.pop();
         var ai: usize = 0;
@@ -3373,7 +3392,12 @@ pub const Lower = struct {
                     return;
                 }
             } else if (d.nr) try self.softD(d.name_pos, "a noreturn function must end in sys_exit or a call of a noreturn function:", d.name);
-            if (d.ret != .void or d.ret_rec != null) return self.fail(d.end_pos, "a function with a result must end with `return`");
+            if (d.ret != .void or d.ret_rec != null) {
+                if (self.opts.check) return self.fail(d.end_pos, "a function with a result must end with `return`");
+                try self.emitLine("End 0", .{});
+                try self.emitLine("", .{});
+                return;
+            }
             if (self.anyNotOwned() and d.effects == null and !d.effects_none) try self.soft(d.end_pos, "a region is dropped or moved when the function ends");
             if (!self.f_unreach) try self.recHeal();
             try self.emitLine("End", .{});
@@ -3967,7 +3991,7 @@ pub const Lower = struct {
         try self.emitLine("End", .{});
         const z = try self.coConst(0);
         try self.emitLine("End {s}", .{z.text});
-        if (!self.co_ret) return self.fail(d.pos, "a function with a result must end with `return`");
+        if (!self.co_ret) if (self.opts.check) return self.fail(d.pos, "a function with a result must end with `return`");
         for (0..self.f_scopes.items.len) |i| try self.futCheck(i, false);
         try self.emitLine("", .{});
     }
