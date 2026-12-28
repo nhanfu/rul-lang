@@ -268,6 +268,8 @@ pub const Lower = struct {
     have_cap: bool = false,
     cap_pos: Pos = .{ .line = 1, .col = 1 },
     cap_need: u32 = 0,
+    /// the name a missing capability is reported for, when a builtin is lowered through another (res_X, queue_put)
+    cap_name: ?[]const u8 = null,
 
     consts: std.StringHashMapUnmanaged(i64) = .empty,
     const_names: std.StringHashMapUnmanaged(void) = .empty,
@@ -1841,7 +1843,11 @@ pub const Lower = struct {
         if (ufi == null) if (try self.ioCall(e, name, args, dest)) |op| return op;
         if (ufi) |fi| return self.userCall(e, &self.fns.items[fi], args, dest);
         for (self.externs.items) |x| if (std.mem.eql(u8, x.name, name)) return self.ffiCall(e, x, args, dest);
-        if (try self.builtinCall(e, srSys(name), args, dest)) |op| return op;
+        const cn0 = self.cap_name;
+        self.cap_name = name;
+        const bop = try self.builtinCall(e, srSys(name), args, dest);
+        self.cap_name = cn0;
+        if (bop) |op| return op;
         return self.failD(e.pos, "unknown function", written(e));
     }
 
@@ -1876,11 +1882,19 @@ pub const Lower = struct {
         return self.fail(e.pos, "expected a channel name in");
     }
 
+    /// an Io builtin records the capability it uses (need_cap): only cap_final checks it, at the end
+    fn needTaskIo(self: *Lower, e: *const ast.Expr, name: []const u8, diverge: bool) Error!void {
+        _ = e;
+        _ = name;
+        self.cap_need |= Cap.TASK;
+        if (diverge) self.cap_need |= Cap.DIVERGE;
+    }
+
     fn needTask(self: *Lower, e: *const ast.Expr, name: []const u8, diverge: bool) Error!void {
         self.cap_need |= Cap.TASK;
         if (diverge) self.cap_need |= Cap.DIVERGE;
         if (self.cap_auto) return;
-        if ((self.cap_mask & Cap.TASK) == 0 and self.opts.check) return self.failD(e.pos, "missing capability for", name);
+        if ((self.cap_mask & Cap.TASK) == 0 and self.opts.check) return self.failD(e.pos, "missing capability for", self.cap_name orelse name);
         if (diverge and (self.cap_mask & Cap.DIVERGE) == 0 and self.opts.check) return self.failD(e.pos, "missing capability DIVERGE for", name);
     }
 
@@ -2308,7 +2322,7 @@ pub const Lower = struct {
             } else try self.cap_flex.append(self.alloc, mask);
             if (self.cap_auto) return;
         }
-        if ((self.cap_mask & mask) == 0 and self.opts.check) return self.failD(e.pos, "missing capability for", name);
+        if ((self.cap_mask & mask) == 0 and self.opts.check) return self.failD(e.pos, "missing capability for", self.cap_name orelse name);
     }
 
     fn builtinCall(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!?Op {
@@ -2320,7 +2334,6 @@ pub const Lower = struct {
             if (eq(u8, name, "sys_read") or eq(u8, name, "sys_write") or eq(u8, name, "sys_close")) {
                 if (args[0].data == .int) fd = parseIntText(args[0].data.int);
             }
-            try self.checkCap(e, name, s.mask, fd);
             var txt: std.ArrayList(u8) = .empty;
             for (args, 0..) |a, i| {
                 var piece: []const u8 = undefined;
@@ -2335,6 +2348,8 @@ pub const Lower = struct {
                 try txt.append(self.alloc, ' ');
                 try txt.appendSlice(self.alloc, piece);
             }
+            // lower_builtin checks the capability after the arguments
+            try self.checkCap(e, name, s.mask, fd);
             const op = s.op;
             if (eq(u8, name, "sys_close") and self.co_any) return try self.coroClose(txt.items);
             if (eq(u8, name, "sys_exit")) return try self.node(dest, .void, "{s}{s}", .{ op, txt.items });
@@ -2345,7 +2360,6 @@ pub const Lower = struct {
             const is_stat = eq(u8, name, "sys_stat");
             const want: usize = if (is_open) 6 else if (is_stat) 7 else 3;
             if (args.len != want) return self.failD(e.pos, "wrong number of arguments for", name);
-            try self.checkCap(e, name, if (is_open) 48 else 16, null);
             var vals: [8]Op = undefined;
             var rslot: [2]i64 = .{ 0, 0 };
             var ri: usize = 0;
@@ -2361,6 +2375,7 @@ pub const Lower = struct {
                     vals[i] = x;
                 }
             }
+            try self.checkCap(e, name, if (is_open) 48 else 16, null);
             if (is_open) {
                 const a0 = try self.mat(vals[0]);
                 var ops: [4][]const u8 = undefined;
@@ -3540,7 +3555,7 @@ pub const Lower = struct {
 
     /// one task under the tag: the blocking arm calls f (io_async) or gives 0 (io_concurrent), the threaded arm spawns it
     fn ioTask(self: *Lower, e: *const ast.Expr, name: []const u8, io: Op, fi: *const FnInfo, rest: []*ast.Expr, async_: bool, dest: Dest, coro: bool) Error!Op {
-        try self.needTask(e, name, true);
+        try self.needTaskIo(e, name, true);
         const c = try self.ioCond(io);
         try self.ioIfHead(c);
         var a: Op = undefined;
@@ -4045,7 +4060,7 @@ pub const Lower = struct {
             }
             if (b.fut.?.depth != self.depth) try self.softD(args[1].pos, "a future must be awaited in the scope that created it:", args[1].data.name);
             b.fut.?.done = true;
-            try self.needTask(e, name, true);
+            try self.needTaskIo(e, name, true);
             const c = try self.ioCond(io);
             try self.ioIfHead(c);
             if (isc) {
@@ -4084,7 +4099,7 @@ pub const Lower = struct {
                 if (try self.selectChan(x)) |c| chs[i] = c else bad = true;
             }
             if (bad) return self.ioBad();
-            try self.needTask(e, name, true);
+            try self.needTaskIo(e, name, true);
             const slot = self.f_next_slot;
             self.f_next_slot += 1;
             const alias = try self.uniqueLocal("io_select");
@@ -4122,6 +4137,9 @@ pub const Lower = struct {
             }
             _ = try self.ioIo(e, name, args[0]);
             _ = try self.selectChan(args[1]) orelse return self.ioBad();
+            const cn0 = self.cap_name;
+            self.cap_name = name;
+            defer self.cap_name = cn0;
             if (put) return try self.concCall(e, "send", args[1..], dest);
             _ = try self.concCall(e, "recv", args[1..2], .none);
             return try self.concCall(e, "recv_val", args[1..2], dest);
@@ -4156,7 +4174,7 @@ pub const Lower = struct {
                 try self.softD(e.pos, "a cancellation builtin is valid only in a worker fn:", name);
                 return self.ioBad();
             };
-            try self.needTask(e, name, false);
+            try self.needTaskIo(e, name, false);
             if (eq(u8, name, "io_recancel")) {
                 const one = try self.node(.none, .i64, "ConstI64 1", .{});
                 try self.emitLine("_ = ChanTrySend i64x1 a={d} b={s}", .{ ch, one.text });
@@ -4451,7 +4469,7 @@ pub const Lower = struct {
         const b = self.lookup(x.data.name) orelse return self.failD(x.pos, msg, x.data.name);
         const bv = b.bv orelse return self.failD(x.pos, msg, x.data.name);
         if (!std.mem.eql(u8, bv.name, want)) return self.failD(x.pos, "the record value has another type than the one expected here:", x.data.name);
-        if (self.f_bvmv.contains(bv.word)) return self.failD(x.pos, "use of a record value that was moved:", x.data.name);
+        if (self.opts.check and self.f_bvmv.contains(bv.word)) return self.failD(x.pos, "use of a record value that was moved:", x.data.name);
         try self.f_bvmv.put(self.alloc, bv.word, {});
         return bv;
     }
@@ -4791,7 +4809,7 @@ pub const Lower = struct {
         const d = std.mem.indexOfScalar(u8, text, '.') orelse return null;
         const b = self.lookup(text[0..d]) orelse return null;
         const bv = b.bv orelse return null;
-        if (self.f_bvmv.contains(bv.word)) return self.failD(at, "use of a record value that was moved:", text);
+        if (self.opts.check and self.f_bvmv.contains(bv.word)) return self.failD(at, "use of a record value that was moved:", text);
         const pr: PoolRef = .{ .g = 0, .targ = 0, .base = self.lit(try self.fmt("{d}", .{bv.word}), bv.word), .region = true };
         return try self.bWalk(try self.blayout(bv.name, bv.pos), pr, text[d + 1 ..], at);
     }
@@ -7005,7 +7023,7 @@ pub const Lower = struct {
     }
 
     fn recLive(self: *Lower, b: *const Binding, at: Pos, text: []const u8) Error!void {
-        if (self.f_rmv & (@as(u64, 1) << @intCast(b.rec_rg.?)) != 0) return self.failD(at, "use of a record value that was moved:", text);
+        if (self.opts.check and self.f_rmv & (@as(u64, 1) << @intCast(b.rec_rg.?)) != 0) return self.failD(at, "use of a record value that was moved:", text);
     }
 
     /// the struct value named by x, moved out (its region is returned)
@@ -7726,6 +7744,8 @@ pub const Lower = struct {
         color[u] = 1;
         for (self.calls.items) |e| {
             if (e[0] != u) continue;
+            // a call to a function with `@depth(N)` is bounded: it makes no cycle (gen3 call: pk_edge, no add_edge)
+            if (fnDepth(self.fns.items[e[1]].decl)) continue;
             if (color[e[1]] == 1) return true;
             if (color[e[1]] == 0 and self.dfs(e[1], color)) return true;
         }
