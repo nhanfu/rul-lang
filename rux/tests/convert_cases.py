@@ -9,8 +9,8 @@ import os
 import sys
 
 FLAGS = [('err', 'refuse'), ('nocheck', 'nocheck'), ('verr', 'verify-refuse'), ('proved', 'proved'), ('module', 'module')]
-SECTIONS = ['ast', 'rul', 'absent', 'in', 'out', 'err']
-SECNAME = {'ast': 'ast', 'rul': 'rul', 'absent': 'absent', 'in': 'stdin', 'out': 'stdout', 'err': 'stderr'}
+SECTIONS = ['ast', 'rul', 'absent', 'in', 'out', 'err', 'warn']
+SECNAME = {'ast': 'ast', 'rul': 'rul', 'absent': 'absent', 'in': 'stdin', 'out': 'stdout', 'err': 'stderr', 'warn': 'warnings'}
 
 
 def read(p):
@@ -86,7 +86,7 @@ def block(d, n):
         if has(e) and e not in used:
             used.append(e)
     known = {'rux', 'ast', 'rul', 'rl', 'hand', 'err', 'nocheck', 'verr', 'out', 'in', 'code', 'proved', 'absent',
-             'runargs', 'conv', 'gold', 'link', 'module', 'args'}
+             'runargs', 'conv', 'gold', 'link', 'module', 'args', 'warn'}
     for f in os.listdir(d):
         if f.startswith(n + '.') and f[len(n) + 1:] not in known and not f.endswith('.hand.rul'):
             raise SystemExit('%s: a file this script does not know: %s' % (n, f))

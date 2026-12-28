@@ -8,21 +8,22 @@
 #   # case
 #   # KEY               refuse, nocheck, verify-refuse, proved, module, noeol
 #   # KEY: VALUE        args, exit, hand, link, link-output, run-dir, run-args, gold, conv, rl-sha256
-#   # --- SECTION       ast, rul, absent, stdin, stdout, stderr; each following line is `# TEXT` or `#`
+#   # --- SECTION       ast, rul, absent, stdin, stdout, stderr, warnings; each following line is `# TEXT` or `#`
 # The keys and sections stand one for one for the files of check_rux.sh (section 6.2 of the design): refuse and stderr
 # for NAME.err, verify-refuse and stderr for NAME.verr, exit for NAME.code, stdout for NAME.out (noeol when it has no
-# last line end), rl-sha256 for the bytes of NAME.rl, hand for NAME.hand (the hand-written source is the file named).
+# last line end), rl-sha256 for the bytes of NAME.rl, hand for NAME.hand (the hand-written source is the file named),
+# warnings for NAME.warn (the `warning:` lines of a successful rux run; an empty section: none).
 # rul test writes each key and section to a file in <scratch>/c and runs the checks of check_rux.sh, in its order, as
 # shell commands made from the templates K_C_T_* (@D the directory of the case, @B its file name, @T <scratch>/c,
 # @X the directory of the tools, @R the root of the repository, @L the --lib options). A check passes when its
-# command ends with 0; its output is the message. --bless writes the sections rul, ast, stderr, stdout and the key
+# command ends with 0; its output is the message. --bless writes the sections rul, ast, stderr, stdout, warnings and the key
 # rl-sha256 again from the compiler of today, and leaves exit and the other keys as they are.
 
 use cl.defs
 use cl.out
 
 const NKEYS = 16
-const NSECT = 6
+const NSECT = 7
 # c_g: 0 length of the path in cp_path, 1 end of its directory part (-1 when it has none), 2 start of the block in the
 # file, 3 --bless, 4 checks that failed, 5 the section being read (-1 none), 6 the bytes of the file
 # 10 + k: key k was given (k as in kname), 30 + s: section s was given (s as in sname)
@@ -63,6 +64,7 @@ K_C_SEC2 = "absent"
 K_C_SEC3 = "stdin"
 K_C_SEC4 = "stdout"
 K_C_SEC5 = "stderr"
+K_C_SEC6 = "warnings"
 K_C_F6 = "c/args"
 K_C_F7 = "c/exit"
 K_C_F8 = "c/hand"
@@ -78,6 +80,7 @@ K_C_S2 = "c/absent"
 K_C_S3 = "c/stdin"
 K_C_S4 = "c/stdout"
 K_C_S5 = "c/stderr"
+K_C_S6 = "c/warnings"
 K_C_SLASHC = "/c"
 K_C_UP = "/../.."
 K_C_LIBF = "--lib="
@@ -104,6 +107,7 @@ K_C_T_VERR = "vs=@B; [ -s @T/hand ] && vs=$(cat @T/hand); if (cd @D && @X/rulc \
 K_C_T_ERR = "if (cd @D && @X/rux @B @L < @B) > @T/o 2> @T/e; then echo 'rux accepted a program that must fail'; exit 1; fi; [ -s @T/o ] && { echo 'stdout not empty on error'; exit 1; }; cmp -s @T/e @T/stderr || { echo \x22error text differs: $(head -n 1 @T/e)\x22; exit 1; }"
 K_C_T_NOCHECK = "if (cd @D && @X/rux @B --no-check @L < @B) > @T/nc.rul 2> @T/e; then if @X/asm < @T/nc.rul > @T/nc.rl 2> @T/e && @X/vfy < @T/nc.rl > /dev/null 2> @T/e; then echo 'vfy accepts the --no-check output'; exit 1; fi; else echo \x22rux --no-check failed: $(head -n 1 @T/e)\x22; exit 1; fi"
 K_C_T_LOWER = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) > @T/out.rul 2> @T/e || { echo \x22rux failed: $(head -n 1 @T/e)\x22; exit 1; }"
+K_C_T_WARN = "sed -n '/warning:/p' @T/e > @T/gotw; cmp -s @T/gotw @T/warnings || { echo \x22warnings differ: $(head -n 1 @T/gotw)\x22; exit 1; }"
 K_C_T_ABSENT = "if grep -nFf @T/absent @T/out.rul > @T/e; then echo \x22the output has code that must be left out: $(head -n 1 @T/e)\x22; exit 1; fi"
 K_C_T_HAND = "@X/asm < @D/$(cat @T/hand) > @T/want.rl 2> /dev/null || { echo 'the hand-written source does not assemble'; exit 1; }"
 K_C_T_RUL = "cmp -s @T/out.rul @T/rul || { echo 'rul text differs'; exit 1; }"
@@ -120,6 +124,7 @@ K_C_T_GOLD = "rel=$(cat @T/gold); stem=${rel%.rul}; G=@R/rux/golden/x64; @X/vfy 
 K_C_T_B_AST = "(cd @D && @X/rux @B --ast @L < @B) > @T/ast 2> /dev/null; exit 0"
 K_C_T_B_RUL = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) > @T/rul 2> /dev/null; exit 0"
 K_C_T_B_RLSHA = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) 2> /dev/null | @X/asm 2> /dev/null | sha256sum | cut -c1-64 | tr -d '\x5c012' > @T/rlsha; exit 0"
+K_C_T_B_WARN = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) 2>&1 > /dev/null | sed -n '/warning:/p' > @T/warnings; exit 0"
 K_C_T_B_ERR = "(cd @D && @X/rux @B @L < @B) > /dev/null 2> @T/stderr; exit 0"
 K_C_T_B_VERR = "vs=@B; [ -s @T/hand ] && vs=$(cat @T/hand); (cd @D && @X/rulc \x22$vs\x22 @T/exe) 2> @T/stderr; exit 0"
 K_C_T_B_OUT = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) 2> /dev/null | @X/asm 2> /dev/null | @X/x64 > @T/exe 2> /dev/null && chmod +x @T/exe; in=/dev/null; [ -f @T/stdin ] && in=@T/stdin; if [ -s @T/rundir ]; then (cd @R/rux/tests/$(cat @T/rundir) && timeout 20 @T/exe $(cat @T/runargs) < \x22$in\x22 > @T/stdout 2> /dev/null); else (cd @D && timeout 20 @T/exe < \x22$in\x22 > @T/stdout 2> /dev/null); fi; exit 0"
@@ -193,7 +198,8 @@ fn sn(s: i64) -> i64 {
   if s == 2 { return "K_C_SEC2.off" }
   if s == 3 { return "K_C_SEC3.off" }
   if s == 4 { return "K_C_SEC4.off" }
-  return "K_C_SEC5.off"
+  if s == 5 { return "K_C_SEC5.off" }
+  return "K_C_SEC6.off"
 }
 
 fn sl(s: i64) -> i64 {
@@ -202,7 +208,8 @@ fn sl(s: i64) -> i64 {
   if s == 2 { return "K_C_SEC2.len" }
   if s == 3 { return "K_C_SEC3.len" }
   if s == 4 { return "K_C_SEC4.len" }
-  return "K_C_SEC5.len"
+  if s == 5 { return "K_C_SEC5.len" }
+  return "K_C_SEC6.len"
 }
 
 fn sf(s: i64) -> i64 {
@@ -211,7 +218,8 @@ fn sf(s: i64) -> i64 {
   if s == 2 { return "K_C_S2.off" }
   if s == 3 { return "K_C_S3.off" }
   if s == 4 { return "K_C_S4.off" }
-  return "K_C_S5.off"
+  if s == 5 { return "K_C_S5.off" }
+  return "K_C_S6.off"
 }
 
 fn sfl(s: i64) -> i64 {
@@ -220,7 +228,8 @@ fn sfl(s: i64) -> i64 {
   if s == 2 { return "K_C_S2.len" }
   if s == 3 { return "K_C_S3.len" }
   if s == 4 { return "K_C_S4.len" }
-  return "K_C_S5.len"
+  if s == 5 { return "K_C_S5.len" }
+  return "K_C_S6.len"
 }
 
 # feq(a, b, off, len): 1 when r_file[a..b) is the constant data [off, off + len)
@@ -745,6 +754,9 @@ fn run(r_args: region u8, r_out: region u8, r_globals: region i64, r_cmd: region
     if c_g[34] == 1 {
       sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_OUT.off", "K_C_T_B_OUT.len")
     }
+    if c_g[36] == 1 {
+      sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_WARN.off", "K_C_T_B_WARN.len")
+    }
     rewrite(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
     out::puts(r_out, r_globals, "K_C_BLESSED.off", "K_C_BLESSED.len")
   }
@@ -775,6 +787,9 @@ fn run_checks(r_args: region u8, r_out: region u8, r_globals: region i64, r_cmd:
   }
   if check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_LOWER.off", "K_C_T_LOWER.len") == 0 {
     return 0
+  }
+  if c_g[36] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_WARN.off", "K_C_T_WARN.len")
   }
   if c_g[32] == 1 {
     check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_ABSENT.off", "K_C_T_ABSENT.len")

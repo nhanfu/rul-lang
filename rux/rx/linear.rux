@@ -1,0 +1,848 @@
+# rux/rx/linear.rux: the checks of `linear struct` and of the `mut` and `move` marks at call sites
+# (doc/design/learn-from-blood.md, B). Front end only: it runs after parsing and before lowering.
+#
+# A value of a `linear struct` lives in a `let` or a parameter and is consumed exactly once on every path: passed on as
+# `move x`, given back with `return x`, or ended with `consume(x)` in the file that declares the struct. It can be read
+# (`x.f`) before that. It is never copied or stored.
+#
+# A function with region parameters writes some of them. A call writes `mut r` before such an argument; a missing `mut`
+# is a warning (one line for the whole program), a `mut` that does not belong is an error.
+
+use rx.defs
+use rx.base
+use rx.gen2
+use rx.refine
+use rx.size
+
+const LV_MAX = 60
+const LP_MAX = 32
+# twice FN_CAP, so the table is never full
+const FHT_SIZE = 32768
+const REW_MAX = 65536
+
+data d0 {
+K_CONSUME = "consume"
+K_LEN = "len"
+K_WRITE = "sys_write"
+K_LN_LOST = "a linear value is not consumed before it goes out of scope:"
+K_LN_USED = "a linear value is used after it was moved:"
+K_LN_COPY = "a linear value is passed on or copied only as `move x`:"
+K_LN_BRANCH = "a linear value is consumed on one path only, consume it on every path or on none:"
+K_LN_LOOP = "a linear value from outside the loop is consumed inside it:"
+K_LN_DROP = "the result of this call is a linear value, so bind it with `let` and consume it:"
+K_LN_OTHER = "a function with linear values uses a name in a form that is not checked (`x.f`, `move x`, `consume(x)`, `return x`):"
+K_LN_HOME = "`consume` ends a linear value of a struct declared in the same file:"
+K_LN_MOVE = "`move` passes a linear value on, and this is not one:"
+K_LN_VAR = "a linear value is declared with `let`, not `var`:"
+K_LN_STORE = "a linear struct cannot be stored in a region or a field:"
+K_LN_MANY = "too many linear values in one function (60) or loops inside each other (32):"
+K_MUT_RO = "the function does not write this region, so `mut` does not belong here:"
+K_MUT_OTHER = "`mut` stands before a region argument that the function writes, nowhere else:"
+K_WARN = ": warning: "
+K_MUT_W1 = "`"
+K_MUT_W2 = "` is written by the called function: write `mut "
+K_MUT_W3 = "`; such places in the program: "
+}
+
+# rec_is_linear(rk): the record rk was declared `linear struct`
+fn rec_is_linear(r_ob: region i64, rk: i64) -> i64 {
+  if rk < 0 || 62 < rk {
+    return 0
+  }
+  return (r_ob[defs::OB_LREC] >> rk) & 1
+}
+
+# ---------------------------------------------------------------- function names
+
+# name_hash(t): a hash of the text of the token t, a slot of OB_FHT
+fn name_hash(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  var i = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  var h = 0
+  loop {
+    break if !(i < e)
+    h = (h * 31 + i64(r_src[i])) & (FHT_SIZE - 1)
+    i = i + 1
+  }
+  return h
+}
+
+# fn_index(): every function by its name, once, for fn_at (open addressing; OB_FHT holds the index plus one)
+fn fn_index(r_src: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_ob: region i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < FHT_SIZE)
+    r_ob[defs::OB_FHT + i] = 0
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < r_globals[defs::G_NFN])
+    var h = name_hash(r_src, r_toks, r_funs[(i << 4) + defs::FN_TOK])
+    loop {
+      break if r_ob[defs::OB_FHT + h] == 0
+      h = (h + 1) & (FHT_SIZE - 1)
+    }
+    r_ob[defs::OB_FHT + h] = i + 1
+    i = i + 1
+  }
+  return 0
+}
+
+# fn_at(t): the function that the name token t names, or -1
+fn fn_at(r_src: region u8, r_toks: region i64, r_funs: region i64, r_ob: region i64, t: i64) -> i64 {
+  var h = name_hash(r_src, r_toks, t)
+  loop {
+    let f = r_ob[defs::OB_FHT + h] - 1
+    break if f < 0
+    if base::tkeqt(r_src, r_toks, r_funs[(f << 4) + defs::FN_TOK], t) == 1 {
+      return f
+    }
+    h = (h + 1) & (FHT_SIZE - 1)
+  }
+  return -1
+}
+
+# ---------------------------------------------------------------- region parameters that are written
+
+fn rpw_bit(r_ob: region i64, f: i64, i: i64) -> i64 {
+  return (r_ob[defs::OB_RPW + f] >> i) & 1
+}
+
+# rp_index(f, t): the number of the region parameter of f that the name token t names, or -1 (`r.x` names r)
+fn rp_index(r_src: region u8, r_toks: region i64, r_ast: region i64, r_ob: region i64, f: i64, t: i64) -> i64 {
+  var p = r_ob[defs::OB_RPL + f]
+  loop {
+    break if p == 0
+    if base::tkeqt(r_src, r_toks, r_ast[(p << 3) + defs::A_TOK], t) == 1 {
+      return r_ast[(p << 3) + defs::A_D]
+    }
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  return -1
+}
+
+# root_name(e): the name token of the region that the assigned place e is in, or -1
+fn root_name(r_ast: region i64, e0: i64) -> i64 {
+  var e = e0
+  loop {
+    break if e == 0
+    let k = r_ast[(e << 3) + defs::A_KIND]
+    if k == defs::E_IDENT {
+      return r_ast[(e << 3) + defs::A_TOK]
+    }
+    break if !(k == defs::E_INDEX || k == defs::E_RARR || k == defs::E_APATH)
+    e = r_ast[(e << 3) + defs::A_A]
+  }
+  return -1
+}
+
+# writes_of(f): one pass of the region parameters that the body of f writes; 1 when something was added
+fn writes_of(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_ob: region i64, f: i64) -> i64 {
+  let frec = r_funs[(f << 4) + defs::FN_NODE]
+  if frec == 0 || r_ast[(frec << 3) + defs::A_D] == 0 {
+    return 0
+  }
+  let before = r_ob[defs::OB_RPW + f]
+  var n = r_ast[(frec << 3) + defs::A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + defs::A_B])
+    let k = r_ast[(n << 3) + defs::A_KIND]
+    if k == defs::S_ASSIGN {
+      let t = root_name(r_ast, r_ast[(n << 3) + defs::A_A])
+      if 0 <= t {
+        let i = rp_index(r_src, r_toks, r_ast, r_ob, f, t)
+        if 0 <= i {
+          r_ob[defs::OB_RPW + f] = r_ob[defs::OB_RPW + f] | (1 << i)
+        }
+      }
+    }
+    if k == defs::E_CALL {
+      let ct = r_ast[(n << 3) + defs::A_TOK]
+      let g = fn_at(r_src, r_toks, r_funs, r_ob, ct)
+      let ro = g < 0 && (base::tkeq(r_src, r_toks, ct, "K_LEN.off", "K_LEN.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_WRITE.off", "K_WRITE.len") == 1)
+      var a = r_ast[(n << 3) + defs::A_A]
+      var pos = 0
+      loop {
+        break if a == 0
+        if r_ast[(a << 3) + defs::A_KIND] == defs::E_IDENT {
+          let i = rp_index(r_src, r_toks, r_ast, r_ob, f, r_ast[(a << 3) + defs::A_TOK])
+          if 0 <= i {
+            var w = 0
+            if g < 0 {
+              w = i64(!ro)
+            } else {
+              let p = gen3_rp_at(r_ast, r_ob, g, pos)
+              if 0 < p {
+                w = rpw_bit(r_ob, g, r_ast[(p << 3) + defs::A_D])
+              }
+            }
+            r_ob[defs::OB_RPW + f] = r_ob[defs::OB_RPW + f] | (w << i)
+          }
+        }
+        a = r_ast[(a << 3) + defs::A_NEXT]
+        pos = pos + 1
+      }
+    }
+    n = n + 1
+  }
+  return i64(before != r_ob[defs::OB_RPW + f])
+}
+
+# the region parameter node of the argument place pos of g, 0 for a value parameter
+fn gen3_rp_at(r_ast: region i64, r_ob: region i64, g: i64, pos: i64) -> i64 {
+  var p = r_ob[defs::OB_RPL + g]
+  loop {
+    break if p == 0
+    if r_ast[(p << 3) + defs::A_B] == pos {
+      return p
+    }
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+# rew_add(at): keeps the offset of a missing `mut` in ascending order, once; only the file itself is rewritten
+fn rew_add(r_ob: region i64, at: i64, end: i64) -> i64 {
+  let n = r_ob[defs::OB_REWN]
+  if !(at < end) || !(n < REW_MAX) {
+    return 0
+  }
+  var i = n
+  loop {
+    break if i == 0
+    break if r_ob[defs::OB_REWP + i - 1] < at
+    if r_ob[defs::OB_REWP + i - 1] == at {
+      return 0
+    }
+    i = i - 1
+  }
+  var j = n
+  loop {
+    break if !(i < j)
+    r_ob[defs::OB_REWP + j] = r_ob[defs::OB_REWP + j - 1]
+    j = j - 1
+  }
+  r_ob[defs::OB_REWP + i] = at
+  r_ob[defs::OB_REWN] = n + 1
+  return 0
+}
+
+# rewrite(): the source of the file with `mut ` before every offset kept by rew_add
+fn rewrite(r_src: region u8, r_globals: region i64, r_text: region u8, r_ob: region i64) -> i64 {
+  r_text[1024] = u8(109)
+  r_text[1025] = u8(117)
+  r_text[1026] = u8(116)
+  r_text[1027] = u8(32)
+  var prev = 0
+  var i = 0
+  loop {
+    break if !(i < r_ob[defs::OB_REWN])
+    let at = r_ob[defs::OB_REWP + i]
+    sys_write(1, r_src, prev, at - prev)
+    sys_write(1, r_text, 1024, 4)
+    prev = at
+    i = i + 1
+  }
+  sys_write(1, r_src, prev, r_ob[defs::OB_REWL] - prev)
+  return 0
+}
+
+# marks(): every call of a function with region parameters against what it writes; then every `mut` that is left over
+fn marks(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var f = 0
+  loop {
+    break if !(f < r_globals[defs::G_NFN])
+    let frec = r_funs[(f << 4) + defs::FN_NODE]
+    if frec != 0 && r_ast[(frec << 3) + defs::A_D] != 0 {
+      var n = r_ast[(frec << 3) + defs::A_A]
+      loop {
+        break if !(n < r_ast[(frec << 3) + defs::A_B])
+        if r_ast[(n << 3) + defs::A_KIND] == defs::E_CALL {
+          let g = fn_at(r_src, r_toks, r_funs, r_ob, r_ast[(n << 3) + defs::A_TOK])
+          if 0 < gen2::rp_n(r_ob, g) {
+            var a = r_ast[(n << 3) + defs::A_A]
+            var pos = 0
+            loop {
+              break if a == 0
+              let p = gen3_rp_at(r_ast, r_ob, g, pos)
+              if 0 < p && r_ast[(a << 3) + defs::A_KIND] == defs::E_IDENT {
+                let w = rpw_bit(r_ob, g, r_ast[(p << 3) + defs::A_D])
+                let m = r_ast[(a << 3) + defs::A_E]
+                if m == 1 && w == 0 {
+                  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(a << 3) + defs::A_TOK], "K_MUT_RO.off", "K_MUT_RO.len")
+                }
+                if m == 1 {
+                  r_ast[(a << 3) + defs::A_E] = 3
+                }
+                if m == 0 && w == 1 {
+                  if r_ob[defs::OB_WARN] == 0 {
+                    r_ob[defs::OB_WTOK] = r_ast[(a << 3) + defs::A_TOK]
+                  }
+                  r_ob[defs::OB_WARN] = r_ob[defs::OB_WARN] + 1
+                  if r_ob[defs::OB_REW] == 1 {
+                    rew_add(r_ob, base::mod_s(r_src, r_toks, r_mod, r_ast[(a << 3) + defs::A_TOK]), r_ob[defs::OB_REWL])
+                  }
+                }
+              }
+              a = r_ast[(a << 3) + defs::A_NEXT]
+              pos = pos + 1
+            }
+          }
+        }
+        n = n + 1
+      }
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+# leftover(): a `mut` or `move` that no check took
+fn leftover(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var n = 1
+  loop {
+    break if !(n < r_globals[defs::G_NN])
+    if r_ast[(n << 3) + defs::A_KIND] == defs::E_IDENT {
+      let m = r_ast[(n << 3) + defs::A_E]
+      if m == 1 {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(n << 3) + defs::A_TOK], "K_MUT_OTHER.off", "K_MUT_OTHER.len")
+      }
+      if m == 2 {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(n << 3) + defs::A_TOK], "K_LN_MOVE.off", "K_LN_MOVE.len")
+      }
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+# warn_marks(): the one warning of the missing `mut`s, at the end of a successful lowering
+fn warn_marks(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  if r_ob[defs::OB_WARN] == 0 {
+    return 0
+  }
+  let t = r_ob[defs::OB_WTOK]
+  let dst = r_globals[defs::G_DST]
+  r_globals[defs::G_DST] = 2
+  r_globals[defs::G_ML] = 1024
+  base::putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_WARN.off", "K_WARN.len")
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_MUT_W1.off", "K_MUT_W1.len")
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, t)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_MUT_W2.off", "K_MUT_W2.len")
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, t)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_MUT_W3.off", "K_MUT_W3.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, r_ob[defs::OB_WARN])
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  sys_write(2, r_text, 1024, r_globals[defs::G_ML] - 1024)
+  r_globals[defs::G_DST] = dst
+  return 0
+}
+
+# ---------------------------------------------------------------- linear values
+
+# OB_LV holds 4 words for each live linear value: name token, record, loop depth, 0. OB_LPS holds 4 words for each
+# enclosing loop: label token, values at its entry, state at its entry, 0.
+
+fn ln_err(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, off: i64, len: i64) -> i64 {
+  return base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, off, len)
+}
+
+# tok_is(t, v): the token t is the name token v, or a field path of it (`v.f`)
+fn tok_is(r_src: region u8, r_toks: region i64, t: i64, v: i64) -> i64 {
+  let s = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  let vs = r_toks[(v << 2) + defs::TK_START]
+  let n = r_toks[(v << 2) + defs::TK_END] - vs
+  if e < 0 || e - s < n || base::bytes_eq(r_src, s, vs, n) == 0 {
+    return 0
+  }
+  if e - s == n {
+    return 1
+  }
+  if i64(r_src[s + n]) == 46 {
+    return 2
+  }
+  return 0
+}
+
+# ln_find(t): the live linear value that the token t names (the last declared wins), or -1
+fn ln_find(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var i = r_ob[defs::OB_NLV] - 1
+  loop {
+    break if i < 0
+    if 0 < tok_is(r_src, r_toks, t, r_ob[defs::OB_LNV + 4 * i]) {
+      return i
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+# ln_named(t): the token t spells one of the names that a linear value of this function has had
+fn ln_named(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[defs::OB_NLNM])
+    if 0 < tok_is(r_src, r_toks, t, r_ob[defs::OB_LNM + i]) {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn ln_add(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, rk: i64) -> i64 {
+  let n = r_ob[defs::OB_NLV]
+  let m = r_ob[defs::OB_NLNM]
+  if !(n < LV_MAX && m < LV_MAX) {
+    ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_LN_MANY.off", "K_LN_MANY.len")
+  }
+  r_ob[defs::OB_LNV + 4 * n] = t
+  r_ob[defs::OB_LNV + 4 * n + 1] = rk
+  r_ob[defs::OB_NLV] = n + 1
+  r_ob[defs::OB_LNM + m] = t
+  r_ob[defs::OB_NLNM] = m + 1
+  return n
+}
+
+# ln_type(e): the linear record of the value of the expression e, or -1
+fn ln_type(r_src: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_ob: region i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  var rk = -1
+  if k == defs::E_REC {
+    rk = r_ast[(e << 3) + defs::A_B]
+  }
+  if k == defs::E_CALL {
+    let g = fn_at(r_src, r_toks, r_funs, r_ob, r_ast[(e << 3) + defs::A_TOK])
+    if 0 <= g {
+      rk = r_ob[defs::OB_FREC + g] - 1
+    }
+  }
+  if k == defs::E_IDENT && r_ast[(e << 3) + defs::A_E] != 0 {
+    let v = ln_find(r_src, r_toks, r_ob, r_ast[(e << 3) + defs::A_TOK])
+    if 0 <= v {
+      rk = r_ob[defs::OB_LNV + 4 * v + 1]
+    }
+  }
+  if rec_is_linear(r_ob, rk) == 1 {
+    return rk
+  }
+  return -1
+}
+
+# ex(e, st): the state after the expression e (a bit for each consumed value)
+fn ex(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, e: i64, st0: i64) -> i64 {
+  if e == 0 {
+    return st0
+  }
+  var st = st0
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  if k == defs::E_IDENT {
+    let t = r_ast[(e << 3) + defs::A_TOK]
+    if ln_named(r_src, r_toks, r_ob, t) == 1 {
+      r_ob[defs::OB_LSEEN] = r_ob[defs::OB_LSEEN] + 1
+    }
+    let v = ln_find(r_src, r_toks, r_ob, t)
+    if v < 0 {
+      return st
+    }
+    if ((st >> v) & 1) == 1 {
+      ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_LN_USED.off", "K_LN_USED.len")
+    }
+    if tok_is(r_src, r_toks, t, r_ob[defs::OB_LNV + 4 * v]) == 2 {
+      return st
+    }
+    if r_ast[(e << 3) + defs::A_E] != 2 {
+      ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_LN_COPY.off", "K_LN_COPY.len")
+    }
+    r_ast[(e << 3) + defs::A_E] = 4
+    return st | (1 << v)
+  }
+  if k == defs::E_BIN || k == defs::E_INDEX || k == defs::E_RARR {
+    st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A], st)
+    return ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_B], st)
+  }
+  if k == defs::E_UN || k == defs::X_FINIT {
+    return ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A], st)
+  }
+  if k == defs::E_IFV {
+    st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A], st)
+    let a = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_B], st)
+    let b = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_C], st)
+    return join(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, a, b)
+  }
+  if k == defs::E_CALL || k == defs::E_REC || k == defs::E_ALIT {
+    var a = r_ast[(e << 3) + defs::A_A]
+    loop {
+      break if a == 0
+      st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, st)
+      a = r_ast[(a << 3) + defs::A_NEXT]
+    }
+  }
+  return st
+}
+
+# join(a, b): the state after two paths (-1: the path has left); both must have consumed the same values
+fn join(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, a: i64, b: i64) -> i64 {
+  if a == -1 {
+    return b
+  }
+  if b == -1 || a == b {
+    return a
+  }
+  var v = 0
+  loop {
+    break if ((a >> v) & 1) != ((b >> v) & 1)
+    v = v + 1
+  }
+  ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_LNV + 4 * v], "K_LN_BRANCH.off", "K_LN_BRANCH.len")
+  return a
+}
+
+# all_consumed(from, st): every value declared at `from` or later is consumed
+fn all_consumed(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, from: i64, st: i64) -> i64 {
+  var v = from
+  loop {
+    break if !(v < r_ob[defs::OB_NLV])
+    if ((st >> v) & 1) == 0 {
+      ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_LNV + 4 * v], "K_LN_LOST.off", "K_LN_LOST.len")
+    }
+    v = v + 1
+  }
+  return 0
+}
+
+# blk(first, st): the statements of a block; -1 when the block is left by return, break or continue
+fn blk(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, first: i64, st0: i64) -> i64 {
+  let base0 = r_ob[defs::OB_NLV]
+  var st = st0
+  var s = first
+  loop {
+    break if s == 0 || st == -1
+    st = stm(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, s, st)
+    s = r_ast[(s << 3) + defs::A_NEXT]
+  }
+  if st != -1 {
+    all_consumed(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, base0, st)
+    st = st & ((1 << base0) - 1)
+  }
+  r_ob[defs::OB_NLV] = base0
+  return st
+}
+
+# inv(x, st): the names in a loop invariant are reads
+fn inv(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, x: i64, st: i64) -> i64 {
+  if x != 0 {
+    ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(x << 3) + defs::A_A], st)
+  }
+  return 0
+}
+
+fn loop_body(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64, st: i64) -> i64 {
+  let d = r_ob[defs::OB_NLP]
+  if !(d < LP_MAX) {
+    ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_TOK], "K_LN_MANY.off", "K_LN_MANY.len")
+  }
+  r_ob[defs::OB_LPL + 4 * d] = r_ast[(s << 3) + defs::A_D]
+  r_ob[defs::OB_LPL + 4 * d + 1] = r_ob[defs::OB_NLV]
+  r_ob[defs::OB_LPL + 4 * d + 2] = st
+  r_ob[defs::OB_NLP] = d + 1
+  let a = blk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_B], st)
+  r_ob[defs::OB_NLP] = d
+  if a != -1 {
+    outer_same(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_NLV], st, a)
+  }
+  return st
+}
+
+# outer_same(n, entry, now): the first n values are as at the loop entry
+fn outer_same(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, n: i64, entry: i64, now: i64) -> i64 {
+  var v = 0
+  loop {
+    break if !(v < n)
+    if ((entry >> v) & 1) != ((now >> v) & 1) {
+      ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_LNV + 4 * v], "K_LN_LOOP.off", "K_LN_LOOP.len")
+    }
+    v = v + 1
+  }
+  return 0
+}
+
+# jump(s, st): a break or continue: the loop it leaves (by its label) keeps the outer values, its own are consumed
+fn jump(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64, st: i64) -> i64 {
+  var d = r_ob[defs::OB_NLP] - 1
+  let lab = r_ast[(s << 3) + defs::A_A]
+  if lab != 0 {
+    loop {
+      break if d <= 0 || (r_ob[defs::OB_LPL + 4 * d] != 0 && base::tkeqt(r_src, r_toks, r_ob[defs::OB_LPL + 4 * d], lab) == 1)
+      d = d - 1
+    }
+  }
+  if d < 0 {
+    return 0
+  }
+  let n = r_ob[defs::OB_LPL + 4 * d + 1]
+  all_consumed(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, n, st)
+  outer_same(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, n, r_ob[defs::OB_LPL + 4 * d + 2], st)
+  return 0
+}
+
+# the statement `consume(x)`: it ends x and becomes `if 1 == 0 {}`, so no later pass sees it
+fn consume_stmt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64, call: i64, st: i64) -> i64 {
+  let ct = r_ast[(call << 3) + defs::A_TOK]
+  let a = r_ast[(call << 3) + defs::A_A]
+  if a == 0 || r_ast[(a << 3) + defs::A_NEXT] != 0 || r_ast[(a << 3) + defs::A_KIND] != defs::E_IDENT {
+    ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ct, "K_LN_HOME.off", "K_LN_HOME.len")
+  }
+  let t = r_ast[(a << 3) + defs::A_TOK]
+  if ln_named(r_src, r_toks, r_ob, t) == 1 {
+    r_ob[defs::OB_LSEEN] = r_ob[defs::OB_LSEEN] + 1
+  }
+  let v = ln_find(r_src, r_toks, r_ob, t)
+  if v < 0 || tok_is(r_src, r_toks, t, r_ob[defs::OB_LNV + 4 * v]) != 1 || r_ob[defs::OB_LRU + r_ob[defs::OB_LNV + 4 * v + 1]] != r_mod[defs::M_CUR] {
+    ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_LN_HOME.off", "K_LN_HOME.len")
+  }
+  if ((st >> v) & 1) == 1 {
+    ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_LN_USED.off", "K_LN_USED.len")
+  }
+  let one = size::synth_int(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1, ct)
+  let zero = size::synth_int(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, ct)
+  let eq = refine::td_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_EQ, r_toks[(ct << 2) + defs::TK_START], r_toks[(ct << 2) + defs::TK_START], ct)
+  let l = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::E_INT, one)
+  let r = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::E_INT, zero)
+  let c = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::E_BIN, eq)
+  r_ast[(c << 3) + defs::A_A] = l
+  r_ast[(c << 3) + defs::A_B] = r
+  r_ast[(s << 3) + defs::A_KIND] = defs::S_IF
+  r_ast[(s << 3) + defs::A_A] = c
+  r_ast[(s << 3) + defs::A_B] = 0
+  r_ast[(s << 3) + defs::A_C] = 0
+  return st | (1 << v)
+}
+
+fn stm(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64, st0: i64) -> i64 {
+  var st = st0
+  let k = r_ast[(s << 3) + defs::A_KIND]
+  let a = r_ast[(s << 3) + defs::A_A]
+  let t = r_ast[(s << 3) + defs::A_TOK]
+  if k == defs::S_LET || k == defs::S_VAR {
+    var rk = -1
+    if a != 0 {
+      rk = ln_type(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, a)
+      st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, st)
+    }
+    if rk < 0 && rec_is_linear(r_ob, r_ast[(s << 3) + defs::A_D] - 1) == 1 {
+      rk = r_ast[(s << 3) + defs::A_D] - 1
+    }
+    if 0 <= rk {
+      if k == defs::S_VAR {
+        ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_LN_VAR.off", "K_LN_VAR.len")
+      }
+      let v = ln_add(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, rk)
+      st = st & ((1 << v) - 1)
+    }
+    return st
+  }
+  if k == defs::S_ASSIGN {
+    st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_B], st)
+    return ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, st)
+  }
+  if k == defs::S_EXPR {
+    if r_ast[(a << 3) + defs::A_KIND] == defs::E_CALL {
+      let ct = r_ast[(a << 3) + defs::A_TOK]
+      if base::tkeq(r_src, r_toks, ct, "K_CONSUME.off", "K_CONSUME.len") == 1 && fn_at(r_src, r_toks, r_funs, r_ob, ct) < 0 {
+        return consume_stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s, a, st)
+      }
+    }
+    if 0 <= ln_type(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, a) {
+      ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(a << 3) + defs::A_TOK], "K_LN_DROP.off", "K_LN_DROP.len")
+    }
+    return ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, st)
+  }
+  if k == defs::S_RET {
+    if a != 0 {
+      if r_ast[(a << 3) + defs::A_KIND] == defs::E_IDENT && 0 <= ln_find(r_src, r_toks, r_ob, r_ast[(a << 3) + defs::A_TOK]) && r_ast[(a << 3) + defs::A_E] == 0 {
+        r_ast[(a << 3) + defs::A_E] = 2
+      }
+      st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, st)
+    }
+    all_consumed(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 0, st)
+    return -1
+  }
+  if k == defs::S_IF {
+    st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, st)
+    let x = blk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_B], st)
+    let y = blk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_C], st)
+    return join(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, x, y)
+  }
+  if k == defs::S_WHILE || k == defs::S_LOOP {
+    if k == defs::S_WHILE {
+      st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, st)
+    }
+    inv(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_E], st)
+    return loop_body(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, s, st)
+  }
+  if k == defs::S_BREAK || k == defs::S_CONT {
+    let c = r_ast[(s << 3) + defs::A_B]
+    st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, c, st)
+    jump(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s, st)
+    if c == 0 {
+      return -1
+    }
+    return st
+  }
+  if k == defs::S_SWITCH {
+    st = ex(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, a, st)
+    var out = -1
+    if r_ast[(s << 3) + defs::A_E] == 1 {
+      out = blk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_C], st)
+    } else {
+      out = st
+    }
+    var arm = r_ast[(s << 3) + defs::A_B]
+    loop {
+      break if arm == 0
+      let x = blk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(arm << 3) + defs::A_B], st)
+      out = join(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, out, x)
+      arm = r_ast[(arm << 3) + defs::A_NEXT]
+    }
+    return out
+  }
+  if k == defs::S_LEASE {
+    return blk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(s << 3) + defs::A_B], st)
+  }
+  return st
+}
+
+# names_in_body(f): the tokens of the body of f that spell a linear name, without the ones that declare it or name a field
+fn names_in_body(r_src: region u8, r_globals: region i64, r_toks: region i64, r_funs: region i64, r_ob: region i64, f: i64) -> i64 {
+  var t = r_funs[(f << 4) + defs::FN_TOK]
+  loop {
+    break if r_toks[(t << 2) + defs::TK_KIND] == defs::T_LBRACE || r_toks[(t << 2) + defs::TK_KIND] == defs::T_EOF
+    t = t + 1
+  }
+  var depth = 0
+  var n = 0
+  loop {
+    let k = r_toks[(t << 2) + defs::TK_KIND]
+    break if k == defs::T_EOF
+    if k == defs::T_LBRACE {
+      depth = depth + 1
+    }
+    if k == defs::T_RBRACE {
+      depth = depth - 1
+      break if depth == 0
+    }
+    if k == defs::T_IDENT && ln_named(r_src, r_toks, r_ob, t) == 1 && r_toks[((t + 1) << 2) + defs::TK_KIND] != defs::T_COLON {
+      let p = t - 1
+      let decl = r_toks[(p << 2) + defs::TK_KIND] == defs::T_IDENT && (base::tkeq(r_src, r_toks, p, "K_LET.off", "K_LET.len") == 1 || base::tkeq(r_src, r_toks, p, "K_VAR.off", "K_VAR.len") == 1)
+      if !decl {
+        n = n + 1
+      }
+    }
+    t = t + 1
+  }
+  return n
+}
+
+data d1 {
+K_LET = "let"
+K_VAR = "var"
+}
+
+# linear_all(): the linear values of every function
+fn linear_all(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  var f = 0
+  loop {
+    break if !(f < r_globals[defs::G_NFN])
+    let frec = r_funs[(f << 4) + defs::FN_NODE]
+    if frec != 0 && r_ast[(frec << 3) + defs::A_D] != 0 {
+      r_mod[defs::M_CUR] = r_toks[(r_funs[(f << 4) + defs::FN_TOK] << 2) + defs::TK_POS] >> 44
+      r_ob[defs::OB_NLV] = 0
+      r_ob[defs::OB_NLNM] = 0
+      r_ob[defs::OB_NLP] = 0
+      r_ob[defs::OB_LSEEN] = 0
+      var p = r_funs[(f << 4) + defs::FN_PARAMS]
+      var st = 0
+      loop {
+        break if p == 0
+        let rk = r_ast[(p << 3) + defs::A_C] - 1
+        if rec_is_linear(r_ob, rk) == 1 {
+          ln_add(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(p << 3) + defs::A_TOK], rk)
+        }
+        p = r_ast[(p << 3) + defs::A_NEXT]
+      }
+      var s = r_funs[(f << 4) + defs::FN_BODY]
+      loop {
+        break if s == 0 || st == -1
+        st = stm(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, s, st)
+        s = r_ast[(s << 3) + defs::A_NEXT]
+      }
+      if st != -1 {
+        all_consumed(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 0, st)
+      }
+      if 0 < r_ob[defs::OB_NLNM] && names_in_body(r_src, r_globals, r_toks, r_funs, r_ob, f) != r_ob[defs::OB_LSEEN] {
+        ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_LNM], "K_LN_OTHER.off", "K_LN_OTHER.len")
+      }
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+# check_all(): B of learn-from-blood, after parsing
+fn check_all(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_funs: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  let cur = r_mod[defs::M_CUR]
+  fn_index(r_src, r_globals, r_toks, r_funs, r_ob)
+  var f = 0
+  loop {
+    break if !(f < r_globals[defs::G_NFN])
+    r_ob[defs::OB_RPW + f] = 0
+    f = f + 1
+  }
+  var more = 1
+  loop {
+    break if more == 0
+    more = 0
+    f = 0
+    loop {
+      break if !(f < r_globals[defs::G_NFN])
+      if 0 < gen2::rp_n(r_ob, f) {
+        more = more | writes_of(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, f)
+      }
+      f = f + 1
+    }
+  }
+  if 0 < r_ob[defs::OB_LREC] {
+    var j = 0
+    loop {
+      break if !(j < r_globals[defs::G_NREG])
+      if rec_is_linear(r_ob, r_globals[j + defs::REGREC] - 1) == 1 {
+        ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_regs[(j << 3) + defs::R_TOK], "K_LN_STORE.off", "K_LN_STORE.len")
+      }
+      j = j + 1
+    }
+    var rk = 0
+    loop {
+      break if !(rk < r_globals[defs::G_NREC])
+      var fi = r_globals[(rk << 2) + defs::REC_TAB + 1]
+      let fe = fi + r_globals[(rk << 2) + defs::REC_TAB + 2]
+      loop {
+        break if !(fi < fe)
+        let code = r_globals[(fi << 2) + defs::FLD_TAB + 1]
+        if 3 <= code && rec_is_linear(r_ob, code - 3) == 1 {
+          ln_err(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_globals[(fi << 2) + defs::FLD_TAB], "K_LN_STORE.off", "K_LN_STORE.len")
+        }
+        fi = fi + 1
+      }
+      rk = rk + 1
+    }
+    linear_all(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+  }
+  r_mod[defs::M_CUR] = cur
+  marks(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+  leftover(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  return 0
+}

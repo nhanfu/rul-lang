@@ -273,6 +273,7 @@ Vì khối `# case` nằm sau code, nó không đổi số dòng của code, nê
 | `.link` | `link: OTHER` và `link-output: TEXT` | |
 | `.ast` | phần `ast` | |
 | `.gold` | `gold: PATH` | vẫn đọc `rux/golden/x64`, thư mục đó không thuộc phạm vi này |
+| `.warn` | phần `warnings` | các dòng `warning:` của một lần chạy `rux` thành công; phần rỗng là không có cảnh báo (file đi kèm này đến từ learn-from-blood B, thêm vào khi gộp nhánh) |
 | `.conv` | `conv: PATH` | vẫn đọc `rux/golden/conv` |
 | `.skip` | `skip` | hôm nay không còn file nào |
 
@@ -282,7 +283,7 @@ Một file có thể vừa là case vừa có khối `test` (ví dụ một chư
 
 ### 6.3 `--bless`
 
-`rul test --bless FILE...` ghi lại các phần `rul`, `ast`, `stderr`, `stdout` và `rl-sha256` của case từ compiler hiện tại, giữ nguyên code. Giống `check_rux.sh --bless` hôm nay (chỉ ghi `.rul`, `.rl`, `.ast`) nhưng cho mọi phần văn bản. Người sửa phải đọc diff như hôm nay. `exit:` và các giá trị trong `expect` không bao giờ được bless.
+`rul test --bless FILE...` ghi lại các phần `rul`, `ast`, `stderr`, `stdout`, `warnings` và `rl-sha256` của case từ compiler hiện tại, giữ nguyên code. Giống `check_rux.sh --bless` hôm nay (chỉ ghi `.rul`, `.rl`, `.ast`) nhưng cho mọi phần văn bản. Người sửa phải đọc diff như hôm nay. `exit:` và các giá trị trong `expect` không bao giờ được bless.
 
 `zigref/gen.sh` đổi theo: ghi phần `stdout` của case thay vì file `.out`.
 

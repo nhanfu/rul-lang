@@ -22,13 +22,20 @@ src_of() { # the source of tool $1: rux/<name>.rux when it exists (built through
     *) if [ -f "$S/$1.rux" ]; then echo "$S/$1.rux"; else echo "$S/$1.rul"; fi ;;
   esac
 }
+# The sources of the compiler and its tools write their regions without `mut`: seed-rux, which lowers rux.rux in stage 1,
+# does not know the mark yet. Their one warning for it is left out here; every other line of stderr is kept.
+quiet_mut() {
+  rm -f "$O/failed"
+  { { "$@" 2>&1 >&3 3>&- || : > "$O/failed"; } | { grep -v 'warning: .* is written by the called function: write `mut' >&2 || true; }; } 3>&1
+  [ ! -e "$O/failed" ]
+}
 step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifier)
   src=$(src_of "$4")
   case $src in
     *.rux) if [ "$4" = rux ]; then
              case $5 in s1) RUXC=$S/seed-rux/rux ;; s2) RUXC=$O/rux.s1 ;; *) RUXC=$O/rux.s2 ;; esac
            else RUXC=$O/rux.$5; fi
-           "$RUXC" "$4.rux" "--lib=$S/../stdlib" "--lib=$S" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
+           quiet_mut "$RUXC" "$4.rux" "--lib=$S/../stdlib" "--lib=$S" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
            "$1" < "$O/$4.lowered.rul" > "$O/$4.rl"; rm -f "$O/$4.lowered.rul" ;;
     *) "$1" < "$src" > "$O/$4.rl" ;;
   esac
@@ -72,8 +79,11 @@ rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$
 sum() { sha256sum | cut -c1-64; }
 key() {
   rux "$1" $MK --units "--lib=$2" < "$3" > "$P.d" 2> /dev/null || return 1
-  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2"; sum < "$3"
-    while read -r n p; do printf '%s %s\n' "$n" "$p"; sum < "$p" || return 1; done < "$P.d"; } | sum
+  ! grep -q '^package ' "$P.d" || return 1
+  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2"; cat "$P.d"
+    { printf '%s\n' "$3"; sed 's/^[^ ]* //' "$P.d"; } | tr '\n' '\0' | xargs -0 sha256sum || echo failed; } > "$P.k"
+  ! grep -qx failed "$P.k" || return 1
+  sum < "$P.k"
 }
 obligations() {
   K=
@@ -86,9 +96,42 @@ obligations() {
     cp "$P.n" "$C/tmp.$$.$I" 2> /dev/null && mv "$C/tmp.$$.$I" "$C/$K" 2> /dev/null || rm -f "$C/tmp.$$.$I"
   fi
 }
+# store SRC NAME: put a copy of the file SRC in the cache of the whole program (beside the module cache), atomically
+store() {
+  mkdir -p "$PC" 2> /dev/null && cp "$1" "$PC/tmp.$$" 2> /dev/null && mv "$PC/tmp.$$" "$PC/$2" 2> /dev/null || rm -f "$PC/tmp.$$"
+}
+# kernel FILE ERR: the proof kernel on the obligations FILE; its stderr goes to ERR. Only an acceptance is kept, under the
+# digest of the obligations and of the kernel, so a hit is the same answer the kernel would give.
+kernel() {
+  KK=
+  if [ -n "$PC" ]; then
+    KK=k.$({ printf '%s\n' "$KH"; sum < "$1"; } | sum)
+    if [ -f "$PC/$KK" ]; then : > "$2"; return 0; fi
+  fi
+  "$D/oblig" < "$1" > /dev/null 2> "$2" || return 1
+  if [ -n "$KK" ]; then store /dev/null "$KK"; fi
+}
+# generate MODE NAME OUT ERR: the obligations of the whole program (MODE --oblig, --oblig-data or --oblig-jumps). A
+# result that was written is kept under the digest of every source that goes into it (the units list), the rux binary,
+# rux.toml and the mode; a failure is never kept.
+generate() {
+  GK=
+  P=$O.main
+  if [ -n "$PC" ]; then
+    MK=
+    GK=$(key "$2" "$(dirname "$2")" "$2") && GK=p.$({ printf '%s %s\n' "$1" "$GK"; [ -z "$MF" ] || sum < "$(dirname "$2")/rux.toml"; } | sum) || GK=
+    if [ -n "$GK" ] && [ -s "$PC/$GK" ] && cp "$PC/$GK" "$3" 2> /dev/null; then : > "$4"; return 0; fi
+  fi
+  rux "$2" $1 < "$2" > "$3" 2> "$4" || return 1
+  if [ -n "$GK" ] && [ -s "$3" ]; then
+    MK=
+    NOW=$(key "$2" "$(dirname "$2")" "$2") && NOW=p.$({ printf '%s %s\n' "$1" "$NOW"; [ -z "$MF" ] || sum < "$(dirname "$2")/rux.toml"; } | sum) || NOW=
+    if [ "$GK" = "$NOW" ]; then store "$3" "$GK"; fi
+  fi
+}
 module() {
   if obligations "$1" "$2" "$3"; then
-    if "$D/oblig" < "$P.n" > /dev/null 2> "$P.e"; then echo proved; else echo refused; fi
+    if kernel "$P.n" "$P.e"; then echo proved; else echo refused; fi
   else
     echo alone
   fi > "$P.s"
@@ -128,10 +171,11 @@ case $1 in
       trap 'rm -f "$T" "$V" "$X" "$E" "$O" "$O".*' EXIT
       C=${RUX_OBLIG_CACHE-${HOME:+$HOME/.cache/rux-oblig}}
       J=$(nproc 2> /dev/null) || J=1
-      ( if rux "$1" --oblig < "$1" > "$O" 2> "$O.g"; then echo proved; else echo none; fi > "$O.s" ) &
+      PC=
+      if [ -n "$C" ]; then PC=$C-program; RH=$(sum < "$D/rux"); KH=$(sum < "$D/oblig"); fi
+      ( if generate --oblig "$1" "$O" "$O.g"; then echo proved; else echo none; fi > "$O.s" ) &
       if [ -n "$MF" ] || grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; then
         rux "$1" --units < "$1" > "$O.u"
-        if [ -n "$C" ]; then RH=$(sum < "$D/rux"); fi
         I=0
         while read -r m f; do
           unit
@@ -154,19 +198,19 @@ case $1 in
       wait
       if [ "$(cat "$O.s")" = proved ]; then
         if ! merged "$1"; then cat "$E" >&2; exit 1; fi
-        if ! "$D/oblig" < "$O" > /dev/null 2> "$E"; then cat "$E" >&2; exit 1; fi
+        if ! kernel "$O" "$E"; then cat "$E" >&2; exit 1; fi
         PR=--proved
       elif [ "$(head -n 1 "$1")" = "# proof_index" ]; then
-        if ! rux "$1" --oblig-jumps < "$1" > "$O" 2> "$O.g"; then cat "$O.g" >&2; exit 1; fi
-        if ! merged "$1" || ! "$D/oblig" < "$O" > /dev/null 2> "$E"; then cat "$E" >&2; exit 1; fi
+        if ! generate --oblig-jumps "$1" "$O" "$O.g"; then cat "$O.g" >&2; exit 1; fi
+        if ! merged "$1" || ! kernel "$O" "$E"; then cat "$E" >&2; exit 1; fi
         PR=--proved
       else
         NV="the proof obligations cannot be written"
-        if ! rux "$1" --oblig-data < "$1" > "$O" 2> "$O.g"; then
+        if ! generate --oblig-data "$1" "$O" "$O.g"; then
           NV="$NV: $(grep -v '^warning:' "$O.g" | head -n 1)"
         elif ! merged "$1"; then
           NV="$NV: $(head -n 1 "$E")"
-        elif "$D/oblig" < "$O" > /dev/null 2> "$E"; then
+        elif kernel "$O" "$E"; then
           NV=; PR=--proved
         else
           cp "$E" "$O.g"
@@ -235,6 +279,7 @@ chmod +x "$2"
 SH
 cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$O/"
 chmod +x "$O/rulc"
+cp "$S/rewrite.sh" "$O/rul-rewrite" && chmod +x "$O/rul-rewrite"
 # the other backends and tools, which the `rul` command driver runs from its own directory
 sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux"
 sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" > "$O/aarch64_macos.rux"
@@ -245,13 +290,13 @@ for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "op
     "report_issue $O/report_issue.rux" \
     "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
-  "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
+  quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done
 rm -f "$O/x64w.rux" "$O/aarch64_macos.rux"
 # the `rul` command driver
-"$O/rulc" --no-kernel "$S/cli.rux" "$O/rul"
+quiet_mut "$O/rulc" --no-kernel "$S/cli.rux" "$O/rul"
 # rul-bench: the same driver with BENCH = 1 (the bench functions of rux/cli.rux)
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rux" > "$O/bench.rux"
-"$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
+quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
 rm -f "$O/bench.rux"
 echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"

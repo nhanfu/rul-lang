@@ -70,7 +70,7 @@ rux/build/rulc x.rux out            # rux, asm, vfy, x64
 Full check:
 
 ```sh
-sh rux/bootstrap.sh && sh rux/check_rux.sh && sh rux/check_rux_coverage.sh \
+sh rux/bootstrap.sh && sh rux/check_rux.sh && sh rux/check_docs.sh && sh rux/check_verify.sh && sh rux/check_rewrite.sh && sh rux/check_proof_cache.sh && sh rux/check_rux_coverage.sh \
  && sh rux/check_asm.sh rux/tests/asm/*.rul && sh rux/check_cli.sh && sh rux/check_cli_rux.sh \
  && sh rux/check_vfy.sh && sh rux/check_x64.sh && sh rux/check_aarch64.sh && sh rux/tier0/check_tier0.sh \
  && sh rux/tier0/check_tier0_f64.sh && sh rux/tools/check_tools.sh && sh rux/check_bench.sh && sh rux/check_rux_comments.sh
@@ -86,6 +86,12 @@ To list the messages again: `grep -E '^\s*K_S[0-9]+ = "' rux/rux.rux` (the data 
 2. `sh rux/bootstrap.sh`; stage 2 and stage 3 must match.
 3. Run the check of the tool (the full list above). A change that must keep the output byte for byte the same is checked by lowering both versions and comparing `asm` output (`rux < new.rux | asm | sha256sum`).
 4. The seed `rux/seed-rux/rux` changes only when `rux.rux` starts to use a construct the seed does not know.
+
+## `mut` at calls, `rul rewrite`
+
+A call that writes a region argument is marked `set(mut r)`. A missing mark is a warning; a `mut` on an argument that is
+only read is an error. `rul rewrite FILE...` adds the missing marks in place (`--check` only reports, exit 1). Run it
+from the folder of the program.
 
 ## Converting Rul text
 
