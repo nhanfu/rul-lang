@@ -330,6 +330,7 @@ pub const Lower = struct {
     pools: std.ArrayList(Pool) = .empty,
     /// the region that holds every region of a generic struct (an index into regions)
     gs_region: ?usize = null,
+    gs_f64: ?usize = null,
     /// coroutines (rux-io-v2): the regions of the close result, the resume result, the read buffer and the epoll output
     co_res: usize = 0,
     co_rr: usize = 0,
@@ -4377,6 +4378,41 @@ pub const Lower = struct {
         const t = try self.fmt("{d}", .{w});
         self.gs_region = self.regions.items.len;
         try self.regions.append(self.alloc, .{ .name = "", .ty = .i64, .slot = sl, .lo = w, .hi = w, .lo_text = t, .hi_text = t, .io = .plain, .pos = self.gstructs.items[0].pos });
+        // the f64 twin of the shared region, when a bound struct holds an f64 array (G_AF64): same words, f64 cells
+        var af = false;
+        for (self.pools.items) |pl| if (pl.bs) |bn| {
+            if (self.bF64(try self.blayout(bn, pl.pos))) af = true;
+        };
+        var it = self.bvals.valueIterator();
+        while (it.next()) |bv| if (self.bF64(try self.blayout(bv.name, bv.pos))) {
+            af = true;
+        };
+        if (af) {
+            var s2: i64 = 63;
+            while (s2 >= 0) : (s2 -= 1) {
+                var used = false;
+                for (self.regions.items) |o| if (o.slot == s2) {
+                    used = true;
+                };
+                if (!used) break;
+            }
+            self.gs_f64 = self.regions.items.len;
+            try self.regions.append(self.alloc, .{ .name = "", .ty = .f64, .slot = s2, .lo = w, .hi = w, .lo_text = t, .hi_text = t, .io = .plain, .pos = self.gstructs.items[0].pos });
+        }
+    }
+
+    fn bF64(self: *Lower, lay: *BLayout) bool {
+        for (lay.fields) |f| switch (f.kind) {
+            .arr => if (std.mem.eql(u8, f.ty, "f64")) return true,
+            .bound => if (self.bF64(f.sub.?)) return true,
+            .rec => if (f.rec.?.fwords > 0) return true,
+            else => {},
+        };
+        return false;
+    }
+
+    fn gsF64Slot(self: *Lower) i64 {
+        return self.regions.items[self.gs_f64.?].slot;
     }
 
     fn gsSlot(self: *Lower) i64 {
@@ -4487,13 +4523,8 @@ pub const Lower = struct {
     /// the cells of src copied into the cells of dst (av_cells)
     fn bvCopy(self: *Lower, src: BVal, dst: BVal) Error!void {
         const n = (try self.blayout(dst.name, dst.pos)).words;
-        const slot = self.gsSlot();
-        if (n > 32) return self.fail(self.f.?.decl.name_pos, "the oracle does not copy a value of more than 32 cells yet");
-        var k: i64 = 0;
-        while (k < n) : (k += 1) {
-            const v = try self.node(.none, .i64, "RegionLoad i64x1 {d} {d}", .{ slot, src.word + k });
-            try self.emitLine("RegionStore i64x1 {d} {d} {s}", .{ slot, dst.word + k, v.text });
-        }
+        try self.avRun(src.word, dst.word, n, false);
+        if (self.gs_f64 != null) try self.avRun(src.word, dst.word, n, true);
     }
 
     /// a literal of an `opaque` struct outside its module (D-A5), before any other check of the values (parse1)
@@ -4546,13 +4577,53 @@ pub const Lower = struct {
 
     /// the cells of a value made empty (av_cells with no source)
     fn bvClear(self: *Lower, word: i64, n: i64) Error!void {
-        const slot = self.gsSlot();
+        try self.avRun(null, word, n, false);
+        if (self.gs_f64 != null) try self.avRun(null, word, n, true);
+    }
+
+    /// the n cells from src (none: zero) to dst, in the shared region or its f64 twin (av_run): one by one up to 32,
+    /// else in a loop whose counter is named after the first generic struct
+    fn avRun(self: *Lower, src: ?i64, dst: i64, n: i64, f64_: bool) Error!void {
+        const slot = if (f64_) self.gsF64Slot() else self.gsSlot();
+        const lane: []const u8 = if (f64_) "f64x1" else "i64x1";
         if (n <= 32) {
             var k: i64 = 0;
-            while (k < n) : (k += 1) try self.emitLine("RegionStore i64x1 {d} {d} 0", .{ slot, word + k });
+            while (k < n) : (k += 1) {
+                var v: Op = undefined;
+                if (src) |sw| {
+                    v = try self.node(.none, if (f64_) .f64 else .i64, "RegionLoad {s} {d} {d}", .{ lane, slot, sw + k });
+                } else if (f64_) {
+                    v = try self.node(.none, .f64, "Cast f64x1 0", .{});
+                } else v = self.lit("0", 0);
+                try self.emitLine("RegionStore {s} {d} {d} {s}", .{ lane, slot, dst + k, v.text });
+            }
             return;
         }
-        return self.fail(self.f.?.decl.name_pos, "the oracle does not clear a value of more than 32 cells yet");
+        const ls = self.f_next_slot;
+        const nm = try self.uniqueLocal(origName(self.gstructs.items[0].name));
+        try self.emitLine("local %{s} = {d}", .{ nm, ls });
+        try self.emitLine("%{s} = 0", .{nm});
+        try self.emitLine("Block", .{});
+        const lab = self.newProofLabel();
+        const posn = self.proofPos(lab);
+        try self.hdr_body.append(self.alloc, try self.fmt("proof {d} rule=loop_bound target=0 lo=0 hi={d} witness=0", .{ lab, n }));
+        try self.emitLine("Loop proof={d}", .{posn});
+        const c = try self.node(.none, .bool, "CmpLt %{s} {d}", .{ nm, n });
+        const nc = try self.node(.none, .bool, "MaskNot {s}", .{c.text});
+        try self.emitLine("BrIf {s} 1", .{nc.text});
+        var v: Op = undefined;
+        if (src) |sw| {
+            const from = try self.node(.none, .i64, "Add %{s} {d}", .{ nm, sw });
+            v = try self.node(.none, if (f64_) .f64 else .i64, "RegionLoad {s} {d} {s}", .{ lane, slot, from.text });
+        } else if (f64_) {
+            v = try self.node(.none, .f64, "Cast f64x1 0", .{});
+        } else v = self.lit("0", 0);
+        const to = try self.node(.none, .i64, "Add %{s} {d}", .{ nm, dst });
+        try self.emitLine("RegionStore {s} {d} {s} {s}", .{ lane, slot, to.text, v.text });
+        try self.emitLine("%{s} = Add %{s} 1", .{ nm, nm });
+        try self.emitLine("Br 0", .{});
+        try self.emitLine("End", .{});
+        try self.emitLine("End", .{});
     }
 
     /// a struct literal into the cells of a bound struct at word (av_fill)
@@ -4571,7 +4642,7 @@ pub const Lower = struct {
             switch (f.kind) {
                 .arr => {
                     if (v.data != .arr_lit) return self.failD(fi.pos, "this field takes an array literal, `[e; N]` or `[a, b, ..]`:", fi.name);
-                    try self.arrFill(v, .{ .name = f.name, .ty = f.ty, .arr = f.n, .sub = null, .cell = 0, .fcell = 0 }, f.n, slot, @intCast(at));
+                    try self.arrFill(v, .{ .name = f.name, .ty = f.ty, .arr = f.n, .sub = null, .cell = 0, .fcell = 0 }, f.n, if (std.mem.eql(u8, f.ty, "f64")) self.gsF64Slot() else slot, @intCast(at));
                 },
                 .rec => {
                     if (v.data != .rec_lit or !std.mem.eql(u8, v.data.rec_lit.name, f.ty)) return self.failD(fi.pos, "the value of this field is a record literal:", fi.name);
@@ -4849,7 +4920,8 @@ pub const Lower = struct {
             },
             .arr => |a| {
                 const ej = elem orelse return self.failD(at, "an array field is not a value, name one of its elements:", text);
-                return self.fieldLoad(try self.elemAt(a.addr, a.f, slot, ej), dest);
+                const sl = if (std.mem.eql(u8, a.f.ty, "f64")) self.gsF64Slot() else slot;
+                return self.fieldLoad(try self.elemAt(a.addr, a.f, sl, ej), dest);
             },
             .gen => |g| {
                 if (g.rest.len == 0) return self.failD(at, "a region of a generic struct is only passed to a function, not bound to a name:", text);
@@ -4874,7 +4946,7 @@ pub const Lower = struct {
             },
             .arr => |a| {
                 const ej = elem orelse return self.failD(at, "an array field is not a value, name one of its elements:", text);
-                const fa = try self.elemAt(a.addr, a.f, slot, ej);
+                const fa = try self.elemAt(a.addr, a.f, if (std.mem.eql(u8, a.f.ty, "f64")) self.gsF64Slot() else slot, ej);
                 var v: Op = undefined;
                 if (compound) {
                     const cur = try self.fieldLoad(fa, .none);
