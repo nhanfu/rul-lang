@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the built checklist on a few key sequences and compares the screen that the terminal would show.
 
-usage: screen.py CHECKLIST"""
+usage: screen.py COMMAND [ARG ...]"""
 import re
 import subprocess
 import sys
@@ -62,7 +62,7 @@ CASES = [
 def main():
     bad = 0
     for keys, done in CASES:
-        run = subprocess.run([sys.argv[1]], input=keys, capture_output=True, timeout=20)
+        run = subprocess.run(sys.argv[1:], input=keys, capture_output=True, timeout=20)
         got = screen(run.stdout)
         if run.returncode != 0 or got != expected(done):
             bad += 1
