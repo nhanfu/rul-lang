@@ -19,6 +19,8 @@ pub const Parser = struct {
     p: usize = 0,
     diag: *Diag,
     no_idx_bound: bool = false,
+    /// a sized integer type was named somewhere (the output then says that the program must be proved)
+    sized: bool = false,
     enums: std.StringHashMapUnmanaged(void) = .empty,
 
     fn cur(self: *Parser) Token {
@@ -45,6 +47,11 @@ pub const Parser = struct {
 
     fn fail(self: *Parser, t: Token, msg: []const u8) Error {
         self.diag.* = .{ .line = t.line, .col = t.col, .msg = msg };
+        return error.Syntax;
+    }
+
+    fn failTok(self: *Parser, t: Token, msg: []const u8) Error {
+        self.diag.* = .{ .line = t.line, .col = t.col, .msg = msg, .detail = self.text(t) };
         return error.Syntax;
     }
 
@@ -113,9 +120,25 @@ pub const Parser = struct {
             }
         }
         while (self.cur().kind != .eof) {
+            // A top-level `test "NAME" @attr .. { BODY }` is dropped in a normal build (doc/design/rux-test.md
+            // section 3.3): the build gives the same bytes as the file without it.
+            if (self.isKw("test") and self.peekKind(1) == .string) {
+                while (self.cur().kind != .lbrace and self.cur().kind != .eof) self.p += 1;
+                var depth: usize = 0;
+                while (self.cur().kind != .eof) {
+                    const k = self.cur().kind;
+                    self.p += 1;
+                    if (k == .lbrace) depth += 1;
+                    if (k == .rbrace) {
+                        depth -= 1;
+                        if (depth == 0) break;
+                    }
+                }
+                continue;
+            }
             try items.append(self.alloc, try self.parseItem());
         }
-        return .{ .items = items.items, .first_name = first };
+        return .{ .items = items.items, .first_name = first, .sized = self.sized };
     }
 
     fn parseTy(self: *Parser) Error!ast.Ty {
@@ -125,7 +148,18 @@ pub const Parser = struct {
         if (std.mem.eql(u8, s, "u8")) return .u8;
         if (std.mem.eql(u8, s, "f64")) return .f64;
         if (std.mem.eql(u8, s, "bool")) return .bool;
-        return self.fail(t, "unknown type");
+        const named = [_]struct { n: []const u8, t: ast.Ty }{
+            .{ .n = "f32", .t = .f32 },     .{ .n = "i8", .t = .i8 },         .{ .n = "i16", .t = .i16 },
+            .{ .n = "u16", .t = .u16 },     .{ .n = "u64", .t = .u64 },       .{ .n = "i32", .t = .i32 },
+            .{ .n = "u32", .t = .u32 },     .{ .n = "usize", .t = .u64 },     .{ .n = "isize", .t = .i64 },
+            .{ .n = "Io", .t = .io },       .{ .n = "Future", .t = .future }, .{ .n = "ConcFuture", .t = .cfuture },
+            .{ .n = "Group", .t = .group },
+        };
+        for (named) |e| if (std.mem.eql(u8, s, e.n)) {
+            if (e.t.sizedInt()) self.sized = true;
+            return e.t;
+        };
+        return self.failTok(t, "unknown type");
     }
 
     fn numOrConst(self: *Parser) Error!*ast.Expr {
@@ -474,17 +508,21 @@ pub const Parser = struct {
                 self.p += 1;
                 const np = self.pos();
                 const name = try self.expectName();
+                var ty: ?ast.Ty = null;
+                if (self.eat(.colon)) ty = try self.parseTy();
                 _ = try self.expect(.assign, "expected `=`");
-                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = try self.parseExpr(), .name_pos = np } } };
+                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = try self.parseExpr(), .name_pos = np, .ty = ty } } };
             }
             if (std.mem.eql(u8, kw, "var")) {
                 self.p += 1;
                 const np = self.pos();
                 const name = try self.expectName();
                 if (self.cur().kind == .at) _ = try self.parseAttrs();
+                var ty: ?ast.Ty = null;
+                if (self.eat(.colon)) ty = try self.parseTy();
                 var init: ?*ast.Expr = null;
                 if (self.eat(.assign)) init = try self.parseExpr();
-                return .{ .pos = p, .data = .{ .var_ = .{ .name = name, .init = init, .name_pos = np } } };
+                return .{ .pos = p, .data = .{ .var_ = .{ .name = name, .init = init, .name_pos = np, .ty = ty } } };
             }
             if (std.mem.eql(u8, kw, "if")) return self.parseIf();
             if (std.mem.eql(u8, kw, "while")) return self.parseLoop(null);

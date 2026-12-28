@@ -3,13 +3,7 @@ const ast = @import("ast.zig");
 const W = std.Io.Writer;
 
 fn tyName(t: ast.Ty) []const u8 {
-    return switch (t) {
-        .i64 => "i64",
-        .u8 => "u8",
-        .f64 => "f64",
-        .bool => "bool",
-        .void => "void",
-    };
+    return t.wire();
 }
 
 fn expr(w: *W, e: *const ast.Expr) W.Error!void {

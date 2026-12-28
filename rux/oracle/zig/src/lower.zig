@@ -8,15 +8,18 @@ pub const Error = error{ Syntax, OutOfMemory };
 
 pub const Options = struct { check: bool = true, target_any: bool = false };
 
-pub const T = enum { i64, u8, f64, bool, void, col, mask };
+pub const T = enum { i64, u8, f64, bool, void, col, mask, i8, i16, i32, u16, u32, u64, f32, io, future, cfuture, group };
 
 fn fromAst(t: ast.Ty) T {
     return switch (t) {
-        .i64 => .i64,
-        .u8 => .u8,
-        .f64 => .f64,
-        .bool => .bool,
-        .void => .void,
+        inline else => |x| @field(T, @tagName(x)),
+    };
+}
+
+fn toAst(t: T) ?ast.Ty {
+    return switch (t) {
+        .col, .mask => null,
+        inline else => |x| @field(ast.Ty, @tagName(x)),
     };
 }
 
@@ -190,6 +193,8 @@ pub const Lower = struct {
     warning: ?Pos = null,
     skipped_jumps: usize = 0,
     cap_union: u32 = 0,
+    /// the program uses sized integers: its output says that it must be proved
+    sized: bool = false,
     fns: std.ArrayList(FnInfo) = .empty,
     fn_index: std.StringHashMapUnmanaged(usize) = .empty,
 
@@ -221,7 +226,7 @@ pub const Lower = struct {
     const LoopInfo = struct { label: ?[]const u8, id: u32, block_idx: usize, loop_idx: usize, depth_lease: usize };
 
     pub fn init(alloc: std.mem.Allocator, file: ast.File, name: []const u8, opts: Options, diag: *Diag) Lower {
-        return .{ .alloc = alloc, .file = file, .name = name, .opts = opts, .diag = diag, .body = .{ .alloc = alloc }, .hdr_funcs = .{ .alloc = alloc } };
+        return .{ .alloc = alloc, .file = file, .name = name, .opts = opts, .diag = diag, .body = .{ .alloc = alloc }, .hdr_funcs = .{ .alloc = alloc }, .sized = file.sized };
     }
 
     fn fail(self: *Lower, p: Pos, msg: []const u8) Error {
@@ -452,13 +457,7 @@ pub const Lower = struct {
     }
 
     pub fn tyName(t: ast.Ty) []const u8 {
-        return switch (t) {
-            .i64 => "i64",
-            .u8 => "u8",
-            .f64 => "f64",
-            .bool => "bool",
-            .void => "void",
-        };
+        return t.wire();
     }
 
     fn laneOf(t: ast.Ty) []const u8 {
@@ -685,9 +684,13 @@ pub const Lower = struct {
                 return self.lit(txt, -%v);
             }
             const x = try self.expr(a, .none);
-            if (x.ty == .f64) {
+            if (isIntTy(x.ty)) {
+                if (!sizedSigned(x.ty)) try self.softD(e.pos, "cannot negate an unsigned value:", "-");
+                return self.node(dest, x.ty, "Sub 0 {s}", .{x.text});
+            }
+            if (x.ty == .f64 or x.ty == .f32) {
                 const z = try self.node(.none, .f64, "ConstF64 0.0", .{});
-                return self.node(dest, .f64, "Sub f64x1 {s} {s}", .{ z.text, x.text });
+                return self.node(dest, x.ty, "Sub f64x1 {s} {s}", .{ z.text, x.text });
             }
             if (x.ty != .i64) return self.fail(e.pos, "`-` needs an i64 or f64 operand");
             return self.node(dest, .i64, "Sub 0 {s}", .{x.text});
@@ -700,37 +703,108 @@ pub const Lower = struct {
     fn binaryExpr(self: *Lower, e: *const ast.Expr, op: []const u8, ae: *const ast.Expr, be: *const ast.Expr, dest: Dest) Error!Op {
         const a = try self.expr(ae, .none);
         const b = try self.expr(be, .none);
+        return self.binaryOps(e, op, a, b, dest);
+    }
+
+    /// the operator `op` on two lowered operands (also the operator of a compound assignment)
+    fn binaryOps(self: *Lower, e: *const ast.Expr, op: []const u8, a: Op, b: Op, dest: Dest) Error!Op {
         const eq = std.mem.eql;
         if (self.colMode(a.ty, b.ty, op)) return self.colBinary(e, op, a, b, dest);
+        if (a.ty != b.ty) try self.soft(e.pos, "the operands have different types");
+        const arith = eq(u8, op, "+") or eq(u8, op, "-") or eq(u8, op, "*") or eq(u8, op, "/");
+        const is_cmp = eq(u8, op, "<") or eq(u8, op, ">") or eq(u8, op, "<=") or eq(u8, op, ">=") or eq(u8, op, "==") or eq(u8, op, "!=");
+        if (a.ty == b.ty and isIntTy(a.ty)) {
+            if (try self.sizedBinary(e, op, a, b, dest)) |r| return r;
+        }
+        if (a.ty == b.ty and a.ty == .f32) {
+            if (arith) {
+                const nm = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else "Div";
+                const raw = try self.node(.none, .f64, "{s} f64x1 {s} {s}", .{ nm, a.text, b.text });
+                return self.node(dest, .f32, "RoundF32  f64x1 {s}", .{raw.text});
+            }
+            if (!is_cmp) try self.soft(e.pos, "this operator needs i64 operands");
+        }
+        if (arith) {
+            if (!isNum(a.ty)) try self.soft(e.pos, "arithmetic needs i64 or f64 operands");
+            const nm = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else "Div";
+            if (a.ty == .f64) return self.node(dest, .f64, "{s} f64x1 {s} {s}", .{ nm, a.text, b.text });
+            return self.node(dest, a.ty, "{s} {s} {s}", .{ nm, a.text, b.text });
+        }
+        const bitop = eq(u8, op, "%") or eq(u8, op, "&") or eq(u8, op, "|") or eq(u8, op, "^") or eq(u8, op, "<<") or eq(u8, op, ">>") or eq(u8, op, ">>s");
+        if (bitop) {
+            if (a.ty != .i64) try self.soft(e.pos, "this operator needs i64 operands");
+            const nm: []const u8 = if (eq(u8, op, "%")) "Rem" else if (eq(u8, op, "&")) "BitAnd" else if (eq(u8, op, "|")) "BitOr" else if (eq(u8, op, "^")) "BitXor" else if (eq(u8, op, "<<")) "Shl" else if (eq(u8, op, ">>")) "ShrU" else "ShrS";
+            return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
+        }
         if (eq(u8, op, "&&") or eq(u8, op, "||")) {
-            if (a.ty != .bool or b.ty != .bool) return self.fail(e.pos, "`&&` and `||` need bool operands");
+            if (a.ty != .bool) try self.soft(e.pos, "`&&` and `||` need bool operands");
             return self.node(dest, .bool, "{s} {s} {s}", .{ if (eq(u8, op, "&&")) "MaskAnd" else "MaskOr", a.text, b.text });
         }
-        if (a.ty != b.ty) try self.soft(e.pos, "the operands have different types");
-        const is_cmp = eq(u8, op, "<") or eq(u8, op, ">") or eq(u8, op, "<=") or eq(u8, op, ">=") or eq(u8, op, "==") or eq(u8, op, "!=");
-        if (is_cmp) {
-            if (!(a.ty == .i64 or a.ty == .u8 or a.ty == .f64)) return self.fail(e.pos, "comparison needs i64, u8 or f64 operands");
-            if (eq(u8, op, "<")) return self.node(dest, .bool, "CmpLt {s} {s}", .{ a.text, b.text });
-            if (eq(u8, op, ">")) return self.node(dest, .bool, "CmpLt {s} {s}", .{ b.text, a.text });
-            if (eq(u8, op, "==")) return self.node(dest, .bool, "CmpEq {s} {s}", .{ a.text, b.text });
-            const inner = if (eq(u8, op, "<=")) try self.node(.none, .bool, "CmpLt {s} {s}", .{ b.text, a.text }) else if (eq(u8, op, ">=")) try self.node(.none, .bool, "CmpLt {s} {s}", .{ a.text, b.text }) else try self.node(.none, .bool, "CmpEq {s} {s}", .{ a.text, b.text });
-            return self.node(dest, .bool, "MaskNot {s}", .{inner.text});
-        }
+        if (!(a.ty == .i64 or a.ty == .u8 or a.ty == .f64 or toAst(a.ty) != null and toAst(a.ty).?.ext())) try self.soft(e.pos, "comparison needs i64, u8 or f64 operands");
         if (eq(u8, op, "<u") or eq(u8, op, ">u")) {
-            if (a.ty != .i64) return self.fail(e.pos, "unsigned comparison needs i64 operands");
+            if (a.ty != .i64) try self.soft(e.pos, "unsigned comparison needs i64 operands");
             if (eq(u8, op, "<u")) return self.node(dest, .bool, "CmpLtU {s} {s}", .{ a.text, b.text });
             return self.node(dest, .bool, "CmpLtU {s} {s}", .{ b.text, a.text });
         }
-        const arith = eq(u8, op, "+") or eq(u8, op, "-") or eq(u8, op, "*") or eq(u8, op, "/");
-        if (arith) {
-            if (!isNum(a.ty)) return self.fail(e.pos, "arithmetic needs i64 or f64 operands");
-            const nm = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else "Div";
-            if (a.ty == .f64) return self.node(dest, .f64, "{s} f64x1 {s} {s}", .{ nm, a.text, b.text });
-            return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
+        if (eq(u8, op, "<")) return self.node(dest, .bool, "CmpLt {s} {s}", .{ a.text, b.text });
+        if (eq(u8, op, ">")) return self.node(dest, .bool, "CmpLt {s} {s}", .{ b.text, a.text });
+        if (eq(u8, op, "==")) return self.node(dest, .bool, "CmpEq {s} {s}", .{ a.text, b.text });
+        const inner = if (eq(u8, op, "<=")) try self.node(.none, .bool, "CmpLt {s} {s}", .{ b.text, a.text }) else if (eq(u8, op, ">=")) try self.node(.none, .bool, "CmpLt {s} {s}", .{ a.text, b.text }) else try self.node(.none, .bool, "CmpEq {s} {s}", .{ a.text, b.text });
+        return self.node(dest, .bool, "MaskNot {s}", .{inner.text});
+    }
+
+    /// an operator on two values of one sized integer type; null when the plain i64 rule applies
+    fn sizedBinary(self: *Lower, e: *const ast.Expr, op: []const u8, a: Op, b: Op, dest: Dest) Error!?Op {
+        const eq = std.mem.eql;
+        const t = a.ty;
+        if (eq(u8, op, "==") or eq(u8, op, "!=")) return null;
+        if (eq(u8, op, "<") or eq(u8, op, ">") or eq(u8, op, "<=") or eq(u8, op, ">=")) {
+            if (t != .u64) return null;
+            // u64 compares without sign
+            if (eq(u8, op, "<")) return try self.node(dest, .bool, "CmpLtU {s} {s}", .{ a.text, b.text });
+            if (eq(u8, op, ">")) return try self.node(dest, .bool, "CmpLtU {s} {s}", .{ b.text, a.text });
+            const c = if (eq(u8, op, "<=")) try self.node(.none, .bool, "CmpLtU {s} {s}", .{ b.text, a.text }) else try self.node(.none, .bool, "CmpLtU {s} {s}", .{ a.text, b.text });
+            return try self.node(dest, .bool, "MaskNot {s}", .{c.text});
         }
-        if (a.ty != .i64) return self.fail(e.pos, "this operator needs i64 operands");
-        const nm: []const u8 = if (eq(u8, op, "%")) "Rem" else if (eq(u8, op, "&")) "BitAnd" else if (eq(u8, op, "|")) "BitOr" else if (eq(u8, op, "^")) "BitXor" else if (eq(u8, op, "<<")) "Shl" else if (eq(u8, op, ">>")) "ShrU" else "ShrS";
-        return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
+        if (eq(u8, op, "<u") or eq(u8, op, ">u")) {
+            try self.soft(e.pos, "unsigned comparison needs i64 operands");
+            return null;
+        }
+        if (eq(u8, op, "&&") or eq(u8, op, "||")) {
+            try self.soft(e.pos, "`&&` and `||` need bool operands");
+            return null;
+        }
+        if (eq(u8, op, "<<")) try self.softD(e.pos, "a left shift is not supported on a sized integer, multiply instead:", op);
+        if ((eq(u8, op, ">>") and sizedSigned(t)) or (eq(u8, op, ">>s") and !sizedSigned(t)))
+            try self.softD(e.pos, "use `>>` on an unsigned value and `>>s` on a signed one:", op);
+        if (t == .u64 and (eq(u8, op, "/") or eq(u8, op, "%"))) return try self.unsignedDiv(op, a, b, dest);
+        const nm: []const u8 = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else if (eq(u8, op, "/")) "Div" else if (eq(u8, op, "%")) "Rem" else if (eq(u8, op, "&")) "BitAnd" else if (eq(u8, op, "|")) "BitOr" else if (eq(u8, op, "^")) "BitXor" else if (eq(u8, op, "<<")) "Shl" else if (eq(u8, op, ">>")) "ShrU" else "ShrS";
+        return try self.node(dest, t, "{s} {s} {s}", .{ nm, a.text, b.text });
+    }
+
+    /// n / d and n % d of u64 values with i64 nodes: q2 = ((n >>u 1) / d) << 1, corrected by one when the remainder
+    /// n - q2 * d is at least d (unsigned), then the case d >= 2^63 (the quotient is n >=u d)
+    fn unsignedDiv(self: *Lower, op: []const u8, n: Op, d: Op, dest: Dest) Error!Op {
+        const h = try self.node(.none, .u64, "ShrU {s} 1", .{n.text});
+        const q0 = try self.node(.none, .u64, "Div {s} {s}", .{ h.text, d.text });
+        const q1 = try self.node(.none, .u64, "Shl {s} 1", .{q0.text});
+        const m = try self.node(.none, .u64, "Mul {s} {s}", .{ q1.text, d.text });
+        const r = try self.node(.none, .u64, "Sub {s} {s}", .{ n.text, m.text });
+        const lt = try self.node(.none, .bool, "CmpLtU {s} {s}", .{ r.text, d.text });
+        const ge = try self.node(.none, .bool, "MaskNot {s}", .{lt.text});
+        const gi = try self.node(.none, .i64, "Cast {s}", .{ge.text});
+        const q2 = try self.node(.none, .u64, "Add {s} {s}", .{ q1.text, gi.text });
+        const big = try self.node(.none, .bool, "CmpLt {s} 0", .{d.text});
+        const bi = try self.node(.none, .i64, "Cast {s}", .{big.text});
+        const bl = try self.node(.none, .bool, "CmpLtU {s} {s}", .{ n.text, d.text });
+        const bg = try self.node(.none, .bool, "MaskNot {s}", .{bl.text});
+        const qn = try self.node(.none, .i64, "Cast {s}", .{bg.text});
+        const df = try self.node(.none, .u64, "Sub {s} {s}", .{ qn.text, q2.text });
+        const sel = try self.node(.none, .u64, "Mul {s} {s}", .{ bi.text, df.text });
+        if (std.mem.eql(u8, op, "/")) return self.node(dest, .u64, "Add {s} {s}", .{ q2.text, sel.text });
+        const q = try self.node(.none, .u64, "Add {s} {s}", .{ q2.text, sel.text });
+        const qd = try self.node(.none, .u64, "Mul {s} {s}", .{ q.text, d.text });
+        return self.node(dest, .u64, "Sub {s} {s}", .{ n.text, qd.text });
     }
 
     fn colMode(self: *Lower, at: T, bt: T, op: []const u8) bool {
@@ -987,37 +1061,325 @@ pub const Lower = struct {
         return self.fail(e.pos, "expected a region name in");
     }
 
-    fn convert(self: *Lower, e: *const ast.Expr, to: ast.Ty, args: []*ast.Expr, dest: Dest) Error!Op {
-        if (args.len != 1) return self.fail(e.pos, "conversion takes exactly one argument");
-        const x = try self.expr(args[0], .none);
-        switch (to) {
-            .i64 => {
-                if (x.ty == .i64) return x;
-                if (x.ty == .u8 or x.ty == .f64 or x.ty == .bool) return self.node(dest, .i64, "Cast {s}", .{x.text});
-                return self.fail(e.pos, "a bool converts only to i64");
+    // ---------------------------------------------------------------- conversions and sized integers
+    // doc/design/highlevel.md, "Types": `i8 i16 i32 u16 u32 u64 usize isize` are 64-bit values whose range is a proof
+    // obligation; `T(x)` converts, `truncate_T(x)` keeps the low bits on purpose, `f32` is an f64 rounded after every
+    // operation and converts only from and to f64.
+
+    fn isIntTy(t: T) bool {
+        return switch (t) {
+            .i8, .i16, .i32, .u16, .u32, .u64 => true,
+            else => false,
+        };
+    }
+
+    fn sizedSigned(t: T) bool {
+        return t == .i64 or t == .i8 or t == .i16 or t == .i32;
+    }
+
+    fn sizedBits(t: T) u7 {
+        return switch (t) {
+            .u8, .i8 => 8,
+            .i16, .u16 => 16,
+            .i32, .u32 => 32,
+            else => 64,
+        };
+    }
+
+    /// every value of s is a value of t
+    fn sizedFits(s: T, t: T) bool {
+        if (s == t) return true;
+        const ss = sizedSigned(s);
+        if (sizedSigned(t)) return if (ss) sizedBits(s) <= sizedBits(t) else sizedBits(s) < sizedBits(t);
+        return !ss and sizedBits(s) <= sizedBits(t);
+    }
+
+    /// the value of an integer literal or of `-literal`, null for any other expression
+    fn literalValue(e: *const ast.Expr) ?i64 {
+        switch (e.data) {
+            .int => |s| return parseIntText(s),
+            .unary => |u| if (u.op == '-' and u.a.data == .int) {
+                const v = parseIntText(u.a.data.int) orelse return null;
+                return -%v;
             },
-            .u8 => {
-                if (x.ty == .u8) return x;
-                if (x.ty == .i64 or x.ty == .f64) return self.node(dest, .u8, "Cast u8x1 {s}", .{x.text});
-                return self.fail(e.pos, "a bool converts only to i64");
+            else => {},
+        }
+        return null;
+    }
+
+    /// a literal argument of a conversion to `to` must fit; true when the argument is a literal (that fits)
+    fn sizedLiteral(self: *Lower, a: *const ast.Expr, to: T, at: Pos, tok: []const u8) Error!bool {
+        const v = literalValue(a) orelse return false;
+        const b = sizedBits(to);
+        var ok = true;
+        if (sizedSigned(to)) {
+            if (b < 64) {
+                const lim = @as(i64, 1) << @intCast(b - 1);
+                ok = -lim <= v and v < lim;
+            }
+        } else {
+            ok = 0 <= v;
+            if (b < 64) ok = ok and v < (@as(i64, 1) << @intCast(b));
+        }
+        if (!ok) try self.softD(at, "the literal does not fit", tok);
+        return true;
+    }
+
+    /// the value is statically a byte (highlevel.md: an in-range literal or constant, `x & m` with m a byte,
+    /// `a | b` of two bytes, `+` of bytes whose largest sum is at most 255, `i64(b)` of a bool or a u8)
+    fn u8Static(self: *Lower, e: *const ast.Expr) bool {
+        switch (e.data) {
+            .int => |s| {
+                const v = parseIntText(s) orelse return false;
+                return 0 <= v and v < 256;
             },
-            .f64 => {
-                if (x.ty == .f64) return x;
-                if (x.ty == .i64 or x.ty == .u8) return self.node(dest, .f64, "Cast f64x1 {s}", .{x.text});
-                return self.fail(e.pos, "a bool converts only to i64");
+            .name => |s| {
+                if (self.lookup(s) != null) return false;
+                const v = self.consts.get(s) orelse return false;
+                return 0 <= v and v < 256;
             },
-            else => return self.fail(e.pos, "unknown type"),
+            .binary => |b| {
+                if (std.mem.eql(u8, b.op, "&")) return self.u8Static(b.a) or self.u8Static(b.b);
+                if (std.mem.eql(u8, b.op, "|")) return self.u8Static(b.a) and self.u8Static(b.b);
+                if (std.mem.eql(u8, b.op, "+")) return self.u8Hi(e) >= 0;
+                return false;
+            },
+            .call => |c| {
+                if (std.mem.eql(u8, c.name, "i64") and c.args.len == 1) return self.byteConv(c.args[0]);
+                return false;
+            },
+            else => return false,
         }
     }
 
+    /// i64(x) of a bool or of a u8 (the compiler marks these calls while it lowers them)
+    fn byteConv(self: *Lower, a: *const ast.Expr) bool {
+        return self.staticTy(a) == .u8 or self.staticTy(a) == .bool;
+    }
+
+    fn u8Hi(self: *Lower, e: *const ast.Expr) i64 {
+        switch (e.data) {
+            .binary => |b| if (std.mem.eql(u8, b.op, "+")) {
+                const x = self.u8Hi(b.a);
+                const y = self.u8Hi(b.b);
+                if (x < 0 or y < 0 or 255 < x + y) return -1;
+                return x + y;
+            },
+            .call => |c| if (std.mem.eql(u8, c.name, "i64") and c.args.len == 1 and self.staticTy(c.args[0]) == .bool) return 1,
+            else => {},
+        }
+        if (!self.u8Static(e)) return -1;
+        switch (e.data) {
+            .int => |s| return parseIntText(s) orelse -1,
+            .name => |s| return self.consts.get(s) orelse -1,
+            else => return 255,
+        }
+    }
+
+    /// the type of an expression that can be known without lowering it (names and conversions), null otherwise
+    fn staticTy(self: *Lower, e: *const ast.Expr) ?T {
+        switch (e.data) {
+            .name => |s| if (self.lookup(s)) |b| return b.op.ty,
+            .call => |c| {
+                if (convTarget(c.name)) |t| return fromAst(t);
+            },
+            .int => return .i64,
+            else => {},
+        }
+        return null;
+    }
+
+    fn convTarget(name: []const u8) ?ast.Ty {
+        const tbl = [_]struct { n: []const u8, t: ast.Ty }{
+            .{ .n = "i64", .t = .i64 }, .{ .n = "u8", .t = .u8 },     .{ .n = "f64", .t = .f64 },   .{ .n = "f32", .t = .f32 },
+            .{ .n = "i8", .t = .i8 },   .{ .n = "i16", .t = .i16 },   .{ .n = "i32", .t = .i32 },   .{ .n = "u16", .t = .u16 },
+            .{ .n = "u32", .t = .u32 }, .{ .n = "u64", .t = .u64 },   .{ .n = "usize", .t = .u64 }, .{ .n = "isize", .t = .i64 },
+        };
+        for (tbl) |x| if (std.mem.eql(u8, x.n, name)) return x.t;
+        return null;
+    }
+
+    fn convert(self: *Lower, e: *const ast.Expr, to_ast: ast.Ty, name: []const u8, args: []*ast.Expr, dest: Dest) Error!Op {
+        const to = fromAst(to_ast);
+        if (args.len != 1) {
+            try self.softD(e.pos, "conversion takes exactly one argument", name);
+            return .{ .text = "0", .ty = to, .lit = 0 };
+        }
+        const a = args[0];
+        const x = try self.expr(a, .none);
+        const t = x.ty;
+        if (isIntTy(t) or isIntTy(to) or (to == .u8 and (t == .i64 or t == .f64))) return self.sizedConv(e, a, x, to, name, dest);
+        if (t == .f32 and to != .f32 and to != .f64) try self.softD(e.pos, "f32 converts only to f64, use f64() first:", name);
+        if (to == .f32) {
+            if (t == .f64) {
+                var r = try self.node(dest, .f32, "RoundF32  f64x1 {s}", .{x.text});
+                r.ty = .f32;
+                return r;
+            }
+            if (t != .f32) try self.softD(e.pos, "a value converts to f32 only from f64, use f64() first:", name);
+            var r = x;
+            r.ty = .f32;
+            return r;
+        }
+        if (t == .f32 and to == .f64) {
+            var r = x;
+            r.ty = .f64;
+            return r;
+        }
+        if (t == to) return x;
+        if (t == .bool and to != .i64) try self.softD(e.pos, "a bool converts only to i64", name);
+        const lane: []const u8 = if (to == .u8) "u8x1 " else if (to == .f64) "f64x1 " else "";
+        return self.node(dest, to, "Cast {s}{s}", .{ lane, x.text });
+    }
+
+    fn sizedConv(self: *Lower, e: *const ast.Expr, a: *const ast.Expr, x: Op, to: T, name: []const u8, dest: Dest) Error!Op {
+        const t = x.ty;
+        if (to == .f64) {
+            if (t == .u64) try self.softD(e.pos, "a u64 does not convert to f64:", name);
+        } else {
+            const src = t == .i64 or t == .u8 or isIntTy(t);
+            if (!src) try self.softD(e.pos, "a sized integer converts only from an integer:", name);
+            const nar = to == .u8 and t == .i64;
+            if (!nar) self.sized = true;
+            var is_lit = false;
+            if (isIntTy(to) or to == .u8) is_lit = try self.sizedLiteral(a, to, e.pos, name);
+            if (nar and !is_lit) is_lit = self.u8Static(a);
+            if (t == to or (isIntTy(to) and t != .u8) or (to == .i64 and t != .u8)) {
+                var r = x;
+                r.ty = to;
+                return r;
+            }
+        }
+        const lane: []const u8 = if (to == .u8) "u8x1 " else if (to == .f64) "f64x1 " else "";
+        return self.node(dest, to, "Cast {s}{s}", .{ lane, x.text });
+    }
+
+    /// the lane word of a value of type t where the default lane is i64x1: only u8 and the floats name theirs
+    fn laneOpt(t: T) []const u8 {
+        return switch (t) {
+            .u8 => "u8x1 ",
+            .f64, .f32 => "f64x1 ",
+            else => "",
+        };
+    }
+
+    /// `i64_sat(x)` of an f64 (crash-proof-plan.md P1, trap 73): NaN gives 0, x < -2^63 the least i64, x >= 2^63 the
+    /// greatest, any other x its value truncated toward zero. The Cast runs only in the last case, so it cannot trap;
+    /// the result is a hidden local that each case sets.
+    fn saturate(self: *Lower, e: *const ast.Expr, args: []*ast.Expr, dest: Dest) Error!Op {
+        var x: Op = undefined;
+        var ok = args.len == 1;
+        if (ok) {
+            x = try self.expr(args[0], .none);
+            ok = x.ty == .f64;
+        }
+        if (!ok) {
+            try self.softD(e.pos, "i64_sat takes one f64:", "i64_sat");
+            return .{ .text = "0", .ty = .i64, .lit = 0 };
+        }
+        const slot = self.f_next_slot;
+        self.f_next_slot += 1;
+        const alias = try self.uniqueLocal("i64_sat");
+        const loc = try self.fmt("%{s}", .{alias});
+        try self.emitLine("local {s} = {d}", .{ loc, slot });
+        const z = try self.node(.none, .i64, "ConstI64 0", .{});
+        try self.emitLine("{s} = {s}", .{ loc, z.text });
+        const lo = try self.node(.none, .f64, "ConstF64 -9223372036854775808.0", .{});
+        const below = try self.node(.none, .bool, "CmpLt {s} {s}", .{ x.text, lo.text });
+        try self.emitLine("If {s}", .{below.text});
+        const mn = try self.node(.none, .i64, "ConstI64 -9223372036854775808", .{});
+        try self.emitLine("{s} = {s}", .{ loc, mn.text });
+        try self.emitLine("End", .{});
+        const hi = try self.node(.none, .f64, "ConstF64 9223372036854775808.0", .{});
+        const under = try self.node(.none, .bool, "CmpLt {s} {s}", .{ x.text, hi.text });
+        const top = try self.node(.none, .bool, "MaskNot {s}", .{under.text});
+        try self.emitLine("If {s}", .{top.text});
+        const same = try self.node(.none, .bool, "CmpEq {s} {s}", .{ x.text, x.text });
+        try self.emitLine("If {s}", .{same.text});
+        const mx = try self.node(.none, .i64, "ConstI64 9223372036854775807", .{});
+        try self.emitLine("{s} = {s}", .{ loc, mx.text });
+        try self.emitLine("End", .{});
+        try self.emitLine("End", .{});
+        try self.emitLine("If {s}", .{under.text});
+        const above = try self.node(.none, .bool, "MaskNot {s}", .{below.text});
+        try self.emitLine("If {s}", .{above.text});
+        const c = try self.node(.none, .i64, "Cast {s}", .{x.text});
+        try self.emitLine("{s} = {s}", .{ loc, c.text });
+        try self.emitLine("End", .{});
+        try self.emitLine("End", .{});
+        return self.node(dest, .i64, "Add {s} 0", .{loc});
+    }
+
+    fn truncTarget(name: []const u8) ?ast.Ty {
+        if (!std.mem.startsWith(u8, name, "truncate_")) return null;
+        const t = name["truncate_".len..];
+        if (std.mem.eql(u8, t, "f32") or std.mem.eql(u8, t, "f64")) return null;
+        return convTarget(t);
+    }
+
+    fn wrapOp(name: []const u8) ?[]const u8 {
+        if (std.mem.eql(u8, name, "wrapping_add")) return "Add";
+        if (std.mem.eql(u8, name, "wrapping_sub")) return "Sub";
+        if (std.mem.eql(u8, name, "wrapping_mul")) return "Mul";
+        return null;
+    }
+
+    /// keep the low bits of a value of type t (a two's complement value of t): u8 by a Cast, a signed type by a
+    /// shift up and an arithmetic shift down, an unsigned type by a mask
+    fn trim(self: *Lower, raw: []const u8, t: T, dest: Dest) Error!Op {
+        const bits = sizedBits(t);
+        if (t == .u8) return self.node(dest, t, "Cast u8x1 {s}", .{raw});
+        if (sizedSigned(t)) {
+            const up = try self.node(.none, t, "Shl {s} {d}", .{ raw, 64 - @as(u32, bits) });
+            return self.node(dest, t, "ShrS {s} {d}", .{ up.text, 64 - @as(u32, bits) });
+        }
+        return self.node(dest, t, "BitAnd {s} {d}", .{ raw, (@as(u64, 1) << @intCast(bits)) - 1 });
+    }
+
+    fn truncate(self: *Lower, e: *const ast.Expr, name: []const u8, to: T, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (args.len != 1) return self.failD(e.pos, "a truncation takes one integer value:", name);
+        var x = try self.expr(args[0], .none);
+        const t = x.ty;
+        if (!(t == .i64 or t == .u8 or isIntTy(t))) return self.failD(e.pos, "a truncation takes one integer value:", name);
+        if (isIntTy(to)) self.sized = true;
+        if (t != to) {
+            if (to == .u8) return self.node(dest, to, "Cast u8x1 {s}", .{x.text});
+            if (sizedBits(to) < 64) {
+                if (t == .u8) x = try self.node(.none, .i64, "Cast {s}", .{x.text});
+                return self.trim(x.text, to, dest);
+            }
+        }
+        x.ty = to;
+        return x;
+    }
+
+    fn wrapping(self: *Lower, e: *const ast.Expr, name: []const u8, op: []const u8, args: []*ast.Expr, dest: Dest) Error!Op {
+        if (args.len != 2) return self.failD(e.pos, "a wrapping operation takes two values of one integer type:", name);
+        var a = try self.expr(args[0], .none);
+        const t = a.ty;
+        var b = try self.expr(args[1], .none);
+        if (!(b.ty == t and (t == .i64 or t == .u8 or isIntTy(t)))) try self.softD(e.pos, "a wrapping operation takes two values of one integer type:", name);
+        if (t == .u8) {
+            a = try self.node(.none, .i64, "Cast {s}", .{a.text});
+            b = try self.node(.none, .i64, "Cast {s}", .{b.text});
+        }
+        const bits = sizedBits(t);
+        if (bits < 64) {
+            const r = try self.node(.none, t, "{s} {s} {s}", .{ op, a.text, b.text });
+            return self.trim(r.text, t, dest);
+        }
+        return self.node(dest, t, "{s} {s} {s}", .{ op, a.text, b.text });
+    }
+
     fn callExpr(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!Op {
-        const eq = std.mem.eql;
+        _ = &std.mem.eql;
         if (std.mem.startsWith(u8, name, "op_") or std.mem.startsWith(u8, name, "nd_") or std.mem.startsWith(u8, name, "st_") or std.mem.startsWith(u8, name, "un_"))
             return self.fail(e.pos, "raw node forms (`op_`, `nd_`, `st_`, `un_` calls) are not Rux: use the operator or the statement `op_Add`");
-        if (eq(u8, name, "i64")) return self.convert(e, .i64, args, dest);
-        if (eq(u8, name, "u8")) return self.convert(e, .u8, args, dest);
-        if (eq(u8, name, "f64")) return self.convert(e, .f64, args, dest);
+        if (convTarget(name)) |to| return self.convert(e, to, name, args, dest);
         if (self.fn_index.get(name)) |fi| return self.userCall(e, &self.fns.items[fi], args, dest);
+        if (truncTarget(name)) |to| return self.truncate(e, name, fromAst(to), args, dest);
+        if (std.mem.eql(u8, name, "i64_sat")) return self.saturate(e, args, dest);
+        if (wrapOp(name)) |op| return self.wrapping(e, name, op, args, dest);
         for (self.externs.items) |x| if (std.mem.eql(u8, x.name, name)) return self.ffiCall(e, x, args, dest);
         if (try self.builtinCall(e, name, args, dest)) |op| return op;
         return self.failD(e.pos, "unknown function", name);
@@ -1373,8 +1735,7 @@ pub const Lower = struct {
             try txt.appendSlice(self.alloc, x.text);
         }
         const rt = fromAst(fi.ret);
-        if (rt == .f64) return self.node(dest, .f64, "Call f64x1 {s}({s})", .{ fi.full, txt.items });
-        return self.node(dest, if (rt == .void) .void else rt, "Call {s}({s})", .{ fi.full, txt.items });
+        return self.node(dest, if (rt == .void) .void else rt, "Call {s}{s}({s})", .{ laneOpt(rt), fi.full, txt.items });
     }
 
     const SysShape = struct { name: []const u8, op: []const u8, shape: []const u8, mask: u32 };
@@ -1579,8 +1940,8 @@ pub const Lower = struct {
     fn stmt(self: *Lower, s: *const ast.Stmt) Error!void {
         try self.comment(s.pos);
         switch (s.data) {
-            .let => |l| try self.letStmt(l.name, l.init),
-            .var_ => |v| try self.varStmt(s, v.name, v.init),
+            .let => |l| try self.letStmt(l.name, l.init, l.ty, l.name_pos),
+            .var_ => |v| try self.varStmt(s, v.name, v.init, v.ty),
             .assign => |a| try self.assignStmt(s, a.op, a.lhs, a.rhs),
             .if_ => |i| try self.ifStmt(s.pos, i.cond, i.then, i.els),
             .while_ => |w| try self.whileStmt(s, w.cond, w.bound, w.label, w.body),
@@ -1696,7 +2057,14 @@ pub const Lower = struct {
         _ = try self.callExpr(e, name, args, dd);
     }
 
-    fn letStmt(self: *Lower, name: []const u8, ie: *const ast.Expr) Error!void {
+    /// a `let` or `var` with a declared type: a sized type (or a sized value) must match it exactly
+    fn declCheck(self: *Lower, want: ?ast.Ty, got: T, name: []const u8, at: Pos) Error!void {
+        const w = want orelse return;
+        const gx = if (toAst(got)) |g| g.ext() else false;
+        if ((w.ext() or gx) and fromAst(w) != got) try self.softD(at, "the value does not have the declared type of", name);
+    }
+
+    fn letStmt(self: *Lower, name: []const u8, ie: *const ast.Expr, want: ?ast.Ty, npos: Pos) Error!void {
         if (std.mem.eql(u8, name, "_")) {
             if (ie.data != .call) return self.fail(ie.pos, "this expression has no effect");
             try self.callStmt(ie, ie.data.call.name, ie.data.call.args);
@@ -1704,6 +2072,7 @@ pub const Lower = struct {
         }
         const x = try self.expr(ie, .{ .label = name });
         if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
+        try self.declCheck(want, x.ty, name, npos);
         if (x.fresh) {
             try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = x.ty, .lit = null, .lane = x.lane }, .is_let = true });
             return;
@@ -1716,7 +2085,7 @@ pub const Lower = struct {
         try self.bind(.{ .name = name, .kind = .alias, .op = x, .is_let = true });
     }
 
-    fn varStmt(self: *Lower, s: *const ast.Stmt, name: []const u8, ini: ?*const ast.Expr) Error!void {
+    fn varStmt(self: *Lower, s: *const ast.Stmt, name: []const u8, ini: ?*const ast.Expr, want: ?ast.Ty) Error!void {
         if (self.f_next_slot >= 64) try self.soft(s.data.var_.name_pos, "too many local variables in scope (64 at most)");
         const slot = self.f_next_slot;
         self.f_next_slot += 1;
@@ -1727,6 +2096,7 @@ pub const Lower = struct {
             const x = try self.expr(ie, .{ .local = alias });
             if (x.ty == .void) return self.fail(ie.pos, "this expression has no value");
             if (x.ty == .bool) return self.fail(ie.pos, "only an i64 variable can be copied by `let`");
+            try self.declCheck(want, x.ty, name, s.data.var_.name_pos);
             ty = x.ty;
             if (!x.fresh) try self.emitLine("%{s} = {s}", .{ alias, x.text });
         } else {
@@ -1789,18 +2159,7 @@ pub const Lower = struct {
     }
 
     fn binaryOp(self: *Lower, at: *const ast.Expr, op: []const u8, a: Op, b: Op, dest: Dest) Error!Op {
-        const eq = std.mem.eql;
-        if (a.ty != b.ty) try self.soft(at.pos, "the operands have different types");
-        const arith = eq(u8, op, "+") or eq(u8, op, "-") or eq(u8, op, "*") or eq(u8, op, "/");
-        if (arith) {
-            if (!isNum(a.ty)) return self.fail(at.pos, "arithmetic needs i64 or f64 operands");
-            const nm = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else "Div";
-            if (a.ty == .f64) return self.node(dest, .f64, "{s} f64x1 {s} {s}", .{ nm, a.text, b.text });
-            return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
-        }
-        if (a.ty != .i64) return self.fail(at.pos, "this operator needs i64 operands");
-        const nm: []const u8 = if (eq(u8, op, "%")) "Rem" else if (eq(u8, op, "&")) "BitAnd" else if (eq(u8, op, "|")) "BitOr" else if (eq(u8, op, "^")) "BitXor" else if (eq(u8, op, "<<")) "Shl" else if (eq(u8, op, ">>")) "ShrU" else "ShrS";
-        return self.node(dest, .i64, "{s} {s} {s}", .{ nm, a.text, b.text });
+        return self.binaryOps(at, op, a, b, dest);
     }
 
     fn condition(self: *Lower, e: *const ast.Expr) Error!Op {
@@ -1973,7 +2332,7 @@ pub const Lower = struct {
             const v = try self.expr(e, .none);
             if (rt == .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
             if (v.ty != rt) try self.soft(e.pos, "the returned value does not have the return type of the function");
-            if (rt == .f64) try self.emitLine("{s} f64x1 {s}", .{ kw, v.text }) else try self.emitLine("{s} {s}", .{ kw, v.text });
+            try self.emitLine("{s} {s}{s}", .{ kw, laneOpt(rt), v.text });
         } else {
             if (rt != .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
             try self.emitLine("{s}", .{kw});
@@ -2008,7 +2367,7 @@ pub const Lower = struct {
             }
             return;
         }
-        const lane: []const u8 = if (d.ret == .f64) "f64x1 " else "";
+        const lane: []const u8 = laneOpt(fromAst(d.ret));
         if (d.kind == .entry) {
             try self.emitLine("$entry__ = Func {s}{s}", .{ lane, fi.full });
         } else {
@@ -2101,7 +2460,7 @@ pub const Lower = struct {
                 .i64 => "i64",
                 .f64 => "f64",
                 .bool => "mask",
-                .void => "void",
+                else => r.ty.wire(),
             };
             const io: []const u8 = switch (r.io) {
                 .plain => "plain",
@@ -2138,6 +2497,7 @@ pub const Lower = struct {
         } else {
             try out.print("cap {s}\n", .{self.cap_text});
         }
+        if (self.sized) try out.str("# sized integers: the program must be proved\n");
         for (self.used_builtins.items) |i| try out.print("const {s} = {d}\n", .{ builtins[i].name, builtins[i].val });
         for (self.const_lines.items) |l| try out.print("{s}\n", .{l});
         for (self.chans.items) |c| {

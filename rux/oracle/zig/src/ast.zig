@@ -2,7 +2,80 @@ const std = @import("std");
 
 pub const Pos = struct { line: u32, col: u32 };
 
-pub const Ty = enum { i64, u8, f64, bool, void };
+// The scalar types of the language (doc/design/highlevel.md, "Types"). `usize` is read as `u64` and `isize` as `i64`.
+// The sized integers i8 .. u64 are 64-bit values whose range is a proof obligation; f32 is an f64 rounded to single
+// precision after every operation. io, future, cfuture and group are the handles of the Io model (rux-io.md).
+pub const Ty = enum {
+    i64,
+    u8,
+    f64,
+    bool,
+    void,
+    i8,
+    i16,
+    i32,
+    u16,
+    u32,
+    u64,
+    f32,
+    io,
+    future,
+    cfuture,
+    group,
+
+    pub fn sizedInt(t: Ty) bool {
+        return switch (t) {
+            .i8, .i16, .i32, .u16, .u32, .u64 => true,
+            else => false,
+        };
+    }
+    pub fn ext(t: Ty) bool {
+        return t.sizedInt() or t == .f32;
+    }
+    pub fn signed(t: Ty) bool {
+        return switch (t) {
+            .i64, .i8, .i16, .i32 => true,
+            else => false,
+        };
+    }
+    pub fn bits(t: Ty) u7 {
+        return switch (t) {
+            .u8, .i8 => 8,
+            .i16, .u16 => 16,
+            .i32, .u32 => 32,
+            else => 64,
+        };
+    }
+    /// the name of the type as the output and the AST dump write it: the sized integers and the handles of the Io
+    /// model are i64 words, f32 is an f64
+    pub fn wire(t: Ty) []const u8 {
+        return switch (t) {
+            .io, .future, .cfuture, .group, .i8, .i16, .i32, .u16, .u32, .u64 => "i64",
+            .f32 => "f64",
+            else => t.name(),
+        };
+    }
+    pub fn name(t: Ty) []const u8 {
+        return switch (t) {
+            .i64 => "i64",
+            .u8 => "u8",
+            .f64 => "f64",
+            .bool => "bool",
+            .void => "void",
+            .i8 => "i8",
+            .i16 => "i16",
+            .i32 => "i32",
+            .u16 => "u16",
+            .u32 => "u32",
+            .u64 => "u64",
+            .f32 => "f32",
+            .io => "Io",
+            .future => "Future",
+            .cfuture => "ConcFuture",
+            .group => "Group",
+        };
+    }
+};
 
 pub const Expr = struct {
     pos: Pos,
@@ -31,8 +104,8 @@ pub const Stmt = struct {
     pub const Arm = struct { pos: Pos, value: *Expr, body: []Stmt };
 
     pub const Data = union(enum) {
-        let: struct { name: []const u8, init: *Expr, name_pos: Pos },
-        var_: struct { name: []const u8, init: ?*Expr, name_pos: Pos },
+        let: struct { name: []const u8, init: *Expr, name_pos: Pos, ty: ?Ty = null },
+        var_: struct { name: []const u8, init: ?*Expr, name_pos: Pos, ty: ?Ty = null },
         assign: struct { op: []const u8, lhs: *Expr, rhs: *Expr },
         if_: struct { cond: *Expr, then: []Stmt, els: ?[]Stmt },
         while_: struct { cond: *Expr, bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt },
@@ -94,4 +167,4 @@ pub const Item = struct {
     };
 };
 
-pub const File = struct { items: []Item, first_name: []const u8 };
+pub const File = struct { items: []Item, first_name: []const u8, sized: bool = false };
