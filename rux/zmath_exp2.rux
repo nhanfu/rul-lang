@@ -1,0 +1,56 @@
+# rux/zmath_exp2.rux: Zig 0.14's exp2 for binary64 on the bits of an f64 held in an i64 (as rux/zmath.rux). The
+# function is compiler_rt's exp2.zig (the f64 case, from musl), with the same operations in the same order, so the bits
+# agree with Zig's @exp2. The table is rux/zmath_exp2_table.rux.
+#
+# Not proved: built like softf64, without the proof kernel; it is not in stdlib/.
+
+use rux.softf64
+use rux.zmath
+use rux.zmath_exp2_table
+
+# exp2(x) for binary64, x as bits
+fn exp2_64(x: i64) -> i64 {
+  let ix = (x >> 32) & 0x7FFFFFFF
+  if zmath::is_nan(x) == 1 {
+    return 0x7FF8000000000000
+  }
+  if ix >= 0x408FF000 {
+    if ix >= 0x40900000 {
+      if (x >> 63) == 0 {
+        return 0x7FF0000000000000
+      }
+    }
+    if ix >= 0x7FF00000 {
+      return 0
+    }
+    if (x >> 63) != 0 {
+      if softf64::fcmp(x, 0xC090CC0000000000, 0) == 0 {
+        return 0
+      }
+    }
+  } else {
+    if ix < 0x3C900000 {
+      return softf64::fadd(0x3FF0000000000000, x)
+    }
+  }
+  # reduce x: uf = x + redux, its low 32 bits give the integer index
+  let uf0 = softf64::fadd(x, 0x42B8000000000000)
+  var i0 = (uf0 & 0xFFFFFFFF) + 128
+  i0 = i0 & 0xFFFFFFFF
+  var ik = i0 >> 8
+  if ik >= 0x800000 {
+    ik = ik - 0x1000000
+  }
+  i0 = i0 & 255
+  let uf = softf64::fsub(uf0, 0x42B8000000000000)
+  var z = softf64::fsub(x, uf)
+  let t = zmath_exp2_table::exp2_tab(2 * i0)
+  z = softf64::fsub(z, zmath_exp2_table::exp2_tab(2 * i0 + 1))
+  # P1 + z*(P2 + z*(P3 + z*(P4 + z*P5))), Horner from the inside, as in Zig
+  let q4 = softf64::fadd(0x3F83B2AB88F70400, softf64::fmul(z, 0x3F55D88003875C74))
+  let q3 = softf64::fadd(0x3FAC6B08D704A0A6, softf64::fmul(z, q4))
+  let q2 = softf64::fadd(0x3FCEBFBDFF82C575, softf64::fmul(z, q3))
+  let poly = softf64::fadd(0x3FE62E42FEFA39EF, softf64::fmul(z, q2))
+  let r = softf64::fadd(t, softf64::fmul(softf64::fmul(t, z), poly))
+  return zmath::scalbn(r, ik)
+}

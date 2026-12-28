@@ -1,0 +1,487 @@
+# rux/zmath.rux: Zig 0.14's std.math for binary64, on the bits of an f64 held in an i64 (the same
+# representation as rux/softf64.rux). Each function is the function of the same name in Zig's
+# lib/std/math (or lib/std/math/NAME.zig); @bitCast is the identity here. Arithmetic on the values
+# goes through softf64 (IEEE, round to nearest even), so results are the bits Zig gives.
+#
+# Not here yet: the functions that call a transcendental builtin in Zig (@exp, @log, @sin, ...),
+# which need an algorithm of their own (see doc/design/zig-math-port.md).
+#
+# Not proved: this module is built like softf64, without the proof kernel, so it is not in stdlib/.
+
+use rux.softf64
+use zig.bits
+
+fn sign_bit() -> i64 {
+  return 0 - 9223372036854775807 - 1
+}
+
+fn abs_mask() -> i64 {
+  return 9223372036854775807
+}
+
+# the exponent field of all ones (the bits of +inf)
+fn exp_mask() -> i64 {
+  return 9218868437227405312
+}
+
+# the fraction field of binary64
+fn mant_mask() -> i64 {
+  return 4503599627370495
+}
+
+# the quiet bit of a NaN
+fn quiet_bit() -> i64 {
+  return 2251799813685248
+}
+
+# the default NaN of Zig's math.nan(f64): 0x7ff8000000000000
+fn nan_bits() -> i64 {
+  return 9221120237041090560
+}
+
+# copysign(magnitude, sign)
+fn copysign(mag: i64, sgn: i64) -> i64 {
+  return (mag & abs_mask()) | (sgn & sign_bit())
+}
+
+# signbit(x): 1 when the sign bit is set (including -0 and negative NaN), else 0
+fn signbit(x: i64) -> i64 {
+  return x >> 63
+}
+
+# isNan(x)
+fn is_nan(x: i64) -> i64 {
+  if exp_mask() < (x & abs_mask()) {
+    return 1
+  }
+  return 0
+}
+
+# isSignalNan(x): a NaN whose quiet bit is clear
+fn is_signal_nan(x: i64) -> i64 {
+  if is_nan(x) == 1 && (x & quiet_bit()) == 0 {
+    return 1
+  }
+  return 0
+}
+
+# isInf(x): +inf or -inf
+fn is_inf(x: i64) -> i64 {
+  if (x & abs_mask()) == exp_mask() {
+    return 1
+  }
+  return 0
+}
+
+# isFinite(x): not NaN and not infinite
+fn is_finite(x: i64) -> i64 {
+  if (x & abs_mask()) < exp_mask() {
+    return 1
+  }
+  return 0
+}
+
+# isNormal(x): neither zero, subnormal, infinite nor NaN
+fn is_normal(x: i64) -> i64 {
+  let v = x + 4503599627370496
+  if (v & abs_mask()) >= 9007199254740992 {
+    return 1
+  }
+  return 0
+}
+
+# isPositiveZero(x) and isNegativeZero(x)
+fn is_positive_zero(x: i64) -> i64 {
+  if x == 0 {
+    return 1
+  }
+  return 0
+}
+
+fn is_negative_zero(x: i64) -> i64 {
+  if x == sign_bit() {
+    return 1
+  }
+  return 0
+}
+
+# ldexp(x, n) = x * 2^n, exact or rounded once (ties to even), as Zig's ldexp.zig; n is an i32 in Zig.
+fn ldexp(x: i64, n: i64) -> i64 {
+  if is_nan(x) == 1 || is_finite(x) == 0 {
+    return x
+  }
+  let repr = x
+  let sgn = repr & sign_bit()
+  var exponent = (repr << 1) >> 53
+  if exponent == 0 {
+    exponent = exponent + 11 - bits::leading_zeros(repr << 1)
+  }
+  if 0 <= n {
+    if 2046 - exponent < n {
+      return exp_mask() | sgn
+    }
+    if exponent + n <= 0 {
+      return (repr << n) | sgn
+    }
+    if exponent <= 0 {
+      var result = (n + exponent) << 52
+      result = result | ((repr << (1 - exponent)) & mant_mask())
+      return result | sgn
+    }
+    return repr + (n << 52)
+  }
+  if n <= 0 - exponent {
+    if n < 0 - (52 + exponent) {
+      return sgn
+    }
+    var shift = 0 - n
+    if (0 - (exponent + n) + 1) < shift {
+      shift = 0 - (exponent + n) + 1
+    }
+    var tie = 0
+    if bits::trailing_zeros(repr) == shift - 1 {
+      tie = 1
+    }
+    var result = repr & mant_mask()
+    if 0 < exponent {
+      result = result | (1 << 52)
+    }
+    result = result >> (shift - 1)
+    result = ((result + 1) >> 1) & (0 - 1 - tie)
+    return result | sgn
+  }
+  return repr - ((0 - n) << 52)
+}
+
+# frexp(x).significand: x = significand * 2^exponent with |significand| in [0.5, 1)
+fn frexp_significand(x: i64) -> i64 {
+  let v = x
+  let m = v & mant_mask()
+  let e = (v >> 52) & 2047
+  if e == 0 {
+    if m == 0 {
+      return v
+    }
+    let offset = bits::leading_zeros(m) - 12
+    let shift = offset + 1
+    var r = (v & sign_bit()) | 4602678819172646912
+    r = r | ((m << shift) & mant_mask())
+    return r
+  }
+  if e == 2047 {
+    return v
+  }
+  return (v & (0 - 1 - exp_mask())) | 4602678819172646912
+}
+
+# frexp(x).exponent (0 for zero and infinity; Zig leaves it undefined for NaN, here 0)
+fn frexp_exponent(x: i64) -> i64 {
+  let v = x
+  let m = v & mant_mask()
+  let e = (v >> 52) & 2047
+  if e == 0 {
+    if m == 0 {
+      return 0
+    }
+    let offset = bits::leading_zeros(m) - 12
+    return 0 - 1022 - offset
+  }
+  if e == 2047 {
+    return 0
+  }
+  return e - 1022
+}
+
+# ilogb(x): the unbiased exponent as an integer (i32 in Zig). 0 gives -2147483648 (FP_ILOGB0), a NaN
+# gives the same value (FP_ILOGBNAN), an infinity gives 2147483647.
+fn ilogb(x: i64) -> i64 {
+  let u = x & abs_mask()
+  let e = u >> 52
+  if e == 0 {
+    if u == 0 {
+      return 0 - 2147483648
+    }
+    return 0 - 1011 - bits::leading_zeros(u)
+  }
+  if e == 2047 {
+    if exp_mask() < u {
+      return 0 - 2147483648
+    }
+    return 2147483647
+  }
+  return e - 1023
+}
+
+# modf(x).ipart: the integer part of x, rounded toward zero
+fn modf_ipart(x: i64) -> i64 {
+  if signbit(x) == 1 {
+    return softf64::fround(x, 1)
+  }
+  return softf64::fround(x, 0)
+}
+
+# modf(x).fpart: x - the integer part, with the sign of x
+fn modf_fpart(x: i64) -> i64 {
+  return softf64::fsub(x, modf_ipart(x))
+}
+
+# nextAfter(x, y): the next representable value after x toward y (Zig's nextAfterFloat)
+fn nextafter(x: i64, y: i64) -> i64 {
+  if softf64::fcmp(x, y, 2) == 1 {
+    return y
+  }
+  if is_nan(x) == 1 || is_nan(y) == 1 {
+    return nan_bits()
+  }
+  if softf64::fcmp(x, 0, 2) == 1 {
+    if softf64::fcmp(y, 0, 0) == 1 {
+      return 1
+    }
+    return sign_bit() | 1
+  }
+  let up = softf64::fcmp(x, 0, 0)
+  let toward = softf64::fcmp(y, x, 0)
+  if up == toward {
+    return x + 1
+  }
+  return x - 1
+}
+
+# trunc(x): the integer part of x, rounded toward zero (@trunc)
+fn ftrunc(x: i64) -> i64 {
+  if signbit(x) == 1 {
+    return softf64::fround(x, 1)
+  }
+  return softf64::fround(x, 0)
+}
+
+# log1p(x) = ln(1 + x) for binary64 (Zig's log1p_64, lib/std/math/log1p.zig; the f32 version is not here)
+fn log1p(x: i64) -> i64 {
+  let hx = x >> 32
+  var k = 1
+  var c = 0
+  var f = 0
+  if hx < 0x3FDA827A || (hx >> 31) != 0 {
+    if 0xBFF00000 <= hx {
+      if softf64::fcmp(x, 0xBFF0000000000000, 2) == 1 {
+        return 0xFFF0000000000000
+      }
+      return nan_bits()
+    }
+    if ((hx << 1) & 0xFFFFFFFF) < 0x79400000 {
+      return x
+    }
+    if hx <= 0xBFD2BEC4 {
+      k = 0
+      c = 0
+      f = x
+    }
+  } else {
+    if 0x7FF00000 <= hx {
+      return x
+    }
+  }
+  if k != 0 {
+    let uf = softf64::fadd(0x3FF0000000000000, x)
+    let hu = uf
+    var iu = (hu >> 32) & 0xFFFFFFFF
+    iu = (iu + (0x3FF00000 - 0x3FE6A09E)) & 0xFFFFFFFF
+    k = (iu >> 20) - 0x3FF
+    if k < 54 {
+      if 2 <= k {
+        c = softf64::fsub(0x3FF0000000000000, softf64::fsub(uf, x))
+      } else {
+        c = softf64::fsub(x, softf64::fsub(uf, 0x3FF0000000000000))
+      }
+      c = softf64::fdiv(c, uf)
+    } else {
+      c = 0
+    }
+    iu = (iu & 0x000FFFFF) + 0x3FE6A09E
+    let iq = (iu << 32) | (hu & 0xFFFFFFFF)
+    f = softf64::fsub(iq, 0x3FF0000000000000)
+  }
+  let hfsq = softf64::fmul(softf64::fmul(0x3FE0000000000000, f), f)
+  let s = softf64::fdiv(f, softf64::fadd(0x4000000000000000, f))
+  let z = softf64::fmul(s, s)
+  let w = softf64::fmul(z, z)
+  let lg1 = 0x3FE5555555555593
+  let lg2 = 0x3FD999999997FA04
+  let lg3 = 0x3FD2492494229359
+  let lg4 = 0x3FCC71C51D8E78AF
+  let lg5 = 0x3FC7466496CB03DE
+  let lg6 = 0x3FC39A09D078C69F
+  let lg7 = 0x3FC2F112DF3E5244
+  let t1 = softf64::fmul(w, softf64::fadd(lg2, softf64::fmul(w, softf64::fadd(lg4, softf64::fmul(w, lg6)))))
+  let t2 = softf64::fmul(z, softf64::fadd(lg1, softf64::fmul(w, softf64::fadd(lg3, softf64::fmul(w, softf64::fadd(lg5, softf64::fmul(w, lg7)))))))
+  let rr = softf64::fadd(t2, t1)
+  let dk = softf64::fcast(k)
+  let a = softf64::fmul(s, softf64::fadd(hfsq, rr))
+  let b = softf64::fadd(softf64::fmul(dk, 0x3DEA39EF35793C76), c)
+  var r = softf64::fsub(softf64::fadd(a, b), hfsq)
+  r = softf64::fadd(r, f)
+  return softf64::fadd(r, softf64::fmul(dk, 0x3FE62E42FEE00000))
+}
+
+# expm1(x) = e^x - 1 for binary64 (Zig's expm1_64, lib/std/math/expm1.zig; the f32 version is not here)
+fn expm1(x_: i64) -> i64 {
+  if is_nan(x_) == 1 {
+    return nan_bits()
+  }
+  var x = x_
+  let ux = x_
+  let hx = (ux >> 32) & 0x7FFFFFFF
+  let sgn = ux >> 63
+  if x_ == 0xFFF0000000000000 {
+    return 0xBFF0000000000000
+  }
+  if 0x4043687A <= hx {
+    if 0x7FF00000 < hx {
+      return x
+    }
+    if sgn != 0 {
+      return 0xBFF0000000000000
+    }
+    if softf64::fcmp(x, 0x40862E42FEFA39EF, 0) == 1 {
+      return 0x7FF0000000000000
+    }
+  }
+  var hi = 0
+  var lo = 0
+  var c = 0
+  var k = 0
+  if 0x3FD62E42 < hx {
+    if hx < 0x3FF0A2B2 {
+      if sgn == 0 {
+        hi = softf64::fsub(x, 0x3FE62E42FEE00000)
+        lo = 0x3DEA39EF35793C76
+        k = 1
+      } else {
+        hi = softf64::fadd(x, 0x3FE62E42FEE00000)
+        lo = 0xBDEA39EF35793C76
+        k = -1
+      }
+    } else {
+      var kf = softf64::fmul(0x3FF71547652B82FE, x)
+      if sgn != 0 {
+        kf = softf64::fsub(kf, 0x3FE0000000000000)
+      } else {
+        kf = softf64::fadd(kf, 0x3FE0000000000000)
+      }
+      k = softf64::f2i(ftrunc(kf))
+      let t = softf64::fcast(k)
+      hi = softf64::fsub(x, softf64::fmul(t, 0x3FE62E42FEE00000))
+      lo = softf64::fmul(t, 0x3DEA39EF35793C76)
+    }
+    x = softf64::fsub(hi, lo)
+    c = softf64::fsub(softf64::fsub(hi, x), lo)
+  } else {
+    if hx < 0x3C900000 {
+      return x
+    }
+    k = 0
+  }
+  let hfx = softf64::fmul(0x3FE0000000000000, x)
+  let hxs = softf64::fmul(x, hfx)
+  let q2 = softf64::fadd(0x3F5A01A019FE5585, softf64::fmul(hxs, softf64::fadd(0xBF14CE199EAADBB7, softf64::fmul(hxs, softf64::fadd(0x3ED0CFCA86E65239, softf64::fmul(hxs, 0xBE8AFDB76E09C32D))))))
+  let r1 = softf64::fadd(0x3FF0000000000000, softf64::fmul(hxs, softf64::fadd(0xBFA11111111110F4, softf64::fmul(hxs, q2))))
+  let t = softf64::fsub(0x4008000000000000, softf64::fmul(r1, hfx))
+  var e = softf64::fmul(hxs, softf64::fdiv(softf64::fsub(r1, t), softf64::fsub(0x4018000000000000, softf64::fmul(x, t))))
+  if k == 0 {
+    return softf64::fsub(x, softf64::fsub(softf64::fmul(x, e), hxs))
+  }
+  e = softf64::fsub(softf64::fmul(x, softf64::fsub(e, c)), c)
+  e = softf64::fsub(e, hxs)
+  if k == -1 {
+    return softf64::fsub(softf64::fmul(0x3FE0000000000000, softf64::fsub(x, e)), 0x3FE0000000000000)
+  }
+  if k == 1 {
+    if softf64::fcmp(x, 0xBFD0000000000000, 1) == 1 {
+      return softf64::fmul(0xC000000000000000, softf64::fsub(e, softf64::fadd(x, 0x3FE0000000000000)))
+    }
+    return softf64::fadd(0x3FF0000000000000, softf64::fmul(0x4000000000000000, softf64::fsub(x, e)))
+  }
+  let twopk = (0x3FF + k) << 52
+  if k < 0 || 56 < k {
+    var y = softf64::fadd(softf64::fsub(x, e), 0x3FF0000000000000)
+    if k == 1024 {
+      y = softf64::fmul(softf64::fmul(y, 0x4000000000000000), 0x7FE0000000000000)
+    } else {
+      y = softf64::fmul(y, twopk)
+    }
+    return softf64::fsub(y, 0x3FF0000000000000)
+  }
+  let uf = (0x3FF - k) << 52
+  if k < 20 {
+    return softf64::fmul(softf64::fadd(softf64::fsub(x, e), softf64::fsub(0x3FF0000000000000, uf)), twopk)
+  }
+  return softf64::fmul(softf64::fadd(softf64::fsub(x, softf64::fadd(e, uf)), 0x3FF0000000000000), twopk)
+}
+
+# tanh(x) for binary64 (Zig's tanh64, lib/std/math/tanh.zig; the f32 version is not here)
+fn tanh(x: i64) -> i64 {
+  let ux = x & 0x7FFFFFFFFFFFFFFF
+  let w = ux >> 32
+  let ax = ux
+  let sgn = x >> 63
+  var t = 0
+  if 0x3FE193EA < w {
+    if 0x40340000 < w {
+      t = softf64::fsub(0x3FF0000000000000, softf64::fdiv(0, ax))
+    } else {
+      t = expm1(softf64::fmul(0x4000000000000000, ax))
+      t = softf64::fsub(0x3FF0000000000000, softf64::fdiv(0x4000000000000000, softf64::fadd(t, 0x4000000000000000)))
+    }
+  } else {
+    if 0x3FD058AE < w {
+      t = expm1(softf64::fmul(0x4000000000000000, ax))
+      t = softf64::fdiv(t, softf64::fadd(t, 0x4000000000000000))
+    } else {
+      if 0x00100000 <= w {
+        t = expm1(softf64::fmul(0xC000000000000000, ax))
+        t = softf64::fdiv(t ^ 0x8000000000000000, softf64::fadd(t, 0x4000000000000000))
+      } else {
+        t = ax
+      }
+    }
+  }
+  if sgn != 0 {
+    return t ^ 0x8000000000000000
+  }
+  return t
+}
+
+# atanh(x) for binary64 (Zig's atanh_64, lib/std/math/atanh.zig; the f32 version is not here)
+fn atanh(x: i64) -> i64 {
+  let u = x
+  let e = (u >> 52) & 0x7FF
+  let s = u >> 63
+  var y = u & 0x7FFFFFFFFFFFFFFF
+  if y == 0x3FF0000000000000 {
+    return (x & sign_bit()) | 0x7FF0000000000000
+  }
+  if e < 1022 {
+    if 991 <= e {
+      let two_y = softf64::fmul(0x4000000000000000, y)
+      let num = softf64::fdiv(softf64::fmul(two_y, y), softf64::fsub(0x3FF0000000000000, y))
+      y = softf64::fmul(0x3FE0000000000000, log1p(softf64::fadd(two_y, num)))
+    }
+  } else {
+    let q = softf64::fdiv(y, softf64::fsub(0x3FF0000000000000, y))
+    y = softf64::fmul(0x3FE0000000000000, log1p(softf64::fmul(0x4000000000000000, q)))
+  }
+  if s != 0 {
+    return y ^ 0x8000000000000000
+  }
+  return y
+}
+
+# sqrt(x): @sqrt, the correctly rounded root (softf64::fsqrt)
+fn sqrt(x: i64) -> i64 {
+  return softf64::fsqrt(x)
+}
+
+# scalbn(x, n) is ldexp in Zig (lib/std/math.zig: pub const scalbn = ldexp)
+fn scalbn(x: i64, n: i64) -> i64 {
+  return ldexp(x, n)
+}
