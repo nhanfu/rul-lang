@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Run the GPU checks of rul-lang on a real GPU and write real-gpu-report.txt.
+
+  python3 rux/gpu/real_gpu.py                  Linux x86-64 where Vulkan sees the GPU: build, then every
+                                               check of rux/check_gpu.sh (simulator, WGSL, struct offsets,
+                                               and the programs built with --gpu=wgpu)
+  python3 rux/gpu/real_gpu.py --bundle DIR     Linux or WSL: build, then write the WGSL, the simulator
+                                               outputs and the check scripts to DIR
+  python real_gpu.py --check DIR               Windows, macOS or Linux: run DIR on this GPU (the WGSL and
+                                               the struct offsets; not the C bridge and not gpu_sum)
+
+The interpreter that runs it needs the Python package wgpu, in a virtual environment:
+    python3 -m venv ~/rux-gpu && ~/rux-gpu/bin/pip install wgpu           (Linux, macOS)
+    py -m venv %USERPROFILE%\\rux-gpu && %USERPROFILE%\\rux-gpu\\Scripts\\pip install wgpu   (Windows)
+The script installs nothing. It refuses a software adapter (--allow-software accepts it, to try the
+script itself).
+"""
+import argparse
+import glob
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+REPORT = "real-gpu-report.txt"
+CHECKERS = ("wgsl_check.py", "layout_check.py", "real_gpu.py")
+
+
+class Report:
+    def __init__(self):
+        self.lines = []
+
+    def say(self, text):
+        # no paths of this machine in a report that is meant to be sent on
+        repo = REPO if os.path.isfile(os.path.join(REPO, "rux", "check_gpu.sh")) else ""
+        for path, name in ((repo, "<repo>"), (os.path.expanduser("~"), "~")):
+            if len(path) > 3:
+                text = text.replace(path, name)
+        print(text, flush=True)
+        self.lines.append(text)
+
+    def save(self):
+        with open(REPORT, "w", encoding="utf-8") as f:
+            f.write("\n".join(self.lines) + "\n")
+        print("report written to " + REPORT)
+
+
+def stop(message):
+    sys.exit("real_gpu: " + message)
+
+
+def command(args, **kw):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                          errors="replace", **kw)
+
+
+def adapter(report, allow_software):
+    """Name the adapter the checks will use; stop when it is not a GPU."""
+    if command([sys.executable, "-I", "-c", "import wgpu"]).returncode != 0:
+        stop("this Python cannot import wgpu. Make a virtual environment as the top of this file says, "
+             "and run the script with its python.")
+    import wgpu
+
+    found = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
+    if found is None:
+        stop("wgpu finds no adapter. Install the GPU driver (on Linux also its Vulkan driver).")
+    info = found.info
+    kind = info.get("adapter_type", "Unknown")
+    report.say("adapter: %s (%s, %s)" % (info.get("device"), kind, info.get("backend_type")))
+    report.say("driver: %s" % (info.get("description") or "unknown"))
+    report.say("system: %s %s %s, wgpu %s" % (platform.system(), platform.release(), platform.machine(),
+                                              wgpu.__version__))
+    if kind == "CPU" and not allow_software:
+        report.say("result: NOT RUN, the only adapter is software on the CPU")
+        report.save()
+        stop("no GPU is visible here (WSL often shows only a software adapter: use --bundle here and "
+             "--check on Windows). --allow-software runs anyway.")
+    if kind == "CPU":
+        report.say("warning: SOFTWARE adapter, this is not a test of a GPU")
+
+
+def linux_tools():
+    if platform.system() != "Linux" or platform.machine() not in ("x86_64", "AMD64"):
+        stop("the Rux compiler builds x86-64 Linux programs: run this on Linux x86-64 or WSL "
+             "(--bundle there), then --check on this system.")
+    for tool in ("bash", "cc", "sha256sum", "awk"):
+        if not shutil.which(tool):
+            stop("`%s` is not installed" % tool)
+
+
+def build(report):
+    print("building the toolchain (a few minutes)...", flush=True)
+    done = command(["bash", os.path.join(REPO, "rux", "bootstrap.sh")])
+    if done.returncode != 0:
+        report.say("result: FAIL, rux/bootstrap.sh\n" + done.stdout[-3000:])
+        report.save()
+        sys.exit(1)
+
+
+def commit(report):
+    done = command(["git", "-C", REPO, "rev-parse", "--short", "HEAD"]) if shutil.which("git") else None
+    report.say("commit: %s" % (done.stdout.strip() if done and done.returncode == 0 else "unknown"))
+
+
+def full(report):
+    """Every check, on Linux."""
+    build(report)
+    print("running rux/check_gpu.sh (several minutes)...", flush=True)
+    done = command(["sh", os.path.join(REPO, "rux", "check_gpu.sh"), "--need-wgsl", "--need-host"],
+                   env=dict(os.environ, PYTHON=sys.executable))
+    report.say(done.stdout.rstrip())
+    ok = done.returncode == 0
+    # which adapter the C bridge takes: it prints it when RUX_GPU_INFO is set
+    with tempfile.TemporaryDirectory() as work:
+        import wgpu
+
+        lib = os.path.join(work, "lib")
+        program = os.path.join(work, "map_scale")
+        steps = (["sh", os.path.join(HERE, "host", "build.sh"),
+                  os.path.join(os.path.dirname(wgpu.__file__), "resources"), lib],
+                 [os.path.join(REPO, "rux", "build", "rulc"), "--gpu=wgpu",
+                  os.path.join(REPO, "rux", "tests", "gpu", "map_scale.rux"), program],
+                 [program])
+        for step in steps:
+            run = command(step, env=dict(os.environ, RUX_GPU_INFO="1", LD_LIBRARY_PATH=lib))
+            if run.returncode != 0:
+                report.say("C bridge: FAIL\n" + run.stdout[-2000:])
+                return False
+        for line in run.stdout.splitlines():
+            if line.startswith("rux_gpu:"):
+                report.say("C bridge: " + line[len("rux_gpu: "):])
+    return ok
+
+
+def bundle(report, out):
+    """Everything --check needs, from a Linux machine."""
+    build(report)
+    os.makedirs(out, exist_ok=True)
+    rulc = os.path.join(REPO, "rux", "build", "rulc")
+    count = 0
+    with tempfile.TemporaryDirectory() as work:
+        for source in sorted(glob.glob(os.path.join(REPO, "rux", "tests", "gpu", "*.rux"))):
+            name = os.path.basename(source)[:-4]
+            with open(source, encoding="utf-8") as f:
+                text = f.read()
+            if name.startswith("err_") or "\ngpu kernel" not in text:
+                continue
+            wgsl = os.path.join(out, name + ".wgsl")
+            program = os.path.join(work, name)
+            done = command([rulc, "--wgsl=" + wgsl, source, program])
+            if done.returncode != 0:
+                report.say("FAIL %s: does not compile\n%s" % (name, done.stdout[-2000:]))
+                return False
+            sim = subprocess.run([program], stdout=subprocess.PIPE)
+            with open(wgsl, "rb") as f:
+                structs = b"\n// leaf " in f.read()
+            if not structs and not (b"\n" + sim.stdout).count(b"\nrun "):
+                os.remove(wgsl)  # nothing --check could compare
+                continue
+            with open(os.path.join(out, name + ".out"), "wb") as f:
+                f.write(sim.stdout)
+            count += 1
+    for script in CHECKERS:
+        shutil.copy(os.path.join(HERE, script), out)
+    head = command(["git", "-C", REPO, "rev-parse", "--short", "HEAD"]) if shutil.which("git") else None
+    with open(os.path.join(out, "commit.txt"), "w", encoding="utf-8") as f:
+        f.write((head.stdout.strip() if head and head.returncode == 0 else "unknown") + "\n")
+    report.say("bundle: %d programs written to %s" % (count, out))
+    report.say("next, on the system with the GPU: python real_gpu.py --check . (inside that folder)")
+    return True
+
+
+def check(report, directory):
+    """The WGSL and the struct offsets of a bundle, on this adapter."""
+    path = os.path.join(directory, "commit.txt")
+    if not os.path.isfile(path):
+        stop("%s is not a folder written by --bundle" % directory)
+    with open(path, encoding="utf-8") as f:
+        report.say("commit: " + f.read().strip())
+    passed = failed = 0
+    for wgsl in sorted(glob.glob(os.path.join(directory, "*.wgsl"))):
+        name = os.path.basename(wgsl)[:-5]
+        sim = wgsl[:-5] + ".out"
+        with open(wgsl, encoding="utf-8") as f:
+            has_struct = "\n// leaf " in f.read()
+        with open(sim, encoding="utf-8", errors="replace") as f:
+            has_runs = any(line.startswith("run ") for line in f)
+        checks = []
+        if has_struct:
+            checks.append(("layout", "layout_check.py", [wgsl]))
+        if has_runs:
+            checks.append(("wgsl", "wgsl_check.py", [wgsl, sim]))
+        for kind, script, args in checks:
+            done = command([sys.executable, "-I", os.path.join(directory, script)] + args)
+            lines = done.stdout.strip().splitlines()
+            if done.returncode == 0:
+                passed += 1
+                report.say("  %s %s: %s" % (kind, name, lines[-1] if lines else ""))
+            else:
+                failed += 1
+                report.say("FAIL %s %s:\n%s" % (kind, name, "\n".join(lines[-8:])))
+    report.say("checks: pass=%d fail=%d (not covered here: the C bridge and gpu_sum)" % (passed, failed))
+    return passed > 0 and failed == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--bundle", metavar="DIR")
+    mode.add_argument("--check", metavar="DIR")
+    parser.add_argument("--allow-software", action="store_true")
+    options = parser.parse_args()
+    report = Report()
+    if options.bundle:
+        # only the compiler and the simulator run here: no adapter is needed
+        linux_tools()
+        sys.exit(0 if bundle(report, os.path.abspath(options.bundle)) else 1)
+    if not options.check:
+        linux_tools()
+    adapter(report, options.allow_software)
+    if options.check:
+        ok = check(report, os.path.abspath(options.check))
+    else:
+        commit(report)
+        ok = full(report)
+    report.say("result: %s" % ("PASS" if ok else "FAIL"))
+    report.save()
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()

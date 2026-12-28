@@ -130,6 +130,39 @@ Kiểm chứng: chỉ số phần tử chứng minh trên vị trí từ, nên `
 
 `rux/gpu/layout_check.py` kiểm mọi offset với trình biên dịch shader của wgpu (naga): `--wgsl` ghi `// size` và `// leaf` cho từng struct, script đọc và ghi qua chính struct đó rồi so vị trí từ. Đã đo: `tests/gpu/struct.rux` và `layout.rux` khớp giữa bộ giả lập, host (lavapipe) và một bản tính bằng Python. Chưa thử Tint và GPU thật.
 
+## Chạy trên GPU thật
+
+`rux/gpu/real_gpu.py` chạy các phép kiểm GPU trên máy có GPU và ghi `real-gpu-report.txt` (tên adapter, driver, hệ điều hành, commit, từng phép đạt hay lỗi). Script không cài gì. Nó từ chối adapter phần mềm, trừ khi có `--allow-software`.
+
+Cần gói Python `wgpu` trong một môi trường ảo:
+
+```
+python3 -m venv ~/rux-gpu && ~/rux-gpu/bin/pip install wgpu
+```
+
+Linux x86-64 mà Vulkan thấy GPU (cần thêm `bash`, `cc`):
+
+```
+~/rux-gpu/bin/python rux/gpu/real_gpu.py
+```
+
+Script build lại toolchain, chạy `rux/check_gpu.sh --need-wgsl --need-host` và in adapter mà cầu nối C dùng.
+
+Windows hoặc macOS: compiler Rux chỉ ra chương trình Linux x86-64, nên tạo gói trên Linux hoặc WSL rồi chạy gói trên máy có GPU:
+
+```
+# trong WSL
+python3 rux/gpu/real_gpu.py --bundle /mnt/c/Temp/rux-gpu-bundle
+
+# trong Windows
+py -m venv %USERPROFILE%\rux-gpu
+%USERPROFILE%\rux-gpu\Scripts\pip install wgpu
+cd C:\Temp\rux-gpu-bundle
+%USERPROFILE%\rux-gpu\Scripts\python real_gpu.py --check .
+```
+
+`--check` chỉ kiểm WGSL so với kết quả bộ giả lập và offset của `gpu struct`; không kiểm cầu nối C và `gpu_sum`.
+
 ## Khác với kế hoạch, và lý do
 
 | Kế hoạch | Hiện tại | Lý do |
@@ -151,7 +184,7 @@ Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết c
 
 ## Việc còn lại
 
-1. Host: thử trên GPU thật, Windows, macOS và aarch64 (chưa thử); chép cả khối thay vì từng phần tử.
+1. Host: chạy `rux/gpu/real_gpu.py` trên GPU thật (chưa có kết quả nào); host C trên Windows, macOS và aarch64 (chưa có); chép cả khối thay vì từng phần tử.
 2. Struct: field `u32`, `vec`/`mat`, array struct lồng trong struct; gộp `gpu struct` vào `struct` khi Rux có field `f32`.
 3. Rút gọn min, max; phép ghi một ô cho mỗi nhóm; `C` là biến đếm trong chỉ số workgroup.
 4. Sau khi N7 và N5 vào `develop`: đổi sang `arena`, lane `f32` thật, `try`.
