@@ -4,6 +4,7 @@ One line per item: where its plan lives, where it stands, what comes next. The d
 
 Other files of the master plan:
 - `doc/design/roadmap.md`: suggested order, the activity diagram (what runs in sequence, in parallel, on several agents), the table per item, how agents work together, and the decisions of N1 to N8 in one table.
+- `doc/design/chore-plan.md`: lỗi còn mở và việc dở dang (đo ngày 2026-12-28), và cách chia việc cho agent (mục 8).
 - `doc/design/gates.md`: the gate list and the last known counts.
 - `doc/design/plan-history.md`: finished parts and decisions already taken (repository layout, the split of the long files, review C1 to C5, U1 to U7, merges, the package decisions), and the full index as it stood on 2026-12-28.
 - `doc/design/cost-t6.md`: data-dependent cost (T6).
@@ -23,7 +24,8 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1, Q2 DONE; rest of P4, Q3 to Q8 PLANNED | next phase |
 | Allocation errors and `try` (N5) | `error-handling.md` 12 | PLANNED | E10 to E15; then Q9a, Q9b |
 | Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | IN PROGRESS: P0, P1 for 72, 73, 74 and `!=`, P3 for Linux x86_64, P3b Q1 and Q2 done | decide 78 and `@bound`, P2 (`mem <N>`), P3 for the other backends |
-| Kernel proof gap: `!=` on integers in contracts | `rux-proof.md` | NOT STARTED as of 2026-12-27 (D-P104 has since added `!=` guards; check what is left) | a small red test first |
+| Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | NOT STARTED; reproduced on 2026-12-28: a `!=` part of `ensures` or `invariant` gets no obligation | B1 |
+| Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates, CI and docs | `chore-plan.md` | PLANNED (2026-12-28) | after the `arena` rename merges: B1, B2 in the front end queue; gates, CI and docs in parallel |
 | Editor support | `tooling-plan.md` | E0 to E2 DONE; E3 to E7 PLANNED; not published until the licence is decided (U5, T8) | E3 |
 | Package manifest | `package-config.md` | phase 1 DONE; phases 2 and 3 PLANNED (decisions taken, `plan-history.md` 1.4) | write `package-plan-2-3.md` |
 | Cross-checker (Python, Lean) | `crosskernel-and-cost.md`, `crosskernel-lean.md` | DONE (P0 to P5) | none |
@@ -36,7 +38,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | PLANNED; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | D-C1; A1 to A6, B1, B2 |
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |
 | N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | PLANNED (future) | L0 any time; D-L1 to D-L6 |
-| N7. One memory concept `arena`, `ArrowIPC`, vector lanes | `arena-arrow-lanes.md` | PLANNED; decided by the owner | rename (R1 to R4) first after the merges; D-R, D-V, D-AW |
+| N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | RUNNING: rename R1, R2 on branch `claude/rename-arena`; the rest PLANNED | finish the rename (R3, R4); A0; D-R, D-V, D-AW |
 | N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md` | PLANNED | after N7 V1 and N5 Q9a; D-G1 to D-G12 |
 
 ## Colours
@@ -66,7 +68,7 @@ Lanes under a black bar (fork) run at the same time; the next black bar (join) w
 
 ## Order
 
-In short (detail and diagram in `roadmap.md`): first the owner reviews and the waiting branches merge; then the rename of N7 runs alone; then wave 1 (front end queue starting with `try`, the compiler's own proof, measuring, wasm and site, skill, test extensions, ISA design of lanes, `ArrowIPC`), wave 2 (front end speed, buffer parameters, register allocation, library results, channels on wasm, GPU groundwork), wave 3 (sqlite and libraries with several agents, Linux functions, more lanes, accelerator backends).
+In short (detail and diagram in `roadmap.md`): first the owner reviews and the waiting branches merge; then the rename of N7 runs alone; then wave 1 (front end queue starting with the unsound cases of `chore-plan.md` (B1 to B3) and then `try`; the other chores in parallel; the compiler's own proof, measuring, wasm and site, skill, test extensions, ISA design of lanes, `ArrowIPC`), wave 2 (front end speed, buffer parameters, register allocation, library results, channels on wasm, GPU groundwork), wave 3 (sqlite and libraries with several agents, Linux functions, more lanes, accelerator backends).
 
 ## Open decisions for the owner
 
@@ -75,6 +77,7 @@ Each group is decided in its own document, with a recommendation:
 | Ids | About | Document |
 |---|---|---|
 | 78 and `@bound`, `mem <N>`, `--dev`, `SIGTERM`, `fsync` | crash-proof plan | `crash-proof-plan.md` 6 |
+| D-CH1 to D-CH7 | chores | `chore-plan.md` 8.1 |
 | E10 to E15 | `try` and allocation errors | `error-handling.md` 12.4 |
 | D-C1 to D-C5 | compiler measuring, proof, speed | `compiler-perf-safety.md` 7 |
 | D-S1 to D-S4 | site | `rux-site.md` 6 |

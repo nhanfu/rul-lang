@@ -6,6 +6,9 @@ Quyết định của chủ dự án (2026-12-28):
 1. Đổi hết thành `arena`: chỉ còn một khái niệm vùng nhớ. Từ khoá `region` của Rux đổi thành `arena`, và `arena` cột của ISA v0.4 gộp vào đó.
 2. Thêm vào thư viện một kiểu lưu struct theo cột, theo chuẩn Apache Arrow (định dạng cột và IPC), tên là `ArrowIPC`.
 3. Hỗ trợ tính song song (vector) trên các kiểu còn lại để tăng tốc.
+4. `ArrowIPC` là kiểu generic (`Arrow<u8>`, `Arrow<Employee>`) và **thay allocator `Arena<T>`** để chứa nhiều chuỗi độ dài khác nhau; thêm, xoá, sửa làm theo kiểu DuckDB nhưng đơn giản, chỉ cho dữ liệu trên bộ nhớ.
+
+Việc chia cho agent: mục 5 ở đây và `chore-plan.md` mục 5, 8.
 
 ## 1. Hiện trạng
 
@@ -81,16 +84,46 @@ Thứ tự kiểu đề xuất: `i64` và `f32` trước (cột số nguyên c�
 
 ### 4.2 Thiết kế đề xuất
 
-- `ArrowIPC<S>` với `S` là một struct Rux: mỗi trường là một `arena` cột riêng của lane tương ứng (struct of arrays), căn và đệm 64 byte; trường có thể null có thêm một `arena` bitmap; trường chuỗi có hai `arena` (offset `i32` và byte). Dung lượng tối đa là hằng (như mọi `arena`), nên thêm dòng khi đầy trả `Err(ENOMEM)` theo N5.
-- Hàm: `append` (một dòng), `col` (lấy cột để tính trong `kernel fn`), `write_stream`, `write_file`, `read_stream`, `read_file`.
+Kiểu là `Arrow<T>` (module `arrow`, `use arrow { Arrow }`), `T` là kiểu phần tử:
+
+| Dạng | Ví dụ | Cột |
+|---|---|---|
+| một cột vô hướng | `region a: Arrow<u8>`, `Arrow<i64>` | đúng một cột của `T`, cộng bitmap hợp lệ nếu cho phép null |
+| struct | `region emps: Arrow<Employee>` | mỗi trường một cột (struct of arrays); trường có thể null có thêm bitmap |
+| chuỗi | một cột chuỗi, hoặc trường chuỗi của struct | hai `arena`: offset `i32` và byte (layout `utf8` của Arrow) |
+
+- Mỗi cột là một `arena` riêng của lane tương ứng, căn và đệm 64 byte. Dung lượng tối đa là hằng (như mọi `arena`), thêm khi đầy trả `Err(ENOMEM)` theo N5.
+- Hàm: `append`, `get`, `set`, `delete`, `compact`, `col` (lấy cột để tính trong `kernel fn`), `write_stream`, `write_file`, `read_stream`, `read_file`. Một cột chuỗi dùng được ngay như nơi chứa nhiều chuỗi độ dài khác nhau.
 - Đọc file IPC là dữ liệu từ bên ngoài (lớp B): mọi offset, độ dài, số dòng đọc từ file đều phải qua kiểm tra trước khi dùng làm chỉ số, và kernel chứng minh điều đó. Một trình đọc Arrow **được chứng minh không đọc ngoài bộ đệm** là điểm khác biệt đáng đưa lên trang N1.
 - Flatbuffers: viết một bộ đọc và ghi tối thiểu bằng Rux chỉ cho các bảng Arrow cần (`Message`, `Schema`, `Field`, `RecordBatch`, `Footer`, ...), không làm bộ sinh code chung.
 - Tính toán: tổng, min/max, lọc, so sánh trên cột, dùng bitmap hợp lệ làm mask; nhanh lên khi V1 đến V3 có lane cho kiểu đó, trước đó chạy vô hướng.
 
+**Giới hạn của generic hôm nay** (`rux-data-types-plan.md`; thử trên `1397150a`), phải xử lý ở bước A0:
+
+- Đối số kiểu chỉ là `i64`, `u8`, struct hoặc enum: `Col<f64>` và `ArrayList<i32>` báo "unknown type". Các lane khác phải chờ V1.
+- Một tham số kiểu, tối đa 3 tham số hàm thường cạnh nó, tối đa 8 struct generic trong một chương trình.
+- Thư viện generic chép được byte của một struct (`ArrayList<Hdr>` dùng ô `item`), nhưng **không** sinh được một cột cho mỗi trường của `T`. `Arrow<Employee>` cần compiler làm việc này (D-AW3).
+
+### 4.3 Thêm, xoá, sửa
+
+DuckDB làm như sau (đọc mã nguồn `update_segment.cpp`, `row_group.cpp`, `physical_update.cpp` tại commit `0a7e8df5`, không chạy thử): thêm ghi vào row group cuối; xoá chỉ đánh dấu, chỗ trống dọn lúc checkpoint bằng cách gộp row group; sửa giữ nguyên dữ liệu gốc, giá trị mới nằm ở lớp phủ theo từng khối 2048 dòng với heap chuỗi riêng được dồn lại khi phình; đọc là trộn hai lớp; sửa cột có index hoặc kiểu lồng nhau thành xoá rồi thêm.
+
+`ArrowIPC` làm bản đơn giản của cách đó. Một người ghi, chỉ trên bộ nhớ, nên không cần chuỗi undo hay MVCC:
+
+- **Thêm:** ghi vào cuối.
+- **Xoá:** đánh dấu trong bitmap xoá; `compact` mới dọn.
+- **Sửa:** phần gốc giữ đúng layout Arrow; giá trị mới nằm ở lớp phủ theo khối 2048 dòng, chuỗi mới ở heap riêng. Đọc trộn hai lớp.
+- **`compact` và ghi IPC:** trộn lớp phủ, bỏ dòng đã xoá, ra layout chuẩn.
+- **An toàn (đề xuất):** `compact` đổi số dòng, nên giữ luật từ chối dùng tham chiếu dòng cũ sau `compact` như allocator đang làm (`moves`).
+
+### 4.4 Thay `Arena<T>`
+
+`Arena<T>` (`stdlib/rux/arena.rux`, tên mới `StrPool<T>` trên nhánh `claude/rename-arena` chưa merge) được giữ cho tới khi `ArrowIPC` qua các test tương đương (đề xuất), rồi xoá. Giai đoạn 3 của `rux-allocator.md` hoãn, trừ việc sửa `store.rux`: lỗi `store::give` là lỗi riêng.
+
 **Bản 1 gồm:** kiểu số `int8` đến `int64`, `uint8` đến `uint64`, `float16` (chỉ lưu), `float32`, `float64`, `bool` (bitmap), `utf8` và `binary` (offset 32 bit), `fixed_size_binary`, bitmap hợp lệ; một struct phẳng là một RecordBatch; định dạng stream và file; không nén; chỉ little-endian.
 **Để sau:** list, large\*, dictionary, view, run-end, union, kiểu thời gian và decimal, nén LZ4 (dùng lại port lz4 của N4 hoặc N6) và ZSTD, struct lồng nhau.
 
-### 4.3 Gate
+### 4.5 Gate
 
 - **Khứ hồi với pyarrow:** (a) Rux ghi file và stream, pyarrow đọc và so với bảng mong đợi; (b) pyarrow ghi (mọi kiểu của bản 1, có null, không null, mảng rỗng, chuỗi rỗng, nhiều batch), Rux đọc, tính tổng hoặc in, rồi ghi lại, pyarrow đọc bản ghi lại và so bằng `Table.equals`.
 - **File mẫu chính thức:** bộ file tích hợp của dự án Arrow (repo `arrow-testing`; cần kiểm lại tên thư mục và phiên bản) cho các kiểu của bản 1.
@@ -102,20 +135,23 @@ Thứ tự kiểu đề xuất: `i64` và `f32` trước (cột số nguyên c�
 
 | Bước | Việc | Agent | Phụ thuộc |
 |---|---|---|---|
-| A1 | bố cục bộ nhớ, `append`, `col`, bitmap, tính vô hướng | 1 | R |
-| A2 | Flatbuffers tối thiểu, đọc và ghi IPC stream và file | 1, song song với A1 | R |
-| A3 | gate khứ hồi pyarrow, file mẫu, fuzz | 1 | A1, A2 |
-| A4 | tính bằng lane vector | 1 | A3, V2 |
+| A0 | thiết kế phần ngôn ngữ cho `Arrow<T>`: cột theo trường, cột chuỗi (D-AW3) | 1 | |
+| A1 | bố cục bộ nhớ, `Arrow<u8>` và `Arrow<i64>`, chuỗi, `append`, `get`, `col`, bitmap, tính vô hướng | 1 | R, A0 |
+| A2 | lớp phủ cho `set`, bitmap xoá, `compact` | 1 | A1 |
+| A3 | Flatbuffers tối thiểu, đọc và ghi IPC stream và file | 1, song song với A2 | A1 |
+| A4 | gate khứ hồi pyarrow, file mẫu, fuzz, test tương đương với `Arena<T>` | 1 | A2, A3 |
+| A5 | chuyển ví dụ nhân viên, rồi bỏ `Arena<T>` | 1 | A4 |
+| A6 | tính bằng lane vector | 1 | A4, V2 |
 
 ## 5. Thứ tự và agent
 
 - **R** (đổi tên): 1 agent, dừng mọi việc khác, ngay sau khi các nhánh đang chờ đã merge, trước hàng đợi front end.
 - **V0** (thiết kế ISA): 1 agent, đợt 1, song song với việc khác (chỉ tài liệu).
-- **A1, A2**: 2 agent song song, đợt 1, sau R (chỉ thêm file mới trong `stdlib`).
+- **A0** ngay (chỉ tài liệu). **A1** đợt 1 sau R; **A2, A3** song song sau A1.
 - **V1**: hàng đợi front end, đợt 2 (sau `try` và các việc front end đợt 1).
 - **V2**: hàng đợi backend, sau N3 C2 (cấp phát thanh ghi); hai việc cùng sửa `x6/`, không chạy cùng lúc.
 - **V3, V4 backend**: 2 agent song song (aarch64, wasm), cùng chỗ với N3 C4, nên ghép: mỗi agent một backend, làm cả C4 và V3 cho backend đó.
-- **A3** đợt 2, **A4** sau V2.
+- **A4, A5** đợt 2, **A6** sau V2.
 
 ## 6. Quyết định cho chủ dự án
 
@@ -130,4 +166,6 @@ Thứ tự kiểu đề xuất: `i64` và `f32` trước (cột số nguyên c�
 | D-V3 | Kiểu đầu tiên | `i64`, `i32`, `f32`; khác | `i64`, `i32`, `f32` |
 | D-V4 | `f16` | chỉ lưu trước; tính thật ngay | chỉ lưu trước |
 | D-AW1 | Phạm vi bản 1 của `ArrowIPC` | như mục 4.2; rộng hơn | như 4.2 |
-| D-AW2 | Tên | `ArrowIPC` (chủ dự án chọn) | giữ; module `arrow` trong `stdlib` |
+| D-AW2 | Tên | chủ dự án: thư viện `ArrowIPC`, kiểu generic `Arrow<T>` | module `arrow` trong `stdlib` |
+| D-AW3 | Cột theo trường của `Arrow<Employee>` | compiler sinh mỗi trường một cột lúc biên dịch; đọc bảng mô tả lúc chạy | compiler sinh, để chỉ số chứng minh được |
+| D-AW4 | Xoá `Arena<T>` khi nào; giữ luật cấm tham chiếu cũ sau `compact` | ngay; sau khi A4 đạt | sau A4; giữ luật |

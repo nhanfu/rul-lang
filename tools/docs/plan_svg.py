@@ -171,7 +171,7 @@ milestones("master-milestones.svg", [
     ("M0", "Review and merges", [("review this plan, merge the waiting branches", None, "owner"), ("Zig oracle port", None, "one")]),
     ("M1", "One name: arena", [("N7 rename R1 to R4", None, "alone")]),
     ("M2", "Compiler measured and proved, try", [
-        ("N5 try, then 78 and @bound, mem", "front end queue", "one"), ("N3 A measuring", None, "one"),
+        ("Chore B1 to B3, N5 try, mem", "front end queue", "one"), ("Chore gates, CI, docs, library", "4 agents", "multi"), ("N3 A measuring", None, "one"),
         ("N3 B3 proof of each compiler tool", "up to 4 agents", "multi"), ("N5 Q9c library results", "3 agents", "multi")]),
     ("M3", "Site and rux-anything v0", [
         ("N2 skill, bridges", None, "one"), ("N1 wasm fixes and browser host", "2 agents", "multi"),
@@ -195,7 +195,7 @@ activity("master-activity.svg", [
     ("box", "Zig oracle port (running)", None, "one"),
     ("box", "Owner reviews and merges", None, "owner"),
     ("box", "N7 rename to arena", None, "alone"),
-    ("par", [("N5 try, 78, mem", "front end queue", "one"), ("N3 measuring", None, "one"),
+    ("par", [("Chore bugs, then N5 try, mem", "front end queue", "one"), ("Chore gates, CI, docs", "4 agents", "multi"), ("N3 measuring", None, "one"),
              ("N2 rux-anything skill", None, "one"), ("N3 compiler proof", "up to 4 agents", "multi"),
              ("N1 wasm fixes and site", "2 agents", "multi"), ("N7 ArrowIPC, ISA design", "3 agents", "multi")], "fork"),
     ("par", [("N3 register allocation, N7 lanes", "x64: 1 agent, then 2", "one"),

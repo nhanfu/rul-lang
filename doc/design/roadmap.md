@@ -252,3 +252,8 @@ flowchart TD
 - **Merge order.** Queues merge in their order; other branches merge in any order, but each rebases onto the new `develop` and runs its gates again before the owner merges. The owner merges (no agent pushes to `develop`), as now.
 - **Gates.** Each branch runs the gates of section 3 that its files touch; the full list runs once on `develop` after each merge. Speed numbers come only from runs under the measuring lock.
 - **How many at once.** A bootstrap takes about 1 minute 40 seconds of one CPU (measured 2026-12-28, section N3), and the full gate list several times that. On a machine with C cores, about C / 2 agents at once leaves room for gates; 2 cores stay free when speed is being measured. The owner's machine decides (D-O2).
+
+### 9.5 Chores (2026-12-28)
+
+Open bugs and leftovers are in `chore-plan.md`; its section 8 gives the lanes and the agent counts, and follows 9.1 and 9.4. They start after the rename of N7 has merged. In the front end queue the unsound cases (B1, B2, B3) come before N5 Q9a (`try`); the library, gate, CI and document lanes run in parallel with wave 1.
+

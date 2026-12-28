@@ -1,6 +1,6 @@
 # Bộ cấp phát bộ nhớ và chuỗi dùng chung cho Rux: kế hoạch
 
-Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 ĐÃ LÀM (mục 14); giai đoạn 3 chưa làm. Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
+Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 ĐÃ LÀM (mục 14); giai đoạn 3 chưa làm. Ngày 2026-12-28 chủ dự án quyết `ArrowIPC` sẽ thay `Arena<T>` (`arena-arrow-lanes.md` mục 4): ba mục của giai đoạn 3 hoãn, riêng việc sửa `store.rux` vẫn làm (`chore-plan.md`, B4). Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
 Các câu hỏi người dùng phải quyết định nằm ở mục 11.
 Thứ tự ưu tiên của người dùng: (1) an toàn bộ nhớ, có chứng minh; (2) điều gì quyết định được khi biên dịch thì quyết định khi biên dịch.
 
