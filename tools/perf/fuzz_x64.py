@@ -92,6 +92,9 @@ class Gen:
         lo = str(r.randrange(0, 64)) if r.random() < 0.4 else f"(({e()}) & 63)"
         hi = str(r.randrange(63, 129)) if r.random() < 0.4 else f"((({e()}) & 63) + 64)"
         byte = str(r.randrange(0, 8)) if r.random() < 0.7 else e()
+        if r.random() < 0.2:
+            n = r.choice([str(r.randrange(0, 40)), e()])
+            return f"rotr32({e()}, {n})"
         if r.random() < 0.3:
             byte = f"({r.randrange(0, 8)} | ({e()} << 8) | ({r.randrange(0, 8)} << 16))"
             return f"find_byte3(text, {lo}, {hi}, {byte})"

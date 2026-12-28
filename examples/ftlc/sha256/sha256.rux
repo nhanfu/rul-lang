@@ -1,7 +1,7 @@
 # Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
 # Rux port of FTLC src/support/sha256.h (Ftl::sha256), a faithful translation: the block function keeps
 # w[64] and v[8] as arrays and shifts v in a loop, as the C++ does. Rux has no local arrays, so they are
-# regions, and no u32, so every word is an i64 masked to 32 bits.
+# arenas, and no u32, so every word is an i64 masked to 32 bits (rotr32 is std::rotr on a u32).
 cap STDIO|DIVERGE
 
 arena msg: u8 slot 0 len 16777216
@@ -10,6 +10,7 @@ arena w: i64 slot 2 len 64
 arena v: i64 slot 3 len 8
 arena h: i64 slot 4 len 8
 arena outb: u8 slot 5 len 64
+arena k: i64 slot 6 len 64
 
 const MASK32 = 4294967295
 const N = 16777216
@@ -17,10 +18,6 @@ const ROUNDS = 4
 
 data kt {
   K = hex "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
-}
-
-fn rotr(x: i64, n: i64) -> i64 effects(none) {
-  return ((x >> n) | (x << (32 - n))) & MASK32
 }
 
 fn k_word(i: i64) -> i64 effects(none) {
@@ -38,8 +35,8 @@ fn block(src: arena u8, at: i64) -> i64 {
   while i < 64 @bound(48) {
     let a15 = w[i - 15]
     let a2 = w[i - 2]
-    let s0 = rotr(a15, 7) ^ rotr(a15, 18) ^ (a15 >> 3)
-    let s1 = rotr(a2, 17) ^ rotr(a2, 19) ^ (a2 >> 10)
+    let s0 = rotr32(a15, 7) ^ rotr32(a15, 18) ^ (a15 >> 3)
+    let s1 = rotr32(a2, 17) ^ rotr32(a2, 19) ^ (a2 >> 10)
     w[i] = (w[i - 16] + w[i - 7] + s0 + s1) & MASK32
     i += 1
   }
@@ -52,8 +49,8 @@ fn block(src: arena u8, at: i64) -> i64 {
   while i < 64 @bound(64) {
     let a = v[0]
     let e = v[4]
-    let t = (v[7] + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & v[5]) ^ ((e ^ MASK32) & v[6])) + k_word(i) + w[i]) & MASK32
-    let m = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & v[1]) ^ (a & v[2]) ^ (v[1] & v[2]))) & MASK32
+    let t = (v[7] + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + ((e & v[5]) ^ ((e ^ MASK32) & v[6])) + k[i] + w[i]) & MASK32
+    let m = ((rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + ((a & v[1]) ^ (a & v[2]) ^ (v[1] & v[2]))) & MASK32
     j = 7
     while 0 < j @bound(8) {
       v[j] = v[j - 1]
@@ -139,6 +136,12 @@ fn print_u(x: i64) -> i64 {
 }
 
 entry fn main() -> i64 {
+  # the table of the C++ side, static constexpr u32 k[64]
+  var t = 0
+  while t < 64 @bound(64) {
+    k[t] = k_word(t)
+    t += 1
+  }
   var seed = 88172645463325252
   var i = 0
   while i < N {
