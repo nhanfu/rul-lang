@@ -519,7 +519,8 @@ pub const Lower = struct {
     }
 
     fn uniqueLocal(self: *Lower, name: []const u8) ![]const u8 {
-        if (!self.f_locals_used.contains(name)) {
+        // a local named like a temporary (t0, t12) takes a suffix, so that `%tN` never means two things
+        if (!isReservedTemp(name) and !self.f_locals_used.contains(name)) {
             try self.f_locals_used.put(self.alloc, name, {});
             return name;
         }
@@ -1047,7 +1048,7 @@ pub const Lower = struct {
             }
             return self.node(dest, .u8, "ConstDataLoad u8x1 {d} {s}", .{ g.seg, i.text });
         }
-        return self.failD(idx.pos, "only a region can be indexed", base);
+        return self.fail(e.pos, "only a region can be indexed");
     }
 
     fn regionIndex(self: *Lower, name: []const u8) ?usize {
@@ -2158,7 +2159,7 @@ pub const Lower = struct {
                 }
             },
             .index => |ix| {
-                const r = self.findRegion(ix.base) orelse return self.failD(lhs.pos, "only a region can be indexed", ix.base);
+                const r = self.findRegion(ix.base) orelse return self.fail(lhs.pos, "only a region can be indexed");
                 try self.checkOwned(lhs.pos, ix.base);
                 if (self.isLeased(self.regionIndex(ix.base).?)) try self.softD(lhs.pos, "write to a leased region:", ix.base);
                 const i = try self.expr(ix.idx, .none);
