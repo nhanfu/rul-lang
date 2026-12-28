@@ -17,6 +17,6 @@ entry fn main() -> i64 {
 }
 ```
 
-`sys_exit(n)` sets the exit status. Without it the value that `main` returns is written to stdout as 8 bytes.
+`sys_exit(n)` sets the exit status, 0 to 63 (a larger value gives 63). Without it the value that `main` returns is written to stdout as 8 bytes.
 
 Other cards: `rul guide values regions control errors proofs modules packages test`.
