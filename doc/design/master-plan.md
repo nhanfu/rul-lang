@@ -38,6 +38,7 @@ One row can have two status words when its parts differ; the row then names the 
 | N3. Compiler: speed, quality of generated code, no-crash proof of the compiler itself | `doc/design/compiler-perf-safety.md` | PLANNED (2026-12-28). Measured: front end 24.6 s on `rux.rux` (asm 0.55, vfy 0.22, x64 0.77); `x64` has no register allocation; `rulc` without `--allow-unverified` refuses `asm.rux` and `vfy.rux` | decision D-C1; then A1 to A6 and B1, B2 |
 | N4. Rewrite open-source projects (pilot zlib, then sqlite) with rux-anything, several agents on the owner's Linux machine | `doc/design/rewrite-oss.md` | PLANNED (2026-12-28). No agent started | after N2 B2 and N3 C2; decisions D-O1 to D-O5 |
 | N5. Allocation errors as values, and `try` as in Zig (error propagation, no exceptions) | `doc/design/error-handling.md`, section 12 (phase Q9); `rux-allocator.md` D-A13 | PLANNED (2026-12-28). Found: `bytes::push` drops a byte without a word when the buffer is full; 24 of 56 `arena::push`/`copy` calls drop the result | decisions E10 to E15; then Q9a (`try`), Q9b (arena) |
+| N6. Move parts of the Linux kernel to Rux one function at a time, the rux-anything way (not a rewrite) | `doc/design/linux-migrate.md` | PLANNED (2026-12-28), future plan only | after N2 and N4; L0 (choose a kernel version and check the candidates) can come at any time; decisions D-L1 to D-L6 |
 
 ## 1.4 Order of the open work
 
@@ -252,7 +253,7 @@ The findings as reported:
 - C4 (nit): a dangling `rux.toml` symbolic link is treated as no manifest; the spec says a manifest is never ignored silently.
 - C5 (nit): the editor words file does not check the table of capability words (`K_PK_CAPS` and the other `K_PK` tables) against the capability group.
 
-## 8. New items N1 to N5 (2026-12-28)
+## 8. New items N1 to N6 (2026-12-28)
 
 Asked by the owner on 2026-12-28. Planning only: each item has its own document; nothing is built. Measured on `develop` at `2b9af35` in a Linux container (4 CPUs, node 22, no `perf`).
 
@@ -264,6 +265,7 @@ Asked by the owner on 2026-12-28. Planning only: each item has its own document;
 4. **N2 B1, then B2 (buffer parameters for `@c_export`, a language change), then B3 (pilot on zlib).**
 5. **N3 C1 (front end hot spots), C2 (register allocation in `x64`).**
 6. **N4 O1 to O5 (zlib pilot with one agent, then sqlite with several agents).** After N3 C2, because before it the numbers mostly show the missing register allocation.
+7. **N6 L1 to L5 (Linux kernel functions, one at a time: CRC first, then lz4 or zlib from N4).** Needs a freestanding mode, buffer parameters (D-A2), relocatable `.o` output and the kernel's calling rules; a no-OS backend only when a chosen piece needs it. L0 (reading and choosing) can come at any time.
 
 Existing items keep their place: the decision on code 78 and `@bound` (crash-proof plan), P2 (`mem <N>`), the package phases 2 and 3. N5 does not depend on them. N3 B3 overlaps with crash-proof P4 (the table of what is proved) and should be done together.
 
@@ -278,3 +280,4 @@ Existing items keep their place: the decision on code 78 and `@bound` (crash-pro
 | E10 to E15 | `try` syntax, error codes or error sets, one result type, `errdefer`, proved-fit forms, `try` in `main` | `try f(..)`; negative codes, the possible errors stated as an `ensures`; reuse `SysResult`; no `errdefer` yet (a live linear value at a `try` is refused); add `push_fit` forms; no `try` in `main` | error-handling.md, 12.4 |
 | D-C2 to D-C5 | golden bytes of `x64` change with register allocation; threshold for "optimized"; machine for numbers; an input too large for the compiler | accept, gates compare behaviour plus fuzz between Tier 0 and native; 1.5x C at the median, 2x per opcode; the owner's Linux machine; an error and exit 1 | compiler-perf-safety.md, 7 |
 | D-O1 to D-O5 | pilot, machine and agent count, scope in sqlite, timing, where ported code lives | zlib; half the cores for agents and 2 for measuring; hot units first; after N3 C2; a separate repository per target project | rewrite-oss.md, 5 |
+| D-L1 to D-L6 | first kernel piece, module or static link, kernel version, licence of ported code, upstream, atomics and interrupts | CRC; a `.ko` module first; one LTS version pinned; GPL-2.0 for ported code in a separate repository; experiment only, no upstream for now; design atomics and interrupts only when a piece needs them | linux-migrate.md, 7 |
