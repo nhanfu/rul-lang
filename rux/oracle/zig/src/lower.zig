@@ -686,7 +686,7 @@ pub const Lower = struct {
                     }
                     if (self.regions.items.len >= 64) return self.fail(it.pos, "too many regions (64 at most)");
                     try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .rec = rec, .slot = slot, .lo = lo, .hi = hi, .lo_text = lo_text, .hi_text = hi_text, .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported, .fixed = r.fixed, .uni = uni, .ustride = ustride, .ulen = ulen });
-                    if (r.ty.ext()) try self.softD(r.name_pos, "a region or channel element cannot be a sized integer or f32:", r.name);
+                    if (r.ty.ext()) return self.failD(r.name_pos, "a region or channel element cannot be a sized integer or f32:", r.name);
                 },
                 .chan => |c| {
                     if (self.chans.items.len >= 16) return self.fail(it.pos, "too many channels (16 at most)");
@@ -1690,7 +1690,11 @@ pub const Lower = struct {
         }
         if (t == .t) return self.failD(e.pos, "an operator does not take a value of a type parameter, give the parameter a bound and call an operation of the trait:", name);
         if (isIntTy(t) or isIntTy(to) or (to == .u8 and (t == .i64 or t == .f64))) return self.sizedConv(e, a, x, to, name, dest);
-        if (t == .f32 and to != .f32 and to != .f64) try self.softD(e.pos, "f32 converts only to f64, use f64() first:", name);
+        if (t == .f32 and to != .f32 and to != .f64) {
+            try self.softD(e.pos, "f32 converts only to f64, use f64() first:", name);
+            // under --no-check rux goes on to its check for a type parameter (f32 is numbered above the coro type)
+            return self.failD(e.pos, "an operator does not take a value of a type parameter, give the parameter a bound and call an operation of the trait:", name);
+        }
         if (to == .f32) {
             if (t == .f64) {
                 var r = try self.node(dest, .f32, "RoundF32  f64x1 {s}", .{x.text});
@@ -2623,13 +2627,17 @@ pub const Lower = struct {
         const m = um.m orelse return self.failD(rhs.pos, "unknown enum member", um.full);
         if (!std.mem.eql(u8, um.en, r.uni.?)) return self.failD(rhs.pos, "a union value is a member of the region's enum:", um.full);
         const n = self.unionArity(um.en, m.idx);
-        if (m.args.len != n) return self.failD(rhs.pos, "a union value has one expression per payload value of its member", um.full);
+        if (m.args.len != n) {
+            if (self.opts.check) return self.failD(rhs.pos, "a union value has one expression per payload value of its member", um.full);
+            _ = try self.unionBase(r, idx);
+            return;
+        }
         const b = try self.unionBase(r, idx);
         try self.emitLine("RegionStore i64x1 {d} {s} {d}", .{ r.slot, b.text, m.idx });
         for (m.args, 0..) |a, k| {
             const ad = try self.node(.none, .i64, "Add {s} {d}", .{ b.text, k + 1 });
             const v = try self.expr(a, .none);
-            if (v.ty != .i64) return self.fail(a.pos, "the type of the value differs from the region element type");
+            if (v.ty != .i64) if (self.opts.check) return self.fail(a.pos, "the type of the value differs from the region element type");
             try self.emitLine("RegionStore i64x1 {d} {s} {s}", .{ r.slot, ad.text, v.text });
         }
     }
@@ -2979,7 +2987,7 @@ pub const Lower = struct {
                 } else {
                     v = try self.expr(rhs, .none);
                 }
-                if (v.ty != fromAst(r.ty)) return self.fail(rhs.pos, "the type of the value differs from the region element type");
+                if (v.ty != fromAst(r.ty)) if (self.opts.check) return self.fail(rhs.pos, "the type of the value differs from the region element type");
                 if (ix.bound != null) {
                     try self.emitLine("RegionStore {s} {d} {s} {s} proof={d}", .{ laneOf(r.ty), r.slot, i.text, v.text, self.proofPos(lab) });
                 } else try self.emitLine("RegionStore {s} {d} {s} {s}", .{ laneOf(r.ty), r.slot, i.text, v.text });
