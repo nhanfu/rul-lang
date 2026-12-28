@@ -215,3 +215,33 @@ Giới hạn:
 
 
 Ngày 29/12 nhánh đã gộp `develop` (19d59d8a, từ khóa `region` đổi thành `arena`). Ô globals của backend tối ưu dời sang 80..91 để không trùng ô mới của `develop`, và chương trình có `ChanRecvRes`, `ChanTryRecvRes` dùng bộ sinh mã cũ như các chương trình channel khác. Đo lại sau khi gộp: intarith 38 ms (ftlc 29), sha256 1161 (323), hasher 116 (66), scan 86 (64), liveness 52 (29).
+
+## 10. Đã làm: tối ưu `sha256`
+
+| Thay đổi | Ở đâu | `sha256` sau bước này |
+|---|---|---:|
+| Trước khi làm | | 1161 ms |
+| Cấp phát thanh ghi theo số lần dùng trên độ dài, không đuổi giá trị đang giữ thanh ghi: giá trị tạm không còn bị đẩy ra stack để nhường biến vòng lặp | `x6/ora.rux` | 1168 ms |
+| `rotr32(x, n)` (`.rl` 1.2, `0x45`), dùng ở chỗ C++ gọi `std::rotr`; bảng `k` là arena `i64` như mảng `u32` của C++ | port, `x6` | khoảng 975 ms |
+| Mở vòng lặp ngắn (tối đa 16 lượt); giữ phần tử của arena `i64` có độ dài cố định trong thanh ghi suốt vòng lặp | `x6/oloop.rux` | khoảng 445 ms |
+| Bỏ kiểm tra biên và bộ đếm `@bound` trong vòng lặp đếm khi chúng không thể trap | `x6/oloop.rux` | khoảng 400 ms |
+
+Cấp phát thanh ghi một mình không đổi `sha256` vì `v[8]` còn nằm trong bộ nhớ; bản viết `v` thành 8 biến cục bộ thì từ 901 ms còn 578 ms.
+
+Điều kiện của hai phép biến đổi vòng lặp:
+
+- Vòng lặp là một khối thẳng: không gọi hàm, không có node do bộ sinh mã cũ viết, mọi nhánh bên trong đều thoát ra cùng một chỗ.
+- Arena được coi là có độ dài cố định khi `role` là plain, `min` bằng `max`, và chương trình không có node nào đổi độ dài arena.
+- Trap trong vòng lặp kết thúc tiến trình, nên các lệnh ghi arena bị bỏ qua không ai thấy.
+
+`tools/perf/fuzz_x64.py` có thêm các vòng lặp đếm và vòng lặp trên chỉ số hằng, một phần trong số đó trap.
+
+Số đo sau cùng (cùng máy, trung vị 9 lần; kết quả tính giống bản C++):
+
+| Module | g++ -O2 | g++ -O3 | ftlc | Rux | so với ftlc |
+|---|---:|---:|---:|---:|---:|
+| intarith | 21 ms | 21 ms | 30 ms | 39 ms | 1,3 lần |
+| sha256 | 664 ms | 304 ms | 330 ms | 408 ms | 1,2 lần |
+| hasher | 78 ms | 80 ms | 67 ms | 116 ms | 1,7 lần |
+| scan | 75 ms | 75 ms | 66 ms | 90 ms | 1,4 lần |
+| liveness | 33 ms | 30 ms | 31 ms | 52 ms | 1,7 lần |
