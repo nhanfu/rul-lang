@@ -97,11 +97,30 @@ fn last_status() -> i64
 fn escape(i: i64, stop: i64) -> i64
 fn utf8_len(cp: i64) -> i64
 fn utf8_byte(cp: i64, n: i64, q: i64) -> i64
-fn str_eq_out(soff: i64, slen: i64, koff: i64, klen: i64) -> i64
+fn key_put(i: i64, c: i64) -> i64
+fn key_byte(i: i64) -> i64
+fn str_eq_key(soff: i64, slen: i64, koff: i64, klen: i64) -> i64
+fn obj_member(obj_idx: i64, key_off: i64, key_len: i64) -> i64
 fn obj_find_key(obj_idx: i64, key_off: i64, key_len: i64) -> i64
+fn find(obj_idx: i64, key_len: i64) -> i64
 fn arr_get(arr_idx: i64, nth: i64) -> i64
 fn read_i64(idx: i64) -> i64
 fn unescape_str(idx: i64, dst: i64) -> i64
+fn is_obj(idx: i64) -> bool
+fn is_i64(idx: i64) -> bool
+fn is_u8(idx: i64) -> bool
+fn is_bool(idx: i64) -> bool
+fn read_bool(idx: i64) -> bool
+fn is_arr(idx: i64, count: i64) -> bool
+fn str_put(i: i64, c: i64) -> i64
+fn str_load(idx: i64) -> i64
+fn is_str(idx: i64, cap_: i64) -> bool
+fn str_byte(idx: i64, k: i64) -> i64
+fn put_byte(at: i64, c: i64) -> i64
+fn put_i64(at: i64, v: i64) -> i64
+fn put_bool(at: i64, v: bool) -> i64
+fn hex_char(v: i64) -> i64
+fn put_text(at: i64, c: i64) -> i64
 ```
 
 ## rux.str

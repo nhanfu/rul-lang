@@ -13,6 +13,7 @@
 const std = @import("std");
 const Io = std.Io;
 const lex = @import("lex.zig");
+const synth = @import("synth.zig");
 const parse = @import("parse.zig");
 const ast = @import("ast.zig");
 const Diag = lex.Diag;
@@ -94,6 +95,57 @@ pub const Linker = struct {
         return null;
     }
 
+    /// the refined types that the file `src` can name through its `use` lines, read before it is parsed. A module
+    /// that is missing or does not parse gives none; useUnit reports it.
+    pub fn refinedUses(self: *Linker, src: []const u8, toks: []const lex.Token, depth: usize) Error![]const parse.Named {
+        var out: std.ArrayList(parse.Named) = .empty;
+        if (depth > 16) return out.items;
+        var i: usize = 0;
+        while (i + 1 < toks.len) : (i += 1) {
+            if (toks[i].kind != .ident or !std.mem.eql(u8, src[toks[i].start..toks[i].end], "use")) continue;
+            const path = src[toks[i + 1].start..toks[i + 1].end];
+            const dot = std.mem.indexOfScalar(u8, path, '.') orelse continue;
+            var j = i + 2;
+            var alias = path[dot + 1 ..];
+            if (j + 1 < toks.len and std.mem.eql(u8, src[toks[j].start..toks[j].end], "as")) {
+                alias = src[toks[j + 1].start..toks[j + 1].end];
+                j += 2;
+            }
+            var names: std.ArrayList([]const u8) = .empty;
+            if (j < toks.len and toks[j].kind == .lbrace) {
+                j += 1;
+                while (j < toks.len and toks[j].kind != .rbrace and toks[j].kind != .eof) : (j += 1) {
+                    if (toks[j].kind == .ident) try names.append(self.alloc, src[toks[j].start..toks[j].end]);
+                }
+            }
+            const stem = try std.mem.replaceOwned(u8, self.alloc, path, ".", "/");
+            const msrc = self.readModule(try std.mem.concat(self.alloc, u8, &.{ stem, ".rux" })) orelse continue;
+            var d: Diag = .{};
+            const mtoks = lex.lex(self.alloc, msrc, &d) catch |e| switch (e) {
+                error.Syntax => continue,
+                else => return error.OutOfMemory,
+            };
+            const ext = try self.refinedUses(msrc, mtoks, depth + 1);
+            var own: std.ArrayList(parse.Named) = .empty;
+            const made = synth.apply(self.alloc, msrc, mtoks, &d) catch |e| switch (e) {
+                error.Syntax => continue,
+                else => return error.OutOfMemory,
+            };
+            _ = parse.parseWith(self.alloc, made.src, made.toks, &d, true, ext, &own) catch |e| switch (e) {
+                error.Syntax => continue,
+                else => return error.OutOfMemory,
+            };
+            const full = try std.mem.replaceOwned(u8, self.alloc, path, ".", "::");
+            for (own.items) |t| {
+                const r: parse.RefinedTy = .{ .ty = t.r.ty, .cond = try parse.qualified(self.alloc, t.r.cond, alias) };
+                try out.append(self.alloc, .{ .name = try self.fmt("{s}::{s}", .{ alias, t.name }), .r = r });
+                try out.append(self.alloc, .{ .name = try self.fmt("{s}::{s}", .{ full, t.name }), .r = r });
+                for (names.items) |n| if (std.mem.eql(u8, n, t.name)) try out.append(self.alloc, .{ .name = t.name, .r = r });
+            }
+        }
+        return out.items;
+    }
+
     /// the unit of `use PATH` met in unit `from`: read, parsed and its own uses followed (depth first)
     fn useUnit(self: *Linker, from: *Unit, path: []const u8, at: Pos) Error!usize {
         if (self.parts.contains(path)) return self.failAt(from.rel, at, "this file is a part of a module; it is not used as a module:", path);
@@ -116,7 +168,12 @@ pub const Linker = struct {
             error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
             else => return error.OutOfMemory,
         };
-        const file = parse.parseModule(self.alloc, src, toks, &d) catch |e| switch (e) {
+        const ext = try self.refinedUses(src, toks, 0);
+        const made = synth.apply(self.alloc, src, toks, &d) catch |e| switch (e) {
+            error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
+            else => return error.OutOfMemory,
+        };
+        const file = parse.parseWith(self.alloc, made.src, made.toks, &d, true, ext, null) catch |e| switch (e) {
             error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
             else => return error.OutOfMemory,
         };

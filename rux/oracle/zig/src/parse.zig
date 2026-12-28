@@ -49,6 +49,12 @@ pub const Parser = struct {
     has_mem: bool = false,
     /// the check that follows `let x: NAME = e` (td_let)
     td_pending: ?ast.Stmt = null,
+    /// the refined types declared in this file (`refined` also holds those of the modules it uses)
+    own_refined: std.ArrayList(Named) = .empty,
+    /// the variables of the function being parsed that have a refined type or hide one, innermost last
+    td_vars: std.ArrayList(TdVar) = .empty,
+    /// the refined type of the `let` or `var` parsed last
+    decl_td: ?Refined = null,
 
     fn cur(self: *Parser) Token {
         return self.toks[self.p];
@@ -259,7 +265,28 @@ pub const Parser = struct {
         if (std.mem.eql(u8, name, "slot")) return self.fail(at, "`@slot(N)` is not Rux: locals get their slots in order");
     }
 
-    const Refined = struct { ty: ast.Ty, cond: *ast.Expr };
+    pub const Refined = struct { ty: ast.Ty, cond: *ast.Expr };
+    const TdVar = struct { name: []const u8, r: ?Refined };
+
+    fn tdVarFind(self: *Parser, name: []const u8) ?Refined {
+        var i = self.td_vars.items.len;
+        while (i > 0) {
+            i -= 1;
+            if (std.mem.eql(u8, self.td_vars.items[i].name, name)) return self.td_vars.items[i].r;
+        }
+        return null;
+    }
+
+    /// the check of a variable of a refined type: `while 1 == 0 @bound(1) invariant E[x] {}` (td_let)
+    fn tdCheck(self: *Parser, r: Refined, name: []const u8, at: Pos) Error!ast.Stmt {
+        const one = try self.alloc.create(ast.Expr);
+        one.* = .{ .pos = at, .data = .{ .int = "1" } };
+        const zero = try self.alloc.create(ast.Expr);
+        zero.* = .{ .pos = at, .data = .{ .int = "0" } };
+        const c = try self.alloc.create(ast.Expr);
+        c.* = .{ .pos = at, .data = .{ .binary = .{ .op = "==", .a = one, .b = zero } } };
+        return .{ .pos = at, .data = .{ .while_ = .{ .cond = c, .bound = 1, .bound_pos = at, .label = null, .body = &.{}, .inv = try self.tdCopy(r.cond, name) } } };
+    }
 
     /// a copy of the condition e of a refined type with `self` replaced by the name to (td_copy)
     fn tdCopy(self: *Parser, e: *const ast.Expr, to: []const u8) Error!*ast.Expr {
@@ -348,6 +375,7 @@ pub const Parser = struct {
             if (!self.eatKw("where")) return self.failHere("expected `where` and the condition of the refined type");
             const c = try self.parseContract();
             try self.refined.put(self.alloc, name, .{ .ty = ty, .cond = c });
+            try self.own_refined.append(self.alloc, .{ .name = name, .r = .{ .ty = ty, .cond = c } });
             return .{ .pos = p, .data = .{ .type_ = name } };
         }
         if (std.mem.eql(u8, kw, "record") and self.peekKind(1) == .ident) return self.failTok(t, "`record` is not a word of Rux any more, write `struct NAME { .. }`:");
@@ -950,6 +978,7 @@ pub const Parser = struct {
         var params: std.ArrayList(ast.Param) = .empty;
         var td_reqs: std.ArrayList(*ast.Expr) = .empty;
         var td_ens: ?*ast.Expr = null;
+        self.td_vars.clearRetainingCapacity();
         while (self.cur().kind != .rparen) {
             const own = self.isKw("own") and self.peekKind(1) == .ident and self.peekKind(2) == .colon;
             if (own) self.p += 1;
@@ -964,6 +993,7 @@ pub const Parser = struct {
             if (own) return self.failD(pp, "`own` stands before a parameter whose type is a struct with a type argument:", pn);
             if (self.tdFind()) |r| {
                 try td_reqs.append(self.alloc, try self.tdCopy(r.cond, pn));
+                try self.td_vars.append(self.alloc, .{ .name = pn, .r = r });
                 try params.append(self.alloc, .{ .name = pn, .ty = r.ty, .pos = pp });
                 if (!self.eat(.comma)) break;
                 continue;
@@ -1097,6 +1127,8 @@ pub const Parser = struct {
     fn parseBlock(self: *Parser) Error!Block {
         _ = try self.expect(.lbrace, "expected `{`");
         var list: std.ArrayList(ast.Stmt) = .empty;
+        const tdv = self.td_vars.items.len;
+        defer self.td_vars.shrinkRetainingCapacity(tdv);
         while (true) {
             while (self.eat(.semi)) {}
             const t = self.cur();
@@ -1105,10 +1137,21 @@ pub const Parser = struct {
                 return .{ .stmts = list.items, .end = .{ .line = t.line, .col = t.col } };
             }
             if (t.kind == .eof) return self.fail(t, "unexpected end of file, `}` missing");
-            try list.append(self.alloc, try self.parseStmt());
-            if (self.td_pending) |w| {
-                try list.append(self.alloc, w);
-                self.td_pending = null;
+            const st = try self.parseStmt();
+            try list.append(self.alloc, st);
+            switch (st.data) {
+                .let => |l| {
+                    try self.td_vars.append(self.alloc, .{ .name = l.name, .r = self.decl_td });
+                    if (self.decl_td) |r| try list.append(self.alloc, try self.tdCheck(r, l.name, l.name_pos));
+                },
+                .var_ => |v| {
+                    try self.td_vars.append(self.alloc, .{ .name = v.name, .r = self.decl_td });
+                    if (self.decl_td) |r| try list.append(self.alloc, try self.tdCheck(r, v.name, v.name_pos));
+                },
+                .assign => |a| if (a.lhs.data == .name) {
+                    if (self.tdVarFind(a.lhs.data.name)) |r| try list.append(self.alloc, try self.tdCheck(r, a.lhs.data.name, a.lhs.pos));
+                },
+                else => {},
             }
         }
     }
@@ -1135,18 +1178,10 @@ pub const Parser = struct {
                         ty = if (td) |r| r.ty else try self.parseTy();
                     }
                 }
-                if (td) |r| {
-                    // td_let: `while 1 == 0 @bound(1) invariant E[x] {}` follows the let
-                    const one = try self.alloc.create(ast.Expr);
-                    one.* = .{ .pos = np, .data = .{ .int = "1" } };
-                    const zero = try self.alloc.create(ast.Expr);
-                    zero.* = .{ .pos = np, .data = .{ .int = "0" } };
-                    const c = try self.alloc.create(ast.Expr);
-                    c.* = .{ .pos = np, .data = .{ .binary = .{ .op = "==", .a = one, .b = zero } } };
-                    self.td_pending = .{ .pos = np, .data = .{ .while_ = .{ .cond = c, .bound = 1, .bound_pos = np, .label = null, .body = &.{}, .inv = try self.tdCopy(r.cond, name) } } };
-                }
                 _ = try self.expect(.assign, "expected `=`");
-                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = try self.parseInit(), .name_pos = np, .ty = ty, .rec = rec, .rec_pos = rpos } } };
+                const value = try self.parseInit();
+                self.decl_td = td;
+                return .{ .pos = p, .data = .{ .let = .{ .name = name, .init = value, .name_pos = np, .ty = ty, .rec = rec, .rec_pos = rpos } } };
             }
             if (std.mem.eql(u8, kw, "var")) {
                 self.p += 1;
@@ -1155,12 +1190,19 @@ pub const Parser = struct {
                 if (self.cur().kind == .at) _ = try self.parseAttrs();
                 var ty: ?ast.Ty = null;
                 var vrec = false;
+                var td: ?Refined = null;
                 if (self.eat(.colon)) {
-                    if (self.tryRec() != null) vrec = true else ty = try self.parseTy();
+                    if (self.tryRec() != null) {
+                        vrec = true;
+                    } else {
+                        td = self.tdFind();
+                        ty = if (td) |r| r.ty else try self.parseTy();
+                    }
                 }
                 var init: ?*ast.Expr = null;
                 if (self.eat(.assign)) init = try self.parseInit();
                 if (vrec or (init != null and init.?.data == .rec_lit)) return self.failD(np, "a record value is declared with `let`, not `var`:", name);
+                self.decl_td = td;
                 return .{ .pos = p, .data = .{ .var_ = .{ .name = name, .init = init, .name_pos = np, .ty = ty } } };
             }
             if (std.mem.eql(u8, kw, "if")) return self.parseIf();
@@ -1477,6 +1519,11 @@ pub const Parser = struct {
                 if (self.cur().kind == .lparen) {
                     self.p += 1;
                     const args = try self.parseArgs();
+                    // `NAME::check(x)` of a refined type: its condition about x
+                    if (std.mem.endsWith(u8, s, "::check")) if (self.refined.get(s[0 .. s.len - "::check".len])) |r| {
+                        if (args.len != 1 or args[0].data != .name) return self.fail(t, "NAME::check takes one variable:");
+                        return self.tdCopy(r.cond, args[0].data.name);
+                    };
                     return self.mk(p, .{ .call = .{ .name = s, .args = args, .name_pos = p } });
                 }
                 if (self.cur().kind == .lbracket) {
@@ -1577,12 +1624,39 @@ fn parseIntLit(s: []const u8) ?i64 {
     return std.fmt.parseInt(i64, s, 0) catch null;
 }
 
+pub const RefinedTy = Parser.Refined;
+
+/// a refined type under its name
+pub const Named = struct { name: []const u8, r: Parser.Refined };
+
+/// parse a file that may name the refined types `ext` of the modules it uses; its own are put in `own`
+pub fn parseWith(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag, in_module: bool, ext: []const Named, own: ?*std.ArrayList(Named)) Error!ast.File {
+    var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag, .in_module = in_module };
+    for (ext) |t| try ps.refined.put(alloc, t.name, t.r);
+    const file = try ps.parseFile();
+    if (own) |o| try o.appendSlice(alloc, ps.own_refined.items);
+    return file;
+}
+
+/// the condition of a refined type of a module as another module reads it: its constants are named `alias::NAME`
+pub fn qualified(alloc: std.mem.Allocator, e: *const ast.Expr, alias: []const u8) Error!*ast.Expr {
+    const n = try alloc.create(ast.Expr);
+    n.* = e.*;
+    switch (e.data) {
+        .name => |s| if (!std.mem.eql(u8, s, "self")) {
+            n.data = .{ .name = try std.fmt.allocPrint(alloc, "{s}::{s}", .{ alias, s }) };
+        },
+        .unary => |u| n.data = .{ .unary = .{ .op = u.op, .a = try qualified(alloc, u.a, alias) } },
+        .binary => |b| n.data = .{ .binary = .{ .op = b.op, .a = try qualified(alloc, b.a, alias), .b = try qualified(alloc, b.b, alias) } },
+        else => {},
+    }
+    return n;
+}
+
 pub fn parse(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag) Error!ast.File {
-    var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag };
-    return ps.parseFile();
+    return parseWith(alloc, src, toks, diag, false, &.{}, null);
 }
 
 pub fn parseModule(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag) Error!ast.File {
-    var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag, .in_module = true };
-    return ps.parseFile();
+    return parseWith(alloc, src, toks, diag, true, &.{}, null);
 }

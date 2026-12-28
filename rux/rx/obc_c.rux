@@ -260,40 +260,99 @@ fn dp_emit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena 
   return 0
 }
 
-# ob_start_reqs(ab, na) (D-P112): a builtin that starts a worker fn or a coro fn (`spawn`, `io_async`, `io_concurrent`, `group_async`,
-# `io_coroutine`) has its name as an argument and the arguments of the function after it: the requires of the function are obligations, as
-# at a plain call. The new thread has regions of its own, so nothing the caller knows of a cell or of a length is used.
-fn ob_start_reqs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, ab: i64, na: i64) -> i64 {
-  var k = 0
-  var f = -1
-  loop {
-    break if !(k < na)
-    let x = r_ob[OB_ARGS + ab + 3 * k + 2]
-    if r_ast[(x << 3) + defs::A_KIND] == defs::E_IDENT {
-      f = gen1::find_fn(r_src, r_globals, r_toks, r_funs, r_ast[(x << 3) + defs::A_TOK])
-      if 0 <= f {
-        let w = r_funs[(f << 4) + defs::FN_WORK]
-        break if w == 1 || w == 3
-      }
+# the position of the function among the arguments of a builtin that starts it, -1 for any other name
+fn launch_pos(r_src: arena u8, r_toks: arena i64, ct: i64) -> i64 {
+  if base::tkeq(r_src, r_toks, ct, "K_LA_SPAWN.off", "K_LA_SPAWN.len") == 1 {
+    return 0
+  }
+  if base::tkeq(r_src, r_toks, ct, "K_LA_ASYNC.off", "K_LA_ASYNC.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_LA_CONC.off", "K_LA_CONC.len") == 1 {
+    return 1
+  }
+  if base::tkeq(r_src, r_toks, ct, "K_LA_CORO.off", "K_LA_CORO.len") == 1 {
+    return 1
+  }
+  if base::tkeq(r_src, r_toks, ct, "K_LA_GROUP.off", "K_LA_GROUP.len") == 1 {
+    return 2
+  }
+  return -1
+}
+
+# 1 when the clause reads memory: another task may change it between the start and the run, so a launched function
+# cannot require it
+fn reads_memory(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  if k == defs::E_INT || k == defs::E_IDENT {
+    return 0
+  }
+  if k == defs::E_UN {
+    return reads_memory(r_src, r_globals, r_toks, r_ast, r_funs, r_ast[(e << 3) + defs::A_A])
+  }
+  if k == defs::E_BIN {
+    if reads_memory(r_src, r_globals, r_toks, r_ast, r_funs, r_ast[(e << 3) + defs::A_A]) == 1 {
+      return 1
     }
-    k = k + 1
+    return reads_memory(r_src, r_globals, r_toks, r_ast, r_funs, r_ast[(e << 3) + defs::A_B])
   }
-  if !(k < na) {
+  if k == defs::E_CALL && 0 < ob5::gh_kind(r_src, r_globals, r_toks, r_funs, r_ast[(e << 3) + defs::A_TOK]) {
     return 0
   }
-  if r_ob[defs::OB_REQ + f] == 0 {
-    return 0
-  }
-  ob4::ob_cell_clear(r_globals, r_ob)
-  ob5::ob_lv_reset(r_globals, r_ob)
+  return 1
+}
+
+# launch_reqs(e, at, ab): the call e of a builtin starts the function named by its argument `at` with the arguments
+# after it (their values are the entries of OB_ARGS from ab): the obligations of the function's requires
+fn launch_reqs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, at: i64, ab: i64) -> i64 {
+  var x = r_ast[(e << 3) + defs::A_A]
   var j = 0
   loop {
-    break if !(j < 4)
-    r_ob[defs::OB_TMP + 200 + j] = -1
-    if k + 1 + j < na {
-      r_ob[defs::OB_TMP + 200 + j] = r_ob[OB_ARGS + ab + 3 * (k + 1 + j)]
-    }
+    break if x == 0 || j == at
+    x = r_ast[(x << 3) + defs::A_NEXT]
     j = j + 1
   }
-  return ob_call_reqs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, r_ast[(r_ob[OB_ARGS + ab + 3 * k + 2] << 3) + defs::A_TOK])
+  if x == 0 || r_ast[(x << 3) + defs::A_KIND] != defs::E_IDENT {
+    return 0
+  }
+  let nt = r_ast[(x << 3) + defs::A_TOK]
+  let f = gen1::find_fn(r_src, r_globals, r_toks, r_funs, nt)
+  if f < 0 || r_ob[defs::OB_REQ + f] == 0 {
+    return 0
+  }
+  var c = r_ob[defs::OB_REQ + f]
+  loop {
+    break if c == 0
+    if reads_memory(r_src, r_globals, r_toks, r_ast, r_funs, r_ast[(c << 3) + defs::A_A]) == 1 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_LA_READ.off", "K_LA_READ.len")
+    }
+    c = r_ast[(c << 3) + defs::A_NEXT]
+  }
+  var i = 0
+  var a0 = -1
+  var a1 = -1
+  var a2 = -1
+  var a3 = -1
+  var p = r_ast[(x << 3) + defs::A_NEXT]
+  loop {
+    break if p == 0
+    let v = r_ob[OB_ARGS + ab + 3 * (at + 1 + i)]
+    if i == 0 {
+      a0 = v
+    }
+    if i == 1 {
+      a1 = v
+    }
+    if i == 2 {
+      a2 = v
+    }
+    if i == 3 {
+      a3 = v
+    }
+    i = i + 1
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  r_ob[defs::OB_TMP + 200] = a0
+  r_ob[defs::OB_TMP + 201] = a1
+  r_ob[defs::OB_TMP + 202] = a2
+  r_ob[defs::OB_TMP + 203] = a3
+  ob_call_reqs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, r_ast[(e << 3) + defs::A_TOK])
+  return 0
 }

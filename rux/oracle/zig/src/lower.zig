@@ -833,6 +833,8 @@ pub const Lower = struct {
     // ---------------------------------------------------------------- function state
 
     fn resetFn(self: *Lower) void {
+        // a `# file:line` comment is once per line within a function (generated functions share a line)
+        self.last_comment = 0;
         self.prot = 0;
         self.f_moved = 0;
         self.f_rmv = 0;
@@ -1769,6 +1771,7 @@ pub const Lower = struct {
     /// the lane word of a value of type t where the default lane is i64x1: only u8 and the floats name theirs
     fn laneOpt(t: T) []const u8 {
         return switch (t) {
+            .bool => "maskx1 ",
             .u8 => "u8x1 ",
             .f64, .f32 => "f64x1 ",
             else => "",
@@ -8458,7 +8461,7 @@ pub const Lower = struct {
                 try ps.appendSlice(self.alloc, if (p.ty == .bool) "mask" else tyName(p.ty));
             }
             const hi: []const u8 = if (fi.params.len == 0) "0" else ps.items;
-            try out.print("proof auto rule=func_sig target={s} lo={d} hi={s} witness={s}\n", .{ fi.full, fi.params.len, hi, if (fi.ret == .void) "void" else tyName(fi.ret) });
+            try out.print("proof auto rule=func_sig target={s} lo={d} hi={s} witness={s}\n", .{ fi.full, fi.params.len, hi, if (fi.ret == .void) "void" else if (fi.ret == .bool) "mask" else tyName(fi.ret) });
             for (fi.decl.attrs) |at| if (std.mem.eql(u8, at.name, "depth")) {
                 try out.print("proof auto rule=depth_bound target={s} lo=0 hi={s} witness=0\n", .{ fi.full, at.args[0] });
             };

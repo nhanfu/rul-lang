@@ -1,0 +1,641 @@
+# regex: regular expressions with a proved bound on the work, learn-from-blood L.
+#
+# The pattern becomes a Thompson NFA and the text is run through all its states at once, so there is no backtracking:
+# each byte of text costs at most one visit to each of the 1024 states, whatever the pattern.
+#
+#   regex::pattern_start()
+#   regex::pattern_byte(c)            # for every byte of the pattern
+#   e = regex::compile()              # 0, or LONG, SYNTAX, BIG
+#   regex::start(mode)                # SEARCH: a match anywhere; FULL: the whole text must match
+#   regex::feed(c)                    # for every byte of the text; 1 once a match is known (SEARCH)
+#   regex::finish()                   # 1 when the text matched
+#   regex::match_end()                # SEARCH: where the match that ends first ends, -1 when none
+#
+# Syntax: bytes, `.` (not LF), [abc] [a-z] [^...], \d \w \s \D \W \S \n \t \r and \ before a punctuation byte,
+# `*` `+` `?`, `|`, `( )` (at most 31 deep), `^` `$` (start and end of the text). A pattern is at most 255 bytes.
+
+const OK = 0
+const LONG = 1
+const SYNTAX = 2
+const BIG = 3
+
+const SEARCH = 0
+const FULL = 1
+
+# state kinds
+const EPS = 1
+const SPLIT = 2
+const BYTES = 3
+const MATCH = 4
+const BOL = 5
+const EOL = 6
+
+const NONE = -1
+
+arena pat: [u8; 256]
+arena kind: [i64; 1024]
+arena out1: [i64; 1024]
+arena out2: [i64; 1024]
+# the byte set of a BYTES state: 4 words of 64 bits
+arena set_: [i64; 4096]
+# the open groups: 4 words each, the alternation (first, last state) and the sequence before the `(`
+arena grp: [i64; 128]
+arena mark: [i64; 1024]
+arena cur: [i64; 1024]
+arena nxt: [i64; 1024]
+arena stk: [i64; 1024]
+# st: 0 pattern length, 1 states, 2 first state, 3 error, 4 generation, 5 states in cur, 6 states in nxt,
+# 7 position, 8 matched, 9 mode, 10 match end, 11 compiled, 12 read position of the pattern,
+# 13 open groups; the parser's fragments: 14,15 alternation, 16,17 sequence, 18,19 atom (NONE: none),
+# 20 the atom is a bare `^` or `$`, which cannot be repeated
+arena st: [i64; 32]
+
+export fn pattern_start() -> i64 {
+  st[0] = 0
+  st[3] = OK
+  st[11] = 0
+  return 0
+}
+
+export fn pattern_byte(c: i64) -> i64 {
+  let n = st[0]
+  if n < 0 || n >= 255 {
+    st[3] = LONG
+    return 0
+  }
+  pat[n] = u8(c & 255)
+  st[0] = n + 1
+  return 0
+}
+
+# ---------------------------------------------------------------- building
+
+fn fail(e: i64) -> i64 {
+  if st[3] == OK {
+    st[3] = e
+  }
+  return 0
+}
+
+fn state(k: i64) -> i64 {
+  let n = st[1]
+  if n < 0 || n >= 1024 {
+    fail(BIG)
+    return 0
+  }
+  kind[n] = k
+  out1[n] = NONE
+  out2[n] = NONE
+  set_[n * 4] = 0
+  set_[n * 4 + 1] = 0
+  set_[n * 4 + 2] = 0
+  set_[n * 4 + 3] = 0
+  st[1] = n + 1
+  return n
+}
+
+# set the way out of the last state of a fragment
+fn link(from: i64, to: i64) -> i64 {
+  out1[from & 1023] = to
+  return 0
+}
+
+fn split(a: i64, b: i64) -> i64 {
+  let s = state(SPLIT)
+  out1[s & 1023] = a
+  out2[s & 1023] = b
+  return s
+}
+
+# the sequence takes the pending atom
+fn take_atom() -> i64 {
+  if st[18] == NONE {
+    return 0
+  }
+  if st[16] == NONE {
+    st[16] = st[18]
+  } else {
+    link(st[17], st[18])
+  }
+  st[17] = st[19]
+  st[18] = NONE
+  return 0
+}
+
+# the alternation takes the sequence (an empty one is one EPS state)
+fn take_sequence() -> i64 {
+  take_atom()
+  if st[16] == NONE {
+    let e = state(EPS)
+    st[16] = e
+    st[17] = e
+  }
+  if st[14] == NONE {
+    st[14] = st[16]
+    st[15] = st[17]
+  } else {
+    let e = state(EPS)
+    let s = split(st[14], st[16])
+    link(st[15], e)
+    link(st[17], e)
+    st[14] = s
+    st[15] = e
+  }
+  st[16] = NONE
+  return 0
+}
+
+fn atom(first: i64, last: i64) -> i64 {
+  take_atom()
+  st[18] = first
+  st[19] = last
+  st[20] = 0
+  return 0
+}
+
+fn repeat(op: i64) -> i64 {
+  let a = st[18]
+  if a == NONE || st[20] == 1 {
+    return fail(SYNTAX)
+  }
+  let last = st[19]
+  let e = state(EPS)
+  if op == 42 {
+    let s = split(a, e)
+    link(last, s)
+    st[18] = s
+  }
+  if op == 43 {
+    let s = split(a, e)
+    link(last, s)
+  }
+  if op == 63 {
+    let s = split(a, e)
+    link(last, e)
+    st[18] = s
+  }
+  st[19] = e
+  return 0
+}
+
+fn add_byte(s: i64, c: i64) -> i64 {
+  let w = (s * 4 + ((c >> 6) & 3)) & 4095
+  set_[w] = set_[w] | (1 << (c & 63))
+  return 0
+}
+
+fn add_range(s: i64, lo: i64, hi: i64) -> i64 {
+  var c = lo & 255
+  while c <= (hi & 255) @bound(256) {
+    add_byte(s, c)
+    c += 1
+  }
+  return 0
+}
+
+fn negate(s: i64) -> i64 {
+  var j = 0
+  while j < 4 @bound(4) {
+    let w = (s * 4 + j) & 4095
+    set_[w] = set_[w] ^ -1
+    j += 1
+  }
+  return 0
+}
+
+# the class of the escape letter c (d, w, s and their complements), added to the set of state s
+fn add_escape_class(s: i64, c: i64) -> i64 {
+  let low = c | 32
+  let t = state(BYTES)
+  if low == 100 {
+    add_range(t, 48, 57)
+  }
+  if low == 119 {
+    add_range(t, 48, 57)
+    add_range(t, 65, 90)
+    add_range(t, 97, 122)
+    add_byte(t, 95)
+  }
+  if low == 115 {
+    add_range(t, 9, 13)
+    add_byte(t, 32)
+  }
+  if c != low {
+    negate(t)
+  }
+  var j = 0
+  while j < 4 @bound(4) {
+    set_[(s * 4 + j) & 4095] = set_[(s * 4 + j) & 4095] | set_[(t * 4 + j) & 4095]
+    j += 1
+  }
+  st[1] = st[1] - 1
+  return 0
+}
+
+fn is_class_letter(c: i64) -> i64 {
+  let low = c | 32
+  if low == 100 || low == 119 || low == 115 {
+    return 1
+  }
+  return 0
+}
+
+fn peek(off: i64) -> i64 {
+  let p = st[12] + off
+  if p < 0 || p >= st[0] {
+    return NONE
+  }
+  return i64(pat[p & 255])
+}
+
+# the byte named by the escape `\c`, NONE when there is no such escape
+fn escaped(c: i64) -> i64 {
+  if c == 110 {
+    return 10
+  }
+  if c == 116 {
+    return 9
+  }
+  if c == 114 {
+    return 13
+  }
+  if c < 33 || c > 126 {
+    return NONE
+  }
+  let low = c | 32
+  if (c >= 48 && c <= 57) || (low >= 97 && low <= 122) {
+    return NONE
+  }
+  return c
+}
+
+# one item of a [...] class at the read position: its byte, or -2 when it was a class escape, or NONE on an error
+fn class_item(s: i64) -> i64 {
+  let c = peek(0)
+  if c == NONE {
+    return NONE
+  }
+  st[12] = st[12] + 1
+  if c != 92 {
+    return c
+  }
+  let d = peek(0)
+  if d == NONE {
+    return NONE
+  }
+  st[12] = st[12] + 1
+  if is_class_letter(d) == 1 {
+    add_escape_class(s, d)
+    return -2
+  }
+  return escaped(d)
+}
+
+fn class() -> i64 {
+  let s = state(BYTES)
+  var negated = 0
+  if peek(0) == 94 {
+    negated = 1
+    st[12] = st[12] + 1
+  }
+  var first = 1
+  var done = 0
+  var i = 0
+  while i < 256 @bound(256) {
+    if done == 0 && st[3] == OK {
+      if peek(0) == 93 && first == 0 {
+        st[12] = st[12] + 1
+        done = 1
+      } else {
+        first = 0
+        let lo = class_item(s)
+        if lo == NONE {
+          fail(SYNTAX)
+        }
+        if lo >= 0 {
+          if peek(0) == 45 && peek(1) != 93 && peek(1) != NONE {
+            st[12] = st[12] + 1
+            let hi = class_item(s)
+            if hi < 0 || hi < lo {
+              fail(SYNTAX)
+            } else {
+              add_range(s, lo, hi)
+            }
+          } else {
+            add_byte(s, lo)
+          }
+        }
+      }
+    }
+    i += 1
+  }
+  if done == 0 {
+    fail(SYNTAX)
+  }
+  if negated == 1 {
+    negate(s)
+  }
+  let e = state(EPS)
+  link(s, e)
+  return atom(s, e)
+}
+
+fn single(k: i64) -> i64 {
+  let s = state(k)
+  let e = state(EPS)
+  link(s, e)
+  atom(s, e)
+  if k == BOL || k == EOL {
+    st[20] = 1
+  }
+  return 0
+}
+
+fn open_group() -> i64 {
+  take_atom()
+  let d = st[13]
+  if d < 0 || d >= 31 {
+    return fail(BIG)
+  }
+  grp[d * 4] = st[14]
+  grp[d * 4 + 1] = st[15]
+  grp[d * 4 + 2] = st[16]
+  grp[d * 4 + 3] = st[17]
+  st[13] = d + 1
+  st[14] = NONE
+  st[16] = NONE
+  return 0
+}
+
+fn close_group() -> i64 {
+  let d = st[13] - 1
+  if d < 0 || d >= 31 {
+    return fail(SYNTAX)
+  }
+  take_sequence()
+  let first = st[14]
+  let last = st[15]
+  st[14] = grp[d * 4]
+  st[15] = grp[d * 4 + 1]
+  st[16] = grp[d * 4 + 2]
+  st[17] = grp[d * 4 + 3]
+  st[13] = d
+  st[18] = first
+  st[19] = last
+  st[20] = 0
+  return 0
+}
+
+fn item() -> i64 {
+  let c = peek(0)
+  st[12] = st[12] + 1
+  if c == 40 {
+    return open_group()
+  }
+  if c == 41 {
+    return close_group()
+  }
+  if c == 124 {
+    return take_sequence()
+  }
+  if c == 42 || c == 43 || c == 63 {
+    return repeat(c)
+  }
+  if c == 91 {
+    return class()
+  }
+  if c == 94 {
+    return single(BOL)
+  }
+  if c == 36 {
+    return single(EOL)
+  }
+  let s = state(BYTES)
+  if c == 46 {
+    add_byte(s, 10)
+    negate(s)
+  } else {
+    if c == 92 {
+      let d = peek(0)
+      st[12] = st[12] + 1
+      if d == NONE {
+        return fail(SYNTAX)
+      }
+      if is_class_letter(d) == 1 {
+        add_escape_class(s, d)
+      } else {
+        let b = escaped(d)
+        if b == NONE {
+          return fail(SYNTAX)
+        }
+        add_byte(s, b)
+      }
+    } else {
+      add_byte(s, c)
+    }
+  }
+  let e = state(EPS)
+  link(s, e)
+  return atom(s, e)
+}
+
+export fn compile() -> i64 {
+  st[1] = 0
+  st[11] = 0
+  st[12] = 0
+  st[13] = 0
+  st[14] = NONE
+  st[16] = NONE
+  st[18] = NONE
+  var i = 0
+  while i < 256 @bound(256) {
+    if st[12] < st[0] && st[3] == OK {
+      item()
+    }
+    i += 1
+  }
+  if st[13] != 0 {
+    fail(SYNTAX)
+  }
+  if st[3] != OK {
+    return st[3]
+  }
+  take_sequence()
+  let m = state(MATCH)
+  link(st[15], m)
+  st[2] = st[14]
+  if st[3] != OK {
+    return st[3]
+  }
+  st[11] = 1
+  return OK
+}
+
+# ---------------------------------------------------------------- running
+
+# adds state s and every state it reaches without a byte to the list nxt. at_start and at_end say whether `^`
+# and `$` hold here. A state is added once per generation, so the stack never holds more than 1024.
+fn close(s: i64, at_start: i64, at_end: i64) -> i64 {
+  let gen = st[4]
+  if mark[s & 1023] == gen {
+    return 0
+  }
+  mark[s & 1023] = gen
+  stk[0] = s
+  var top = 1
+  var i = 0
+  while i < 1024 @bound(1024) {
+    if top > 0 && top <= 1024 {
+      top -= 1
+      let q = stk[top & 1023] & 1023
+      let k = kind[q]
+      var a = NONE
+      var b = NONE
+      if k == EPS {
+        a = out1[q]
+      }
+      if k == SPLIT {
+        a = out1[q]
+        b = out2[q]
+      }
+      if k == BOL && at_start == 1 {
+        a = out1[q]
+      }
+      if k == EOL && at_end == 1 {
+        a = out1[q]
+      }
+      if k == BYTES || k == EOL {
+        let n = st[6]
+        if n >= 0 && n < 1024 {
+          nxt[n] = q
+          st[6] = n + 1
+        }
+      }
+      if k == MATCH {
+        st[8] = 1
+      }
+      if a >= 0 {
+        if mark[a & 1023] != gen {
+          mark[a & 1023] = gen
+          stk[top & 1023] = a
+          top += 1
+        }
+      }
+      if b >= 0 {
+        if mark[b & 1023] != gen {
+          mark[b & 1023] = gen
+          stk[top & 1023] = b
+          top += 1
+        }
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+fn swap_lists() -> i64 {
+  var i = 0
+  while i < 1024 @bound(1024) {
+    cur[i] = nxt[i]
+    i += 1
+  }
+  st[5] = st[6]
+  return 0
+}
+
+export fn start(mode: i64) -> i64 {
+  st[4] = st[4] + 1
+  st[6] = 0
+  st[7] = 0
+  st[8] = 0
+  st[9] = mode
+  st[10] = NONE
+  if st[11] != 1 {
+    return 0
+  }
+  close(st[2], 1, 0)
+  swap_lists()
+  if st[8] == 1 && mode == SEARCH {
+    st[10] = 0
+  }
+  return 0
+}
+
+export fn feed(c: i64) -> i64 {
+  if st[11] != 1 {
+    return 0
+  }
+  if st[9] == SEARCH && st[10] >= 0 {
+    st[7] = st[7] + 1
+    return 1
+  }
+  st[4] = st[4] + 1
+  st[6] = 0
+  st[8] = 0
+  st[7] = st[7] + 1
+  let n = st[5]
+  let b = c & 255
+  var i = 0
+  while i < 1024 @bound(1024) {
+    if i < n {
+      let q = cur[i] & 1023
+      if kind[q] == BYTES {
+        if ((set_[(q * 4 + (b >> 6)) & 4095] >> (b & 63)) & 1) == 1 {
+          close(out1[q], 0, 0)
+        }
+      }
+    }
+    i += 1
+  }
+  if st[9] == SEARCH {
+    close(st[2], 0, 0)
+  }
+  swap_lists()
+  if st[9] == SEARCH && st[8] == 1 {
+    st[10] = st[7]
+    return 1
+  }
+  return 0
+}
+
+export fn finish() -> i64 {
+  if st[11] != 1 {
+    return 0
+  }
+  if st[9] == SEARCH && st[10] >= 0 {
+    return 1
+  }
+  # at the end `$` holds: follow it from the states that wait on it
+  st[4] = st[4] + 1
+  st[6] = 0
+  if st[9] == SEARCH {
+    st[8] = 0
+  }
+  let n = st[5]
+  var at_start = 0
+  if st[7] == 0 {
+    at_start = 1
+  }
+  var i = 0
+  while i < 1024 @bound(1024) {
+    if i < n {
+      let q = cur[i] & 1023
+      if kind[q] == EOL {
+        close(out1[q], at_start, 1)
+      }
+    }
+    i += 1
+  }
+  if st[8] == 1 {
+    if st[9] == SEARCH {
+      st[10] = st[7]
+    }
+    return 1
+  }
+  return 0
+}
+
+export fn match_end() -> i64 {
+  return st[10]
+}

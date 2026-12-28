@@ -11,9 +11,13 @@ const MSG_CAP = 4096
 const G_LINE = 1
 const G_LS = 2
 const C_DOT = 46
-const NPUNCT = 45
+const NPUNCT = 46
 
 data d0 {
+K_TD_SELF = "self"
+K_TD_CHECK = "::check"
+K_TD_ARG = "NAME::check takes one variable:"
+K_TD_MANY = "too many variables of refined types in one function (256):"
 K_S0 = "too many tokens"
 K_S1 = "unterminated string"
 K_S2 = "unexpected character"
@@ -38,7 +42,7 @@ K_S20 = "proof"
 K_S21 = "unterminated attribute"
 K_S22 = "program too large"
 K_S23 = "expected a type"
-K_TD_PLACE = "a refined type is allowed for a parameter, a result and a `let` only (not yet for `var`, regions or fields)"
+K_TD_PLACE = "a refined type is allowed for a parameter, a result, a `let` and a `var` only (not yet for regions or fields)"
 K_S24 = "i64"
 K_S25 = "u8"
 K_S26 = "f64"
@@ -65,7 +69,7 @@ K_MOD_EXT = ".rux"
 K_MOD_ROOT = "program"
 K_PK_FILE = "rux.toml"
 K_PK_PFILE = "/package.toml"
-K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01"
+K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01?\x00\x005\x01"
 }
 
 # putc(c): append byte `c` to the buffer the output is going to (G_DST: 0 header, 1 body, 2 message)
@@ -751,17 +755,117 @@ fn nnew(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64
   return n
 }
 
-# td_find(t): the refined type (rx/refine.rux) of this unit named like the token t, or -1
+# td_resolved(t): the module pass has rewritten the token t to `module::name`, the same text in every unit
+fn td_resolved(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  return i64(0 < r_mod[defs::M_POOL] && r_toks[(t << 2) + defs::TK_START] >= r_mod[defs::M_POOL] + defs::MOD_HDR)
+}
+
+# td_find(t): the refined type (rx/refine.rux) named like the token t, one of this unit or a resolved name, or -1
 fn td_find(r_src: arena u8, r_toks: arena i64, r_ob: arena i64, r_mod: arena i64, t: i64) -> i64 {
   var i = 0
   loop {
     break if !(i < r_ob[defs::OB_TDN])
-    if r_ob[defs::OB_TD + 4 * i + 3] == r_mod[defs::M_CUR] && tkeqt(r_src, r_toks, r_ob[defs::OB_TD + 4 * i], t) == 1 {
+    if (r_ob[defs::OB_TD + 4 * i + 3] == r_mod[defs::M_CUR] || td_resolved(r_src, r_toks, r_mod, t) == 1) && tkeqt(r_src, r_toks, r_ob[defs::OB_TD + 4 * i], t) == 1 {
       return i
     }
     i = i + 1
   }
   return -1
+}
+
+# td_copy(e, to): a copy of the condition e with `self` replaced by the token `to`
+fn td_copy(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, e: i64, to: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  var t = r_ast[(e << 3) + defs::A_TOK]
+  if k == defs::E_IDENT && tkeq(r_src, r_toks, t, "K_TD_SELF.off", "K_TD_SELF.len") == 1 {
+    t = to
+  }
+  let n = nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, k, t)
+  if k == defs::E_UN || k == defs::E_BIN {
+    r_ast[(n << 3) + defs::A_A] = td_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A], to)
+  }
+  if k == defs::E_BIN {
+    r_ast[(n << 3) + defs::A_B] = td_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_B], to)
+  }
+  return n
+}
+
+# td_check_call(n): the call n is `NAME::check(x)` of a refined type NAME: the condition of NAME about x, else 0
+fn td_check_call(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64) -> i64 {
+  let t = r_ast[(n << 3) + defs::A_TOK]
+  let s = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  let head = e - s - "K_TD_CHECK.len"
+  if head < 1 {
+    return 0
+  }
+  var j = 0
+  loop {
+    break if !(j < "K_TD_CHECK.len")
+    if i64(r_src[s + head + j]) != i64(d0["K_TD_CHECK.off" + j]) {
+      return 0
+    }
+    j = j + 1
+  }
+  var i = 0
+  var found = -1
+  loop {
+    break if !(i < r_ob[defs::OB_TDN])
+    let nt = r_ob[defs::OB_TD + 4 * i]
+    let ns = r_toks[(nt << 2) + defs::TK_START]
+    if (r_ob[defs::OB_TD + 4 * i + 3] == r_mod[defs::M_CUR] || td_resolved(r_src, r_toks, r_mod, t) == 1) && r_toks[(nt << 2) + defs::TK_END] - ns == head {
+      var k = 0
+      var same = 1
+      loop {
+        break if !(k < head)
+        if i64(r_src[ns + k]) != i64(r_src[s + k]) {
+          same = 0
+        }
+        k = k + 1
+      }
+      if same == 1 {
+        found = i
+      }
+    }
+    i = i + 1
+  }
+  if found < 0 {
+    return 0
+  }
+  let x = r_ast[(n << 3) + defs::A_A]
+  if x == 0 || r_ast[(x << 3) + defs::A_KIND] != defs::E_IDENT || r_ast[(x << 3) + defs::A_NEXT] != 0 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_TD_ARG.off", "K_TD_ARG.len")
+  }
+  let ctr = r_ob[defs::OB_TD + 4 * found + 2]
+  return td_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, r_ast[(ctr << 3) + defs::A_A], r_ast[(x << 3) + defs::A_TOK])
+}
+
+# tdv_find(t): the refined type of the variable named by the token t, or -1
+fn tdv_find(r_src: arena u8, r_toks: arena i64, r_ob: arena i64, t: i64) -> i64 {
+  var i = r_ob[defs::OB_TDVN] - 1
+  loop {
+    break if i < 0
+    if tkeqt(r_src, r_toks, r_ob[defs::OB_TDV + 2 * i], t) == 1 {
+      return r_ob[defs::OB_TDV + 2 * i + 1]
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+# tdv_add(t, td): the variable named by the token t is declared; kept when it has a refined type or hides one
+fn tdv_add(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64, td: i64) -> i64 {
+  if td < 0 && tdv_find(r_src, r_toks, r_ob, t) < 0 {
+    return 0
+  }
+  let n = r_ob[defs::OB_TDVN]
+  if !(n < defs::TDV_MAX) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_TD_MANY.off", "K_TD_MANY.len")
+  }
+  r_ob[defs::OB_TDV + 2 * n] = t
+  r_ob[defs::OB_TDV + 2 * n + 1] = td
+  r_ob[defs::OB_TDVN] = n + 1
+  return 0
 }
 
 # parse_type(): i64, u8, f64 or bool; returns the type code

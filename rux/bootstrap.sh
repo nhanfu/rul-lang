@@ -71,9 +71,10 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
+# --ir writes the verified image to out instead, for another backend (rux/wasm).
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
 # comments that rux writes before each statement.
@@ -88,6 +89,7 @@ SH=
 NK=
 DEV=
 AU=
+IR=
 L=
 NL='
 '
@@ -156,6 +158,12 @@ unit() {
   I=$((I + 1)); MK=--module; W=module
   case $m in package) MK=--package; W=package; m=${f%% *}; f=${f#* } ;; esac
 }
+# after a refusal by the kernel: a program with a typed hole `?NAME: T` also names the hole, since the refusal is
+# about what the hole must satisfy
+holes() {
+  grep -q '?' "$1" || return 0
+  rux "$1" < "$1" > /dev/null 2> "$E" || grep 'this hole is not filled' "$E" >&2 || :
+}
 merged() {
   [ -z "$MF" ] || return 0
   U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
@@ -169,6 +177,7 @@ while :; do
     --no-kernel) NK=1; shift ;;
     --dev) NK=1; DEV=1; shift ;;
     --allow-unverified) AU=1; shift ;;
+    --ir) IR=1; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
@@ -214,7 +223,7 @@ case $1 in
       wait
       if [ "$(cat "$O.s")" = proved ]; then
         if ! merged "$1"; then cat "$E" >&2; exit 1; fi
-        if ! kernel "$O" "$E"; then cat "$E" >&2; exit 1; fi
+        if ! kernel "$O" "$E"; then cat "$E" >&2; holes "$1"; exit 1; fi
         PR=--proved
       elif [ "$(head -n 1 "$1")" = "# proof_index" ]; then
         if ! generate --oblig-jumps "$1" "$O" "$O.g"; then cat "$O.g" >&2; exit 1; fi
@@ -290,6 +299,7 @@ if [ -n "$NV" ]; then
   fi
   echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
 fi
+if [ -n "$IR" ]; then cat "$V" > "$2"; exit 0; fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
 SH
@@ -304,7 +314,7 @@ cat "$S"/issue/parts/*.rux > "$O/report_issue.rux"
 for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "opt $S/opt/opt.rux" \
     "tier0 $S/tier0/tier0.rux" "tier2 $S/tier2/tier2.rux" "decompile $S/tools/decompile/decompile.rux" \
     "report_issue $O/report_issue.rux" \
-    "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
+    "link $S/tools/link/link.rux" "diag $S/tools/diag/diag.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
   quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done

@@ -321,16 +321,25 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 
 | Mục | Đã có | Chưa có |
 |---|---|---|
-| A | `type NAME = T where E` cho tham số, kết quả, `let`; chứng minh lúc biên dịch | `var`, phần tử region, trường struct; dùng kiểu ở module khác; `NAME::check`; bị từ chối trên `worker fn` |
+| A | `type NAME = T where E` cho tham số, kết quả, `let`, `var` (kiểm sau mỗi lần gán), tham số của `worker fn`; `NAME::check(x)`; dùng từ module khác (`lib::NAME`); chứng minh lúc biên dịch | phần tử region, trường struct (cần kernel giữ bất biến của region, tức là đổi phần được tin) |
 | B | `mut`/`move` ở chỗ gọi (thiếu `mut` chỉ cảnh báo, ghi sai là lỗi); `linear struct` dùng đúng một lần | `linear struct` trong region hoặc trường; nguồn của compiler vẫn thiếu `mut` vì seed chưa đọc được cú pháp này |
-| F1 | `doc/design/rux-diagnostics.md`, `rux-stdlib.md` được sinh; `rux/check_docs.sh` kiểm lệch và giới hạn byte | |
-| E | `packages/verify` (V0) và hai mô hình V1 trong `packages/verify/models`; `rux/check_verify.sh`. Một phát hiện ở runtime: futex tỉnh giả có thể làm thoát 75 sai (đã sửa, xem README) | liveness (V2) |
-| M | `rul rewrite [--check] FILE...` thêm `mut` vào mã cũ (compiler in lại file với `--add-mut`); `rux/check_rewrite.sh` | part của module (D-N42); nguồn của compiler (seed chưa đọc được `mut`) |
 | C | `rulc` cache theo nội dung: kernel chấp nhận (theo mã băm của kernel và nghĩa vụ), nghĩa vụ cả chương trình (theo mã băm mọi file nguồn); `rux/check_proof_cache.sh` | cache theo chữ ký từng hàm |
+| D | U0: `packages/ui` trên terminal, `examples/checklist`, `cost` của một khung được chứng minh. U1: cùng app chạy trong trình duyệt (`examples/checklist/web`: wasm, host JS, canvas); `rux/check_ui.sh` | ABI khung hình riêng (quad, text run, header C) chờ struct ABI của G0; canvas và worker chưa được thử trên trình duyệt thật; U2 (native), U3 (theme, trợ năng, `kit`) |
+| E | `packages/verify` (V0), liveness (V2), hai mô hình V1 trong `packages/verify/models`; `rux/check_verify.sh`. Một phát hiện ở runtime: futex tỉnh giả có thể làm thoát 75 sai (đã sửa, xem README) | |
+| F | F1: `doc/design/rux-diagnostics.md`, `rux-stdlib.md` được sinh, `rux/check_docs.sh`. F2: `rul guide TOPIC`. F3: `rul check [--json] x.rux`, `schema_version`, trường `fix`. F4: lỗ có kiểu `?NAME: T` (i64, u8, bool, f64): chương trình bị từ chối, thông báo kèm tên đang dùng được và các điều kiện kernel không chứng minh được | thử tên cục bộ để gợi ý (như `blood-suggest`) |
+| G | | do phiên "rux cleanup" giữ (`gpu.md`, N8), không làm ở đây |
+| H | | `race`, `all`, `with_timeout`: cần builtin nhận tên hàm (như `io_async`) và đồng hồ hẹn giờ, chưa có |
+| I | | chờ `rux-test.md` mục 9 (`cap(...)` theo hàm, `Io.sim`), chưa làm |
+| J | `@derive(Json)` trên `struct`: `NAME::check_json`, `from_json`, `to_json` qua `stdlib/json_tape.rux`; mã sinh ra là Rux thường, qua kernel; `rux/check_derive.sh` | `@derive(Args)`; trường `bool`, `f64` đơn lẻ (giá trị record chưa đọc được); dùng struct có derive của module khác làm trường |
+| K | | hot reload, để sau M7 |
+| L | `packages/decimal`, `csv`, `regex`, `pg` (chỉ thông điệp giao thức, chưa có SCRAM/MD5); `rux/check_libs.sh` | bsqlite, parquet, arrow |
+| M | `rul rewrite [--check] FILE...` (`rux/check_rewrite.sh`); `rux/check_ratchet.sh`: giới hạn byte trong `tools/docs/budget.tsv` chỉ được giảm | lint có tầng (thuộc tools track); part của module (D-N42) |
 
 **C khác đề xuất.** Cache theo chữ ký từng hàm chưa an toàn: bộ sinh nghĩa vụ đọc thân hàm được gọi (`ob_ens_names`, `ob_len_flags`) và đánh số toàn cục, nên chỉ so chữ ký sẽ nhận lại chứng minh đã cũ. Muốn làm thì trước hết nơi gọi chỉ được dựa vào chữ ký. Trên chính `rux.rux`, `rulc` báo `NOT VERIFIED` (hết chỗ của lát chứng minh, có từ trước) nên cache không áp dụng.
 
-Lỗ có sẵn, đã vá ngày 2026-12-28 (D-P112): sinh `worker fn` không chứng minh `requires` của nó.
+**Hai lỗi có sẵn đã vá trong lúc làm.** `spawn`, `io_async` và các chỗ khởi chạy `worker fn` khác không chứng minh `requires` của nó (chỉ kiểm lúc chạy). Backend wasm ghi sai độ dài section khi mã từ 16 KiB, nên module không nạp được.
+
+**Giới hạn đã thấy.** Sau một `if` có gán lại, kernel không còn biết gì về biến (cả `requires` lẫn kiểu có điều kiện đều vậy), nên phải kiểm lại hoặc viết thành hàm.
 
 ## 7. Quyết định
 
@@ -338,9 +347,11 @@ Chưa có câu trả lời, nên dùng mặc định (đổi được):
 
 1. Thứ tự: làm đợt 1 đến 3 trước UI/GPU.
 2. Mục B: bản đầu chỉ cảnh báo khi thiếu `mut`, chưa bắt buộc; kèm `rul rewrite` để chuyển code cũ.
-3. UI: bỏ qua trong lượt này.
-4. GPU/`f32`: bỏ qua trong lượt này.
-5. Mục A: từ khoá `where`; bản đầu không cho gọi hàm (kể cả ghost).
+3. UI: terminal trước, rồi web (wasm, host JS, canvas), native sau cùng. Khung hình đi qua ranh giới dưới dạng byte của terminal cho tới khi có struct ABI.
+4. GPU/`f32`: không làm ở đây (mục G).
+5. Mục A: từ khoá `where`; điều kiện không được gọi hàm (kể cả ghost).
+6. Mục J: `[u8; N]` là chuỗi (tối đa N byte, không có NUL); khoá thừa được bỏ qua, khoá thiếu bị từ chối; đọc dữ liệu từ ngoài thì gọi `check_json` trước `from_json`.
+7. Mục F4: cú pháp `?NAME: T`; không build ra chương trình khi còn lỗ.
 
 ## 8. Chưa đọc hoặc chưa kiểm chứng
 
