@@ -6,7 +6,7 @@ const Pos = ast.Pos;
 
 pub const Error = error{ Syntax, OutOfMemory };
 
-pub const Options = struct { check: bool = true, target_any: bool = false };
+pub const Options = struct { check: bool = true, target_any: bool = false, proved: bool = false };
 
 pub const T = enum { i64, u8, f64, bool, void, col, mask, i8, i16, i32, u16, u32, u64, f32, io, future, cfuture, group };
 
@@ -222,6 +222,10 @@ pub const Lower = struct {
     f_rstate: []u8 = &.{},
     cur_kind: ast.FnKind = .plain,
     lease_loops: usize = 0,
+    /// the clause being checked (D-M16): 0 none, 1 requires, 2 ensures, 3 invariant
+    ctr: u8 = 0,
+    /// the returned operand, which `result` names in an ensures
+    res: Op = .{ .text = "", .ty = .void },
 
     const LoopInfo = struct { label: ?[]const u8, id: u32, block_idx: usize, loop_idx: usize, depth_lease: usize };
 
@@ -629,11 +633,19 @@ pub const Lower = struct {
             .index => |ix| return self.indexExpr(e, ix.base, ix.idx, ix.bound, ix.bound_pos, dest),
             .call_table => |c| return self.callTable(e, c.table, c.idx, c.args, dest),
             .value_if => |v| return self.valueIf(e, v.cond, v.sig, v.sig_pos, v.a, v.b, dest),
+            .forall => {
+                try self.softD(e.pos, "a forall must be a whole clause or a conjunct of one:", "forall");
+                return self.lit("0", 0);
+            },
         }
     }
 
     fn nameExpr(self: *Lower, e: *const ast.Expr, s: []const u8, dest: Dest) Error!Op {
         _ = dest;
+        if (self.ctr > 0 and std.mem.eql(u8, s, "result")) {
+            if (self.ctr == 2) return self.res;
+            try self.softD(e.pos, "only an ensures clause may use", "result");
+        }
         if (self.lookup(s)) |b| return b.op;
         if (self.consts.get(s)) |v| return .{ .text = s, .ty = .i64, .lit = v };
         if (self.const_names.contains(s)) return .{ .text = s, .ty = .i64 };
@@ -1376,10 +1388,17 @@ pub const Lower = struct {
         if (std.mem.startsWith(u8, name, "op_") or std.mem.startsWith(u8, name, "nd_") or std.mem.startsWith(u8, name, "st_") or std.mem.startsWith(u8, name, "un_"))
             return self.fail(e.pos, "raw node forms (`op_`, `nd_`, `st_`, `un_` calls) are not Rux: use the operator or the statement `op_Add`");
         if (convTarget(name)) |to| return self.convert(e, to, name, args, dest);
-        if (self.fn_index.get(name)) |fi| return self.userCall(e, &self.fns.items[fi], args, dest);
-        if (truncTarget(name)) |to| return self.truncate(e, name, fromAst(to), args, dest);
-        if (std.mem.eql(u8, name, "i64_sat")) return self.saturate(e, args, dest);
-        if (wrapOp(name)) |op| return self.wrapping(e, name, op, args, dest);
+        const ufi = self.fn_index.get(name);
+        if (ufi == null) {
+            if (truncTarget(name)) |to| return self.truncate(e, name, fromAst(to), args, dest);
+            if (std.mem.eql(u8, name, "i64_sat")) return self.saturate(e, args, dest);
+            if (wrapOp(name)) |op| return self.wrapping(e, name, op, args, dest);
+        }
+        // D-P6: a contract, and a pure fn, calls only pure fns; a builtin is not pure
+        if (self.ctr > 0 or (self.f != null and self.f.?.decl.pure)) {
+            if (ufi == null or !self.fns.items[ufi.?].decl.pure) try self.softD(e.pos, "a contract or a pure fn may call only a pure fn, not", name);
+        }
+        if (ufi) |fi| return self.userCall(e, &self.fns.items[fi], args, dest);
         for (self.externs.items) |x| if (std.mem.eql(u8, x.name, name)) return self.ffiCall(e, x, args, dest);
         if (try self.builtinCall(e, name, args, dest)) |op| return op;
         return self.failD(e.pos, "unknown function", name);
@@ -2261,6 +2280,7 @@ pub const Lower = struct {
     fn whileStmt(self: *Lower, s: *const ast.Stmt, cond: *const ast.Expr, bound: ?u64, label: ?[]const u8, body: []const ast.Stmt) Error!void {
         try self.checkBound(s, bound);
         try self.loopHead(s, bound, s.pos, label);
+        if (s.data.while_.inv) |inv| try self.ckClause(inv, 3);
         const c = try self.condition(cond);
         const stop = try self.node(.none, .bool, "MaskNot {s}", .{c.text});
         try self.emitLine("BrIf {s} 1", .{stop.text});
@@ -2273,6 +2293,7 @@ pub const Lower = struct {
     fn loopStmt(self: *Lower, s: *const ast.Stmt, bound: ?u64, label: ?[]const u8, body: []const ast.Stmt) Error!void {
         try self.checkBound(s, bound);
         try self.loopHead(s, bound, s.pos, label);
+        if (s.data.loop.inv) |inv| try self.ckClause(inv, 3);
         const entry = try self.alloc.dupe(u8, self.f_rstate);
         try self.lowerBlock(body);
         if (!std.mem.eql(u8, entry, self.f_rstate)) try self.soft(s.pos, "this loop changes the dropped or moved regions on each pass");
@@ -2332,6 +2353,11 @@ pub const Lower = struct {
             const v = try self.expr(e, .none);
             if (rt == .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
             if (v.ty != rt) try self.soft(e.pos, "the returned value does not have the return type of the function");
+            // D-M16: each ensures is checked before the return; `result` is the returned operand
+            if (f.decl.ensures.len > 0) {
+                self.res = v;
+                for (f.decl.ensures) |c| try self.ckClause(c, 2);
+            }
             try self.emitLine("{s} {s}{s}", .{ kw, laneOpt(rt), v.text });
         } else {
             if (rt != .void) try self.soft(s.pos, "the returned value does not have the return type of the function");
@@ -2378,6 +2404,9 @@ pub const Lower = struct {
             try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = try self.fmt("%{d}", .{i}), .ty = fromAst(p.ty), .local = true }, .is_let = false });
         }
         self.f_next_slot = d.params.len;
+        if (d.kind == .kernel and (d.requires.len > 0 or d.ensures.len > 0)) return self.failD(d.name_pos, "a contract is not supported in a kernel fn:", d.name);
+        // D-M16: each requires is checked on entry, before the body (a proved program proves them instead)
+        if (!self.opts.proved) for (d.requires) |c| try self.ckClause(c, 1);
         const n = d.body.len;
         var ended = false;
         for (d.body, 0..) |*s, i| {
@@ -2393,6 +2422,91 @@ pub const Lower = struct {
             try self.emitLine("End", .{});
         }
         try self.emitLine("", .{});
+    }
+
+    // ---------------------------------------------------------------- contracts (D-M15, D-M16)
+
+    /// one clause as run-time checks, in the mode of the clause
+    fn ckClause(self: *Lower, c: *const ast.Expr, mode: u8) Error!void {
+        const save = self.ctr;
+        self.ctr = mode;
+        defer self.ctr = save;
+        try self.ckExpr(c);
+    }
+
+    /// `&&` splits (the operands are pure), a forall is two checks, anything else is one check
+    fn ckExpr(self: *Lower, e: *const ast.Expr) Error!void {
+        switch (e.data) {
+            .forall => |fa| return self.ckForall(e, fa.var_, fa.hi, fa.body),
+            .binary => |b| if (std.mem.eql(u8, b.op, "&&")) {
+                try self.ckExpr(b.a);
+                try self.ckExpr(b.b);
+                return;
+            },
+            else => {},
+        }
+        const c = try self.condition(e);
+        try self.ckTrap(c);
+    }
+
+    /// `$t = MaskNot c`, `If $t`, `_ = FailExit`, `End`
+    fn ckTrap(self: *Lower, c: Op) Error!void {
+        const n = try self.node(.none, .bool, "MaskNot {s}", .{c.text});
+        try self.emitLine("If {s}", .{n.text});
+        try self.emitLine("_ = FailExit", .{});
+        try self.emitLine("End", .{});
+    }
+
+    fn hasVar(e: *const ast.Expr, v: []const u8) bool {
+        return switch (e.data) {
+            .name => |s| std.mem.eql(u8, s, v),
+            .binary => |b| hasVar(b.a, v) or hasVar(b.b, v),
+            .unary => |u| hasVar(u.a, v),
+            else => false,
+        };
+    }
+
+    /// a forall body is linear in its variable: + and -, a constant times it, unary minus
+    fn ckLin(self: *Lower, e: *const ast.Expr, v: []const u8) Error!void {
+        const msg = "a forall body must be linear in its variable, and this operator is not allowed:";
+        switch (e.data) {
+            .int, .name => return,
+            .unary => |u| if (u.op == '-') return self.ckLin(u.a, v) else return self.failD(e.pos, msg, "!"),
+            .binary => |b| {
+                if (std.mem.eql(u8, b.op, "*")) {
+                    if (hasVar(b.a, v) and hasVar(b.b, v)) return self.failD(e.pos, msg, b.op);
+                } else if (!(std.mem.eql(u8, b.op, "+") or std.mem.eql(u8, b.op, "-"))) return self.failD(e.pos, msg, b.op);
+                try self.ckLin(b.a, v);
+                try self.ckLin(b.b, v);
+            },
+            .call => |c| return self.failD(e.pos, msg, c.name),
+            .index => |ix| return self.failD(e.pos, msg, ix.base),
+            else => return self.failD(e.pos, msg, exprText(e)),
+        }
+    }
+
+    /// `forall i in 0..N: B` at run time: B is linear in i, so it holds on 0..N-1 when it holds at 0 and at N-1;
+    /// an empty range holds. i is bound to N - N, then to N - 1.
+    fn ckForall(self: *Lower, e: *const ast.Expr, v: []const u8, hi: *const ast.Expr, body: *const ast.Expr) Error!void {
+        if (self.ctr == 3) return self.failD(e.pos, "a forall is not supported in an invariant:", "forall");
+        if (body.data != .binary) return self.failD(e.pos, "a forall body must be linear in its variable, and this operator is not allowed:", "forall");
+        try self.ckLin(body.data.binary.a, v);
+        try self.ckLin(body.data.binary.b, v);
+        const n = try self.expr(hi, .none);
+        if (n.ty != .i64) return self.failD(e.pos, "a forall bound must be an i64:", "forall");
+        const et = try self.node(.none, .bool, "CmpLt {s} 1", .{n.text});
+        const gt = try self.node(.none, .bool, "MaskNot {s}", .{et.text});
+        try self.emitLine("If {s}", .{gt.text});
+        const z0 = try self.node(.none, .i64, "Sub {s} {s}", .{ n.text, n.text });
+        const slot = self.f_next_slot;
+        try self.pushScope();
+        try self.bind(.{ .name = v, .kind = .alias, .op = z0, .is_let = true });
+        try self.ckTrap(try self.condition(body));
+        const z1 = try self.node(.none, .i64, "Sub {s} 1", .{n.text});
+        self.lookup(v).?.op = z1;
+        try self.ckTrap(try self.condition(body));
+        self.popScope(slot);
+        try self.emitLine("End", .{});
     }
 
     fn hasCycle(self: *Lower) bool {

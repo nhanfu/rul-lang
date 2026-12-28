@@ -92,6 +92,8 @@ pub const Expr = struct {
         index: struct { base: []const u8, idx: *Expr, bound: ?u64, base_pos: Pos, bound_pos: Pos },
         call_table: struct { table: []const u8, idx: *Expr, args: []*Expr },
         value_if: struct { cond: *Expr, sig: []const u8, sig_pos: Pos, a: *Expr, b: *Expr, b_pos: Pos },
+        /// `forall i in 0..N: body`, only in a contract
+        forall: struct { var_: []const u8, hi: *Expr, body: *Expr },
     };
 };
 
@@ -108,8 +110,8 @@ pub const Stmt = struct {
         var_: struct { name: []const u8, init: ?*Expr, name_pos: Pos, ty: ?Ty = null },
         assign: struct { op: []const u8, lhs: *Expr, rhs: *Expr },
         if_: struct { cond: *Expr, then: []Stmt, els: ?[]Stmt },
-        while_: struct { cond: *Expr, bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt },
-        loop: struct { bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt },
+        while_: struct { cond: *Expr, bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt, inv: ?*Expr = null },
+        loop: struct { bound: ?u64, bound_pos: Pos, label: ?[]const u8, body: []Stmt, inv: ?*Expr = null },
         break_: struct { label: ?[]const u8, label_pos: Pos, cond: ?*Expr },
         continue_: struct { label: ?[]const u8, label_pos: Pos, cond: ?*Expr },
         ret: ?*Expr,
@@ -139,6 +141,10 @@ pub const Fn = struct {
     attrs: []Attr,
     body: []Stmt,
     end_pos: Pos,
+    /// the contract (D-M16): checked on entry, before each return; a pure fn may be called from a contract
+    requires: []*Expr = &.{},
+    ensures: []*Expr = &.{},
+    pure: bool = false,
 };
 
 pub const DataEntry = struct { name: []const u8, text: []const u8, hex: bool };

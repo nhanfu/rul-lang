@@ -394,6 +394,12 @@ pub const Parser = struct {
             _ = try self.expect(.rbracket, "expected `]`");
             return .{ .pos = p, .data = .{ .fntable = .{ .name = name, .members = members.items, .member_pos = mpos.items } } };
         }
+        var pure = false;
+        if (self.isKw("pure")) {
+            self.p += 1;
+            if (!self.isKw("fn")) return self.failHere("`pure` must be followed by `fn`, not");
+            pure = true;
+        }
         var kind: ast.FnKind = .plain;
         if (self.isKw("worker")) {
             kind = .worker;
@@ -414,7 +420,9 @@ pub const Parser = struct {
         }
         if (self.isKw("fn")) {
             self.p += 1;
-            return .{ .pos = p, .data = .{ .fn_ = try self.parseFn(p, kind, exported, imported) } };
+            var f = try self.parseFn(p, kind, exported, imported);
+            f.pure = pure;
+            return .{ .pos = p, .data = .{ .fn_ = f } };
         }
         if (imported or exported) return self.failFound("expected a declaration: module, cap, const, region or fn; found");
         return self.failFound("expected a declaration: module, cap, const, region or fn; found");
@@ -425,8 +433,17 @@ pub const Parser = struct {
         return self.text(t);
     }
 
+    /// a contract expression: it ends at the `{` of the body, so an index takes no `@bound` there and a forall may appear
+    fn parseContract(self: *Parser) Error!*ast.Expr {
+        const save = self.no_idx_bound;
+        self.no_idx_bound = true;
+        defer self.no_idx_bound = save;
+        return self.parseExpr();
+    }
+
     fn parseFn(self: *Parser, p: Pos, kind: ast.FnKind, exported: bool, imported: bool) Error!ast.Fn {
         const np = self.pos();
+        const np_tok = self.p;
         const name = try self.expectName();
         _ = try self.expect(.lparen, "expected `(`");
         var params: std.ArrayList(ast.Param) = .empty;
@@ -440,9 +457,20 @@ pub const Parser = struct {
         }
         _ = try self.expect(.rparen, "expected `)`");
         var ret: ast.Ty = .void;
+        const rpos = self.cur();
         if (self.eat(.arrow)) ret = try self.parseTy();
+        _ = rpos;
         var effects: ?[]ast.Effect = null;
         var effects_none = false;
+        var reqs: std.ArrayList(*ast.Expr) = .empty;
+        var ens: std.ArrayList(*ast.Expr) = .empty;
+        while (self.isKw("requires") or self.isKw("ensures")) {
+            const is_req = self.isKw("requires");
+            self.p += 1;
+            const c = try self.parseContract();
+            if (is_req) try reqs.append(self.alloc, c) else try ens.append(self.alloc, c);
+        }
+        if (ens.items.len > 0 and ret == .void) return self.failTok(self.toks[np_tok], "ensures needs a function that returns a value:");
         if (self.isKw("effects")) {
             self.p += 1;
             _ = try self.expect(.lparen, "expected `(`");
@@ -478,7 +506,7 @@ pub const Parser = struct {
             body = r.stmts;
             end_pos = r.end;
         }
-        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos };
+        return .{ .pos = p, .name = name, .name_pos = np, .kind = kind, .exported = exported, .imported = imported, .params = params.items, .ret = ret, .effects = effects, .effects_none = effects_none, .attrs = attrs, .body = body, .end_pos = end_pos, .requires = reqs.items, .ensures = ens.items };
     }
 
     const Block = struct { stmts: []ast.Stmt, end: Pos };
@@ -624,9 +652,14 @@ pub const Parser = struct {
         }
         const bp = self.pos();
         const b = try self.parseBound();
+        var inv: ?*ast.Expr = null;
+        if (self.isKw("invariant")) {
+            self.p += 1;
+            inv = try self.parseContract();
+        }
         const body = (try self.parseBlock()).stmts;
-        if (is_while) return .{ .pos = p, .data = .{ .while_ = .{ .cond = cond, .bound = if (b) |x| x.n else null, .bound_pos = if (b) |x| x.pos else bp, .label = label, .body = body } } };
-        return .{ .pos = p, .data = .{ .loop = .{ .bound = if (b) |x| x.n else null, .bound_pos = if (b) |x| x.pos else bp, .label = label, .body = body } } };
+        if (is_while) return .{ .pos = p, .data = .{ .while_ = .{ .cond = cond, .bound = if (b) |x| x.n else null, .bound_pos = if (b) |x| x.pos else bp, .label = label, .body = body, .inv = inv } } };
+        return .{ .pos = p, .data = .{ .loop = .{ .bound = if (b) |x| x.n else null, .bound_pos = if (b) |x| x.pos else bp, .label = label, .body = body, .inv = inv } } };
     }
 
     fn parseSwitch(self: *Parser) Error!ast.Stmt {
@@ -730,6 +763,7 @@ pub const Parser = struct {
             },
             .ident => {
                 const s = self.text(t);
+                if (self.no_idx_bound and std.mem.eql(u8, s, "forall") and self.peekKind(1) == .ident and std.mem.eql(u8, self.text(self.toks[self.p + 2]), "in")) return self.parseForall();
                 if (std.mem.eql(u8, s, "if")) return self.parseValueIf();
                 if (std.mem.eql(u8, s, "call") and self.peekKind(1) == .ident and self.peekKind(2) == .lbracket) {
                     self.p += 1;
@@ -767,6 +801,22 @@ pub const Parser = struct {
         }
     }
 
+    /// `forall i in 0..N: body`: the range starts at 0 (D-P3)
+    fn parseForall(self: *Parser) Error!*ast.Expr {
+        const t = self.cur();
+        self.p += 1;
+        const v = self.text(self.cur());
+        self.p += 2;
+        const zt = self.cur();
+        if (zt.kind != .int or (parseIntLit(self.text(zt)) orelse 1) != 0) return self.fail(zt, "a forall ranges from 0: write forall i in 0..N: body");
+        self.p += 1;
+        _ = try self.expect(.dot_dot, "a forall needs .. and a colon: forall i in 0..N: body");
+        const hi = try self.parseExpr();
+        _ = try self.expect(.colon, "a forall needs .. and a colon: forall i in 0..N: body");
+        const body = try self.parseExpr();
+        return self.mk(.{ .line = t.line, .col = t.col }, .{ .forall = .{ .var_ = v, .hi = hi, .body = body } });
+    }
+
     fn enumName(self: *Parser, s: []const u8) Error![]const u8 {
         if (std.mem.indexOfScalar(u8, s, '.')) |d| {
             if (self.enums.contains(s[0..d])) {
@@ -801,6 +851,10 @@ pub const Parser = struct {
         return self.mk(p, .{ .value_if = .{ .cond = cond, .sig = sig, .sig_pos = sp, .a = a, .b = b, .b_pos = bp } });
     }
 };
+
+fn parseIntLit(s: []const u8) ?i64 {
+    return std.fmt.parseInt(i64, s, 0) catch null;
+}
 
 pub fn parse(alloc: std.mem.Allocator, src: []const u8, toks: []const Token, diag: *Diag) Error!ast.File {
     var ps: Parser = .{ .alloc = alloc, .src = src, .toks = toks, .diag = diag };

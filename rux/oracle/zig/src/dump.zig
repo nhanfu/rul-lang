@@ -43,6 +43,7 @@ fn expr(w: *W, e: *const ast.Expr) W.Error!void {
             }
             try w.writeAll(")");
         },
+        .forall => try w.writeAll("(forall)"),
         .value_if => |v| {
             try w.writeAll("(call if ");
             try expr(w, v.cond);
