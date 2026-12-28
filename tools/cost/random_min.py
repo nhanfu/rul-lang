@@ -15,7 +15,7 @@ TRIES = 40
 def smaller(left, right):
     if isinstance(left, int) and isinstance(right, int):
         return min(left, right)
-    return "math::min(%s, %s)" % (left, right)
+    return "imath::min(%s, %s)" % (left, right)
 
 
 class Maker:
