@@ -36,7 +36,7 @@ const Unit = struct {
     open: bool = false,
 };
 
-const NameKind = enum { fn_, const_, region };
+const NameKind = enum { fn_, const_, region, key, group };
 const Name = struct { q: []const u8, kind: NameKind };
 
 pub const Linker = struct {
@@ -48,6 +48,8 @@ pub const Linker = struct {
     libs: []const []const u8,
     units: std.ArrayList(*Unit) = .empty,
     order: std.ArrayList(usize) = .empty,
+    /// the name of the data block that holds segment 0, where the data blocks of the modules go (D-N35)
+    seg0: []const u8 = "",
 
     fn fmt(self: *Linker, comptime f: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(self.alloc, f, args);
@@ -158,6 +160,23 @@ pub const Linker = struct {
                 },
                 .const_ => |c| try u.names.put(self.alloc, c.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, c.name }), .kind = .const_ }),
                 .region => |r| try u.names.put(self.alloc, r.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, r.name }), .kind = .region }),
+                .enum_ => |en| {
+                    for (en.members) |m| {
+                        const n = try self.fmt("{s}_{s}", .{ en.name, m });
+                        try u.names.put(self.alloc, n, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, n }), .kind = .const_ });
+                    }
+                    const n = try self.fmt("{s}_COUNT", .{en.name});
+                    try u.names.put(self.alloc, n, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, n }), .kind = .const_ });
+                    try u.names.put(self.alloc, en.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, en.name }), .kind = .const_ });
+                },
+                .data => |d| {
+                    if (u.num == 0) {
+                        for (d.entries) |en| try u.names.put(self.alloc, en.name, .{ .q = en.name, .kind = .key });
+                    } else {
+                        try u.names.put(self.alloc, d.name, .{ .q = self.seg0, .kind = .group });
+                        for (d.entries) |en| try u.names.put(self.alloc, en.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, en.name }), .kind = .key });
+                    }
+                },
                 else => {},
             }
         }
@@ -171,7 +190,30 @@ pub const Linker = struct {
         }
     };
 
+    /// a key of a data block, `KEY.off` or `KEY.len` (or the string form with quotes): a module names its own keys
+    /// (written m<U>_KEY), the program names none of a module's (D-N35, D-N36)
+    fn dataKey(self: *Linker, u: *Unit, s: []const u8, at: Pos, quoted: bool) Error!?[]const u8 {
+        const t = if (quoted) s[1 .. s.len - 1] else s;
+        if (!(std.mem.endsWith(u8, t, ".off") or std.mem.endsWith(u8, t, ".len")) or std.mem.indexOf(u8, t, "::") != null) return null;
+        const k = t[0 .. t.len - 4];
+        const own = if (u.names.get(k)) |x| x.kind == .key else false;
+        if (own) {
+            const q = u.names.get(k).?.q;
+            const out = try self.fmt("{s}{s}", .{ q, t[t.len - 4 ..] });
+            return if (quoted) try self.fmt("\"{s}\"", .{out}) else out;
+        }
+        var other = false;
+        for (self.units.items) |o| if (o != u) if (o.names.get(k)) |x| if (x.kind == .key) {
+            other = true;
+        };
+        if (!other) return null;
+        if (u.num == 0) return self.failAt(u.rel, at, "this key belongs to the `data` block of a module, which only that module reads:", s);
+        return self.failAt(u.rel, at, "a module names only the keys of its own `data` blocks:", s);
+    }
+
     fn resolve(self: *Linker, u: *Unit, sc: *const Scope, s: []const u8, at: Pos) Error![]const u8 {
+        if (try self.dataKey(u, s, at, false)) |k| return k;
+        if (u.num != 0) if (u.names.get(s)) |x| if (x.kind == .group) return x.q;
         if (std.mem.lastIndexOf(u8, s, "::")) |d| {
             const q = s[0..d];
             const n = s[d + 2 ..];
@@ -194,7 +236,21 @@ pub const Linker = struct {
 
     fn expr(self: *Linker, u: *Unit, sc: *Scope, e: *ast.Expr) Error!void {
         switch (e.data) {
-            .int, .float, .str => {},
+            .int, .float => {},
+            .str => |*t| if (t.len >= 2) {
+                if (try self.dataKey(u, t.*, e.pos, true)) |k| {
+                    t.* = k;
+                } else {
+                    // the string form of a name: "LIMIT", "m::LIMIT", "Color.green"
+                    var inner = t.*[1 .. t.len - 1];
+                    if (std.mem.indexOfScalar(u8, inner, '.')) |d| if (std.mem.indexOf(u8, inner, "::") == null) {
+                        const cand = try self.fmt("{s}_{s}", .{ inner[0..d], inner[d + 1 ..] });
+                        if (u.names.get(cand) != null) inner = cand;
+                    };
+                    const r = try self.resolve(u, sc, inner, e.pos);
+                    t.* = try self.fmt("\"{s}\"", .{r});
+                }
+            },
             .name => |*s| s.* = try self.resolve(u, sc, s.*, e.pos),
             .unary => |x| try self.expr(u, sc, x.a),
             .binary => |x| {
@@ -303,6 +359,7 @@ pub const Linker = struct {
                     _ = sc.names.pop();
                     try self.block(u, &sc, f.body);
                 },
+                .enum_ => |*en| en.name = u.names.get(en.name).?.q,
                 .const_ => |*c| {
                     c.name = u.names.get(c.name).?.q;
                     try self.expr(u, &empty, c.value);
@@ -323,22 +380,109 @@ pub const Linker = struct {
         }
     }
 
+    /// a data block of module u with its keys written m<U>_KEY
+    fn renameData(self: *Linker, it: ast.Item, num: usize) ast.Item {
+        var out = it;
+        const d = it.data.data;
+        const ents = self.alloc.alloc(ast.DataEntry, d.entries.len) catch return it;
+        for (d.entries, 0..) |en, i| {
+            ents[i] = en;
+            ents[i].name = self.fmt("m{d}_{s}", .{ num, en.name }) catch en.name;
+        }
+        // the text between the braces, each key line renamed
+        var buf: std.ArrayList(u8) = .empty;
+        const inner = std.mem.trim(u8, d.raw, "{}");
+        var it2 = std.mem.splitScalar(u8, inner, '\n');
+        while (it2.next()) |line| {
+            const t = std.mem.trimStart(u8, line, " \t");
+            if (t.len == 0) continue;
+            buf.appendSlice(self.alloc, line[0 .. line.len - t.len]) catch {};
+            if ((t[0] >= 'A' and t[0] <= 'Z') or (t[0] >= 'a' and t[0] <= 'z') or t[0] == '_') {
+                buf.print(self.alloc, "m{d}_", .{num}) catch {};
+            }
+            buf.appendSlice(self.alloc, t) catch {};
+            buf.append(self.alloc, '\n') catch {};
+        }
+        out.data = .{ .data = .{ .name = d.name, .entries = ents, .raw = buf.items } };
+        return out;
+    }
+
+    /// segment 0: the first block of the program (if any), then each block of the modules, a blank line between them
+    fn mergeData(self: *Linker, first: ?ast.Item, mods: []const ast.Item) Error!ast.Item {
+        var buf: std.ArrayList(u8) = .empty;
+        var ents: std.ArrayList(ast.DataEntry) = .empty;
+        try buf.appendSlice(self.alloc, "{\n");
+        var n: usize = 0;
+        var base = mods[0];
+        if (first) |f| {
+            base = f;
+            const inner = std.mem.trim(u8, f.data.data.raw, "{}");
+            try buf.appendSlice(self.alloc, std.mem.trimStart(u8, inner, "\n"));
+            if (buf.items[buf.items.len - 1] != '\n') try buf.append(self.alloc, '\n');
+            try ents.appendSlice(self.alloc, f.data.data.entries);
+            n += 1;
+        }
+        for (mods) |m| {
+            if (n > 0) try buf.append(self.alloc, '\n');
+            try buf.appendSlice(self.alloc, m.data.data.raw);
+            try ents.appendSlice(self.alloc, m.data.data.entries);
+            n += 1;
+        }
+        try buf.append(self.alloc, '}');
+        var out = base;
+        out.data = .{ .data = .{ .name = self.seg0, .entries = ents.items, .raw = buf.items } };
+        return out;
+    }
+
     /// the program and its modules as one file
     pub fn link(self: *Linker, prog: ast.File) Error!ast.File {
         const prog_unit = try self.alloc.create(Unit);
         prog_unit.* = .{ .path = "", .rel = self.prog_name, .num = 0, .file = prog };
         try self.units.append(self.alloc, prog_unit);
         try self.visit(prog_unit);
+        for (prog.items) |it| if (it.data == .data) {
+            self.seg0 = it.data.data.name;
+            break;
+        };
+        if (self.seg0.len == 0) for (self.order.items) |i| {
+            for (self.units.items[i].file.items) |it| if (it.data == .data) {
+                self.seg0 = it.data.data.name;
+                break;
+            };
+            if (self.seg0.len > 0) break;
+        };
         for (self.units.items) |u| try self.nameItems(u);
         for (self.units.items) |u| try self.rewrite(u);
         var items: std.ArrayList(ast.Item) = .empty;
         var sized = prog.sized;
+        // the data blocks of the modules join segment 0: the first block of the program, or the first of a module
+        var mdata: std.ArrayList(ast.Item) = .empty;
+        for (self.order.items) |i| {
+            for (self.units.items[i].file.items) |it| if (it.data == .data) try mdata.append(self.alloc, self.renameData(it, self.units.items[i].num));
+        }
+        var seg0_done = false;
         for (self.order.items) |i| {
             const u = self.units.items[i];
             sized = sized or u.file.sized;
-            for (u.file.items) |it| if (it.data != .use_) try items.append(self.alloc, it);
+            for (u.file.items) |it| if (it.data != .use_ and it.data != .data) try items.append(self.alloc, it);
         }
-        for (prog.items) |it| if (it.data != .use_) try items.append(self.alloc, it);
+        var prog_has = false;
+        for (prog.items) |it| if (it.data == .data) {
+            prog_has = true;
+        };
+        if (!prog_has and mdata.items.len > 0) {
+            try items.append(self.alloc, try self.mergeData(null, mdata.items));
+            seg0_done = true;
+        }
+        for (prog.items) |it| {
+            if (it.data == .use_) continue;
+            if (it.data == .data and !seg0_done and mdata.items.len > 0) {
+                try items.append(self.alloc, try self.mergeData(it, mdata.items));
+                seg0_done = true;
+                continue;
+            }
+            try items.append(self.alloc, it);
+        }
         // a region of a module gets the highest slot (63 down) that no region declares
         var used: [64]bool = @splat(false);
         for (items.items) |it| if (it.data == .region) if (it.data.region.slot) |x| if (x.data == .int) {

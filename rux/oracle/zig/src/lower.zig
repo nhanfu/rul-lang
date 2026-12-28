@@ -752,7 +752,22 @@ pub const Lower = struct {
                 return self.lit(s, parseIntText(s));
             },
             .float => |s| return self.node(dest, .f64, "ConstF64 {s}", .{s}),
-            .str => return self.fail(e.pos, "expected an expression"),
+            .str => |t| {
+                // the string form of a key or a constant: "KEY.off", "KEY.len", "NAME"
+                if (t.len >= 2 and t[0] == '"') {
+                    const inner = t[1 .. t.len - 1];
+                    if (std.mem.indexOfScalar(u8, inner, '.')) |d| {
+                        for (self.groups.items) |g| for (g.entries) |en| if (std.mem.eql(u8, en.name, inner[0..d])) return .{ .text = inner, .ty = .i64 };
+                    }
+                    var nm = inner;
+                    if (std.mem.indexOfScalar(u8, inner, '.')) |d| if (self.enums.contains(inner[0..d])) {
+                        nm = try self.fmt("{s}_{s}", .{ inner[0..d], inner[d + 1 ..] });
+                    };
+                    if (self.consts.get(nm)) |v| return .{ .text = nm, .ty = .i64, .lit = v };
+                    if (self.const_names.contains(nm)) return .{ .text = nm, .ty = .i64 };
+                }
+                return self.fail(e.pos, "expected an expression");
+            },
             .name => |s| return self.nameExpr(e, s, dest),
             .unary => |u| return self.unaryExpr(e, u.op, u.a, dest),
             .binary => |b| return self.binaryExpr(e, b.op, b.a, b.b, dest),
