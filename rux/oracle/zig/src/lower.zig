@@ -280,6 +280,8 @@ pub const Lower = struct {
     blays: std.StringHashMapUnmanaged(*BLayout) = .empty,
     /// the values of bound structs: a parameter, a function (its result) or a let -> its cells
     bvals: std.AutoHashMapUnmanaged(usize, BVal) = .empty,
+    /// the values of bound structs of the function that were moved, by their first word
+    f_bvmv: std.AutoHashMapUnmanaged(i64, void) = .empty,
     bound_memo: std.StringHashMapUnmanaged(bool) = .empty,
     bound_done: std.StringHashMapUnmanaged(void) = .empty,
     /// the linear values of the function being checked (learn-from-blood B), and its enclosing loops
@@ -801,6 +803,7 @@ pub const Lower = struct {
         self.prot = 0;
         self.f_moved = 0;
         self.f_rmv = 0;
+        self.f_bvmv = .empty;
         self.f_unreach = false;
         self.depth = 0;
         self.sr_at = null;
@@ -1013,7 +1016,7 @@ pub const Lower = struct {
         };
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.lookup(s[0..d])) |b| if (b.rec_rg != null) return self.recLoad(b, s, e.pos, if (dest == .label) .none else dest);
         if (std.mem.indexOfScalar(u8, s, '.')) |d| if (self.poolRef(s[0..d])) |pr| return self.gsRead(pr, s, e.pos, null, null, e.pos, dest);
-        if (try self.bvAt(s, e.pos)) |b| return self.bRead(b, null, s, e.pos, dest);
+        if (try self.bvAt(s, e.pos)) |b| return self.bRead(b, null, s, e.pos, if (dest == .label) .none else dest);
         if (self.poolRef(s) != null) return self.failD(e.pos, "a region of a generic struct is only passed to a function, not bound to a name:", s);
         if (self.lookup(s)) |b| {
             if (self.co_rec != null) if (b.co_seg) |sg| if (sg != self.co_seg) try self.softD(e.pos, "a local of a type other than i64 is used after a suspend point:", s);
@@ -2228,9 +2231,14 @@ pub const Lower = struct {
         if (self.anyNotOwned()) try self.softD(e.pos, "call while a region is dropped or moved:", fi.name);
         var txt: std.ArrayList(u8) = .empty;
         var takes: std.ArrayList([2]usize) = .empty;
+        var btakes: std.ArrayList([2]BVal) = .empty;
         var na: usize = 0;
         for (args, 0..) |a, i| {
             if (i < dps.len and dps[i].rp) continue;
+            if (i < dps.len and dps[i].rec != null) if (self.bvals.get(@intFromPtr(&dps[i]))) |dbv| {
+                try btakes.append(self.alloc, .{ try self.bvTake(a, dbv.name, false), dbv });
+                continue;
+            };
             if (i < dps.len and dps[i].rec != null) {
                 const src = try self.recTake(a, self.structs.get(dps[i].rec.?).?, false);
                 try takes.append(self.alloc, .{ src, self.rv_of.get(@intFromPtr(&dps[i])).? });
@@ -2260,6 +2268,7 @@ pub const Lower = struct {
             try txt.appendSlice(self.alloc, x.text);
         }
         for (takes.items) |t| try self.recShift(t[0], t[1]);
+        for (btakes.items) |t| try self.bvCopy(t[0], t[1]);
         try self.recHeal();
         if (fi.decl.ret_rec != null and dest != .discard) return self.failD(e.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):", fi.name);
         const rt = fromAst(fi.ret);
@@ -3163,6 +3172,13 @@ pub const Lower = struct {
         if (self.prot > 0) try self.softD(self.prot_pos, "io_protect is not ended before this return:", self.prot_name);
         if (self.anyNotOwned() and f.decl.effects == null and !f.decl.effects_none) try self.soft(s.pos, "a region is dropped or moved when the function returns");
         defer self.f_unreach = true;
+        if (f.decl.ret_rec != null) if (self.bvals.get(@intFromPtr(f.decl))) |rbv| {
+            const e = r orelse return self.fail(s.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):");
+            try self.bvInto(rbv, e, true);
+            try self.endLeases(0);
+            try self.emitLine("{s}", .{kw});
+            return;
+        };
         if (f.decl.ret_rec != null) {
             const e = r orelse return self.fail(s.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):");
             try self.recInto(self.rv_of.get(@intFromPtr(f.decl)).?, e, true);
@@ -3244,6 +3260,10 @@ pub const Lower = struct {
         for (d.params) |*p| {
             if (p.rp) continue;
             if (p.rec != null) {
+                if (self.bvals.get(@intFromPtr(p))) |bv| {
+                    try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = "", .ty = .i64 }, .is_let = true, .bv = bv });
+                    continue;
+                }
                 try self.bind(.{ .name = p.name, .kind = .param, .op = .{ .text = "", .ty = .i64 }, .is_let = true, .rec_rg = self.rv_of.get(@intFromPtr(p)).? });
                 continue;
             }
@@ -4392,16 +4412,58 @@ pub const Lower = struct {
 
     /// `let x = V`, x a value of a bound struct
     fn bvLet(self: *Lower, name: []const u8, ie: *const ast.Expr, bv: BVal) Error!void {
-        const lay = try self.blayout(bv.name, bv.pos);
-        switch (ie.data) {
-            .rec_lit => |rl| {
-                if (!std.mem.eql(u8, rl.name, bv.name)) return self.failD(ie.pos, "the record value has another type than the one expected here:", rl.name);
-                try self.bvClear(bv.word, lay.words);
-                try self.bvFill(ie, lay, bv.word);
-            },
-            else => return self.failD(ie.pos, "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):", exprText(ie)),
-        }
+        try self.bvInto(bv, ie, false);
+        _ = self.f_bvmv.remove(bv.word);
         try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = "", .ty = .i64 }, .is_let = true, .bv = bv });
+    }
+
+    /// the value x into the cells of dst: a literal is written there, a call's result and a named value copied
+    fn bvInto(self: *Lower, dst: BVal, x: *const ast.Expr, ret: bool) Error!void {
+        const lay = try self.blayout(dst.name, dst.pos);
+        switch (x.data) {
+            .rec_lit => |rl| {
+                if (!std.mem.eql(u8, rl.name, dst.name)) return self.failD(x.pos, "the record value has another type than the one expected here:", rl.name);
+                try self.bvClear(dst.word, lay.words);
+                try self.bvFill(x, lay, dst.word);
+                return;
+            },
+            .call => |c| if (self.fn_index.get(c.name)) |fx| {
+                const fi = &self.fns.items[fx];
+                if (fi.decl.ret_rec) |rr| {
+                    if (!std.mem.eql(u8, rr, dst.name)) return self.failD(c.name_pos, "the record value has another type than the one expected here:", c.name);
+                    _ = try self.userCall(x, fi, c.args, .discard);
+                    try self.bvCopy(self.bvals.get(@intFromPtr(fi.decl)).?, dst);
+                    return;
+                }
+            },
+            else => {},
+        }
+        try self.bvCopy(try self.bvTake(x, dst.name, ret), dst);
+    }
+
+    /// the value of a bound struct that x names, moved out
+    fn bvTake(self: *Lower, x: *const ast.Expr, want: []const u8, ret: bool) Error!BVal {
+        _ = ret;
+        const msg = "expected a record value (a literal `NAME { f: e, .. }`, the name of a record value or a call that returns one):";
+        if (x.data != .name) return self.failD(x.pos, msg, exprText(x));
+        const b = self.lookup(x.data.name) orelse return self.failD(x.pos, msg, x.data.name);
+        const bv = b.bv orelse return self.failD(x.pos, msg, x.data.name);
+        if (!std.mem.eql(u8, bv.name, want)) return self.failD(x.pos, "the record value has another type than the one expected here:", x.data.name);
+        if (self.f_bvmv.contains(bv.word)) return self.failD(x.pos, "use of a record value that was moved:", x.data.name);
+        try self.f_bvmv.put(self.alloc, bv.word, {});
+        return bv;
+    }
+
+    /// the cells of src copied into the cells of dst (av_cells)
+    fn bvCopy(self: *Lower, src: BVal, dst: BVal) Error!void {
+        const n = (try self.blayout(dst.name, dst.pos)).words;
+        const slot = self.gsSlot();
+        if (n > 32) return self.fail(self.f.?.decl.name_pos, "the oracle does not copy a value of more than 32 cells yet");
+        var k: i64 = 0;
+        while (k < n) : (k += 1) {
+            const v = try self.node(.none, .i64, "RegionLoad i64x1 {d} {d}", .{ slot, src.word + k });
+            try self.emitLine("RegionStore i64x1 {d} {d} {s}", .{ slot, dst.word + k, v.text });
+        }
     }
 
     /// a literal of an `opaque` struct outside its module (D-A5), before any other check of the values (parse1)
@@ -4483,9 +4545,7 @@ pub const Lower = struct {
                 },
                 .rec => {
                     if (v.data != .rec_lit or !std.mem.eql(u8, v.data.rec_lit.name, f.ty)) return self.failD(fi.pos, "the value of this field is a record literal:", fi.name);
-                    const rg = self.regions.items.len;
-                    _ = rg;
-                    return self.failD(fi.pos, "the oracle does not fill a plain struct inside a bound struct yet:", fi.name);
+                    try self.bvRecFill(v, f.rec.?, at);
                 },
                 .bound => {
                     if (v.data != .rec_lit or !std.mem.eql(u8, v.data.rec_lit.name, f.ty)) return self.failD(fi.pos, "the value of this field is a record literal:", fi.name);
@@ -4502,6 +4562,36 @@ pub const Lower = struct {
                     try self.emitLine("RegionStore i64x1 {d} {d} {s}", .{ slot, at, xv.text });
                 },
             }
+        }
+        if (rl.fields.len != lay.fields.len) return self.failD(x.pos, "a record literal gives every field a value, a field is missing in", rl.name);
+    }
+
+    /// a literal of a plain struct inside a bound struct: its cells at word
+    fn bvRecFill(self: *Lower, x: *const ast.Expr, lay: *Layout, word: i64) Error!void {
+        const rl = x.data.rec_lit;
+        const slot = self.gsSlot();
+        for (rl.fields, 0..) |fi, k| {
+            var found: ?SField = null;
+            for (lay.fields) |f| if (std.mem.eql(u8, f.name, fi.name)) {
+                found = f;
+            };
+            const f = found orelse return self.failD(fi.pos, "no such field in the record:", fi.name);
+            for (rl.fields[0..k]) |o| if (std.mem.eql(u8, o.name, fi.name)) return self.failD(fi.pos, "duplicate record field", fi.name);
+            const v = fi.value;
+            const at = word + @as(i64, @intCast(f.cell));
+            if (f.arr) |n| {
+                if (v.data != .arr_lit) return self.failD(fi.pos, "this field takes an array literal, `[e; N]` or `[a, b, ..]`:", fi.name);
+                try self.arrFill(v, f, n, slot, @intCast(at));
+                continue;
+            }
+            if (f.sub) |sub| {
+                if (v.data != .rec_lit) return self.failD(fi.pos, "the value of this field is a record literal:", fi.name);
+                try self.bvRecFill(v, sub, at);
+                continue;
+            }
+            var xv = try self.expr(v, .none);
+            if (xv.ty == .u8) xv = try self.node(.none, .i64, "Cast {s}", .{xv.text});
+            try self.emitLine("RegionStore i64x1 {d} {d} {s}", .{ slot, at, xv.text });
         }
         if (rl.fields.len != lay.fields.len) return self.failD(x.pos, "a record literal gives every field a value, a field is missing in", rl.name);
     }
@@ -4659,8 +4749,6 @@ pub const Lower = struct {
                 },
                 .rec => {
                     if (d == null) return self.failD(at, "a field that holds a record is not a value, name one of its fields:", path);
-                    const pa = try self.recPath(f.rec.?, try self.fmt("x.{s}", .{tail}), at, true);
-                    _ = pa;
                     // a plain struct inside: its scalar field or its array field
                     const pa2 = self.recPath(f.rec.?, try self.fmt("x.{s}", .{tail}), at, false) catch null;
                     if (pa2) |p2| {
@@ -4701,6 +4789,7 @@ pub const Lower = struct {
         const d = std.mem.indexOfScalar(u8, text, '.') orelse return null;
         const b = self.lookup(text[0..d]) orelse return null;
         const bv = b.bv orelse return null;
+        if (self.f_bvmv.contains(bv.word)) return self.failD(at, "use of a record value that was moved:", text);
         const pr: PoolRef = .{ .g = 0, .targ = 0, .base = self.lit(try self.fmt("{d}", .{bv.word}), bv.word), .region = true };
         return try self.bWalk(try self.blayout(bv.name, bv.pos), pr, text[d + 1 ..], at);
     }
