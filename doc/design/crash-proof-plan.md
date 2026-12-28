@@ -108,7 +108,7 @@ Hệ quả:
 - 74 (xong, D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max, đúng như mã máy của RegionNew và RegionGrow kiểm tra. Đầu hàm entry mọi region có đúng min phần tử nên `grow` ở đầu `main` chứng minh được.
 - Đã đo ảnh hưởng (mục 6): trên 2623 file `.rux`, 42 chương trình kernel từng nhận giờ bị từ chối; tất cả là ca thử trap/refuse hoặc ca mới của `rux/tests/crash`, trừ `tests/rux/task_block_read` (worker `grow` region của nó; không phải ca bắt buộc chứng minh). Vài chỗ trong `stdlib/zig` và test được thêm guard mà code vốn ngụ ý (danh sách trong D-P105).
 - 78: yêu cầu độ sâu đệ quy có `@bound`, tương tự vòng lặp. Đây là thay đổi lớn nhất, cần kiểm tra lại với `DepthBound` và `StaticCostSummary` đã có.
-- 73 (xong, D-P106, Nhân chọn cách (b) ngày 2026-12-28): `i64(x)` từ `f64` thành lỗi compile, vì bộ sinh nghĩa vụ không có sự kiện nào về số float; thông báo chỉ sang builtin mới `i64_sat(x)`, không bao giờ trap: NaN cho 0, nhỏ hơn -2^63 cho i64 nhỏ nhất, từ 2^63 trở lên cho i64 lớn nhất, còn lại cắt phần lẻ về phía 0. `i64_sat` hạ xuống các phép so sánh và `If` quanh cùng phép `Cast`, nên ISA và các backend không đổi. `--dev` vẫn giữ `i64(x)` với kiểm tra lúc chạy. 8 chương trình đổi sang `i64_sat` (danh sách trong D-P106), kết quả không đổi. Chưa chặn: `op_Cast` trong code `op_` thô.
+- 73 (xong, D-P106, Nhân chọn cách (b) ngày 2026-12-28): `i64(x)` từ `f64` thành lỗi compile, vì bộ sinh nghĩa vụ không có sự kiện nào về số float; thông báo chỉ sang builtin mới `i64_sat(x)`, không bao giờ trap: NaN cho 0, nhỏ hơn -2^63 cho i64 nhỏ nhất, từ 2^63 trở lên cho i64 lớn nhất, còn lại cắt phần lẻ về phía 0. `i64_sat` hạ xuống các phép so sánh và `If` quanh cùng phép `Cast`, nên ISA và các backend không đổi. `--dev` vẫn giữ `i64(x)` với kiểm tra lúc chạy. 8 chương trình đổi sang `i64_sat` (danh sách trong D-P106), kết quả không đổi. Dạng thô `op_Cast` cũng bị từ chối ("raw node forms ... are not Rux"), nên khoảng trống này đã đóng với mã Rux.
 
 **P2. Ngân sách bộ nhớ**
 - Thêm khai báo ngân sách cho chương trình, ví dụ `mem <N>`, và kiểm tra lúc biên dịch: tổng `max` của mọi region không vượt ngân sách.
@@ -117,8 +117,8 @@ Hệ quả:
 
 **P3. Kiểm chứng đường lỗi lúc chạy** (xong cho file chạy Linux x86_64, 2026-12-27)
 - Mọi trap của một file chạy Linux x86_64 nhảy tới một đoạn mã chung (`trap_stub` trong `rux/x6/base.rux`), in một dòng `trap NN: ...` ra stderr rồi thoát với đúng mã đó. Mã 78 giữ nguyên câu cũ. Thư viện `--shared`, Windows và các backend khác (aarch64, wasm, tier0) chưa đổi. 55 golden stderr của `rux/golden/x64` được cập nhật (`X64_UPDATE_STDERR=1 sh rux/check_x64.sh` chỉ nhận stderr mới khi mã thoát và stdout giống golden). Bộ thử `rux/tests/crash` kiểm câu này ở dòng 3 của `.expect`.
-- ~~Xác minh `mmap` khởi động có kiểm tra kết quả.~~ Đã có (mục 3). Còn lại: in một dòng ra stderr cho trap 74 lúc khởi động để người dùng biết đó là lỗi bộ nhớ của máy, không phải lỗi chương trình.
-- Trap 72 hiện không in thông báo ra stderr, còn trap 78 có. Đề xuất in thông báo cho mọi trap, nhất quán với các mã khác.
+- ~~Xác minh `mmap` khởi động có kiểm tra kết quả.~~ Đã có (mục 3). Dòng của trap 74 cũng đã nói cả hai nguyên nhân: "a region would pass its max, or the system refused memory" (`K_TRAP74`, `rux/x6/base.rux`).
+- ~~Trap 72 không in thông báo ra stderr.~~ Đã có (`K_TRAP72`): "trap 72: integer division by zero, or the least i64 divided by -1".
 - Tìm cách tạo áp lực bộ nhớ thật để kiểm chứng đường 74 do OS: cgroup hoặc máy ảo có RAM nhỏ. Nếu không làm được, ghi rõ là chưa kiểm chứng.
 
 **P3b. Lỗi lớp B thành giá trị**

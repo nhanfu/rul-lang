@@ -143,8 +143,11 @@ Decisions: (a) target is the compiler-level theorem in Lean (b); (b) Lean checks
 kernel (D-P25); (c) V-1 in vfy: done later, by decision of the lead (D-P75, commit 31347f5);
 (d) this run does L2 items 1 to 4 and the L0 design document, no Lean code.
 
-Status: L2.1 to L2.4 done (`rux-proof.md` section 36, with counts). L0 design: `rux-semantics-l0.md`. L1, L3 not
-started. The claim of section 0 does not hold yet: see H1 to H3 in `rux-semantics-l0.md` section 8.
+Status at run 28: L2.1 to L2.4 done (`rux-proof.md` section 36, with counts). L0 design: `rux-semantics-l0.md`. L1, L3 not
+started.
+
+Status on 2026-12-28: L0 is in Lean for a subset of Rux (`tools/lean/RulSem.lean`), and L1 has soundness theorems for the rules of the
+kernel (`tools/lean/RulSem`); section 7 gives the scope and the exceptions. L3 is not started and not claimed.
 
 Later run: H1 done (D-P65, `rux-proof.md` section 37). H3 done (D-P66 and D-P68, sections 38
 and 40; a `kernel fn` with a length parameter cannot be proved). H2 (V-1) is now done (D-P75, commit 31347f5).

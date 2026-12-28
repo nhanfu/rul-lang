@@ -1,6 +1,8 @@
 # Rux: a readable source language that compiles to `.rul`
 
-Status: design draft (P0). Nothing is implemented. "Rux" and `.rux` are working names.
+Status (2026-12-28): implemented. Rux is the source language of the compiler itself (`rux/rux.rux` and `rux/rx/`); its tests are in
+`rux/tests/rux` (`rul test`). The text below is the first design; what the language is today is in `rux-guide.md`, the coverage
+of the Rul features in `highlevel-coverage.md`.
 
 ## Goal
 

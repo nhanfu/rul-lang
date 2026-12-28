@@ -154,9 +154,9 @@ The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, whic
 ## 5. Open
 
 - A module is a source file: there is no compiled form, so each program compiles its modules again.
-- `worker`, `coro`, `extern`, `data` and `chan` in a module; a private function (every `fn` of a module can be called).
+- `worker`, `coro` and `chan` in a module (refused); a private function (every `fn` of a module can be called). `data` (D-N34) and `extern` (D-N38) work since then.
 - The other files directly in `stdlib` (`base64`, `vec`, ...) are linked modules of the older kind (`cap`, `export fn`, `slot`) and were not changed; only `json_tape` is a module.
-- The compiler itself is still one file, `rux/rux.rux`. The seed has modules now (D-R9 in rux-refactor.md), so it can use the library.
+- Closed: the compiler is no longer one file. Most of it is in the modules of `rux/rx`; `rux/rux.rux` holds the rest (`module-state.md`).
 
 ## 6. An example: the employee program
 

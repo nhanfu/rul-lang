@@ -1,6 +1,8 @@
 # L0: formal semantics of the Rux proof subset and of Rul (design)
 
-Status: DESIGN ONLY. No Lean code is written. Parent plan: `memsafe-complete.md` (target (b): a compiler-level theorem
+Status (2026-12-28): the Rux part is written in Lean: `tools/lean/RulSem.lean`, an interpreter for a subset (i64, regions of fixed
+size, `if`, `while` with `@bound`, calls without recursion, `requires`, `ensures`). It matches the 83 cases of the corpus that
+lie in the subset (`memsafe-complete.md` section 7, E2). A semantics of Rul is not written. Parent plan: `memsafe-complete.md` (target (b): a compiler-level theorem
 in Lean; Lean checks the semantics and the rules, it is not a trusted kernel for Rux, D-P25).
 
 The rules below are read from `doc/rul_spec_v1.md`, `rux/x64.rux` and `rux/rux.rux` at the run-28 state.
@@ -128,8 +130,8 @@ Holes found so far (the open ones make the claim of section 1 false today):
 
 - H1. CLOSED (D-P65, `rux-proof.md` section 37). An index inside a contract had no bounds obligation:
   `requires a[i] == a[i]` with `i = 100` was accepted and trapped 71. Every index of a contract now has its obligations.
-- H2. vfy accepts a constant index past the region size (V-1 of the plan). Waits for approval: it changes a frozen
-  behaviour.
+- H2. CLOSED (D-P75, commit 31347f5). vfy accepted a constant index past the region size (V-1 of the plan); it now refuses
+  it with `RegionIndexOutOfBounds`.
 - H3. CLOSED for the obligations (D-P66 and D-P68, `rux-proof.md` sections 38 and 40). Ranges of syscalls and FFI
   buffers and the columns of a `kernel fn` (`col(R, n)`, `store_col`) have obligations. Limit: a `requires` in a columnar
   `kernel fn` does not build (vfy refuses the branch), so a column length taken from a parameter cannot be proved.
