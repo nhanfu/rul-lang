@@ -50,7 +50,7 @@ Chủ dự án muốn: đúng trước, tối ưu sau; tối ưu ca nhỏ trư�
 |---|---|---|
 | B1 | `rulc --report-all`: không dừng ở nghĩa vụ đầu tiên bị từ chối mà liệt kê hết, theo file và theo loại (71, 72, 74, `requires`, ...) | trên `asm.rux` ra đủ danh sách; cùng danh sách hai lần |
 | B2 | Bảng đầu: số nghĩa vụ chưa chứng minh của mỗi tool. Ghi vào `crash-proof-plan.md` (bảng P4 mà P4 đang cần) | |
-| B3 | Sửa theo thứ tự tool nhỏ trước: thêm guard hay `requires` đúng như code vốn ngụ ý, giống cách D-P105 đã làm với `stdlib/zig`. Không đổi hành vi: một `grow` có thể vượt `max` trở thành một lỗi in ra và thoát 1 (input quá lớn là lỗi của input, lớp B) | mỗi tool: build bằng `rulc` mặc định; mọi gate của `master-plan.md` mục 3 cho cùng số |
+| B3 | Sửa theo thứ tự tool nhỏ trước: thêm guard hay `requires` đúng như code vốn ngụ ý, giống cách D-P105 đã làm với `stdlib/zig`. Không đổi hành vi: một `grow` có thể vượt `max` trở thành một lỗi in ra và thoát 1 (input quá lớn là lỗi của input, lớp B) | mỗi tool: build bằng `rulc` mặc định; mọi gate của `gates.md` cho cùng số |
 | B4 | Chỗ kernel hết dung lượng (`learn-from-blood.md` 6.1 ghi `rux.rux` báo `NOT VERIFIED` vì hết chỗ của lát chứng minh): chia nghĩa vụ theo module, hoặc nâng giới hạn có lý do | `rux.rux` qua kernel |
 | B5 | Fuzz compiler: input sinh ngẫu nhiên và biến thể của `rux/tests` đưa vào từng tool; mọi lần chạy phải thoát 0, 1 hoặc 2, không bao giờ 63 hay 70 đến 78 | 1 triệu input mỗi tool, không trap. Đây là gate "không crash" đo được, bổ sung cho chứng minh (chứng minh không phủ lớp C) |
 | B6 | Phần còn phải tin, ghi rõ: seed nhị phân (`rux/seed`), runtime `rux/rt/sys.S` (2.128 dòng assembly, không được chứng minh), kernel và mô hình Lean, tính đúng của backend (mã máy làm đúng điều `.rl` nói). Cho phần cuối: so sánh Tier 0 với native trên chương trình sinh ngẫu nhiên (`learn-from-blood.md` mục 5, fuzz giữa các backend) | danh sách trong `crash-proof-plan.md`; fuzz giữa backend chạy trong CI |
@@ -79,7 +79,7 @@ A trước mọi thứ (N1, N2, N4 đều cần số của A). B chạy song son
 
 | Nr | Câu hỏi | Lựa chọn | Đề xuất |
 |---|---|---|---|
-| D-C1 | Thứ tự so với mục 6 của `master-plan.md` ("refactor compiler làm cuối") | (a) giữ: refactor làm cuối; (b) đo (A) và chứng minh (B) làm ngay, tối ưu (C) sau các việc đang mở | (b): đo và chứng minh không đổi code sinh ra, và N1, N2, N4 cần chúng |
+| D-C1 | Thứ tự so với mục 6 của master plan cũ (nay ở `plan-history.md`) ("refactor compiler làm cuối") | (a) giữ: refactor làm cuối; (b) đo (A) và chứng minh (B) làm ngay, tối ưu (C) sau các việc đang mở | (b): đo và chứng minh không đổi code sinh ra, và N1, N2, N4 cần chúng |
 | D-C2 | Golden byte của `x64` đổi khi có cấp phát thanh ghi | (a) chấp nhận đổi, gate chỉ so hành vi; (b) giữ backend cũ làm chế độ riêng | (a), kèm fuzz giữa Tier 0 và native (B6) thay cho so byte |
 | D-C3 | Ngưỡng "đã tối ưu" | như mục 5, hoặc số khác | 1,5 lần C ở trung vị, 2 lần cho từng opcode |
 | D-C4 | Máy đo | container CI; máy Linux của chủ dự án | máy Linux của chủ dự án cho số công bố (có `perf`, CPU cố định); CI chỉ để phát hiện chậm đi |

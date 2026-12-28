@@ -37,7 +37,7 @@ Không đụng lúc đầu: scheduler, quản lý bộ nhớ, VFS, mạng, drive
 | Cần | Hôm nay | Việc phải làm | Khi nào |
 |---|---|---|---|
 | Đích tự đứng (freestanding): không runtime, không `mmap`, không system call; bộ nhớ chỉ lấy từ buffer bên gọi đưa vào | mọi chương trình có runtime (`rux/rt/sys.S`), region được `mmap` lúc khởi động, có `trap_stub` gọi `exit` | chế độ `--freestanding`: không region tĩnh nào được `mmap`, chỉ region là tham số buffer của hàm export và mảng trên stack có cỡ cố định; mọi trap của lớp A đã được chứng minh nên không cần đường trap, còn lại thì gọi một hàm do kernel cung cấp (ví dụ `BUG()` hay trả mã lỗi) | trước L1 |
-| C ABI export có tham số buffer | `@c_export` chỉ nhận `i64` | đúng việc B2 của `rux-anything.md` (D-A2); với kernel thêm buffer chỉ đọc và buffer ghi, độ dài là `size_t` | trước L1 |
+| C ABI export có tham số buffer | `@c_export` chỉ nhận `i64` | đúng việc B2 của `rux-anything.md` (D-RA2); với kernel thêm buffer chỉ đọc và buffer ghi, độ dài là `size_t` | trước L1 |
 | File đối tượng (`ET_REL`, `.o`) để Kbuild nối vào | `x64` ghi ELF chạy được hoặc thư viện chia sẻ (`ET_DYN`) | ghi `.o` có bảng ký hiệu và relocation, để nối tĩnh vào `vmlinux` hoặc vào một module `.ko` | trước L1 |
 | Quy ước của kernel trên x86_64 | backend dùng thanh ghi và stack theo cách của nó; khối cột dùng AVX2 | không dùng SSE/AVX trong code kernel (hoặc chỉ trong cặp `kernel_fpu_begin`/`kernel_fpu_end` do bên gọi C lo), không dùng red zone, mô hình bộ nhớ `kernel`; gọi gián tiếp phải hợp với IBT (`endbr64`) và retpoline khi bật; `objtool` phải đọc được hàm (khung stack, ORC) | trước L1 |
 | Stack nhỏ (kernel x86_64 thường 16 KiB) | `x64` đặt mọi giá trị SSA vào một ô stack 8 byte, nên hàm lớn có khung stack lớn | cấp phát thanh ghi (N3 C2) làm khung nhỏ đi; thêm một gate: khung stack của mỗi hàm Rux dưới một ngưỡng, và độ sâu gọi được chứng minh (mã 78, `crash-proof-plan.md`) | gate từ L1; C2 trước L3 |
@@ -67,7 +67,7 @@ Atomic và rào bộ nhớ là câu hỏi lớn nhất về sau: chúng trái v�
 
 ## 6. Thứ tự với các mục khác
 
-Sau N2 và N4: N6 dùng skill rux-anything (N2), tham số buffer (D-A2), file `.o` và cấp phát thanh ghi (N3 C2), và port lz4 hoặc zlib của N4. Riêng L0 (đọc và chọn) làm được bất cứ lúc nào vì không đổi code.
+Sau N2 và N4: N6 dùng skill rux-anything (N2), tham số buffer (D-RA2), file `.o` và cấp phát thanh ghi (N3 C2), và port lz4 hoặc zlib của N4. Riêng L0 (đọc và chọn) làm được bất cứ lúc nào vì không đổi code.
 
 ## 7. Quyết định cho chủ dự án
 

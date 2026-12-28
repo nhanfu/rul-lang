@@ -36,7 +36,7 @@ Quyết định của chủ dự án (2026-12-28):
 | R1 | Đổi tên thư viện: `Arena<T>` thành `TextPool<T>`, `stdlib/rux/arena.rux` thành `stdlib/rux/textpool.rux`, mọi nơi gọi | mọi chương trình cho cùng byte `.rl` (chỉ đổi tên hàm thì tên ký hiệu đổi, nên so output chạy và so `.rl` sau khi bỏ bảng tên) |
 | R2 | Front end nhận **cả hai** từ khoá: `arena` là từ mới, `region` vẫn nhận và in cảnh báo; assembler nhận cả `Region*` và `Arena*` trong `.rul` | `.rl` giống byte giữa `region` và `arena` trên mọi test |
 | R3 | Seed mới cho front end (`rux/seed-rux/`), vì nguồn compiler sắp dùng `arena` | bootstrap stage 2 bằng stage 3 |
-| R4 | `rul rewrite --arena`: compiler đọc từng file và in lại với từ khoá mới (như `--add-mut` đã làm, theo token nên không đụng tên biến hay chuỗi); chạy trên toàn cây, kể cả Zig oracle (`rux/oracle/zig`), editor (`tools/editors/words.json`), golden; tài liệu `.md` đổi bằng script có danh sách duyệt tay | mọi `.rl` giống byte trước và sau; mọi gate của mục 3 của master plan cho cùng số; `check_editor`, `check_docs` qua |
+| R4 | `rul rewrite --arena`: compiler đọc từng file và in lại với từ khoá mới (như `--add-mut` đã làm, theo token nên không đụng tên biến hay chuỗi); chạy trên toàn cây, kể cả Zig oracle (`rux/oracle/zig`), editor (`tools/editors/words.json`), golden; tài liệu `.md` đổi bằng script có danh sách duyệt tay | mọi `.rl` giống byte trước và sau; mọi gate của `gates.md` cho cùng số; `check_editor`, `check_docs` qua |
 | R5 | Sau một khoảng (D-R2): `region` trở thành lỗi compile có gợi ý | test đỏ `err_region_keyword` |
 
 R1 đến R4 là một bước **dừng mọi việc khác** (stop-the-world): chạm vào gần như mọi file, nên chỉ một agent làm, và không nhánh nào khác đang mở khi nó merge. Vị trí trong roadmap: ngay sau khi các nhánh đang chờ (master-plan-issues, Zig oracle port, kế hoạch này) đã merge, **trước** mọi việc của hàng đợi front end (N5 `try` và các việc sau), để không việc nào phải đổi tên hai lần. Một nhánh nào còn mở lúc đó thì chạy `rul rewrite --arena` trên nhánh đó trước khi rebase.
@@ -129,5 +129,5 @@ Thứ tự kiểu đề xuất: `i64` và `f32` trước (cột số nguyên c�
 | D-V2 | Tràn số nguyên trên lane hẹp | phải chứng minh không tràn, cộng phép `wrapping_`/`sat_` tường minh; luôn quấn (wrap) | chứng minh cộng phép tường minh: đúng tinh thần không crash và không âm thầm sai |
 | D-V3 | Kiểu đầu tiên | `i64`, `i32`, `f32`; khác | `i64`, `i32`, `f32` |
 | D-V4 | `f16` | chỉ lưu trước; tính thật ngay | chỉ lưu trước |
-| D-A1 | Phạm vi bản 1 của `ArrowIPC` | như mục 4.2; rộng hơn | như 4.2 |
-| D-A2 | Tên | `ArrowIPC` (chủ dự án chọn) | giữ; module `arrow` trong `stdlib` |
+| D-AW1 | Phạm vi bản 1 của `ArrowIPC` | như mục 4.2; rộng hơn | như 4.2 |
+| D-AW2 | Tên | `ArrowIPC` (chủ dự án chọn) | giữ; module `arrow` trong `stdlib` |

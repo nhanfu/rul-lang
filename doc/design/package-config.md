@@ -1,6 +1,6 @@
 # Package manifest: location, registry and permissions
 
-Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is DONE on develop (merged through rux-primitives, 80494de1; gate `rux/check_package.sh`, 11 parts). Sections 1 to 4 are a draft. Review findings C1 to C5 of 9e8c2df8 are fixed on branch `claude/master-plan-issues` (master plan, section 7), not merged yet. Example: `doc/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
+Status: section 0 is confirmed by the user as the direction (answer (a) to question 8). Phase 1 is DONE on develop (merged through rux-primitives, 80494de1; gate `rux/check_package.sh`, 11 parts). Sections 1 to 4 are a draft. Review findings C1 to C5 of 9e8c2df8 are fixed on branch `claude/master-plan-issues` (`plan-history.md`, section 7), not merged yet. Example: `doc/design/examples/rux-package.example.toml`; phase 1 refuses its registry and binary entries.
 Format: TOML (decided by the user). Model: `package.json` of Node.js for names, versions, locations and the registry; the permission part is the Dockerfile-like role.
 
 ## 0. What a package is (step 1, decided)
@@ -217,7 +217,7 @@ The honest limit: the compiler checks `caps`, `ffi.allow` and the dependency gra
 
 ## 5. Decisions the user must make
 
-Questions 1 to 6 were decided by the user on 2026-12-27, each as recommended (master plan, section 1.4 step 3). They hold for phases 2 and 3; phase 1 already refuses a dependency without `[permissions]` and every registry entry.
+Questions 1 to 6 were decided by the user on 2026-12-27, each as recommended (`plan-history.md`, section 1.4 step 3). They hold for phases 2 and 3; phase 1 already refuses a dependency without `[permissions]` and every registry entry.
 
 1. DECIDED by the user on 2026-12-27, as recommended: a missing `[permissions.X]` for a dependency is an error. Missing `[permissions.X]` for a dependency: error (recommended) or treat as no permissions with a warning?
 2. DECIDED by the user on 2026-12-27, as recommended: versions are exact, no ranges. Registry packages: exact versions only (recommended for this draft) or ranges like `^1.2.0`?
@@ -226,7 +226,7 @@ Questions 1 to 6 were decided by the user on 2026-12-27, each as recommended (ma
 5. DECIDED by the user on 2026-12-27, as recommended for the flag: `unsafe-inprocess` is forbidden in the first version (the isolation default itself is still part of the phase 3 design). Isolation default: `process` for every package with FFI or a binary, `inprocess` for pure Rux (recommended). The `trust = "unsafe-inprocess"` flag: keep it, or forbid it?
 6. DECIDED by the user on 2026-12-27, as recommended: the manifest is part of the source; a change to its permissions is reviewed like any other change, and a build never raises a permission. Who may change the manifest, and whether a review step exists in the build: not defined before.
 7. Runtime section in the same file (as in the example, recommended) or a separate file.
-8. DECIDED by the user, answer (a): section 0 is confirmed as the direction. The evidence is in U1 of `master-plan.md`, section 1.2. Options: (a) confirm section 0 and keep sections 1 to 4 as a draft; (b) approve the whole document;
+8. DECIDED by the user, answer (a): section 0 is confirmed as the direction. The evidence is in U1 of `plan-history.md`, section 1.2. Options: (a) confirm section 0 and keep sections 1 to 4 as a draft; (b) approve the whole document;
    (c) not approved, and package-phase1 is not merged. Recommendation: (a).
 9. DECIDED by the user, answer (a): the name of the program manifest is `rux.toml`. Options: (a) `rux.toml`, which phase 1 reads; (b) `rul.toml`, which `rul new` already writes for Rul projects with a `[project]` table and other keys.
    Recommendation: (a), so that one name does not stand for two formats. Confirm it with the report of phase 1.

@@ -484,7 +484,7 @@ Asked by the owner on 2026-12-28: handle errors as Zig does, for example `try` o
 
 ### 12.1 State today (read on `develop` 2b9af35)
 
-Name change planned by N7 (`arena-arrow-lanes.md`, decided 2026-12-28): the keyword `region` becomes `arena`, and the string library `Arena<T>` of `stdlib/rux/arena.rux` is renamed (proposed `TextPool<T>`). In this section `arena::push` and "the arena" mean that string library; after the rename they read `textpool::push`. The rename comes before Q9a in the roadmap (`master-plan.md` section 9).
+Name change planned by N7 (`arena-arrow-lanes.md`, decided 2026-12-28): the keyword `region` becomes `arena`, and the string library `Arena<T>` of `stdlib/rux/arena.rux` is renamed (proposed `TextPool<T>`). In this section `arena::push` and "the arena" mean that string library; after the rename they read `textpool::push`. The rename comes before Q9a in the roadmap (`roadmap.md` section 9).
 
 | Where memory can run out | What happens today | Class (`crash-proof-plan.md` 1.1) |
 |---|---|---|
@@ -536,7 +536,7 @@ The caller proves the room (with a guard, or from the `ensures` of `reserve`), s
 **T5. Lowering, proof and cost.**
 - `try` lowers in `rux` to the `if r < 0 { return r }` that the `switch` above becomes today (E9's note). No new node kind, no change in `vfy`, the backends or the `.rl` format.
 - Proof kernel: it sees an ordinary `If` and `Return`. R8's goal `x < 0` for the `return SysResult.Err(e)` is met by the branch condition, and after the `try` the fact `n >= 0` (the `Ok` payload) is known to the generator, as in the `Ok` arm today. Nothing changes in the kernel, `check.py` or Lean.
-- Cost: one compare and one branch per `try`; upper bounds (`cost <=`) count them as any `if`. A `try` is an early exit, so a function with `try` and a `cost_min` has a data-dependent exit: its lower bound needs T6 (`master-plan.md` section 1.1) or holds only for the `Ok` path; the checker refuses `cost_min` with `try` until T6.
+- Cost: one compare and one branch per `try`; upper bounds (`cost <=`) count them as any `if`. A `try` is an early exit, so a function with `try` and a `cost_min` has a data-dependent exit: its lower bound needs T6 (`cost-t6.md`) or holds only for the `Ok` path; the checker refuses `cost_min` with `try` until T6.
 
 **T6. Channel receive of a region (Q5).** With T1 and T2 in place, Q5 becomes: `res_recv_region(ch, r)` returns `Err(ENOMEM)` when the `mmap` of the received region fails, instead of trap 74, and callers use `try` or a `switch`. Still to be designed with `rux-io.md` S3 (whether the sender learns of the failure).
 

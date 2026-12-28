@@ -790,7 +790,7 @@ Two more questions came up while writing:
 - Q3: a call through a function table has no cost in the first version: it is refused.
 - Q4: Part B starts after P4 of Part A. Done (`63fddcef`).
 - Q5: the kernel limit of 4000 lines is NOT raised. New code goes into separate files under rux/proof/ of at most 1500 lines each.
-  Later the user set 2000 lines for `.rux` files. Whether the 1500 lines here stay is a DECISION FOR THE USER: U3 in `master-plan.md`, section 1.2.
+  Later the user set 2000 lines for `.rux` files. Whether the 1500 lines here stay is a DECISION FOR THE USER: U3 in `plan-history.md`, section 1.2.
 - Q6: the clause `iterations K <= E` is accepted.
 - The laws of the ghost functions come from doc/design/math-library.md (one source), with the names math::min, math::max, math::ilog2, math::pow2.
 

@@ -31,4 +31,4 @@ The folder `tests/` is gone: its only file, a golden output, is now in `rux/gold
 
 ## Not done
 
-The `.rux` files over 2000 lines are not split. See `doc/design/master-plan.md`, section 2.4.
+The `.rux` files over 2000 lines are not split. See `doc/design/plan-history.md`, section 2.4.

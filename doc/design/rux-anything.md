@@ -72,7 +72,7 @@ Một unit chỉ được bật (A9) khi mọi dòng sau qua:
 |---|---|---|---|
 | B0 | Đọc kỹ `SKILL.md` của `rust-anything` (chỉ đọc, xem giấy phép MIT/Apache trước khi lấy ý), ghi lại chỗ khác | tài liệu này cập nhật | |
 | B1 | Bridge qua process và qua `@c_export` với tham số `i64`; A0 đến A9 cho dự án C | port thử một hàm thuần số (ví dụ `crc32` của zlib) qua cả hai đường, gate ở mục 4 qua | N3 giai đoạn A (đo) |
-| B2 | Tham số buffer cho `@c_export`: C đưa con trỏ và độ dài, Rux thấy một region chỉ đọc hoặc ghi có độ dài đã biết, không giữ lại sau lời gọi | test đỏ: một hàm export đọc buffer 1 MiB; đọc ngoài độ dài bị từ chối lúc compile; gọi từ `harness.c` | thay đổi ngôn ngữ, cần chủ dự án duyệt (D-A2) |
+| B2 | Tham số buffer cho `@c_export`: C đưa con trỏ và độ dài, Rux thấy một region chỉ đọc hoặc ghi có độ dài đã biết, không giữ lại sau lời gọi | test đỏ: một hàm export đọc buffer 1 MiB; đọc ngoài độ dài bị từ chối lúc compile; gọi từ `harness.c` | thay đổi ngôn ngữ, cần chủ dự án duyệt (D-RA2) |
 | B3 | Pilot thật: một thư viện C nhỏ có output so byte được (đề xuất zlib hoặc lz4, xem `rewrite-oss.md`) | A0 đến A9 cho 3 unit nóng nhất; gate qua | B1, B2 |
 | B4 | Ngôn ngữ gốc thứ hai (Python qua `ctypes` gọi `.so`; hoặc TypeScript qua wasm từ backend wasm) | một dự án nhỏ | B3; wasm cần W1, W3 của `rux-site.md` |
 | B5 | `rxa app` cho cả app | pilot B3 thành chương trình Rux thuần, kiểm bằng replay | B3 |
@@ -81,7 +81,7 @@ Một unit chỉ được bật (A9) khi mọi dòng sau qua:
 
 | Nr | Câu hỏi | Lựa chọn | Đề xuất |
 |---|---|---|---|
-| D-A1 | Ngôn ngữ gốc đầu tiên | C; Python; TypeScript | C: N4 là sqlite, và C gọi `.so` không cần lớp phụ |
-| D-A2 | Tham số buffer cho `@c_export` (B2) | (a) thêm vào ngôn ngữ như mô tả; (b) chỉ dùng bridge qua process | (a): thiếu nó thì sqlite không port được từng hàm (mỗi lời gọi qua pipe quá đắt) |
-| D-A3 | Skill ở đâu | `.agents/skills/rux-anything/` trong repo này; repo riêng | trong repo này cho đến khi ổn, vì nó đổi cùng với compiler |
-| D-A4 | Có lấy code của `rust-anything` không | chỉ lấy ý; lấy code (MIT/Apache) | chỉ lấy ý: công cụ của họ viết cho Rust, ranh giới và gate của Rux khác |
+| D-RA1 | Ngôn ngữ gốc đầu tiên | C; Python; TypeScript | C: N4 là sqlite, và C gọi `.so` không cần lớp phụ |
+| D-RA2 | Tham số buffer cho `@c_export` (B2) | (a) thêm vào ngôn ngữ như mô tả; (b) chỉ dùng bridge qua process | (a): thiếu nó thì sqlite không port được từng hàm (mỗi lời gọi qua pipe quá đắt) |
+| D-RA3 | Skill ở đâu | `.agents/skills/rux-anything/` trong repo này; repo riêng | trong repo này cho đến khi ổn, vì nó đổi cùng với compiler |
+| D-RA4 | Có lấy code của `rust-anything` không | chỉ lấy ý; lấy code (MIT/Apache) | chỉ lấy ý: công cụ của họ viết cho Rust, ranh giới và gate của Rux khác |

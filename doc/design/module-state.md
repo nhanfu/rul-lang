@@ -4,7 +4,7 @@ Status: option (c), part files, was accepted, built and then DROPPED by the user
 
 ## 1. The problem
 
-Phase 0 of the split (master plan, section 2.4) took the SHA-256 code out of `rux/aarch64.rux` as a module and failed. Each of the twelve files over 2000 lines has one `data` block, one `cap` line and 7 to 21 regions that all its functions read and write. A module cannot reach them:
+Phase 0 of the split (`plan-history.md`, section 2.4) took the SHA-256 code out of `rux/aarch64.rux` as a module and failed. Each of the twelve files over 2000 lines has one `data` block, one `cap` line and 7 to 21 regions that all its functions read and write. A module cannot reach them:
 
 - D-N5: a file sees only its own items, its modules and the built-ins;
 - D-N7: a region of a module is private, and a module exports no region;
@@ -13,7 +13,7 @@ Phase 0 of the split (master plan, section 2.4) took the SHA-256 code out of `ru
 
 A module is the right tool for a library (its data can only be broken by its own functions). The split needs something else: one unit of code in several files.
 
-## 2. What the split must keep (from master plan, section 2.1)
+## 2. What the split must keep (from `plan-history.md`, section 2.1)
 
 - Every expected output byte for byte: bootstrap stage 2 equal to stage 3, the golden outputs, every gate count of section 3.
 - The obligations and the trust table of the kernel: a split changes the layout of the sources, not the rules.
@@ -50,7 +50,7 @@ Why not (a) or (b): (a) weakens D-N7 for all modules and still does not let the 
 ## 6. Plan once accepted
 
 - P0, red test first: the SHA-256 part of `rux/aarch64.rux` as `part`, with the bootstrap equal and `check_aarch64` the same. Stop and report if the lowered `.rul` differs.
-- P1 to P12: the phases of master plan section 2.2, smallest file first, each with its red test (the file over 2000 lines in `check_lines`) and the full gate list.
+- P1 to P12: the phases of `plan-history.md` section 2.2, smallest file first, each with its red test (the file over 2000 lines in `check_lines`) and the full gate list.
 
 ## 7. What happened (2026-12-27)
 
