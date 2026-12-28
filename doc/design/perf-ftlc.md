@@ -176,10 +176,10 @@ Số đo (cùng máy, trung vị 9 lần):
 
 Lỗi gặp khi viết, đều đã sửa: `&&` không ngắn mạch làm chỉ số âm (trap 71); gộp hằng dùng phép dịch logic cho phép dịch số học (ba test số nguyên có cỡ bắt được).
 
-Còn lại so với đích "không thua ftlc": còn 1,7 đến 5,4 lần.
+Còn lại so với đích "không thua ftlc": còn 1,7 đến 5,5 lần.
 
 - `sha256` (3,6 lần ftlc): cần bỏ kiểm tra biên đã chứng minh, mở vòng lặp ngắn, đưa phần tử region vào thanh ghi (B6), và đọc 4 byte một lần (C2).
-- `scan` (5,4 lần): mã vô hướng khó qua mức IR→C (264 ms); cần `find_byte`, `count_byte` hoặc kiểu vector (C4).
+- `scan` (5,5 lần): mã vô hướng khó qua mức IR→C (264 ms); cần `find_byte`, `count_byte` hoặc kiểu vector (C4).
 - `hasher` (2,2 lần): cần `mulhi_u`, `load_le64` (C1, C2).
 - `intarith` (1,7 lần), `liveness` (1,7 lần): B6, và `/u`, `%u` cho `intarith` (C1).
 
