@@ -2775,7 +2775,8 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
 - D-P110 (chore plan B3, D-CH1). `@depth(N)` is proved (`rux/rx/dp.rux`). The functions of the circle of calls through f get one measure over their parameters: an argument or the distance of
   two. Its limits L and H are read from the `requires` and proved at the start of each function of the circle; at each call round the circle the measure moves by one or more, always the
   same way (kind 47); and N >= H - L + 1 + the longest chain of calls below the circle, a function with `@depth(M)` counting M. A function that calls through a table counts all its members,
-  and a function with an unbounded recursion below it is refused. Recursion without `@depth` needs `cap DIVERGE`, as a loop without `@bound` (trap 78 is left for it).
+  and a function with an unbounded recursion below it is refused. Recursion without `@depth` needs `cap DIVERGE`, as a loop without `@bound` (trap 78 is left for it,
+  and, found by C7, for `@depth` too: the frames above the circle and the size of the frames are not counted, `rux/tests/crash/o78_*`).
   Tests: `rux/tests/crash/c70_*`, `s70_*`.
 - D-P111 (chore plan C8). A worker fn that only `spawn` names starts with empty regions: it always runs in a new thread, and vfy lets it use only regions with min 0. So the length of each
   region is 0 at its start, as it is min for the entry function (D-P105), and `grow(r, n)` with n <= max is shown there. The condition is on the whole program (`ob_only_spawned` in `rux/rx/ob5.rux`): one
