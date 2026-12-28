@@ -1,0 +1,160 @@
+# csv: a streaming reader and writer helpers for RFC 4180 text, learn-from-blood L.
+#
+# The reader takes one byte at a time and says what it meant, so the program keeps the field bytes where it wants
+# them and no input size is fixed here.
+#
+#   csv::start(44)                       # the delimiter byte
+#   e = csv::push(c)                     # for every byte of the input
+#       SKIP   c is syntax only (a quote, the LF of CRLF)
+#       BYTE   c belongs to the current field
+#       FIELD  the current field ended (c is the delimiter)
+#       ROW    the current field and the row ended (c is CR or LF)
+#       ERROR  the text is not CSV; every later push says ERROR too
+#   e = csv::finish()                    # at the end of the input: ROW for a last row without a newline, ERROR
+#                                        # for an open quote, else SKIP
+#   csv::field(), csv::row()             # the index, from 0, of the field and row that the next byte belongs to
+#
+# A CR, a LF and a CR LF each end a row. A line with nothing on it is a row of one empty field.
+#
+# To write a field: w_start(delim), w_probe(c) for every byte, then w_quoted() is 1 when the field must be put
+# between quotes, and w_byte(c) is how many times to write c (2 for a quote in a quoted field).
+
+const SKIP = 0
+const BYTE = 1
+const FIELD = 2
+const ROW = 3
+const ERROR = 4
+
+const QUOTE = 34
+const CR = 13
+const LF = 10
+
+const AT_FIELD = 0
+const IN_PLAIN = 1
+const IN_QUOTED = 2
+const AFTER_QUOTE = 3
+const BROKEN = 4
+
+# reader: 0 delimiter, 1 mode, 2 the last byte was a CR that ended a row, 3 field, 4 row, 5 the row has begun
+# writer: 8 delimiter, 9 the field needs quotes
+region st: i64 len 16
+
+export fn start(delim: i64) -> i64 {
+  var i = 0
+  while i < 8 @bound(8) {
+    st[i] = 0
+    i += 1
+  }
+  st[0] = delim
+  if delim == QUOTE || delim == CR || delim == LF || delim < 1 || delim > 255 {
+    st[1] = BROKEN
+  }
+  return 0
+}
+
+fn end_field() -> i64 {
+  st[1] = AT_FIELD
+  st[3] = st[3] + 1
+  st[5] = 1
+  return FIELD
+}
+
+fn end_row() -> i64 {
+  st[1] = AT_FIELD
+  st[3] = 0
+  st[4] = st[4] + 1
+  st[5] = 0
+  return ROW
+}
+
+export fn push(c: i64) -> i64 {
+  let mode = st[1]
+  if mode == BROKEN {
+    return ERROR
+  }
+  let was_cr = st[2]
+  st[2] = 0
+  if mode == IN_QUOTED {
+    if c == QUOTE {
+      st[1] = AFTER_QUOTE
+      return SKIP
+    }
+    return BYTE
+  }
+  if was_cr == 1 && c == LF {
+    return SKIP
+  }
+  if c == st[0] {
+    return end_field()
+  }
+  if c == LF {
+    return end_row()
+  }
+  if c == CR {
+    st[2] = 1
+    return end_row()
+  }
+  st[5] = 1
+  if c == QUOTE {
+    if mode == AT_FIELD {
+      st[1] = IN_QUOTED
+      return SKIP
+    }
+    if mode == AFTER_QUOTE {
+      st[1] = IN_QUOTED
+      return BYTE
+    }
+    st[1] = BROKEN
+    return ERROR
+  }
+  if mode == AFTER_QUOTE {
+    st[1] = BROKEN
+    return ERROR
+  }
+  st[1] = IN_PLAIN
+  return BYTE
+}
+
+export fn finish() -> i64 {
+  let mode = st[1]
+  if mode == BROKEN || mode == IN_QUOTED {
+    st[1] = BROKEN
+    return ERROR
+  }
+  if st[5] == 0 {
+    return SKIP
+  }
+  return end_row()
+}
+
+export fn field() -> i64 {
+  return st[3]
+}
+
+export fn row() -> i64 {
+  return st[4]
+}
+
+export fn w_start(delim: i64) -> i64 {
+  st[8] = delim
+  st[9] = 0
+  return 0
+}
+
+export fn w_probe(c: i64) -> i64 {
+  if c == st[8] || c == QUOTE || c == CR || c == LF {
+    st[9] = 1
+  }
+  return 0
+}
+
+export fn w_quoted() -> i64 {
+  return st[9]
+}
+
+export fn w_byte(c: i64) -> i64 {
+  if c == QUOTE && st[9] == 1 {
+    return 2
+  }
+  return 1
+}
