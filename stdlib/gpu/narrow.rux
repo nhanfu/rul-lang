@@ -1,0 +1,297 @@
+# Narrow number types of accelerators (doc/design/gpu-types.md, sections 10.4 and 10.5): the reference conversions, in
+# software, on the CPU. A value of a narrow type is its bit pattern in an i64; the input of a conversion is an f64, so
+# an f32 is passed as f64(x), which is exact, and every conversion rounds once, to the nearest value, ties to even.
+#
+#   bf16(x)          1 sign, 8 exponent, 7 fraction bits; overflows to infinity
+#   f16(x)           1, 5, 10 (IEEE half); overflows to infinity
+#   fp8e4m3_sat(x)   1, 4, 3 (OCP E4M3): no infinity, clamps to +-448, NaN stays NaN
+#   fp8e5m2(x)       1, 5, 2 (OCP E5M2): overflows to infinity
+#   *_value(bits)    the value of a bit pattern, exactly
+#   i8_sat, u8_sat, i4_sat, u4_sat   toward zero, as i64_sat, then clamped; NaN is 0
+#   i4_pack(a, b), i4_lo(c), i4_hi(c), u4_lo(c), u4_hi(c)   two 4 bit integers in a byte, the first in the low half
+#
+# A NaN gives the canonical quiet NaN of the format without its sign: bf16 0x7fc0, f16 0x7e00, E4M3 0x7f, E5M2 0x7e.
+
+# scale(v, k): v times 2^k, one step at a time (exact while the result stays a normal f64)
+fn scale(v: f64, k: i64) -> f64 {
+  var r = v
+  var n = k
+  while 0 < n @bound(1100) {
+    r = r * 2.0
+    n = n - 1
+  }
+  while n < 0 @bound(1100) {
+    r = r * 0.5
+    n = n + 1
+  }
+  return r
+}
+
+# exponent(a): e with 2^e <= a < 2^(e+1), for a finite a > 0
+fn exponent(a: f64) -> i64 {
+  var t = a
+  var e = 0
+  while 2.0 <= t @bound(1100) {
+    t = t * 0.5
+    e = e + 1
+  }
+  while t < 1.0 @bound(1100) {
+    t = t * 2.0
+    e = e - 1
+  }
+  return e
+}
+
+# nearest(q): the integer nearest to q, ties to even, for 0 <= q < 2^53
+fn nearest(q: f64) -> i64 {
+  var n = i64_sat(q)
+  let rest = q - f64(n)
+  if 0.5 < rest {
+    n = n + 1
+  }
+  if rest == 0.5 && n % 2 == 1 {
+    n = n + 1
+  }
+  return n
+}
+
+# magnitude(a, bias, m): the bits below the sign of the finite a >= 0 in a format with exponent bias `bias` and m
+# fraction bits, before any limit: a value past the format gives bits past its largest
+fn magnitude(a: f64, bias: i64, m: i64) -> i64 requires 1 <= bias && bias <= 1023 && 1 <= m && m <= 52 {
+  if a == 0.0 {
+    return 0
+  }
+  let e = exponent(a)
+  let emin = 1 - bias
+  if e < emin {
+    # a subnormal of the format, or its smallest normal value
+    return nearest(scale(a, m - emin))
+  }
+  # q is in [2^m, 2^(m+1)); a carry out of the fraction goes into the exponent
+  let q = scale(a, m - e)
+  return (e - emin) * (1 << m) + nearest(q)
+}
+
+# negative(x): 1 for a value with the sign bit set, -0.0 included
+fn negative(x: f64) -> i64 {
+  if x < 0.0 {
+    return 1
+  }
+  if x == 0.0 && 1.0 / x < 0.0 {
+    return 1
+  }
+  return 0
+}
+
+fn absolute(x: f64) -> f64 {
+  if negative(x) == 1 {
+    return x * -1.0
+  }
+  return x
+}
+
+# finite(a): 1 when a >= 0 is not infinity
+fn finite(a: f64) -> i64 {
+  return i64(a - a == 0.0)
+}
+
+fn bf16(x: f64) -> i64 {
+  if x != x {
+    return 32704
+  }
+  let a = absolute(x)
+  var b = 32640
+  if finite(a) == 1 {
+    b = magnitude(a, 127, 7)
+  }
+  if 32640 < b {
+    b = 32640
+  }
+  return negative(x) * 32768 + b
+}
+
+fn f16(x: f64) -> i64 {
+  if x != x {
+    return 32256
+  }
+  let a = absolute(x)
+  var b = 31744
+  if finite(a) == 1 {
+    b = magnitude(a, 15, 10)
+  }
+  if 31744 < b {
+    b = 31744
+  }
+  return negative(x) * 32768 + b
+}
+
+fn fp8e4m3_sat(x: f64) -> i64 {
+  if x != x {
+    return 127
+  }
+  let a = absolute(x)
+  # 126 is 448, the largest value; 127 is NaN
+  var b = 126
+  if a < 448.0 {
+    b = magnitude(a, 7, 3)
+  }
+  if 126 < b {
+    b = 126
+  }
+  return negative(x) * 128 + b
+}
+
+fn fp8e5m2(x: f64) -> i64 {
+  if x != x {
+    return 126
+  }
+  let a = absolute(x)
+  var b = 124
+  if finite(a) == 1 {
+    b = magnitude(a, 15, 2)
+  }
+  if 124 < b {
+    b = 124
+  }
+  return negative(x) * 128 + b
+}
+
+# value(mag, bias, m): the finite value of the bits below the sign, mag >= 0
+fn value(mag: i64, bias: i64, m: i64) -> f64 requires 0 <= mag && 1 <= bias && bias <= 1023 && 1 <= m && m <= 52 {
+  let one = 1 << m
+  if one < 1 {
+    return 0.0
+  }
+  if mag < one {
+    return scale(f64(mag), 1 - bias - m)
+  }
+  return scale(f64(one + mag % one), mag / one - bias - m)
+}
+
+# signed_value(v, neg): v, negated when the sign bit neg is set
+fn signed_value(v: f64, neg: i64) -> f64 {
+  if neg == 1 {
+    return v * -1.0
+  }
+  return v
+}
+
+fn infinity() -> f64 {
+  var zero = 0.0
+  return 1.0 / zero
+}
+
+fn not_a_number() -> f64 {
+  var zero = 0.0
+  return zero / zero
+}
+
+fn bf16_value(bits: i64) -> f64 {
+  let mag = bits & 32767
+  if 32640 < mag {
+    return not_a_number()
+  }
+  if mag == 32640 {
+    return signed_value(infinity(), (bits >> 15) & 1)
+  }
+  if mag < 0 {
+    return 0.0
+  }
+  return signed_value(value(mag, 127, 7), (bits >> 15) & 1)
+}
+
+fn f16_value(bits: i64) -> f64 {
+  let mag = bits & 32767
+  if 31744 < mag {
+    return not_a_number()
+  }
+  if mag == 31744 {
+    return signed_value(infinity(), (bits >> 15) & 1)
+  }
+  if mag < 0 {
+    return 0.0
+  }
+  return signed_value(value(mag, 15, 10), (bits >> 15) & 1)
+}
+
+fn fp8e4m3_value(bits: i64) -> f64 {
+  let mag = bits & 127
+  if mag == 127 {
+    return not_a_number()
+  }
+  if mag < 0 {
+    return 0.0
+  }
+  return signed_value(value(mag, 7, 3), (bits >> 7) & 1)
+}
+
+fn fp8e5m2_value(bits: i64) -> f64 {
+  let mag = bits & 127
+  if 124 < mag {
+    return not_a_number()
+  }
+  if mag == 124 {
+    return signed_value(infinity(), (bits >> 7) & 1)
+  }
+  if mag < 0 {
+    return 0.0
+  }
+  return signed_value(value(mag, 15, 2), (bits >> 7) & 1)
+}
+
+# clamp(x, lo, hi): x toward zero, then into lo .. hi; NaN is 0
+fn clamp(x: f64, lo: i64, hi: i64) -> i64 {
+  let v = i64_sat(x)
+  if v < lo {
+    return lo
+  }
+  if hi < v {
+    return hi
+  }
+  return v
+}
+
+fn i8_sat(x: f64) -> i64 {
+  return clamp(x, -128, 127)
+}
+
+fn u8_sat(x: f64) -> i64 {
+  return clamp(x, 0, 255)
+}
+
+fn i4_sat(x: f64) -> i64 {
+  return clamp(x, -8, 7)
+}
+
+fn u4_sat(x: f64) -> i64 {
+  return clamp(x, 0, 15)
+}
+
+# i4_pack(a, b): the byte with the low 4 bits of a in its low half and those of b in its high half
+fn i4_pack(a: i64, b: i64) -> i64 {
+  return (a & 15) | ((b & 15) << 4)
+}
+
+fn u4_lo(c: i64) -> i64 {
+  return c & 15
+}
+
+fn u4_hi(c: i64) -> i64 {
+  return (c >> 4) & 15
+}
+
+fn i4_lo(c: i64) -> i64 {
+  let v = c & 15
+  if 7 < v {
+    return v - 16
+  }
+  return v
+}
+
+fn i4_hi(c: i64) -> i64 {
+  let v = (c >> 4) & 15
+  if 7 < v {
+    return v - 16
+  }
+  return v
+}

@@ -1,0 +1,178 @@
+# the reference conversions of stdlib/gpu/narrow.rux: every code of bf16, f16 and both fp8 formats, the ties between
+# neighbours and just above and below them, and integer clamps. It prints the codes; rux/gpu/narrow_check.py computes
+# the same list another way (the nearest value in the sorted list of all values) and compares.
+# check: rux/gpu/narrow_check.py
+use gpu.narrow
+
+cap auto
+
+region txt: u8 slot 20 len 262144
+region pos: i64 slot 21 len 1
+
+fn put(c: i64) -> i64 {
+  let n = pos[0]
+  if 0 <= n && n < len(txt) {
+    txt[n] = truncate_u8(c)
+    pos[0] = n + 1
+  }
+  return 0
+}
+
+fn num(v: i64) -> i64 {
+  put(32)
+  var x = v
+  if x < 0 {
+    put(45)
+    x = 0 - x
+  }
+  if x < 0 { return 0 }
+  var d = 1
+  var k = 0
+  while k < 19 @bound(19) {
+    if 0 < d && d <= x / 10 { d = d * 10 }
+    k += 1
+  }
+  var j = 0
+  while j < 19 @bound(19) {
+    if 0 < d {
+      let q = x / d % 10
+      if 0 <= q && q <= 9 { put(48 + q) }
+      d = d / 10
+    }
+    j += 1
+  }
+  return 0
+}
+
+fn word(a: i64, b: i64, c: i64) -> i64 {
+  put(a)
+  put(b)
+  if 0 <= c { put(c) }
+  return 0
+}
+
+fn flush() -> i64 {
+  let n = pos[0]
+  if 0 <= n && n <= len(txt) {
+    sys_write(1, txt, 0, n)
+  }
+  pos[0] = 0
+  return 0
+}
+
+# enc(f, x), dec(f, c): format f: 0 bf16, 1 f16, 2 fp8e4m3, 3 fp8e5m2
+fn enc(f: i64, x: f64) -> i64 {
+  if f == 0 { return narrow::bf16(x) }
+  if f == 1 { return narrow::f16(x) }
+  if f == 2 { return narrow::fp8e4m3_sat(x) }
+  return narrow::fp8e5m2(x)
+}
+
+fn dec(f: i64, c: i64) -> f64 {
+  if f == 0 { return narrow::bf16_value(c) }
+  if f == 1 { return narrow::f16_value(c) }
+  if f == 2 { return narrow::fp8e4m3_value(c) }
+  return narrow::fp8e5m2_value(c)
+}
+
+fn out(v: i64) -> i64 {
+  num(v)
+  put(10)
+  flush()
+  return 0
+}
+
+# code(f, c, top): the probes around code c, where top is the largest finite code
+fn code(f: i64, c: i64, top: i64) -> i64 {
+  let v = dec(f, c)
+  var next = v
+  if c < top {
+    next = dec(f, c + 1)
+  } else {
+    next = v + (v - dec(f, c - 1))
+  }
+  let mid = (v + next) * 0.5
+  out(enc(f, v))
+  out(enc(f, mid))
+  out(enc(f, mid * 1.000000000001))
+  out(enc(f, mid * -0.999999999999))
+  return 0
+}
+
+fn all(f: i64, top: i64) -> i64 requires 0 <= top && top < 40000 {
+  var c = 0
+  while c <= top @bound(40000) invariant 0 <= c {
+    code(f, c, top)
+    c += 1
+  }
+  return 0
+}
+
+fn power(k: i64) -> f64 {
+  var r = 1.0
+  var n = k
+  while 0 < n @bound(64) {
+    r = r * 2.0
+    n = n - 1
+  }
+  while n < 0 @bound(64) {
+    r = r * 0.5
+    n = n + 1
+  }
+  return r
+}
+
+# specials(): zeros, infinities and NaN in every format
+fn specials() -> i64 {
+  var zero = 0.0
+  let inf = 1.0 / zero
+  let nan = zero / zero
+  var f = 0
+  while f < 4 @bound(4) invariant 0 <= f {
+    out(enc(f, zero))
+    out(enc(f, zero * -1.0))
+    out(enc(f, inf))
+    out(enc(f, inf * -1.0))
+    out(enc(f, nan))
+    f += 1
+  }
+  if narrow::i8_sat(nan) != 0 { sys_exit(2) }
+  return 0
+}
+
+entry fn main() -> i64 {
+  all(0, 32639)
+  all(1, 31743)
+  all(2, 126)
+  all(3, 123)
+  var k = 0
+  while k < 4000 @bound(4000) invariant 0 <= k {
+    let x = f64(k * 104729 % 199999 - 99999) * power(k % 50 - 25)
+    var f = 0
+    while f < 4 @bound(4) invariant 0 <= f {
+      out(enc(f, x))
+      f += 1
+    }
+    out(narrow::i8_sat(x))
+    out(narrow::u8_sat(x))
+    out(narrow::i4_sat(x))
+    out(narrow::u4_sat(x))
+    k += 1
+  }
+  specials()
+  # two 4 bit values in a byte
+  var a = -8
+  while a < 8 @bound(16) {
+    var b = -8
+    while b < 8 @bound(16) {
+      let p = narrow::i4_pack(a, b)
+      if p < 0 || 255 < p { sys_exit(3) }
+      if narrow::i4_lo(p) != a || narrow::i4_hi(p) != b { sys_exit(4) }
+      if narrow::u4_lo(p) != (a & 15) || narrow::u4_hi(p) != (b & 15) { sys_exit(5) }
+      b += 1
+    }
+    a += 1
+  }
+  sys_exit(0)
+  return 0
+}

@@ -17,6 +17,40 @@ export fn base64::decode(in_off: i64, in_len: i64, out_off: i64) -> i64
 export fn base64::decode_url(in_off: i64, in_len: i64, out_off: i64) -> i64
 ```
 
+## gpu.narrow
+
+```
+fn scale(v: f64, k: i64) -> f64
+fn exponent(a: f64) -> i64
+fn nearest(q: f64) -> i64
+fn magnitude(a: f64, bias: i64, m: i64) -> i64 requires 1 <= bias && bias <= 1023 && 1 <= m && m <= 52
+fn negative(x: f64) -> i64
+fn absolute(x: f64) -> f64
+fn finite(a: f64) -> i64
+fn bf16(x: f64) -> i64
+fn f16(x: f64) -> i64
+fn fp8e4m3_sat(x: f64) -> i64
+fn fp8e5m2(x: f64) -> i64
+fn value(mag: i64, bias: i64, m: i64) -> f64 requires 0 <= mag && 1 <= bias && bias <= 1023 && 1 <= m && m <= 52
+fn signed_value(v: f64, neg: i64) -> f64
+fn infinity() -> f64
+fn not_a_number() -> f64
+fn bf16_value(bits: i64) -> f64
+fn f16_value(bits: i64) -> f64
+fn fp8e4m3_value(bits: i64) -> f64
+fn fp8e5m2_value(bits: i64) -> f64
+fn clamp(x: f64, lo: i64, hi: i64) -> i64
+fn i8_sat(x: f64) -> i64
+fn u8_sat(x: f64) -> i64
+fn i4_sat(x: f64) -> i64
+fn u4_sat(x: f64) -> i64
+fn i4_pack(a: i64, b: i64) -> i64
+fn u4_lo(c: i64) -> i64
+fn u4_hi(c: i64) -> i64
+fn i4_lo(c: i64) -> i64
+fn i4_hi(c: i64) -> i64
+```
+
 ## hashmap
 
 ```

@@ -3,7 +3,8 @@
 #   G1  every rux/tests/gpu/err_*.rux is refused with the text of its `# expect-error:` line
 #   G2  every other program compiles (proved) and runs on the CPU simulator with exit status `# expect-exit:` (default 0),
 #       built with the options of its `# rulc-flags:` line. A program without one also runs with --gpu-order=reverse
-#       and --gpu-order=interleave, and must give the same exit status and output
+#       and --gpu-order=interleave, and must give the same exit status and output. A `# check: SCRIPT` line names a
+#       Python script that checks its output (SCRIPT SIM.out, relative to the repository)
 #   G3  a program that prints `run`, `in` and `out` lines: its WGSL runs on a GPU adapter and gives the same results
 #       (rux/gpu/wgsl_check.py; needs the Python package wgpu and a Vulkan, Metal or D3D12 adapter, lavapipe is one).
 #       A program with a `gpu struct` also has the offsets of every struct checked against the shader compiler's
@@ -94,6 +95,14 @@ for f in "$S"/tests/gpu/*.rux; do
         continue
       fi
       pass=$((pass + 1))
+      check=$(sed -n 's/^# check: //p' "$f")
+      if [ -n "$check" ]; then
+        if "$PY" -I "$S/../$check" "$W/$n.out" > "$W/$n.log" 2>&1; then
+          echo "  check $n: $(tail -n 1 "$W/$n.log")"
+        else
+          bad "$n" "$check: $(tail -n 3 "$W/$n.log")"
+        fi
+      fi
       if [ -z "$flags" ]; then
         for o in reverse interleave; do
           if ! "$B/rulc" --gpu-order=$o "$f" "$W/$n.$o" > "$W/$n.log" 2>&1; then

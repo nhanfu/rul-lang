@@ -138,6 +138,12 @@ Kiểm chứng: chỉ số phần tử chứng minh trên vị trí từ, nên `
 - `rulc --gpu-order=reverse|interleave prog.rux prog`: bộ giả lập chạy các lần chạy (và các nhóm) theo thứ tự ngược hoặc xen kẽ (bước 7919, trong nhóm bước 97). Kernel đã chứng minh phải cho cùng kết quả; `check_gpu.sh` chạy mọi chương trình test ở cả ba thứ tự và so từng byte. Đây là lưới bắt lỗi chia sẻ mà chứng minh bỏ sót (`gpu-proof.md` mục 7).
 - `--gpu-fail=noadapter`: `gpu_open` trả `-19`. `--gpu-fail=lost@N`: thao tác GPU thứ N (đếm `upload`, `download`, `run`, `sum`, `min`, `max`) và mọi thao tác sau trả `-5`. `--gpu-fail=oom@N`: riêng thao tác thứ N trả `-12`. Thao tác lỗi không ghi gì. Dùng để test nhánh `Err`; không dùng được với `--gpu=wgpu`.
 
+## Kiểu số hẹp
+
+`stdlib/gpu/narrow.rux` (`use gpu.narrow`) là bản tham chiếu phần mềm của `gpu-types.md` mục 10: `narrow::bf16`, `f16`, `fp8e4m3_sat`, `fp8e5m2` đổi một `f64` (truyền `f32` bằng `f64(x)`, không mất gì) thành bit, làm tròn một lần về gần nhất, hoà về chẵn; `*_value` đổi ngược, chính xác; `i8_sat`, `u8_sat`, `i4_sat`, `u4_sat` làm tròn về 0 như `i64_sat` rồi kẹp, NaN thành 0; `i4_pack`, `i4_lo`, `i4_hi` để lưu hai số 4 bit trong một byte. Chỉ dùng trong code CPU: kernel không gọi hàm, và WGSL không có các kiểu này. Chưa có: kiểu `bf16` trong ngôn ngữ (chờ lane của N7), `tf32`, `mma`.
+
+`tests/gpu/narrow.rux` đổi mọi mã hữu hạn của bốn định dạng, điểm giữa hai giá trị kề nhau và ngay trên, ngay dưới điểm giữa; `rux/gpu/narrow_check.py` tính lại theo cách khác (giá trị gần nhất trong danh sách đã sắp) và so: 290.560 phép đổi khớp.
+
 ## Chạy trên GPU thật
 
 `rux/gpu/real_gpu.py` chạy các phép kiểm GPU trên máy có GPU và ghi `real-gpu-report.txt` (tên adapter, driver, hệ điều hành, commit, từng phép đạt hay lỗi). Script không cài gì. Nó từ chối adapter phần mềm, trừ khi có `--allow-software`.
