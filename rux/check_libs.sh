@@ -17,7 +17,7 @@ for n in $names; do
   {
     printf 'name = "drive"\nversion = "0.1.0"\nentry = "main.rux"\n\n[dependencies.%s]\npath = "pkgs/%s"\n\n' "$n" "$n"
     printf '[permissions.root]\ncaps = ["STDIO", "DIVERGE"]\n\n[permissions.%s]\n' "$n"
-    grep '^caps = ' "$R/packages/$n/package.toml"
+    grep "^caps = " "$R/packages/$n/package.toml"
   } > "$P/rux.toml"
   if ! (cd "$P" && "$B/rulc" main.rux drive) > /dev/null 2> "$P/err"; then
     echo "FAIL $n: not built: $(head -n 4 "$P/err")"; fail=$((fail+1)); continue

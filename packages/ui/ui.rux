@@ -1,0 +1,1010 @@
+# ui: a terminal user interface, learn-from-blood D, step U0. Pure Rux: no foreign code, no stored callback, no
+# memory that grows. The program builds a tree every frame, the package lays it out and draws it, and an input byte
+# comes back as data (the action number of a button), which the program handles with a `switch`.
+#
+#   ui::begin(80, 24)                      # the size of the screen
+#   let root = ui::col()                   # a container: col, row or panel (a column with a border and a title)
+#     ui::text(ui::TITLE)                  # a node; the bytes that follow are its text
+#     ui::byte(72)  ui::byte(105)
+#     ui::button(1)                        # action 1, focusable
+#     ...
+#   ui::close(move root)                   # every container is closed exactly once (the token is linear)
+#   ui::layout()
+#   ui::render()
+#   let n = ui::flush()                    # the ANSI bytes that bring the terminal up to date: ui::out_at(0..n)
+#   let a = ui::key(c)                     # for every input byte: an action number, QUIT, or 0
+#
+# Sizes: a node takes what its content needs (HUG, the default), a given number of cells (FIXED), or what is left
+# (FILL: HUG plus an equal share of the free space). Nothing is drawn outside its parent. A screen is at most
+# 200 by 60 cells, a frame at most 256 nodes, 255 bytes of text in a node and 8192 in all; what does not fit is left
+# out and counted.
+#
+# layout, render and flush carry a `cost` clause, so the kernel has proved how many steps one frame takes at most.
+
+const HUG = 0
+const FIXED = 1
+const FILL = 2
+
+# styles of text
+const PLAIN = 0
+const TITLE = 1
+const MUTED = 2
+const ACCENT = 3
+const DANGER = 4
+const GOOD = 5
+const REVERSE = 16
+
+const QUIT = -1
+
+const COL = 1
+const ROW = 2
+const PANEL = 3
+const TEXT = 4
+const BUTTON = 5
+const CHECK = 6
+const RULE = 7
+const SPACER = 8
+const METER = 9
+
+# 16 words for each node, see the offsets below
+region nd: [i64; 4096]
+const N_KIND = 0
+const N_PARENT = 1
+const N_STYLE = 2
+const N_ACTION = 3
+const N_WMODE = 4
+const N_WVAL = 5
+const N_HMODE = 6
+const N_HVAL = 7
+const N_TEXT = 8
+const N_BYTES = 9
+const N_CELLS = 10
+const N_GAP = 11
+const N_X = 12
+const N_Y = 13
+const N_W = 14
+const N_H = 15
+# 8 words for each node, used by the layout
+region lay: [i64; 2048]
+const L_NATW = 0
+const L_NATH = 1
+const L_SUM = 2
+const L_FILLS = 3
+const L_KIDS = 4
+const L_USED = 5
+const L_FREE = 6
+const L_SEEN = 7
+
+region txt: [u8; 8192]
+region stack: [i64; 32]
+region now: [i64; 12000]
+region old: [i64; 12000]
+region outb: [u8; 524288]
+# 0 cols, 1 rows, 2 nodes, 3 text bytes, 4 depth of the open containers, 5 dropped, 6 focused action, 7 input state
+# (escape sequences), 8 bytes in outb, 9 the screen must be drawn whole, 10 the current node takes bytes
+region st: [i64; 16]
+
+fn field(n: i64, f: i64) -> i64
+  cost 1
+{
+  return nd[((n & 255) * 16 + (f & 15)) & 4095]
+}
+
+fn put_field(n: i64, f: i64, v: i64) -> i64
+  cost 2
+{
+  nd[((n & 255) * 16 + (f & 15)) & 4095] = v
+  return 0
+}
+
+fn lget(n: i64, f: i64) -> i64
+  cost 1
+{
+  return lay[((n & 255) * 8 + (f & 7)) & 2047]
+}
+
+fn lput(n: i64, f: i64, v: i64) -> i64
+  cost 2
+{
+  lay[((n & 255) * 8 + (f & 7)) & 2047] = v
+  return 0
+}
+
+fn clamp(v: i64, lo: i64, hi: i64) -> i64
+  cost 6
+{
+  var r = v
+  if r > hi {
+    r = hi
+  }
+  if r < lo {
+    r = lo
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- building the tree
+
+export fn begin(cols: i64, rows: i64) -> i64 {
+  let c = clamp(cols, 1, 200)
+  let r = clamp(rows, 1, 60)
+  if c != st[0] || r != st[1] {
+    st[9] = 1
+  }
+  st[0] = c
+  st[1] = r
+  st[2] = 0
+  st[3] = 0
+  st[4] = 0
+  st[5] = 0
+  st[10] = 0
+  return 0
+}
+
+fn add(kind: i64, style: i64, action: i64) -> i64 {
+  let n = st[2]
+  if n < 0 || n >= 256 {
+    st[5] = st[5] + 1
+    st[10] = 0
+    return -1
+  }
+  var parent = -1
+  let d = st[4]
+  if d > 0 && d <= 32 {
+    parent = stack[(d - 1) & 31]
+  }
+  if n > 0 && parent < 0 {
+    parent = 0
+  }
+  var i = 0
+  while i < 16 @bound(16) {
+    put_field(n, i, 0)
+    i += 1
+  }
+  put_field(n, N_KIND, kind)
+  put_field(n, N_PARENT, parent)
+  put_field(n, N_STYLE, style)
+  put_field(n, N_ACTION, action)
+  put_field(n, N_TEXT, st[3])
+  st[2] = n + 1
+  st[10] = 1
+  return n
+}
+
+# the token of an open container; `close` takes it, so a container that is not closed is a compile error
+linear struct Group { node: i64 }
+
+fn open(kind: i64) -> Group {
+  let n = add(kind, 0, 0)
+  let d = st[4]
+  if d >= 0 && d < 32 {
+    var at = n
+    if n < 0 {
+      at = 0
+    }
+    stack[d] = at
+  }
+  st[4] = d + 1
+  return Group { node: n }
+}
+
+export fn col() -> Group {
+  return open(COL)
+}
+
+export fn row() -> Group {
+  return open(ROW)
+}
+
+export fn panel() -> Group {
+  return open(PANEL)
+}
+
+export fn close(g: Group) -> i64 {
+  let n = g.node
+  consume(g)
+  let d = st[4]
+  if d > 0 {
+    st[4] = d - 1
+  }
+  st[10] = 0
+  return n
+}
+
+export fn text(style: i64) -> i64 {
+  return add(TEXT, style, 0)
+}
+
+export fn button(action: i64) -> i64 {
+  return add(BUTTON, 0, action)
+}
+
+export fn checkbox(action: i64, on: i64) -> i64 {
+  return add(CHECK, on, action)
+}
+
+# a horizontal line across its parent
+export fn rule() -> i64 {
+  let n = add(RULE, MUTED, 0)
+  if n >= 0 {
+    put_field(n, N_WMODE, FILL)
+  }
+  return n
+}
+
+export fn spacer() -> i64 {
+  let n = add(SPACER, 0, 0)
+  if n >= 0 {
+    put_field(n, N_WMODE, FILL)
+    put_field(n, N_HMODE, FILL)
+  }
+  return n
+}
+
+# a bar that shows value of max
+export fn meter(value: i64, max: i64) -> i64 {
+  # a meter keeps its value in the action word and its max in the style word: it has neither
+  let n = add(METER, clamp(max, 1, 1000000000), clamp(value, 0, 1000000000))
+  if n >= 0 {
+    put_field(n, N_WMODE, FILL)
+  }
+  return n
+}
+
+# one byte of the text of the last node (a label, or the title of a panel), UTF-8
+export fn byte(c: i64) -> i64 {
+  let n = st[2] - 1
+  let t = st[3]
+  if st[10] != 1 || n < 0 {
+    return 0
+  }
+  if t < 0 || t >= 8192 || field(n, N_BYTES) >= 255 {
+    st[5] = st[5] + 1
+    return 0
+  }
+  txt[t] = u8(c & 255)
+  st[3] = t + 1
+  put_field(n, N_BYTES, field(n, N_BYTES) + 1)
+  if (c & 192) != 128 {
+    put_field(n, N_CELLS, field(n, N_CELLS) + 1)
+  }
+  return 0
+}
+
+export fn width(mode: i64, n: i64) -> i64 {
+  let last = st[2] - 1
+  if last >= 0 && st[10] == 1 {
+    put_field(last, N_WMODE, mode)
+    put_field(last, N_WVAL, clamp(n, 0, 200))
+  }
+  return 0
+}
+
+export fn height(mode: i64, n: i64) -> i64 {
+  let last = st[2] - 1
+  if last >= 0 && st[10] == 1 {
+    put_field(last, N_HMODE, mode)
+    put_field(last, N_HVAL, clamp(n, 0, 60))
+  }
+  return 0
+}
+
+# the space between the children of the last opened container
+export fn gap(n: i64) -> i64 {
+  let last = st[2] - 1
+  if last >= 0 && st[10] == 1 {
+    put_field(last, N_GAP, clamp(n, 0, 200))
+  }
+  return 0
+}
+
+export fn dropped() -> i64 {
+  return st[5]
+}
+
+# ---------------------------------------------------------------- layout
+
+# the size the node wants, from its text or from the sums of its children
+fn natural(n: i64) -> i64
+  cost 61
+{
+  let kind = field(n, N_KIND)
+  let cells = field(n, N_CELLS)
+  var w = 0
+  var h = 0
+  if kind == TEXT {
+    w = cells
+    h = 1
+  }
+  if kind == BUTTON || kind == CHECK {
+    w = cells + 4
+    h = 1
+  }
+  if kind == RULE {
+    h = 1
+  }
+  if kind == METER {
+    w = 10
+    h = 1
+  }
+  if kind == COL || kind == ROW || kind == PANEL {
+    let kids = lget(n, L_KIDS)
+    var gaps = 0
+    if kids > 1 {
+      gaps = field(n, N_GAP) * (kids - 1)
+    }
+    if kind == ROW {
+      w = lget(n, L_SUM) + gaps
+      h = lget(n, L_NATH)
+    } else {
+      w = lget(n, L_NATW)
+      h = lget(n, L_SUM) + gaps
+    }
+    if kind == PANEL {
+      if w < cells + 2 {
+        w = cells + 2
+      }
+      w += 2
+      h += 2
+    }
+  }
+  if field(n, N_WMODE) == FIXED {
+    w = field(n, N_WVAL)
+  }
+  if field(n, N_HMODE) == FIXED {
+    h = field(n, N_HVAL)
+  }
+  lput(n, L_NATW, clamp(w, 0, 100000))
+  lput(n, L_NATH, clamp(h, 0, 100000))
+  return 0
+}
+
+# gives the natural size of node n to its parent
+fn add_to_parent(n: i64) -> i64
+  cost 30
+{
+  let p = field(n, N_PARENT)
+  if p < 0 {
+    return 0
+  }
+  let w = lget(n, L_NATW)
+  let h = lget(n, L_NATH)
+  lput(p, L_KIDS, lget(p, L_KIDS) + 1)
+  if field(p, N_KIND) == ROW {
+    lput(p, L_SUM, lget(p, L_SUM) + w)
+    if h > lget(p, L_NATH) {
+      lput(p, L_NATH, h)
+    }
+    if field(n, N_WMODE) == FILL {
+      lput(p, L_FILLS, lget(p, L_FILLS) + 1)
+    }
+  } else {
+    lput(p, L_SUM, lget(p, L_SUM) + h)
+    if w > lget(p, L_NATW) {
+      lput(p, L_NATW, w)
+    }
+    if field(n, N_HMODE) == FILL {
+      lput(p, L_FILLS, lget(p, L_FILLS) + 1)
+    }
+  }
+  return 0
+}
+
+# the free space along the main axis of the container n, for its FILL children
+fn start_children(n: i64) -> i64
+  cost 32
+{
+  let kind = field(n, N_KIND)
+  var inner = field(n, N_H)
+  if kind == ROW {
+    inner = field(n, N_W)
+  }
+  if kind == PANEL {
+    inner = inner - 2
+  }
+  let kids = lget(n, L_KIDS)
+  var gaps = 0
+  if kids > 1 {
+    gaps = field(n, N_GAP) * (kids - 1)
+  }
+  lput(n, L_USED, 0)
+  lput(n, L_SEEN, 0)
+  lput(n, L_FREE, clamp(inner - lget(n, L_SUM) - gaps, 0, 200))
+  return 0
+}
+
+# the share of the free space of parent p for its next FILL child
+fn share(p: i64) -> i64
+  cost 15
+{
+  let fills = lget(p, L_FILLS)
+  let free = lget(p, L_FREE)
+  let seen = lget(p, L_SEEN)
+  lput(p, L_SEEN, seen + 1)
+  if fills < 1 {
+    return 0
+  }
+  var s = free / fills
+  if seen < free - s * fills {
+    s += 1
+  }
+  return s
+}
+
+fn place(n: i64) -> i64
+  cost 141
+{
+  let p = field(n, N_PARENT)
+  let cols = st[0]
+  let rows = st[1]
+  if p < 0 {
+    var w = cols
+    if field(n, N_WMODE) != FILL {
+      w = clamp(lget(n, L_NATW), 0, cols)
+    }
+    var h = rows
+    if field(n, N_HMODE) != FILL {
+      h = clamp(lget(n, L_NATH), 0, rows)
+    }
+    put_field(n, N_X, 0)
+    put_field(n, N_Y, 0)
+    put_field(n, N_W, w)
+    put_field(n, N_H, h)
+    return 0
+  }
+  var ix = field(p, N_X)
+  var iy = field(p, N_Y)
+  var iw = field(p, N_W)
+  var ih = field(p, N_H)
+  if field(p, N_KIND) == PANEL {
+    ix += 1
+    iy += 1
+    iw = clamp(iw - 2, 0, 200)
+    ih = clamp(ih - 2, 0, 200)
+  }
+  let used = lget(p, L_USED)
+  var w = lget(n, L_NATW)
+  var h = lget(n, L_NATH)
+  var x = ix
+  var y = iy
+  if field(p, N_KIND) == ROW {
+    if field(n, N_WMODE) == FILL {
+      w += share(p)
+    }
+    if field(n, N_HMODE) == FILL {
+      h = ih
+    }
+    w = clamp(w, 0, clamp(iw - used, 0, 200))
+    h = clamp(h, 0, ih)
+    x = ix + clamp(used, 0, iw)
+    lput(p, L_USED, used + w + field(p, N_GAP))
+  } else {
+    if field(n, N_HMODE) == FILL {
+      h += share(p)
+    }
+    if field(n, N_WMODE) == FILL {
+      w = iw
+    }
+    h = clamp(h, 0, clamp(ih - used, 0, 200))
+    w = clamp(w, 0, iw)
+    y = iy + clamp(used, 0, ih)
+    lput(p, L_USED, used + h + field(p, N_GAP))
+  }
+  put_field(n, N_X, x)
+  put_field(n, N_Y, y)
+  put_field(n, N_W, w)
+  put_field(n, N_H, h)
+  return 0
+}
+
+# two passes without recursion: a child has a higher number than its parent, so the sizes go up from the last node
+# to the first, and the places go down from the first to the last
+export fn layout() -> i64
+  cost 76558
+{
+  var i = 0
+  while i < 2048 @bound(2048) {
+    lay[i] = 0
+    i += 1
+  }
+  let n = clamp(st[2], 0, 256)
+  i = 0
+  while i < 256 @bound(256) {
+    if i < n {
+      let m = n - 1 - i
+      natural(m)
+      add_to_parent(m)
+    }
+    i += 1
+  }
+  i = 0
+  while i < 256 @bound(256) {
+    if i < n {
+      place(i)
+      start_children(i)
+    }
+    i += 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- drawing
+
+# a cell is up to 4 bytes of one character, and the style above them
+fn put_cell(x: i64, y: i64, v: i64) -> i64
+  cost 7
+{
+  let cols = st[0]
+  if x < 0 || y < 0 || x >= cols || y >= st[1] {
+    return 0
+  }
+  let at = y * cols + x
+  if at >= 0 && at < 12000 {
+    now[at] = v
+  }
+  return 0
+}
+
+# a box drawing or block character U+25xx given by its 3rd byte and its 2nd byte
+fn glyph(x: i64, y: i64, second: i64, third: i64) -> i64
+  cost 8
+{
+  return put_cell(x, y, 226 | (second << 8) | (third << 16) | (MUTED << 32))
+}
+
+# writes the text of node n from (x, y), at most room cells
+fn put_text(n: i64, x: i64, y: i64, how: i64) -> i64
+  cost 4866
+{
+  let room = how >> 8
+  let style = how & 255
+  let from = field(n, N_TEXT)
+  let len = field(n, N_BYTES)
+  var i = 0
+  var k = -1
+  var cell = 0
+  var shift = 0
+  while i < 255 @bound(255) {
+    if i < len {
+      let c = i64(txt[(from + i) & 8191])
+      if (c & 192) != 128 {
+        if k >= 0 && k < room {
+          put_cell(x + k, y, cell | (style << 32))
+        }
+        k += 1
+        cell = c
+        if c < 32 || c == 127 {
+          cell = 63
+        }
+        shift = 8
+      } else {
+        if shift < 32 {
+          cell = cell | (c << (shift & 31))
+          shift += 8
+        }
+      }
+    }
+    i += 1
+  }
+  if k >= 0 && k < room {
+    put_cell(x + k, y, cell | (style << 32))
+  }
+  return 0
+}
+
+fn draw_panel(n: i64) -> i64
+  cost 10341
+{
+  let x = field(n, N_X)
+  let y = field(n, N_Y)
+  let w = field(n, N_W)
+  let h = field(n, N_H)
+  if w < 2 || h < 2 {
+    return 0
+  }
+  var i = 1
+  while i < 199 @bound(199) {
+    if i < w - 1 {
+      glyph(x + i, y, 148, 128)
+      glyph(x + i, y + h - 1, 148, 128)
+    }
+    i += 1
+  }
+  i = 1
+  while i < 59 @bound(59) {
+    if i < h - 1 {
+      glyph(x, y + i, 148, 130)
+      glyph(x + w - 1, y + i, 148, 130)
+    }
+    i += 1
+  }
+  glyph(x, y, 148, 140)
+  glyph(x + w - 1, y, 148, 144)
+  glyph(x, y + h - 1, 148, 148)
+  glyph(x + w - 1, y + h - 1, 148, 152)
+  return put_text(n, x + 2, y, (clamp(w - 4, 0, 200) << 8) | TITLE)
+}
+
+fn draw_button(n: i64) -> i64
+  cost 11999
+{
+  let x = field(n, N_X)
+  let y = field(n, N_Y)
+  let w = field(n, N_W)
+  let kind = field(n, N_KIND)
+  var style = PLAIN
+  if field(n, N_ACTION) == st[6] && st[6] != 0 {
+    style = REVERSE
+  }
+  var mark = 32
+  if kind == CHECK && field(n, N_STYLE) != 0 {
+    mark = 120
+  }
+  var i = 0
+  while i < 200 @bound(200) {
+    if i < w {
+      put_cell(x + i, y, 32 | (style << 32))
+    }
+    i += 1
+  }
+  if w < 4 {
+    return 0
+  }
+  put_cell(x, y, 91 | (style << 32))
+  if kind == CHECK {
+    put_cell(x + 1, y, mark | (style << 32))
+    put_cell(x + 2, y, 93 | (style << 32))
+    return put_text(n, x + 4, y, (clamp(w - 4, 0, 200) << 8) | style)
+  }
+  put_cell(x + w - 1, y, 93 | (style << 32))
+  return put_text(n, x + 2, y, (clamp(w - 4, 0, 200) << 8) | style)
+}
+
+fn draw_line(n: i64) -> i64
+  cost 3023
+{
+  let x = field(n, N_X)
+  let y = field(n, N_Y)
+  let w = field(n, N_W)
+  var full = w
+  if field(n, N_KIND) == METER {
+    let max = field(n, N_STYLE)
+    if max > 0 {
+      full = w * clamp(field(n, N_ACTION), 0, max) / max
+    }
+  }
+  var i = 0
+  while i < 200 @bound(200) {
+    if i < w {
+      if field(n, N_KIND) == RULE {
+        glyph(x + i, y, 148, 128)
+      } else {
+        if i < full {
+          put_cell(x + i, y, 226 | (150 << 8) | (136 << 16) | (ACCENT << 32))
+        } else {
+          glyph(x + i, y, 150, 145)
+        }
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+fn draw(n: i64) -> i64
+  cost 30248
+{
+  let kind = field(n, N_KIND)
+  if field(n, N_W) <= 0 || field(n, N_H) <= 0 {
+    return 0
+  }
+  if kind == PANEL {
+    draw_panel(n)
+  }
+  if kind == TEXT {
+    put_text(n, field(n, N_X), field(n, N_Y), (field(n, N_W) << 8) | (field(n, N_STYLE) & 255))
+  }
+  if kind == BUTTON || kind == CHECK {
+    draw_button(n)
+  }
+  if kind == RULE || kind == METER {
+    draw_line(n)
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- input
+
+fn is_target(n: i64) -> i64
+  cost 6
+{
+  let kind = field(n, N_KIND)
+  if (kind == BUTTON || kind == CHECK) && field(n, N_ACTION) > 0 {
+    return 1
+  }
+  return 0
+}
+
+# the action of the button after (step 1) or before (step -1) the focused one, round the frame; the first one when
+# the focused action is not in the frame
+fn neighbour(step: i64) -> i64
+  cost 4887
+{
+  let n = clamp(st[2], 0, 256)
+  var first = 0
+  var last = 0
+  var before = 0
+  var after = 0
+  var found = 0
+  var i = 0
+  while i < 256 @bound(256) {
+    if i < n && is_target(i) == 1 {
+      let a = field(i, N_ACTION)
+      if first == 0 {
+        first = a
+      }
+      if found == 1 && after == 0 {
+        after = a
+      }
+      if a == st[6] && found == 0 {
+        found = 1
+        before = last
+      }
+      last = a
+    }
+    i += 1
+  }
+  if found == 0 {
+    return first
+  }
+  if step > 0 {
+    if after == 0 {
+      return first
+    }
+    return after
+  }
+  if before == 0 {
+    return last
+  }
+  return before
+}
+
+export fn focus() -> i64 {
+  return st[6]
+}
+
+export fn set_focus(action: i64) -> i64 {
+  st[6] = action
+  return 0
+}
+
+# one input byte: Tab, j and the down arrow move to the next button, k and the up arrow to the one before; Enter and
+# Space give the action of the focused button; q gives QUIT; anything else gives 0
+export fn key(c: i64) -> i64 {
+  let mode = st[7]
+  if mode == 1 {
+    st[7] = 0
+    if c == 91 {
+      st[7] = 2
+      return 0
+    }
+  }
+  if mode == 2 {
+    st[7] = 0
+    if c == 65 || c == 68 {
+      st[6] = neighbour(-1)
+    }
+    if c == 66 || c == 67 {
+      st[6] = neighbour(1)
+    }
+    return 0
+  }
+  if c == 27 {
+    st[7] = 1
+    return 0
+  }
+  if c == 9 || c == 106 {
+    st[6] = neighbour(1)
+    return 0
+  }
+  if c == 107 {
+    st[6] = neighbour(-1)
+    return 0
+  }
+  if c == 13 || c == 10 || c == 32 {
+    return st[6]
+  }
+  if c == 113 {
+    return QUIT
+  }
+  return 0
+}
+
+# draws the laid out tree into the cells; the focus moves to the first button when its action is gone
+export fn render() -> i64
+  cost 7788232
+{
+  var i = 0
+  while i < 12000 @bound(12000) {
+    now[i] = 32
+    i += 1
+  }
+  let n = clamp(st[2], 0, 256)
+  var here = 0
+  i = 0
+  while i < 256 @bound(256) {
+    if i < n && is_target(i) == 1 && field(i, N_ACTION) == st[6] {
+      here = 1
+    }
+    i += 1
+  }
+  if here == 0 {
+    st[6] = neighbour(1)
+  }
+  i = 0
+  while i < 256 @bound(256) {
+    if i < n {
+      draw(i)
+    }
+    i += 1
+  }
+  return 0
+}
+
+export fn cell(x: i64, y: i64) -> i64 {
+  if x < 0 || y < 0 || x >= st[0] || y >= st[1] {
+    return 0
+  }
+  let at = y * st[0] + x
+  if at >= 0 && at < 12000 {
+    return now[at] & 4294967295
+  }
+  return 0
+}
+
+export fn cell_style(x: i64, y: i64) -> i64 {
+  if x < 0 || y < 0 || x >= st[0] || y >= st[1] {
+    return 0
+  }
+  let at = y * st[0] + x
+  if at >= 0 && at < 12000 {
+    return now[at] >> 32
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- the bytes for the terminal
+
+fn emit(c: i64) -> i64
+  cost 5
+{
+  let n = st[8]
+  if n >= 0 && n < 524288 {
+    outb[n] = u8(c & 255)
+    st[8] = n + 1
+  }
+  return 0
+}
+
+fn emit_number(v: i64) -> i64
+  cost 20
+{
+  if v >= 100 {
+    emit(48 + (v / 100 % 10))
+  }
+  if v >= 10 {
+    emit(48 + (v / 10 % 10))
+  }
+  return emit(48 + (v % 10))
+}
+
+fn csi() -> i64
+  cost 12
+{
+  emit(27)
+  return emit(91)
+}
+
+fn emit_style(style: i64) -> i64
+  cost 78
+{
+  csi()
+  emit(48)
+  let kind = style & 15
+  var code = 0
+  if kind == TITLE {
+    code = 1
+  }
+  if kind == MUTED {
+    code = 2
+  }
+  if kind == ACCENT {
+    code = 36
+  }
+  if kind == DANGER {
+    code = 31
+  }
+  if kind == GOOD {
+    code = 32
+  }
+  if code > 0 {
+    emit(59)
+    emit_number(code)
+  }
+  if (style & REVERSE) != 0 {
+    emit(59)
+    emit(55)
+  }
+  return emit(109)
+}
+
+# the next flush draws every cell
+export fn invalidate() -> i64 {
+  st[9] = 1
+  return 0
+}
+
+fn emit_cell(v: i64) -> i64
+  cost 28
+{
+  emit(v & 255)
+  if ((v >> 8) & 255) != 0 {
+    emit(v >> 8)
+  }
+  if ((v >> 16) & 255) != 0 {
+    emit(v >> 16)
+  }
+  if ((v >> 24) & 255) != 0 {
+    emit(v >> 24)
+  }
+  return 0
+}
+
+# the number of bytes to write to the terminal for the cells that changed since the last flush
+export fn flush() -> i64
+  cost 2220122
+{
+  st[8] = 0
+  let whole = st[9]
+  if whole == 1 {
+    csi()
+    emit(50)
+    emit(74)
+  }
+  let cols = st[0]
+  let total = clamp(cols * st[1], 0, 12000)
+  var at = -1
+  var style = -1
+  var i = 0
+  while i < 12000 @bound(12000) {
+    if i < total && cols > 0 {
+      let v = now[i]
+      if whole == 1 || v != old[i] {
+        if at != i || i % cols == 0 {
+          csi()
+          emit_number(i / cols + 1)
+          emit(59)
+          emit_number(i % cols + 1)
+          emit(72)
+        }
+        if (v >> 32) != style {
+          style = v >> 32
+          emit_style(style)
+        }
+        emit_cell(v & 4294967295)
+        at = i + 1
+        old[i] = v
+      }
+    }
+    i += 1
+  }
+  if style > 0 {
+    emit_style(0)
+  }
+  st[9] = 0
+  return st[8]
+}
+
+export fn out_at(i: i64) -> i64 {
+  return i64(outb[i & 524287])
+}
