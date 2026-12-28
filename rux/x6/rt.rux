@@ -366,11 +366,13 @@ fn g_bind(r_image: arena u8, r_out: arena u8, r_globals: arena i64, i: i64, r: i
   return 0
 }
 
-# g_chan(i, r, op): ChanSend, ChanTrySend, ChanRecv, ChanTryRecv, ChanRecvVal, ChanClose. A scalar
+# g_chan(i, r, op): ChanSend, ChanTrySend, ChanRecv, ChanTryRecv, ChanRecvVal, ChanClose, ChanRecvRes, ChanTryRecvRes. A scalar
 # channel takes a value node (b) and yields the status; a region channel takes the source or
 # destination region slot in b. The runtime routines (rux/rt/sys.S) get the header address in
-# A0, the cap in A3, the max bytes in A4, the mode (1: non-blocking) in A5 and the stride in A6.
-fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena i64, i: i64, r: i64, op: i64) -> i64 {
+# A0, the cap in A3, the max bytes in A4, the mode (1: non-blocking) in A5 and the stride in A6. ChanRecvRes and
+# ChanTryRecvRes receive a region like ChanRecv and ChanTryRecv, but when the system refuses the memory for it the result is
+# -12 (ENOMEM) and not trap 74: the item stays in the channel and the region is empty.
+fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena i64, i: i64, r: i64, op0: i64) -> i64 {
   var slot
   var kd
   var kind
@@ -384,6 +386,16 @@ fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena 
   var bytes
   var src
   var ee
+  var op
+  var res
+  var refused
+  refused = 0
+  op = op0
+  res = 0
+  if op0 == opcode::CHANRECVRES || op0 == opcode::CHANTRYRECVRES {
+    op = op0 - 13
+    res = 1
+  }
   if op == opcode::CHANRECVVAL {
     base::r15op(r_out, r_globals, "0x81", 7, "RT_CLGOT")
     base::e4(r_out, r_globals, 0)
@@ -467,8 +479,24 @@ fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena 
       if rsz == 0 {
         rsz = 4096
       }
-      own_unmap(r_out, r_globals, src, es)
-      mmap(r_out, r_globals, r_12, rsz, "0x4022")
+      refused = 0
+      if res == 0 {
+        own_unmap(r_out, r_globals, src, es)
+        mmap(r_out, r_globals, r_12, rsz, "0x4022")
+      } else {
+        mmap_call(r_out, r_globals, rsz, "0x4022")
+        let got_mem = base::jcc(r_out, r_globals, "0x86")
+        base::eh(r_out, r_globals, "0x31C0", 2)
+        base::stg(r_out, r_globals, defs::RAX, base::rdisp(src, 1))
+        base::movi(r_out, r_globals, defs::RAX, -12)
+        base::stn(r_out, r_globals, defs::RAX, r)
+        refused = base::jmp(r_out, r_globals)
+        base::patch_here(r_out, r_globals, got_mem)
+        # the old buffer goes only now that there is a new one
+        base::stg(r_out, r_globals, defs::RAX, "RT_ARG1")
+        own_unmap(r_out, r_globals, src, es)
+        base::ldg(r_out, r_globals, defs::RAX, "RT_ARG1")
+      }
       base::stg(r_out, r_globals, defs::RAX, base::rdisp(src, 0))
       gen::own_bit(r_out, r_globals, "0xAF", src)
       base::movi(r_out, r_globals, defs::RAX, mx)
@@ -491,6 +519,9 @@ fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena 
       base::r15op(r_out, r_globals, "0x3B", defs::RAX, base::rdisp(src, 2))
       base::trap_if(r_out, r_globals, r_12, "0x87", 74)
       base::stg(r_out, r_globals, defs::RAX, dl)
+      if res == 1 {
+        base::patch_here(r_out, r_globals, refused)
+      }
     }
     if is_close {
       gen::rtcall(r_out, r_globals, "RTE_CHAN_CLOSE")
@@ -985,6 +1016,13 @@ fn g_ffi(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: ar
 
 # mmap(size, flags): emit an anonymous read/write mmap of `size` bytes; result in rax, trap 74
 fn mmap(r_out: arena u8, r_globals: arena i64, r_12: arena i64, size: i64, flags: i64) -> i64 {
+  mmap_call(r_out, r_globals, size, flags)
+  base::trap_if(r_out, r_globals, r_12, "0x87", 74)
+  return 0
+}
+
+# mmap_call(size, flags): the mmap and the compare of its result: `ja` (0x87) when the system refused it
+fn mmap_call(r_out: arena u8, r_globals: arena i64, size: i64, flags: i64) -> i64 {
   base::eh(r_out, r_globals, "0x31FF", 2)
   base::movi(r_out, r_globals, defs::RSI, size)
   base::eh(r_out, r_globals, "0xBA03000000", 5)
@@ -995,6 +1033,5 @@ fn mmap(r_out: arena u8, r_globals: arena i64, r_12: arena i64, size: i64, flags
   base::eh(r_out, r_globals, "0xB809000000", 5)
   base::eh(r_out, r_globals, "0x0F05", 2)
   base::eh(r_out, r_globals, "0x483D00F0FFFF", 6)
-  base::trap_if(r_out, r_globals, r_12, "0x87", 74)
   return 0
 }

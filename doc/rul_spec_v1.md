@@ -249,6 +249,9 @@ Byte:  8..11 (32-bit)                       12..15 (32-bit)
 10. **Post-`v1.0` Fail Exit (`0x93` — 1 opcode, no capability)**:
    - `0x93` `FailExit`: Terminate immediately with exit code `63` when a compiler-emitted runtime contract (`requires`, `ensures`, `invariant`) fails. No operands (`in_a = in_b = 0`, `proof_idx = 0`), no capability requirement, bottom typestate `⊥` as `SysExit`. Separate from `SysExit` (`0x78`), which still requires `CAP_STDIO` for every user exit code. The opcode is assigned by a minor release (design entry `D-M46` in `doc/design/rux-proof.md`); the minor-version bump of the image header is not yet applied by the selfhost assembler.
 
+11. **Post-`v1.0` Region Receives with an Error (`0x94..=0x95` — 2 opcodes)**:
+   - `0x94` `ChanRecvRes`, `0x95` `ChanTryRecvRes`: `ChanRecv` and `ChanTryRecv` of a `Region` channel (a scalar channel is refused), same operands, capabilities and typestate (`Moved -> Owned`). When the system refuses the memory for the destination region they yield `-12` (`-ENOMEM`) instead of trap 74: no item is taken from the channel and the region has length 0. `rux` writes them for `res_recv` and `res_try_recv` (`doc/design/error-handling.md`, phase Q5) and drops the region on that path with `RegionDrop`.
+
 ### 2.5. Sections 5a (`const_data`), 5b (`RLMK` v1) & 5c (`RLFF` v1)
 
 - **Section 5a (`const_data`, max `8 MiB`)**: Stores immutable payloads referenced by `ConstDataSeg` (`9`), `BrTableSpec` (`11`), and `CallTable` (`12`). Ranges in proof-table order MUST be strictly ascending, non-overlapping, and within `const_data_bytes` (`InvalidConstDataTable` otherwise).

@@ -1,0 +1,93 @@
+cap auto
+
+# C5: a region through a channel. After Ok the receiver owns the region, after Err it is dropped, so the next receive needs no
+# drop. An Err of res_try_send leaves the region with the sender, which can send it again.
+chan q: cap 1 kind arena i64 max 8
+
+arena a: i64 slot 0 min 0 max 8
+arena b: i64 slot 1 min 0 max 8
+
+fn fill(v: i64) -> i64 {
+  new(a, 2)
+  a[1] = v
+  return 0
+}
+
+entry fn main() -> i64 {
+  var bits = 0
+  var got = 0
+  drop(b)
+  let r0 = res_try_recv(q, b)
+  switch r0 {
+    SysResult.Ok(n) => { sys_exit(40) }
+    SysResult.Err(e) => { bits = bits | i64(e == EAGAIN) }
+  }
+  new(b, 0)
+  fill(5)
+  let s1 = res_try_send(q, a)
+  switch s1 {
+    SysResult.Ok(n) => {
+      new(a, 0)
+      bits = bits | i64(n == 0) * 2
+    }
+    SysResult.Err(e) => { sys_exit(41 + i64(e == 0)) }
+  }
+  fill(6)
+  # full: the region stays here with its contents
+  let s2 = res_try_send(q, a)
+  switch s2 {
+    SysResult.Ok(n) => { sys_exit(43) }
+    SysResult.Err(e) => {
+      if e == EAGAIN {
+        if 1 < len(a) {
+          bits = bits | i64(a[1] == 6) * 4
+        }
+      }
+    }
+  }
+  drop(b)
+  let r1 = res_recv(q, b)
+  switch r1 {
+    SysResult.Ok(n) => {
+      if n == 1 && len(b) == 2 {
+        if 1 < len(b) {
+          got = b[1]
+        }
+      }
+    }
+    SysResult.Err(e) => { sys_exit(44 + i64(e == 0)) }
+  }
+  bits = bits | i64(got == 5) * 8
+  let s3 = res_send(q, a)
+  switch s3 {
+    SysResult.Ok(n) => { bits = bits | i64(n == 0) * 16 }
+    SysResult.Err(e) => { sys_exit(46 + i64(e == 0)) }
+  }
+  let c = close(q)
+  drop(b)
+  var i = 0
+  while i < 3 {
+    i += 1
+    let r = res_recv(q, b)
+    switch r {
+      SysResult.Ok(n) => {
+        if n == 0 {
+          bits = bits | i64(len(b) == 0 && got == 6) * 32
+          sys_exit(bits)
+        }
+        if 1 < len(b) {
+          got = b[1]
+        }
+        drop(b)
+      }
+      SysResult.Err(e) => { sys_exit(48 + i64(e == 0)) }
+    }
+  }
+  new(a, 0)
+  new(b, 0)
+  return 0
+}
+
+# case
+# exit: 63
+# --- stdout

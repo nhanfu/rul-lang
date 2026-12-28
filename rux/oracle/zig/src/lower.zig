@@ -438,6 +438,9 @@ pub const Lower = struct {
     stmt_call: ?*const ast.Expr = null,
     /// the call that a let or a return takes as a SysResult
     sr_at: ?*const ast.Expr = null,
+    /// the region whose state the next statement, the switch on a SysResult, settles: `recv`: owned after Ok, dropped after
+    /// Err; else (try_send) the other way round
+    sr_reg: ?struct { ri: usize, recv: bool, name: []const u8 = "", pos: Pos, text: []const u8 } = null,
 
     const LoopInfo = struct { label: ?[]const u8, id: u32, block_idx: usize, loop_idx: usize, depth_lease: usize, depth: u32 = 0 };
 
@@ -1963,12 +1966,18 @@ pub const Lower = struct {
         if (diverge) self.cap_need |= Cap.DIVERGE;
     }
 
+    /// `res_X` for the call X that a program wrote as res_X, else the name
+    fn asWritten(self: *Lower, name: []const u8) []const u8 {
+        if (self.cap_name) |c| if (parse.resSys(c)) |x| if (std.mem.eql(u8, x, name)) return c;
+        return name;
+    }
+
     fn needTask(self: *Lower, e: *const ast.Expr, name: []const u8, diverge: bool) Error!void {
         self.cap_need |= Cap.TASK;
         if (diverge) self.cap_need |= Cap.DIVERGE;
         if (self.cap_auto) return;
         if ((self.cap_mask & Cap.TASK) == 0 and self.opts.check) return self.failD(e.pos, "missing capability for", self.cap_name orelse name);
-        if (diverge and (self.cap_mask & Cap.DIVERGE) == 0 and self.opts.check) return self.failD(e.pos, "missing capability DIVERGE for", name);
+        if (diverge and (self.cap_mask & Cap.DIVERGE) == 0 and self.opts.check) return self.failD(e.pos, "missing capability DIVERGE for", self.asWritten(name));
     }
 
     fn concCall(self: *Lower, e: *const ast.Expr, name: []const u8, args: []*ast.Expr, dest: Dest) Error!?Op {
@@ -1991,9 +2000,10 @@ pub const Lower = struct {
             try self.needTask(e, name, co.diverge);
             const want: usize = if (co.has_val or eq(u8, name, "recv") or eq(u8, name, "try_recv")) 2 else 1;
             const min: usize = if (eq(u8, name, "recv") or eq(u8, name, "try_recv")) 1 else want;
-            if (args.len < min or args.len > want) return self.failD(e.pos, "wrong number of arguments for", name);
+            if (args.len < min or args.len > want) return self.failD(e.pos, "wrong number of arguments for", self.asWritten(name));
             const ch = try self.chanByName(args[0]);
             var b: []const u8 = "0";
+            var opn = co.op;
             if (args.len == 2) {
                 if (ch.region_ty != null) {
                     try self.rpOwn(args[1]);
@@ -2005,6 +2015,15 @@ pub const Lower = struct {
                     } else if (eq(u8, name, "recv")) {
                         self.f_rstate[ri] = 0;
                     }
+                    const res = self.cap_name != null and parse.resSys(self.cap_name.?) != null;
+                    if (res and !eq(u8, name, "send")) {
+                        const recv = !eq(u8, name, "try_send");
+                        if (recv) {
+                            opn = if (eq(u8, name, "recv")) "ChanRecvRes" else "ChanTryRecvRes";
+                        } else try self.checkOwned(args[1].pos, r.name);
+                        self.f_rstate[ri] = 1;
+                        self.sr_reg = .{ .ri = ri, .recv = recv, .pos = args[1].pos, .text = exprText(args[1]) };
+                    }
                     b = try self.fmt("{d}", .{r.slot});
                 } else {
                     const xv = try self.expr(args[1], .none);
@@ -2014,11 +2033,11 @@ pub const Lower = struct {
                     b = v.text;
                 }
             }
-            return try self.node(dest, .i64, "{s} i64x1 a={d} b={s}", .{ co.op, if (eq(u8, name, "recv_val")) 0 else ch.idx, b });
+            return try self.node(dest, .i64, "{s} i64x1 a={d} b={s}", .{ opn, if (eq(u8, name, "recv_val")) 0 else ch.idx, b });
         }
         if (eq(u8, name, "spawn")) {
             try self.needTask(e, name, true);
-            if (args.len < 1 or args.len > 2) return self.failD(e.pos, "wrong number of arguments for", name);
+            if (args.len < 1 or args.len > 2) return self.failD(e.pos, "wrong number of arguments for", self.asWritten(name));
             if (args[0].data != .name) return self.fail(args[0].pos, "expected a worker function name in");
             const fi = self.fn_index.get(args[0].data.name) orelse return self.failD(args[0].pos, "unknown function", args[0].data.name);
             const f = &self.fns.items[fi];
@@ -2599,6 +2618,11 @@ pub const Lower = struct {
 
     fn stmt(self: *Lower, s: *const ast.Stmt) Error!void {
         try self.comment(s.pos);
+        if (self.sr_reg) |g| {
+            const at = if (s.data == .if_ and s.data.if_.sr_arm != null) s.data.if_.cond.data.binary.a else null;
+            if (at == null or at.?.data != .name or !std.mem.eql(u8, at.?.data.name, g.name))
+                return self.failD(g.pos, "the statement after a receive or a `res_try_send` of a region must be the switch on its result:", g.text);
+        }
         switch (s.data) {
             .let => |l| {
                 if (self.rv_of.get(@intFromPtr(s))) |rg| return self.recLet(l.name, l.init, rg);
@@ -2919,6 +2943,7 @@ pub const Lower = struct {
             if (want != null) return self.failD(npos, "SysResult is only the result type of a function:", name);
             const x = try self.expr(ie, .{ .label = name });
             try self.bind(.{ .name = name, .kind = .label, .op = .{ .text = x.text, .ty = .i64, .lit = null, .lane = x.lane }, .is_let = true, .sr = .{ .depth = self.depth, .pos = npos } });
+            if (self.sr_reg != null) self.sr_reg.?.name = name;
             return;
         }
         if (std.mem.eql(u8, name, "_")) {
@@ -3090,7 +3115,16 @@ pub const Lower = struct {
         };
     }
 
+    /// at the start of an arm of the switch that settles the state of a region: gone: it is dropped in this arm, else owned
+    fn srRegion(self: *Lower, ri: usize, gone: bool) Error!void {
+        self.f_rstate[ri] = @intFromBool(gone);
+        const r = self.regions.items[ri];
+        if (gone) try self.emitLine("RegionDrop {s} {d}", .{ laneOf(r.ty), r.slot });
+    }
+
     fn ifStmt(self: *Lower, pos: Pos, cond: *const ast.Expr, then: []const ast.Stmt, els: ?[]const ast.Stmt, sr_arm: ?Pos) Error!void {
+        const pnd = self.sr_reg;
+        self.sr_reg = null;
         if (sr_arm != null) try self.srTake(cond.data.binary.a);
         const c = try self.condition(cond);
         try self.recHeal();
@@ -3102,7 +3136,9 @@ pub const Lower = struct {
         self.depth += 1;
         defer self.depth -= 1;
         self.f_unreach = false;
+        if (pnd) |g| try self.srRegion(g.ri, g.recv);
         try self.lowerBlock(then);
+        if (pnd != null) try self.srGone(then);
         const un1 = self.f_unreach;
         const m1 = self.f_moved;
         const rm1 = if (un1) rm0 else self.f_rmv;
@@ -3115,7 +3151,9 @@ pub const Lower = struct {
         if (els) |e| {
             @memcpy(self.f_rstate, entry);
             try self.emitLine("Else", .{});
+            if (pnd) |g| try self.srRegion(g.ri, !g.recv);
             try self.lowerBlock(e);
+            if (pnd != null) try self.srGone(e);
             s2 = try self.alloc.dupe(u8, self.f_rstate);
         }
         _ = self.f_frames.pop();
@@ -3124,8 +3162,9 @@ pub const Lower = struct {
         if (un2) self.f_rmv = rm1 else self.f_rmv |= rm1;
         if (un2) self.f_moved = m1;
         self.f_unreach = un1 and un2;
-        const d1 = blockDiverges(then);
-        const d2 = if (els) |e| blockDiverges(e) else false;
+        // an arm that ends the program does not come to the end of the switch with its state of the region
+        const d1 = blockDiverges(then) or (pnd != null and un1);
+        const d2 = if (els) |e| blockDiverges(e) or (pnd != null and un2) else false;
         if (d1 and !d2) {
             @memcpy(self.f_rstate, s2);
         } else if (d2 and !d1) {
@@ -7939,6 +7978,19 @@ pub const Lower = struct {
             .assign => |a| r |= rdi(srRd(a.lhs, nt, false) or srRd(a.rhs, nt, false)),
         };
         return r;
+    }
+
+    /// an arm that ends the program: a FailExit that no run reaches tells the verifier so (a noreturn call does not)
+    fn srGone(self: *Lower, arm: []const ast.Stmt) Error!void {
+        if (self.f_unreach or !try self.srEnds(arm)) return;
+        try self.emitLine("_ = FailExit", .{});
+        self.f_unreach = true;
+    }
+
+    /// every path of the arm (`let x = r`, then its statements) ends in sys_exit, a noreturn call, a return or a jump
+    fn srEnds(self: *Lower, arm: []const ast.Stmt) Error!bool {
+        var loops: std.ArrayList(SrLoop) = .empty;
+        return try self.srWalk(arm, 1, arm[0].data.let.name, &loops) < 0;
     }
 
     fn srErrArm(self: *Lower, then: []const ast.Stmt, at: Pos) Error!void {
