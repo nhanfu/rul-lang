@@ -3416,9 +3416,19 @@ pub const Lower = struct {
     const FieldAt = struct { slot: i64, kind: FieldKind, ty: []const u8, addr: Op, shift: []const u8 = "" };
 
     /// the address of `r[i].path` or `r[i].path[j]` in the region of structs r
+    /// `R[i].f` is read as a path into a region of structs only when R was declared above (the parser decides)
+    fn declaredAbove(self: *Lower, name: []const u8, decl: Pos, fpos: Pos) Error!void {
+        if (!std.mem.eql(u8, origName(name), name)) return;
+        const fi = self.f orelse return;
+        if (fi.decl.file.len != 0) return;
+        if (decl.line > fpos.line or (decl.line == fpos.line and decl.col > fpos.col))
+            return self.fail(.{ .line = fpos.line, .col = fpos.col - 1 }, "the element is not a record: the region does not hold records");
+    }
+
     fn fieldAddr(self: *Lower, e: *const ast.Expr) Error!FieldAt {
         const ix = e.data.index;
         const r = self.findRegion(ix.base) orelse return self.fail(e.pos, "only a region can be indexed");
+        if (r.rec != null) try self.declaredAbove(r.name, r.pos, ix.field_pos);
         const lay = r.rec orelse return self.failD(ix.field_pos, "no such field in the record:", ix.field.?);
         try self.checkOwned(e.pos, ix.base);
         var cur = lay;
@@ -4824,6 +4834,7 @@ pub const Lower = struct {
         const ix = e.data.index;
         const pl = self.boundPool(ix.base) orelse return null;
         const fp = ix.field orelse return self.failD(e.pos, "a field that holds a record is not a value, name one of its fields:", origName(ix.base));
+        try self.declaredAbove(pl.name, pl.pos, ix.field_pos);
         const pr = try self.bElem(pl, ix.idx);
         return try self.bWalk(try self.blayout(pl.bs.?, pl.pos), pr, fp, ix.field_pos);
     }
