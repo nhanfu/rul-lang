@@ -386,7 +386,7 @@ only what it uses, and `ord_asc`, `ord_desc` or `auto_key` when it needs that or
   the producer of R16 looks at the last facts only, and copies of one fact filled its list. Consequence example: the second `byte_at` in one
   function was refused although it was correct. The facts are the same as before, so nothing new is trusted.
 - D-D30. Storage. Zig passes an allocator; Rux has none. A container that grows takes a window of one region, `store_mem`: it starts empty, grows
-  with `grow`, up to 4194304 words (32 MB), and `store::deinit` frees it with `free`. `deinit` of a container gives its window back to a list
+  with `grow`, up to 4194304 words (32 MB), and `store::deinit` frees it with `free` (it panics while a container still has a window). `deinit` of a container gives its window back to a list
   of free windows of that size. A container of fixed size is wholly inside its own region. Reason: a region number is fixed in the code, so
   one copy of generic code can serve many containers only inside one region (D-D27). Other choice: one region for each container.
   Consequence example: two `ArrayList<i64>` would need two copies of the code. The cost: the 32 MB are shared; a hash map, a list and a
@@ -448,8 +448,8 @@ only what it uses, and `ord_asc`, `ord_desc` or `auto_key` when it needs that or
 ### Gaps
 
 - No milestone needed a new kernel rule, and the kernel file is unchanged.
-- Windows. `store::get` checks its index against the length of `store_mem`, not against the window. A fault in a container could change another
-  container, inside the region. To prove it, the kernel would need a rule about a table of disjoint ranges: from `lo_i <= x < hi_i`, `lo_j <= y < hi_j`
+- Windows. Since B4 (`chore-plan.md`) a window belongs to an `opaque` `Block`, and `store::get` checks its index against the window and against the
+  length of `store_mem`, at run time: a container cannot reach the window of another one. That windows do not overlap is not proved. To prove it, the kernel would need a rule about a table of disjoint ranges: from `lo_i <= x < hi_i`, `lo_j <= y < hi_j`
   and `i != j` in a table with `hi_k <= lo_(k+1)`, conclude `x != y`. The table changes at run time, so an invariant over a region is needed first.
 - An enum member as an index (`p.items[Color.red]`) is refused by the generator, which does not know its value. `earr::key(p, Color.red)` works.
 - When the scope of an `i64` `var` ends, the compiler may give its place to an `f64` local, and the verifier refuses the program
