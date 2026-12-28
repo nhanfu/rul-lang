@@ -686,7 +686,8 @@ pub const Lower = struct {
                     }
                     if (self.regions.items.len >= 64) return self.fail(it.pos, "too many regions (64 at most)");
                     try self.regions.append(self.alloc, .{ .name = r.name, .ty = r.ty, .rec = rec, .slot = slot, .lo = lo, .hi = hi, .lo_text = lo_text, .hi_text = hi_text, .io = r.io, .pos = it.pos, .exported = r.exported, .imported = r.imported, .fixed = r.fixed, .uni = uni, .ustride = ustride, .ulen = ulen });
-                    if (r.ty.ext()) return self.failD(r.name_pos, "a region or channel element cannot be a sized integer or f32:", r.name);
+                    // f32 elements are f64 cells rounded before each store; an input or output region would hold other values
+                    if (r.ty.ext() and (r.ty != .f32 or r.io != .plain)) return self.failD(r.name_pos, "a region or channel element cannot be a sized integer or f32:", r.name);
                 },
                 .chan => |c| {
                     if (self.chans.items.len >= 16) return self.fail(it.pos, "too many channels (16 at most)");
@@ -1376,6 +1377,7 @@ pub const Lower = struct {
                 if (args.len != 2) return self.failD(e.pos, "wrong number of arguments for", name);
                 const ri = try self.regionAny(args[0]);
                 const r = self.regions.items[ri];
+                if (r.ty == .f32) return self.failD(args[0].pos, "a column operation does not work on an f32 region yet:", exprText(args[0]));
                 const len = try self.lenNode(args[1]);
                 if (r.ty == .bool) {
                     self.last_mask_lane = ln.lane;
@@ -1390,6 +1392,7 @@ pub const Lower = struct {
                 if (args.len != 3) return self.failD(e.pos, "wrong number of arguments for", name);
                 const ri = try self.regionAny(args[0]);
                 const r = self.regions.items[ri];
+                if (r.ty == .f32) return self.failD(args[0].pos, "a column operation does not work on an f32 region yet:", exprText(args[0]));
                 const len = try self.lenNode(args[1]);
                 const v = try self.expr(args[2], .none);
                 const lane: []const u8 = if (r.ty == .bool) self.last_mask_lane else "f64x8";

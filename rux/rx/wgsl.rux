@@ -1,0 +1,1179 @@
+# rux/rx/wgsl.rux: checks the body of one `gpu kernel fn` and writes its WGSL (doc/design/gpu-rux.md).
+#
+# The check is a white list: a statement or expression that is not named here is refused, so a kernel that passes has a
+# WGSL form. The same body is compiled as ordinary Rux for the simulator, where the types and the index bounds are proved.
+# What this pass adds:
+# - no function calls and no region other than the ones `on gpu`;
+# - every i64 value fits in 32 bits (WGSL has no i64): an interval is kept for each expression;
+# - every loop ends within its @bound without a run-time check;
+# - no two invocations write the same element: an array that a kernel writes is read and written only at
+#   `gpu_id()`, or at `K * gpu_id() + C` with 0 <= C < K and one K for the array.
+
+use rx.defs
+use rx.base
+use rx.gen2
+use rx.parse1
+use rx.gpud
+
+data d0 {
+K_W_GPU_ID = "gpu_id"
+K_W_LET = "let"
+K_W_VAR = "var"
+K_W_IF = "if"
+K_W_ELSE = "else"
+K_W_WHILE = "while"
+K_W_RETURN = "return"
+K_W_BREAK = "break"
+K_W_LEN = "len"
+K_W_F32 = "f32"
+K_W_F64 = "f64"
+K_W_I64 = "i64"
+K_W_BOOL = "bool"
+K_W_BOUND = "bound"
+K_E_STMT = "a gpu kernel holds only let, var, if, while, break, return and assignments:"
+K_E_EXPR = "this expression is not allowed in a gpu kernel:"
+K_E_CALL = "a gpu kernel cannot call functions:"
+K_E_NAME = "this name is not a parameter or a local of the kernel, or an array on gpu:"
+K_E_SHADOW = "a name is bound once in a gpu kernel and is not the name of an array:"
+K_E_I32 = "cannot show that this i64 value fits in 32 bits (WGSL has no i64)"
+K_E_TYPE = "the operand types do not fit this operator in a gpu kernel"
+K_E_F64 = "a gpu kernel has no f64: write f32(2.0), or f32(f64(i)) for an i64 i"
+K_E_DIV = "a gpu kernel divides an i64 only by a positive literal"
+K_E_BITS = "bit operators and shifts are not supported in a gpu kernel yet"
+K_E_ASSIGN = "an i64 var of a gpu kernel changes only as the counter of its loop:"
+K_E_LOOP = "a loop of a gpu kernel is `var j = 0` then `while j < N @bound(B)` with one `j += S` in the body"
+K_E_TRIPS = "the loop can run more often than its @bound"
+K_E_RO = "a gpu kernel cannot write a readonly array:"
+K_E_RACE = "two invocations could use the same element: an array that the kernel writes is indexed by gpu_id(), or K * gpu_id() + C with 0 <= C < K:"
+K_E_STRIDE = "this array is used with two different strides:"
+K_E_BIG = "the gpu kernel is too large"
+K_E_RET = "`return` in a gpu kernel is the last statement of a block and returns no value"
+K_E_SYNTAX = "a gpu kernel: unexpected token"
+K_E_BINDINGS = "a gpu kernel uses more than 8 arrays, the WebGPU limit per stage"
+K_W_KFN = "@compute @workgroup_size(256)\x0afn k_"
+K_W_KSIG = "(@builtin(global_invocation_id) gid: vec3<u32>) {\x0a  if (gid.x >= p_"
+K_W_KRET = ".count) {\x0a    return;\x0a  }\x0a  let gpu_id_ = i32(gid.x);\x0a"
+K_W_U = "u_"
+K_W_PNAME = "p_"
+K_W_SLET = "let "
+K_W_SVAR = "var "
+K_W_SIF = "if ("
+K_W_SELSE = "} else "
+K_W_SWHILE = "while ("
+K_W_SOPEN = ") {\x0a"
+K_W_BOPEN = "{\x0a"
+K_W_CLOSE = "}\x0a"
+K_W_SEMI = ";\x0a"
+K_W_EQ = " = "
+K_W_COLON = ": "
+K_W_SI32 = "i32"
+K_W_SF32 = "f32"
+K_W_SBOOL = "bool"
+K_W_SRET = "return;\x0a"
+K_W_SBREAK = "break;\x0a"
+K_W_GID = "gpu_id_"
+K_W_LENP = "len_"
+K_W_DOT = "."
+K_W_CONVF = "f32("
+K_W_ISUF = "i"
+K_W_FSUF = "f"
+K_W_STRUCT = "struct P_"
+K_W_SCOUNT = " {\x0a  count: u32,\x0a"
+K_W_SEND = "}\x0a@group(1) @binding("
+K_W_SUNI = ") var<uniform> p_"
+K_W_SPT = ": P_"
+K_W_SGRP = "@group(0) @binding("
+K_W_SRO = ") var<storage, read> u_"
+K_W_SRW = ") var<storage, read_write> u_"
+K_W_SARR = ": array<f32>;\x0a"
+K_W_COMMA = ",\x0a"
+K_H_REG = "// region "
+K_H_SLOT = " slot "
+K_H_RO = " ro max "
+K_H_RW = " rw max "
+K_H_KERN = "// kernel "
+K_H_BIND = " binding "
+K_H_PARAMS = " params count:u32"
+K_H_PI = ":i32"
+K_H_PF = ":f32"
+K_H_PL = " len:"
+}
+
+# ---------------------------------------------------------------- the WGSL text
+
+fn w(r_ob: region i64, c: i64) -> i64 {
+  let n = r_ob[gpud::WLEN]
+  if n < gpud::WTEXT_MAX {
+    r_ob[gpud::WTEXT + n] = c
+    r_ob[gpud::WLEN] = n + 1
+  }
+  return 0
+}
+
+fn ws(r_ob: region i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    w(r_ob, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# wt(t): the text of token t
+fn wt(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var i = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  loop {
+    break if !(i < e)
+    w(r_ob, i64(r_src[i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn wn(r_ob: region i64, v: i64) -> i64 {
+  var x = v
+  if x < 0 {
+    w(r_ob, 45)
+    x = 0 - x
+  }
+  var d = 1
+  loop {
+    break if x / d < 10
+    d = d * 10
+  }
+  loop {
+    break if d == 0
+    w(r_ob, 48 + (x / d) % 10)
+    d = d / 10
+  }
+  return 0
+}
+
+fn ind(r_ob: region i64, depth: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < depth)
+    w(r_ob, 32)
+    w(r_ob, 32)
+    i = i + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- tokens
+
+fn tk(r_toks: region i64, t: i64) -> i64 {
+  return r_toks[(t << 2) + defs::TK_KIND]
+}
+
+fn cur(r_toks: region i64, r_ob: region i64) -> i64 {
+  return tk(r_toks, r_ob[gpud::CUR])
+}
+
+fn adv(r_ob: region i64) -> i64 {
+  let t = r_ob[gpud::CUR]
+  r_ob[gpud::CUR] = t + 1
+  return t
+}
+
+fn die(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, off: i64, len: i64) -> i64 {
+  base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, off, len)
+  return 0
+}
+
+fn diet(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, off: i64, len: i64) -> i64 {
+  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, off, len)
+  return 0
+}
+
+fn need(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, kind: i64) -> i64 {
+  if cur(r_toks, r_ob) != kind {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[gpud::CUR], "K_E_SYNTAX.off", "K_E_SYNTAX.len")
+  }
+  return adv(r_ob)
+}
+
+fn is_word(r_src: region u8, r_toks: region i64, t: i64, off: i64, len: i64) -> i64 {
+  if tk(r_toks, t) != defs::T_IDENT {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, off, len)
+}
+
+# find_reg(t): the region named by token t, -1 when none
+fn find_reg(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NREG])
+    if base::tkeqt(r_src, r_toks, t, r_ob[gpud::REGS + 8 * i]) == 1 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn find_sym(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var i = r_ob[gpud::NSYM] - 1
+  loop {
+    break if i < 0
+    if base::tkeqt(r_src, r_toks, t, r_ob[gpud::SYMS + 8 * i]) == 1 {
+      return i
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+fn add_sym(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, tf: i64, lo: i64, hi: i64) -> i64 {
+  if 0 <= find_sym(r_src, r_toks, r_ob, t) || 0 <= find_reg(r_src, r_toks, r_ob, t) {
+    diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_SHADOW.off", "K_E_SHADOW.len")
+  }
+  let n = r_ob[gpud::NSYM]
+  if !(n < gpud::SYM_MAX) {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_BIG.off", "K_E_BIG.len")
+  }
+  r_ob[gpud::SYMS + 8 * n] = t
+  r_ob[gpud::SYMS + 8 * n + 1] = tf / 16
+  r_ob[gpud::SYMS + 8 * n + 2] = lo
+  r_ob[gpud::SYMS + 8 * n + 3] = hi
+  r_ob[gpud::SYMS + 8 * n + 4] = tf % 16
+  r_ob[gpud::NSYM] = n + 1
+  return n
+}
+
+# ---------------------------------------------------------------- expressions
+
+fn node(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, kt: i64, t: i64, a: i64, b: i64) -> i64 {
+  let n = r_ob[gpud::NNODE]
+  if !(n < gpud::NODE_MAX) {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_BIG.off", "K_E_BIG.len")
+  }
+  let at = gpud::NODES + 8 * n
+  r_ob[at] = kt / 16
+  r_ob[at + 1] = t
+  r_ob[at + 2] = a
+  r_ob[at + 3] = b
+  r_ob[at + 4] = kt % 16
+  r_ob[at + 5] = 0
+  r_ob[at + 6] = 0
+  r_ob[at + 7] = 0
+  r_ob[gpud::NNODE] = n + 1
+  return n
+}
+
+fn nk(r_ob: region i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n]
+}
+
+fn ntok(r_ob: region i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 1]
+}
+
+fn na(r_ob: region i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 2]
+}
+
+fn nb(r_ob: region i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 3]
+}
+
+fn nty(r_ob: region i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 4]
+}
+
+fn nlo(r_ob: region i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 5]
+}
+
+fn nhi(r_ob: region i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 6]
+}
+
+# range(n, lo, hi): set the interval of node n, which must fit in an i32
+fn range(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, n: i64, lo: i64, hi: i64) -> i64 {
+  if lo < gpud::I32_MIN || gpud::I32_MAX < hi {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ntok(r_ob, n), "K_E_I32.off", "K_E_I32.len")
+  }
+  r_ob[gpud::NODES + 8 * n + 5] = lo
+  r_ob[gpud::NODES + 8 * n + 6] = hi
+  return 0
+}
+
+fn min2(a: i64, b: i64) -> i64 {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+fn max2(a: i64, b: i64) -> i64 {
+  if a < b {
+    return b
+  }
+  return a
+}
+
+# index(r): after the name of region r, `[ EXPR ]`; the node of the index, which must be an i64
+fn index(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, r: i64) -> i64 {
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LBRACK)
+  let ix = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1)
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RBRACK)
+  if nty(r_ob, ix) != gpud::T_I {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TYPE.off", "K_E_TYPE.len")
+  }
+  let at = gpud::REGS + 8 * r
+  if (r_ob[at + 1] & gpud::F_GPU) == 0 {
+    diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_NAME.off", "K_E_NAME.len")
+  }
+  r_ob[at + 6] = r_ob[at + 6] | gpud::U_ANY
+  if (r_ob[at + 6] & gpud::U_WRITE) != 0 {
+    let k = stride(r_ob, ix)
+    if k == 0 {
+      diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_RACE.off", "K_E_RACE.len")
+    }
+    if r_ob[at + 5] != 0 && r_ob[at + 5] != k {
+      diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_STRIDE.off", "K_E_STRIDE.len")
+    }
+    r_ob[at + 5] = k
+  }
+  return ix
+}
+
+# own_id(n): 1 when node n is the invocation index itself
+fn own_id(r_ob: region i64, n: i64) -> i64 {
+  if nk(r_ob, n) == gpud::N_ID {
+    return 1
+  }
+  if nk(r_ob, n) == gpud::N_NAME {
+    return i64((r_ob[gpud::SYMS + 8 * na(r_ob, n) + 4] & gpud::S_ALIAS) != 0)
+  }
+  return 0
+}
+
+# scaled(n): K when node n is `K * id` or `id * K` with a literal K >= 1, else 0
+fn scaled(r_ob: region i64, n: i64) -> i64 {
+  if nk(r_ob, n) != gpud::N_BIN || na(r_ob, n) < 0 {
+    return 0
+  }
+  if r_ob[gpud::NODES + 8 * n + 7] != defs::T_STAR {
+    return 0
+  }
+  let a = na(r_ob, n)
+  let b = nb(r_ob, n)
+  if nk(r_ob, a) == gpud::N_INT && own_id(r_ob, b) == 1 {
+    return max2(nlo(r_ob, a), 0)
+  }
+  if nk(r_ob, b) == gpud::N_INT && own_id(r_ob, a) == 1 {
+    return max2(nlo(r_ob, b), 0)
+  }
+  return 0
+}
+
+# stride(n): K when the index n is `id`, `K * id` or `K * id + C` with 0 <= C < K, else 0
+fn stride(r_ob: region i64, n: i64) -> i64 {
+  if own_id(r_ob, n) == 1 {
+    return 1
+  }
+  let k = scaled(r_ob, n)
+  if 0 < k {
+    return k
+  }
+  if nk(r_ob, n) != gpud::N_BIN || r_ob[gpud::NODES + 8 * n + 7] != defs::T_PLUS {
+    return 0
+  }
+  let m = scaled(r_ob, na(r_ob, n))
+  let c = nb(r_ob, n)
+  if 0 < m && nk(r_ob, c) == gpud::N_INT && 0 <= nlo(r_ob, c) && nlo(r_ob, c) < m {
+    return m
+  }
+  return 0
+}
+
+fn primary(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  let t = adv(r_ob)
+  let k = tk(r_toks, t)
+  if k == defs::T_INT {
+    let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_INT * 16 + gpud::T_I, t, 0, 0)
+    let v = base::tkint(r_src, r_toks, t)
+    range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, v, v)
+    return n
+  }
+  if k == defs::T_FLOAT {
+    return node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_FLT * 16 + gpud::T_D, t, 0, 0)
+  }
+  if k == defs::T_LPAREN {
+    let e = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1)
+    need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN)
+    return e
+  }
+  if k != defs::T_IDENT {
+    diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_EXPR.off", "K_E_EXPR.len")
+  }
+  if cur(r_toks, r_ob) == defs::T_LPAREN {
+    return call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t)
+  }
+  let r = find_reg(r_src, r_toks, r_ob, t)
+  if 0 <= r && cur(r_toks, r_ob) == defs::T_LBRACK {
+    let ix = index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, r)
+    let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_LOAD * 16 + gpud::T_F, t, ix, 0)
+    r_ob[gpud::NODES + 8 * n + 7] = r
+    return n
+  }
+  let s = find_sym(r_src, r_toks, r_ob, t)
+  if s < 0 {
+    diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_NAME.off", "K_E_NAME.len")
+  }
+  let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_NAME * 16 + r_ob[gpud::SYMS + 8 * s + 1], t, s, 0)
+  r_ob[gpud::NODES + 8 * n + 5] = r_ob[gpud::SYMS + 8 * s + 2]
+  r_ob[gpud::NODES + 8 * n + 6] = r_ob[gpud::SYMS + 8 * s + 3]
+  return n
+}
+
+# call(t): the name at t is followed by `(`: gpu_id(), len(ARRAY), f32(x), f64(i); any other call is refused
+fn call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
+  adv(r_ob)
+  if base::tkeq(r_src, r_toks, t, "K_W_GPU_ID.off", "K_W_GPU_ID.len") == 1 {
+    need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN)
+    let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_ID * 16 + gpud::T_I, t, 0, 0)
+    range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, 0, gpud::MAX_COUNT - 1)
+    return n
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_LEN.off", "K_W_LEN.len") == 1 {
+    let a = need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_IDENT)
+    let r = find_reg(r_src, r_toks, r_ob, a)
+    if r < 0 || (r_ob[gpud::REGS + 8 * r + 1] & gpud::F_GPU) == 0 {
+      diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, a, "K_E_NAME.off", "K_E_NAME.len")
+    }
+    need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN)
+    let at = gpud::REGS + 8 * r
+    r_ob[at + 6] = r_ob[at + 6] | gpud::U_LEN
+    let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_LEN * 16 + gpud::T_I, a, 0, 0)
+    r_ob[gpud::NODES + 8 * n + 7] = r
+    range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, 0, r_ob[at + 3])
+    return n
+  }
+  let is32 = base::tkeq(r_src, r_toks, t, "K_W_F32.off", "K_W_F32.len")
+  let is64 = base::tkeq(r_src, r_toks, t, "K_W_F64.off", "K_W_F64.len")
+  if is32 == 0 && is64 == 0 {
+    diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_CALL.off", "K_E_CALL.len")
+  }
+  let e = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1)
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN)
+  let ty = nty(r_ob, e)
+  if is64 == 1 {
+    # f64(i) only as the argument of f32; f64(a literal) is that literal
+    if ty == gpud::T_I {
+      return node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_F64 * 16 + gpud::T_D, t, e, 0)
+    }
+    if ty == gpud::T_D {
+      return e
+    }
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_F64.off", "K_E_F64.len")
+  }
+  if ty == gpud::T_F {
+    return e
+  }
+  if ty != gpud::T_D {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_F64.off", "K_E_F64.len")
+  }
+  return node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_CONV * 16 + gpud::T_F, t, e, 0)
+}
+
+fn unary(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  let k = cur(r_toks, r_ob)
+  if k == defs::T_MINUS {
+    let t = adv(r_ob)
+    let a = unary(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+    let ty = nty(r_ob, a)
+    if ty == gpud::T_B {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TYPE.off", "K_E_TYPE.len")
+    }
+    let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_NEG * 16 + ty, t, a, 0)
+    if ty == gpud::T_I {
+      range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, 0 - nhi(r_ob, a), 0 - nlo(r_ob, a))
+    }
+    return n
+  }
+  if k == defs::T_BANG {
+    let t = adv(r_ob)
+    let a = unary(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+    if nty(r_ob, a) != gpud::T_B {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TYPE.off", "K_E_TYPE.len")
+    }
+    return node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_NOT * 16 + gpud::T_B, t, a, 0)
+  }
+  return primary(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+}
+
+fn is_cmp(k: i64) -> i64 {
+  return i64(k == defs::T_EQ || k == defs::T_NE || k == defs::T_LT || k == defs::T_GT || k == defs::T_LE || k == defs::T_GE)
+}
+
+# binary(t, op, a, b): the node of `a op b` with its type and, for an i64, its interval
+fn binary(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, op: i64, a: i64, b: i64) -> i64 {
+  let ta = nty(r_ob, a)
+  let tb = nty(r_ob, b)
+  var ty = ta
+  if ta != tb || ta == gpud::T_D {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TYPE.off", "K_E_TYPE.len")
+  }
+  let logic = op == defs::T_ANDAND || op == defs::T_OROR
+  let arith = op == defs::T_PLUS || op == defs::T_MINUS || op == defs::T_STAR || op == defs::T_SLASH || op == defs::T_PERCENT
+  if logic {
+    if ta != gpud::T_B {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TYPE.off", "K_E_TYPE.len")
+    }
+  } else if is_cmp(op) == 1 {
+    if ta == gpud::T_B && op != defs::T_EQ && op != defs::T_NE {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TYPE.off", "K_E_TYPE.len")
+    }
+    ty = gpud::T_B
+  } else if arith {
+    if ta == gpud::T_B || (op == defs::T_PERCENT && ta == gpud::T_F) {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TYPE.off", "K_E_TYPE.len")
+    }
+  } else {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_BITS.off", "K_E_BITS.len")
+  }
+  let n = node(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, gpud::N_BIN * 16 + ty, t, a, b)
+  r_ob[gpud::NODES + 8 * n + 7] = op
+  if arith && ta == gpud::T_I {
+    let al = nlo(r_ob, a)
+    let ah = nhi(r_ob, a)
+    let bl = nlo(r_ob, b)
+    let bh = nhi(r_ob, b)
+    var lo = 0
+    var hi = 0
+    if op == defs::T_PLUS {
+      lo = al + bl
+      hi = ah + bh
+    } else if op == defs::T_MINUS {
+      lo = al - bh
+      hi = ah - bl
+    } else if op == defs::T_STAR {
+      # both sides are within 32 bits, so the four products fit in an i64
+      let p = al * bl
+      let q = al * bh
+      let u = ah * bl
+      let v = ah * bh
+      lo = min2(min2(p, q), min2(u, v))
+      hi = max2(max2(p, q), max2(u, v))
+    } else {
+      if nk(r_ob, b) != gpud::N_INT || bl < 1 {
+        die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_DIV.off", "K_E_DIV.len")
+      }
+      if op == defs::T_SLASH {
+        lo = al / bl
+        hi = ah / bl
+      } else {
+        lo = 0 - (bl - 1)
+        if 0 <= al {
+          lo = 0
+        }
+        hi = bl - 1
+      }
+    }
+    range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, lo, hi)
+  }
+  return n
+}
+
+fn expr(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, p0: i64) -> i64 {
+  var lhs = unary(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  loop {
+    let op = cur(r_toks, r_ob)
+    let pr = parse1::bprec(op)
+    break if pr == 0
+    break if pr < p0
+    let t = adv(r_ob)
+    let rhs = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, pr + 1)
+    lhs = binary(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, op, lhs, rhs)
+  }
+  return lhs
+}
+
+# ---------------------------------------------------------------- writing an expression
+
+fn emit(r_src: region u8, r_toks: region i64, r_ob: region i64, n: i64) -> i64 {
+  let k = nk(r_ob, n)
+  let t = ntok(r_ob, n)
+  if k == gpud::N_INT {
+    wn(r_ob, nlo(r_ob, n))
+    ws(r_ob, "K_W_ISUF.off", "K_W_ISUF.len")
+    return 0
+  }
+  if k == gpud::N_FLT {
+    wt(r_src, r_toks, r_ob, t)
+    ws(r_ob, "K_W_FSUF.off", "K_W_FSUF.len")
+    return 0
+  }
+  if k == gpud::N_NAME {
+    ws(r_ob, "K_W_U.off", "K_W_U.len")
+    wt(r_src, r_toks, r_ob, t)
+    return 0
+  }
+  if k == gpud::N_ID {
+    ws(r_ob, "K_W_GID.off", "K_W_GID.len")
+    return 0
+  }
+  if k == gpud::N_LEN {
+    ws(r_ob, "K_W_PNAME.off", "K_W_PNAME.len")
+    wt(r_src, r_toks, r_ob, r_ob[gpud::KERN + 16 * r_ob[gpud::PEND]])
+    ws(r_ob, "K_W_DOT.off", "K_W_DOT.len")
+    ws(r_ob, "K_W_LENP.off", "K_W_LENP.len")
+    wt(r_src, r_toks, r_ob, t)
+    return 0
+  }
+  if k == gpud::N_LOAD {
+    ws(r_ob, "K_W_U.off", "K_W_U.len")
+    wt(r_src, r_toks, r_ob, t)
+    w(r_ob, 91)
+    emit(r_src, r_toks, r_ob, na(r_ob, n))
+    w(r_ob, 93)
+    return 0
+  }
+  if k == gpud::N_CONV || k == gpud::N_F64 {
+    # f32(2.0) writes 2.0f; f32(f64(i)) writes f32(i)
+    let a = na(r_ob, n)
+    if k == gpud::N_CONV && nk(r_ob, a) == gpud::N_F64 {
+      ws(r_ob, "K_W_CONVF.off", "K_W_CONVF.len")
+      emit(r_src, r_toks, r_ob, na(r_ob, a))
+      w(r_ob, 41)
+      return 0
+    }
+    emit(r_src, r_toks, r_ob, a)
+    return 0
+  }
+  if k == gpud::N_NEG {
+    w(r_ob, 40)
+    w(r_ob, 45)
+    emit(r_src, r_toks, r_ob, na(r_ob, n))
+    w(r_ob, 41)
+    return 0
+  }
+  if k == gpud::N_NOT {
+    w(r_ob, 33)
+    w(r_ob, 40)
+    emit(r_src, r_toks, r_ob, na(r_ob, n))
+    w(r_ob, 41)
+    return 0
+  }
+  w(r_ob, 40)
+  emit(r_src, r_toks, r_ob, na(r_ob, n))
+  w(r_ob, 32)
+  wt(r_src, r_toks, r_ob, t)
+  w(r_ob, 32)
+  emit(r_src, r_toks, r_ob, nb(r_ob, n))
+  w(r_ob, 41)
+  return 0
+}
+
+fn put_type(r_ob: region i64, ty: i64) -> i64 {
+  if ty == gpud::T_I {
+    ws(r_ob, "K_W_SI32.off", "K_W_SI32.len")
+  } else if ty == gpud::T_F {
+    ws(r_ob, "K_W_SF32.off", "K_W_SF32.len")
+  } else {
+    ws(r_ob, "K_W_SBOOL.off", "K_W_SBOOL.len")
+  }
+  return 0
+}
+
+# close(t, open, close): the token that closes the bracket at t
+fn close(r_toks: region i64, t: i64, open: i64, shut: i64) -> i64 {
+  var d = 0
+  var i = t
+  loop {
+    let k = tk(r_toks, i)
+    break if k == defs::T_EOF
+    if k == open {
+      d = d + 1
+    }
+    if k == shut {
+      d = d - 1
+      break if d == 0
+    }
+    i = i + 1
+  }
+  return i
+}
+
+fn is_assign(k: i64) -> i64 {
+  return i64(k == defs::T_ASSIGN || gen2::assign_op(k) != 0)
+}
+
+# counter(s, init): a `var` followed by `while NAME < LIMIT` is the counter of that loop: its interval covers every value
+# it takes, from its one `NAME += STEP` in the body
+fn counter(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, s: i64) -> i64 {
+  let p = r_ob[gpud::CUR]
+  let name = r_ob[gpud::SYMS + 8 * s]
+  if is_word(r_src, r_toks, p, "K_W_WHILE.off", "K_W_WHILE.len") == 0 || tk(r_toks, p + 1) != defs::T_IDENT {
+    return 0
+  }
+  if base::tkeqt(r_src, r_toks, p + 1, name) == 0 || tk(r_toks, p + 2) != defs::T_LT || tk(r_toks, p + 3) != defs::T_INT {
+    return 0
+  }
+  let limit = base::tkint(r_src, r_toks, p + 3)
+  var b = p + 4
+  loop {
+    break if tk(r_toks, b) == defs::T_LBRACE || tk(r_toks, b) == defs::T_EOF
+    b = b + 1
+  }
+  let e = close(r_toks, b, defs::T_LBRACE, defs::T_RBRACE)
+  var d = 0
+  var i = b
+  var step = 0
+  var writes = 0
+  loop {
+    break if !(i < e)
+    let k = tk(r_toks, i)
+    if k == defs::T_LBRACE {
+      d = d + 1
+    }
+    if k == defs::T_RBRACE {
+      d = d - 1
+    }
+    if k == defs::T_IDENT && is_assign(tk(r_toks, i + 1)) == 1 && base::tkeqt(r_src, r_toks, i, name) == 1 {
+      writes = writes + 1
+      if d == 1 && tk(r_toks, i + 1) == defs::T_PLUSEQ && tk(r_toks, i + 2) == defs::T_INT {
+        step = base::tkint(r_src, r_toks, i + 2)
+      }
+    }
+    i = i + 1
+  }
+  if writes != 1 || step < 1 || gpud::I32_MAX < step || limit < 0 || gpud::I32_MAX < limit {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, "K_E_LOOP.off", "K_E_LOOP.len")
+  }
+  let at = gpud::SYMS + 8 * s
+  r_ob[at + 3] = max2(r_ob[at + 3], limit - 1 + step)
+  if gpud::I32_MAX < r_ob[at + 3] {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, "K_E_I32.off", "K_E_I32.len")
+  }
+  r_ob[at + 4] = r_ob[at + 4] | gpud::S_COUNTER
+  return 0
+}
+
+# ---------------------------------------------------------------- statements
+
+# block(depth, loop counter, loop depth): `{ STATEMENT .. }`, written without the braces
+fn block(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, depth: i64, lc: i64, ld: i64) -> i64 {
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LBRACE)
+  let mark = r_ob[gpud::NSYM]
+  loop {
+    break if cur(r_toks, r_ob) == defs::T_RBRACE || cur(r_toks, r_ob) == defs::T_EOF
+    r_ob[gpud::NNODE] = 0
+    stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, ld)
+  }
+  r_ob[gpud::NSYM] = mark
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RBRACE)
+  return 0
+}
+
+# type_note(): skip an optional `: TYPE` of a let or var
+fn type_note(r_toks: region i64, r_ob: region i64) -> i64 {
+  if cur(r_toks, r_ob) == defs::T_COLON {
+    adv(r_ob)
+    adv(r_ob)
+  }
+  return 0
+}
+
+fn stmt_let(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, depth: i64, isvar: i64) -> i64 {
+  adv(r_ob)
+  let name = need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_IDENT)
+  type_note(r_toks, r_ob)
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_ASSIGN)
+  let e = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1)
+  let ty = nty(r_ob, e)
+  if ty == gpud::T_D {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name, "K_E_F64.off", "K_E_F64.len")
+  }
+  var fl = 0
+  if isvar == 1 {
+    fl = gpud::S_VAR
+  } else if own_id(r_ob, e) == 1 {
+    fl = gpud::S_ALIAS
+  }
+  ind(r_ob, depth)
+  if isvar == 1 {
+    ws(r_ob, "K_W_SVAR.off", "K_W_SVAR.len")
+  } else {
+    ws(r_ob, "K_W_SLET.off", "K_W_SLET.len")
+  }
+  ws(r_ob, "K_W_U.off", "K_W_U.len")
+  wt(r_src, r_toks, r_ob, name)
+  ws(r_ob, "K_W_COLON.off", "K_W_COLON.len")
+  put_type(r_ob, ty)
+  ws(r_ob, "K_W_EQ.off", "K_W_EQ.len")
+  emit(r_src, r_toks, r_ob, e)
+  ws(r_ob, "K_W_SEMI.off", "K_W_SEMI.len")
+  let s = add_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, ty * 16 + fl, nlo(r_ob, e), nhi(r_ob, e))
+  if isvar == 1 && ty == gpud::T_I {
+    counter(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s)
+  }
+  return 0
+}
+
+fn stmt_if(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, depth: i64, lc: i64, ld: i64) -> i64 {
+  let t = adv(r_ob)
+  let c = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1)
+  if nty(r_ob, c) != gpud::T_B {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TYPE.off", "K_E_TYPE.len")
+  }
+  ws(r_ob, "K_W_SIF.off", "K_W_SIF.len")
+  emit(r_src, r_toks, r_ob, c)
+  ws(r_ob, "K_W_SOPEN.off", "K_W_SOPEN.len")
+  block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, lc, ld)
+  ind(r_ob, depth)
+  if is_word(r_src, r_toks, r_ob[gpud::CUR], "K_W_ELSE.off", "K_W_ELSE.len") == 0 {
+    ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+    return 0
+  }
+  adv(r_ob)
+  ws(r_ob, "K_W_SELSE.off", "K_W_SELSE.len")
+  if is_word(r_src, r_toks, r_ob[gpud::CUR], "K_W_IF.off", "K_W_IF.len") == 1 {
+    r_ob[gpud::NNODE] = 0
+    return stmt_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, ld)
+  }
+  ws(r_ob, "K_W_BOPEN.off", "K_W_BOPEN.len")
+  block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, lc, ld)
+  ind(r_ob, depth)
+  ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+  return 0
+}
+
+fn stmt_while(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, depth: i64) -> i64 {
+  let t = adv(r_ob)
+  let c = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1)
+  # the leftmost part of the condition, joined by `&&` alone, is `counter < limit`
+  var x = c
+  loop {
+    break if nk(r_ob, x) != gpud::N_BIN || r_ob[gpud::NODES + 8 * x + 7] != defs::T_ANDAND
+    x = na(r_ob, x)
+  }
+  var s = -1
+  if nk(r_ob, x) == gpud::N_BIN && r_ob[gpud::NODES + 8 * x + 7] == defs::T_LT && nk(r_ob, na(r_ob, x)) == gpud::N_NAME && nk(r_ob, nb(r_ob, x)) == gpud::N_INT {
+    s = na(r_ob, na(r_ob, x))
+  }
+  if s < 0 || (r_ob[gpud::SYMS + 8 * s + 4] & gpud::S_COUNTER) == 0 {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_LOOP.off", "K_E_LOOP.len")
+  }
+  let limit = nlo(r_ob, nb(r_ob, x))
+  # a counter has one loop: its interval was made for this one
+  r_ob[gpud::SYMS + 8 * s + 4] = r_ob[gpud::SYMS + 8 * s + 4] - gpud::S_COUNTER
+  if cur(r_toks, r_ob) != defs::T_AT || is_word(r_src, r_toks, r_ob[gpud::CUR] + 1, "K_W_BOUND.off", "K_W_BOUND.len") == 0 {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_LOOP.off", "K_E_LOOP.len")
+  }
+  adv(r_ob)
+  adv(r_ob)
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN)
+  let bt = need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_INT)
+  need(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RPAREN)
+  # the trips from the smallest start value the counter can have
+  let lo = r_ob[gpud::SYMS + 8 * s + 2]
+  var i = r_ob[gpud::CUR]
+  var step = 0
+  let e = close(r_toks, i, defs::T_LBRACE, defs::T_RBRACE)
+  loop {
+    break if !(i < e)
+    if tk(r_toks, i + 1) == defs::T_PLUSEQ && tk(r_toks, i) == defs::T_IDENT && base::tkeqt(r_src, r_toks, i, r_ob[gpud::SYMS + 8 * s]) == 1 {
+      step = base::tkint(r_src, r_toks, i + 2)
+    }
+    i = i + 1
+  }
+  if 0 < limit - lo {
+    if base::tkint(r_src, r_toks, bt) < (limit - lo + step - 1) / step {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_TRIPS.off", "K_E_TRIPS.len")
+    }
+  }
+  ws(r_ob, "K_W_SWHILE.off", "K_W_SWHILE.len")
+  emit(r_src, r_toks, r_ob, c)
+  ws(r_ob, "K_W_SOPEN.off", "K_W_SOPEN.len")
+  block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth + 1, s, depth + 1)
+  ind(r_ob, depth)
+  ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+  return 0
+}
+
+# stmt_store(): `ARRAY[I] OP EXPR` or `NAME OP EXPR`
+fn stmt_store(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, depth: i64, lc: i64, ld: i64) -> i64 {
+  let name = adv(r_ob)
+  let r = find_reg(r_src, r_toks, r_ob, name)
+  var ix = -1
+  var s = -1
+  var ty = gpud::T_F
+  if 0 <= r && cur(r_toks, r_ob) == defs::T_LBRACK {
+    if (r_ob[gpud::REGS + 8 * r + 1] & gpud::F_RO) != 0 {
+      diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_E_RO.off", "K_E_RO.len")
+    }
+    ix = index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, r)
+  } else {
+    s = find_sym(r_src, r_toks, r_ob, name)
+    if s < 0 {
+      diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_E_STMT.off", "K_E_STMT.len")
+    }
+    ty = r_ob[gpud::SYMS + 8 * s + 1]
+  }
+  let op = cur(r_toks, r_ob)
+  if is_assign(op) == 0 {
+    diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_E_STMT.off", "K_E_STMT.len")
+  }
+  let ot = adv(r_ob)
+  let e = expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1)
+  if nty(r_ob, e) != ty {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ot, "K_E_TYPE.off", "K_E_TYPE.len")
+  }
+  if 0 <= s {
+    let fl = r_ob[gpud::SYMS + 8 * s + 4]
+    if (fl & gpud::S_VAR) == 0 {
+      diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_E_ASSIGN.off", "K_E_ASSIGN.len")
+    }
+    # an i64 var changes only as the counter of the innermost loop, directly in its body
+    if ty == gpud::T_I && (s != lc || depth != ld || op != defs::T_PLUSEQ || nk(r_ob, e) != gpud::N_INT) {
+      diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_E_ASSIGN.off", "K_E_ASSIGN.len")
+    }
+  }
+  if op != defs::T_ASSIGN {
+    let aop = gen2::assign_op(op)
+    if aop != defs::T_PLUS && aop != defs::T_MINUS && aop != defs::T_STAR && aop != defs::T_SLASH {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ot, "K_E_BITS.off", "K_E_BITS.len")
+    }
+    if ty == gpud::T_B || (ty == gpud::T_I && s != lc) {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ot, "K_E_TYPE.off", "K_E_TYPE.len")
+    }
+  }
+  ind(r_ob, depth)
+  ws(r_ob, "K_W_U.off", "K_W_U.len")
+  wt(r_src, r_toks, r_ob, name)
+  if 0 <= ix {
+    w(r_ob, 91)
+    emit(r_src, r_toks, r_ob, ix)
+    w(r_ob, 93)
+  }
+  w(r_ob, 32)
+  wt(r_src, r_toks, r_ob, ot)
+  w(r_ob, 32)
+  emit(r_src, r_toks, r_ob, e)
+  ws(r_ob, "K_W_SEMI.off", "K_W_SEMI.len")
+  return 0
+}
+
+fn stmt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, depth: i64, lc: i64, ld: i64) -> i64 {
+  let t = r_ob[gpud::CUR]
+  if tk(r_toks, t) == defs::T_SEMI {
+    adv(r_ob)
+    return 0
+  }
+  if tk(r_toks, t) != defs::T_IDENT {
+    diet(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_E_STMT.off", "K_E_STMT.len")
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_LET.off", "K_W_LET.len") == 1 {
+    return stmt_let(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, 0)
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_VAR.off", "K_W_VAR.len") == 1 {
+    return stmt_let(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, 1)
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_IF.off", "K_W_IF.len") == 1 {
+    ind(r_ob, depth)
+    return stmt_if(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, ld)
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_WHILE.off", "K_W_WHILE.len") == 1 {
+    ind(r_ob, depth)
+    return stmt_while(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth)
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_RETURN.off", "K_W_RETURN.len") == 1 {
+    adv(r_ob)
+    if cur(r_toks, r_ob) != defs::T_RBRACE {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_RET.off", "K_E_RET.len")
+    }
+    ind(r_ob, depth)
+    ws(r_ob, "K_W_SRET.off", "K_W_SRET.len")
+    return 0
+  }
+  if base::tkeq(r_src, r_toks, t, "K_W_BREAK.off", "K_W_BREAK.len") == 1 {
+    adv(r_ob)
+    if lc < 0 {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_E_STMT.off", "K_E_STMT.len")
+    }
+    ind(r_ob, depth)
+    ws(r_ob, "K_W_SBREAK.off", "K_W_SBREAK.len")
+    return 0
+  }
+  return stmt_store(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, depth, lc, ld)
+}
+
+# written(bs, be): mark the arrays that the body tokens bs .. be write
+fn written(r_src: region u8, r_toks: region i64, r_ob: region i64, bs: i64, be: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NREG])
+    r_ob[gpud::REGS + 8 * i + 5] = 0
+    r_ob[gpud::REGS + 8 * i + 6] = 0
+    i = i + 1
+  }
+  var t = bs
+  loop {
+    break if !(t < be)
+    if tk(r_toks, t) == defs::T_IDENT && tk(r_toks, t + 1) == defs::T_LBRACK {
+      let r = find_reg(r_src, r_toks, r_ob, t)
+      if 0 <= r {
+        let m = close(r_toks, t + 1, defs::T_LBRACK, defs::T_RBRACK)
+        if is_assign(tk(r_toks, m + 1)) == 1 {
+          r_ob[gpud::REGS + 8 * r + 6] = gpud::U_WRITE
+        }
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# kernel(k): check kernel k and write its entry point, its parameter block and its description line
+fn kernel(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, k: i64) -> i64 {
+  let at = gpud::KERN + 16 * k
+  let name = r_ob[at]
+  let np = r_ob[at + 1]
+  let bs = r_ob[at + 10]
+  let be = r_ob[at + 11]
+  r_ob[gpud::PEND] = k
+  r_ob[gpud::NSYM] = 0
+  r_ob[gpud::NNODE] = 0
+  written(r_src, r_toks, r_ob, bs, be)
+  ws(r_ob, "K_W_KFN.off", "K_W_KFN.len")
+  wt(r_src, r_toks, r_ob, name)
+  ws(r_ob, "K_W_KSIG.off", "K_W_KSIG.len")
+  wt(r_src, r_toks, r_ob, name)
+  ws(r_ob, "K_W_KRET.off", "K_W_KRET.len")
+  var i = 0
+  loop {
+    break if !(i < np)
+    let pt = r_ob[at + 2 + i]
+    let ty = r_ob[at + 6 + i]
+    add_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, pt, ty * 16, gpud::I32_MIN, gpud::I32_MAX)
+    ind(r_ob, 1)
+    ws(r_ob, "K_W_SLET.off", "K_W_SLET.len")
+    ws(r_ob, "K_W_U.off", "K_W_U.len")
+    wt(r_src, r_toks, r_ob, pt)
+    ws(r_ob, "K_W_EQ.off", "K_W_EQ.len")
+    ws(r_ob, "K_W_PNAME.off", "K_W_PNAME.len")
+    wt(r_src, r_toks, r_ob, name)
+    ws(r_ob, "K_W_DOT.off", "K_W_DOT.len")
+    ws(r_ob, "K_W_U.off", "K_W_U.len")
+    wt(r_src, r_toks, r_ob, pt)
+    ws(r_ob, "K_W_SEMI.off", "K_W_SEMI.len")
+    i = i + 1
+  }
+  r_ob[gpud::CUR] = bs - 1
+  block(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 1, -1, -1)
+  ws(r_ob, "K_W_CLOSE.off", "K_W_CLOSE.len")
+  # the parameter block: count, the parameters, then the lengths the body reads
+  ws(r_ob, "K_W_STRUCT.off", "K_W_STRUCT.len")
+  wt(r_src, r_toks, r_ob, name)
+  ws(r_ob, "K_W_SCOUNT.off", "K_W_SCOUNT.len")
+  i = 0
+  loop {
+    break if !(i < np)
+    ind(r_ob, 1)
+    ws(r_ob, "K_W_U.off", "K_W_U.len")
+    wt(r_src, r_toks, r_ob, r_ob[at + 2 + i])
+    ws(r_ob, "K_W_COLON.off", "K_W_COLON.len")
+    put_type(r_ob, r_ob[at + 6 + i])
+    ws(r_ob, "K_W_COMMA.off", "K_W_COMMA.len")
+    i = i + 1
+  }
+  var used = 0
+  i = 0
+  loop {
+    break if !(i < r_ob[gpud::NREG])
+    let u = r_ob[gpud::REGS + 8 * i + 6]
+    if (u & (gpud::U_ANY | gpud::U_WRITE)) != 0 {
+      used = used + 1
+    }
+    if (u & gpud::U_LEN) != 0 {
+      ind(r_ob, 1)
+      ws(r_ob, "K_W_LENP.off", "K_W_LENP.len")
+      wt(r_src, r_toks, r_ob, r_ob[gpud::REGS + 8 * i])
+      ws(r_ob, "K_W_COLON.off", "K_W_COLON.len")
+      ws(r_ob, "K_W_SI32.off", "K_W_SI32.len")
+      ws(r_ob, "K_W_COMMA.off", "K_W_COMMA.len")
+    }
+    i = i + 1
+  }
+  if 8 < used {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name, "K_E_BINDINGS.off", "K_E_BINDINGS.len")
+  }
+  ws(r_ob, "K_W_SEND.off", "K_W_SEND.len")
+  wn(r_ob, k)
+  ws(r_ob, "K_W_SUNI.off", "K_W_SUNI.len")
+  wt(r_src, r_toks, r_ob, name)
+  ws(r_ob, "K_W_SPT.off", "K_W_SPT.len")
+  wt(r_src, r_toks, r_ob, name)
+  ws(r_ob, "K_W_SEMI.off", "K_W_SEMI.len")
+  # `// kernel NAME binding K params count:u32 a:i32 len:xs`
+  ws(r_ob, "K_H_KERN.off", "K_H_KERN.len")
+  wt(r_src, r_toks, r_ob, name)
+  ws(r_ob, "K_H_BIND.off", "K_H_BIND.len")
+  wn(r_ob, k)
+  ws(r_ob, "K_H_PARAMS.off", "K_H_PARAMS.len")
+  i = 0
+  loop {
+    break if !(i < np)
+    w(r_ob, 32)
+    wt(r_src, r_toks, r_ob, r_ob[at + 2 + i])
+    if r_ob[at + 6 + i] == gpud::T_F {
+      ws(r_ob, "K_H_PF.off", "K_H_PF.len")
+    } else {
+      ws(r_ob, "K_H_PI.off", "K_H_PI.len")
+    }
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < r_ob[gpud::NREG])
+    if (r_ob[gpud::REGS + 8 * i + 6] & gpud::U_LEN) != 0 {
+      ws(r_ob, "K_H_PL.off", "K_H_PL.len")
+      wt(r_src, r_toks, r_ob, r_ob[gpud::REGS + 8 * i])
+    }
+    i = i + 1
+  }
+  w(r_ob, 10)
+  w(r_ob, 10)
+  return 0
+}
+
+# bindings(): the storage bindings of the arrays on gpu, each at the binding number of its slot
+fn bindings(r_src: region u8, r_toks: region i64, r_ob: region i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NREG])
+    let at = gpud::REGS + 8 * i
+    let fl = r_ob[at + 1]
+    if (fl & gpud::F_GPU) != 0 {
+      ws(r_ob, "K_W_SGRP.off", "K_W_SGRP.len")
+      wn(r_ob, r_ob[at + 4])
+      if (fl & gpud::F_RO) != 0 {
+        ws(r_ob, "K_W_SRO.off", "K_W_SRO.len")
+      } else {
+        ws(r_ob, "K_W_SRW.off", "K_W_SRW.len")
+      }
+      wt(r_src, r_toks, r_ob, r_ob[at])
+      ws(r_ob, "K_W_SARR.off", "K_W_SARR.len")
+      ws(r_ob, "K_H_REG.off", "K_H_REG.len")
+      wt(r_src, r_toks, r_ob, r_ob[at])
+      ws(r_ob, "K_H_SLOT.off", "K_H_SLOT.len")
+      wn(r_ob, r_ob[at + 4])
+      if (fl & gpud::F_RO) != 0 {
+        ws(r_ob, "K_H_RO.off", "K_H_RO.len")
+      } else {
+        ws(r_ob, "K_H_RW.off", "K_H_RW.len")
+      }
+      wn(r_ob, r_ob[at + 3])
+      w(r_ob, 10)
+    }
+    i = i + 1
+  }
+  return 0
+}

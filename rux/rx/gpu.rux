@@ -1,0 +1,944 @@
+# rux/rx/gpu.rux: GPU syntax and the CPU simulator (doc/design/gpu-rux.md).
+#
+# A pass over the tokens of the program file, after base::lex and tst::pass. A file without `on gpu` or `gpu kernel` is
+# left alone, so its output does not change. Otherwise the pass
+#   - checks that CPU code never reads or writes an array on gpu, and that each kernel can be written as WGSL
+#     (rux/rx/wgsl.rux);
+#   - rewrites the GPU syntax into plain Rux, which the rest of the compiler types and proves like any other code:
+#       region R: f32 on gpu [readonly] ..  ->  region R: f32 ..
+#       gpu kernel fn K(P) { B }            ->  fn K(P, __gpu_id: i64) -> i64 requires 0 <= __gpu_id && .. { B return 0 }
+#       gpu_id()                            ->  __gpu_id
+#       gpu_run(g, K, n, A)                 ->  __gpu_run_K(A, __gpu_count(g, n)): a loop that calls K once per invocation
+#       gpu_upload(g, D, S), gpu_download   ->  __gpu_copy_D_S(g): a copy loop
+#       gpu_open(), gpu_close(g)            ->  __gpu_open(), __gpu_close(g)
+# The names that the added code makes start with `__gpu`, which a program with GPU code may not use.
+
+use rx.defs
+use rx.base
+use rx.tst
+use rx.gpud
+use rx.wgsl
+
+data d0 {
+K_F_REGION = "region"
+K_F_ON = "on"
+K_F_GPU = "gpu"
+K_F_READONLY = "readonly"
+K_F_SLOT = "slot"
+K_F_LEN = "len"
+K_F_MIN = "min"
+K_F_MAX = "max"
+K_F_INPUT = "input"
+K_F_OUTPUT = "output"
+K_F_KERNEL = "kernel"
+K_F_FN = "fn"
+K_F_ENTRY = "entry"
+K_F_F32 = "f32"
+K_F_I64 = "i64"
+K_F_GROW = "grow"
+K_F_FREE = "free"
+K_F_NEW = "new"
+K_F_MUT = "mut"
+K_F_RETURN = "return"
+K_F_GID = "gpu_id"
+K_F_GOPEN = "gpu_open"
+K_F_GCLOSE = "gpu_close"
+K_F_GRUN = "gpu_run"
+K_F_GUP = "gpu_upload"
+K_F_GDOWN = "gpu_download"
+K_F_RESERVED = "__gpu"
+K_F_SGID = "__gpu_id"
+K_F_SGIDPARAM = "__gpu_id: i64"
+K_F_SCOMMA = ","
+K_F_SSIG = "-> i64 requires 0 <= __gpu_id && __gpu_id < 16776960"
+K_F_SRET = "return 0"
+K_F_SOPEN = "__gpu_open"
+K_F_SCLOSE = "__gpu_close"
+K_F_SRUN = "__gpu_run_"
+K_F_SCOPY = "__gpu_copy_"
+K_F_SCOUNT = "__gpu_count("
+K_F_US = "_"
+K_F_LP = "("
+K_F_RP = ")"
+K_F_DOPEN = "fn __gpu_open() -> SysResult { return SysResult.Ok(1) } fn __gpu_close(__gpu_h: i64) -> i64 { return 0 } fn __gpu_count(__gpu_h: i64, __gpu_n: i64) -> i64 { if __gpu_h != 1 { return -9 } if __gpu_n < 0 { return -22 } return __gpu_n }"
+K_F_DFN = "fn "
+K_F_DA = "__gpu_a"
+K_F_DCOL = ": "
+K_F_DCOM = ", "
+K_F_DRUN1 = "__gpu_n: i64) -> SysResult { if __gpu_n == -9 { return SysResult.Err(-9) } if __gpu_n < 0 || 16776960 < __gpu_n { return SysResult.Err(-22) } "
+K_F_DIF = "if "
+K_F_DCHK = " < 0 - 2147483648 || 2147483647 < "
+K_F_DEINVAL = " { return SysResult.Err(-22) } "
+K_F_DRUN2 = "var __gpu_c = 0 while __gpu_c < __gpu_n @bound(16384) invariant 0 <= __gpu_c { var __gpu_k = __gpu_c while __gpu_k < __gpu_n && __gpu_k < __gpu_c + 1024 @bound(1024) invariant 0 <= __gpu_k { "
+K_F_DRUN3 = "__gpu_k) __gpu_k += 1 } __gpu_c += 1024 } return SysResult.Ok(__gpu_n) }"
+K_F_DC1 = "(__gpu_h: i64) -> SysResult { if __gpu_h != 1 { return SysResult.Err(-9) } let __gpu_n = len("
+K_F_DC2 = ") if "
+K_F_DC3 = " < __gpu_n { return SysResult.Err(-12) } "
+K_F_DG1 = "if len("
+K_F_DG2 = ") < __gpu_n { grow("
+K_F_DG3 = ", __gpu_n - len("
+K_F_DG4 = ")) } "
+K_F_DC4 = "var __gpu_c = 0 while __gpu_c < __gpu_n @bound(16384) invariant 0 <= __gpu_c { var __gpu_k = __gpu_c while __gpu_k < __gpu_n && __gpu_k < __gpu_c + 1024 @bound(1024) invariant 0 <= __gpu_k { "
+K_F_DC5 = "if __gpu_k < len("
+K_F_DC6 = ") && __gpu_k < len("
+K_F_DC7 = ") { "
+K_F_DC8 = "[__gpu_k] = "
+K_F_DC9 = "[__gpu_k] } __gpu_k += 1 } __gpu_c += 1024 } return SysResult.Ok(__gpu_n) }"
+K_F_HEAD = "// WGSL written by rux --wgsl. The comment lines `// kernel` and `// region` describe the bindings.\x0a\x0a"
+K_G_ROOT = "a region on gpu takes literal sizes, `len N` or `min A max B`, at most 16776960:"
+K_G_F32 = "a region on gpu holds f32, the only element type of WGSL that Rux has:"
+K_G_IO = "a region on gpu is neither input nor output:"
+K_G_SLOT = "a region on gpu takes `slot N` with a literal N:"
+K_G_REG_MAX = "too many regions for the GPU pass"
+K_G_KERN_MAX = "too many gpu kernels"
+K_G_KSYN = "a kernel is written `gpu kernel fn NAME(PARAM: i64 or f32, ..) { .. }`, without a contract"
+K_G_PARAMS = "a gpu kernel takes at most 3 parameters:"
+K_G_CPU = "CPU code cannot touch a region on gpu, copy it with gpu_upload or gpu_download:"
+K_G_KNAME = "a gpu kernel runs only through gpu_run(g, NAME, count, ..):"
+K_G_ID = "gpu_id() is only for the body of a gpu kernel"
+K_G_RESERVED = "a program with GPU code cannot use names that start with __gpu:"
+K_G_RUN = "gpu_run is written `gpu_run(g, KERNEL, count, ARG, ..)` with one ARG for each parameter of the kernel"
+K_G_COPY = "gpu_upload(g, D, S) copies the CPU region S to the gpu region D, and gpu_download(g, D, S) the gpu region S to the CPU region D; both f32 with literal sizes"
+K_G_PAIR_MAX = "too many gpu_upload and gpu_download pairs"
+K_G_BIG = "the text added for the GPU does not fit"
+K_G_NONE = "--wgsl: the program has no gpu kernel"
+}
+
+fn fail(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, off: i64, len: i64) -> i64 {
+  base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, off, len)
+  return 0
+}
+
+fn failt(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, off: i64, len: i64) -> i64 {
+  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, off, len)
+  return 0
+}
+
+fn is_w(r_src: region u8, r_toks: region i64, t: i64, off: i64, len: i64) -> i64 {
+  if wgsl::tk(r_toks, t) != defs::T_IDENT {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, off, len)
+}
+
+fn reserved(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  let s = r_toks[(t << 2) + defs::TK_START]
+  if r_toks[(t << 2) + defs::TK_END] - s < "K_F_RESERVED.len" {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if !(i < "K_F_RESERVED.len")
+    if i64(r_src[s + i]) != i64(d0["K_F_RESERVED.off" + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# decl_at(t, depth): 1 when a region declaration starts at t
+fn decl_at(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  if is_w(r_src, r_toks, t, "K_F_REGION.off", "K_F_REGION.len") == 0 {
+    return 0
+  }
+  return i64(wgsl::tk(r_toks, t + 1) == defs::T_IDENT && wgsl::tk(r_toks, t + 2) == defs::T_COLON)
+}
+
+fn kernel_at(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  return i64(is_w(r_src, r_toks, t, "K_F_GPU.off", "K_F_GPU.len") == 1 && is_w(r_src, r_toks, t + 1, "K_F_KERNEL.off", "K_F_KERNEL.len") == 1 && is_w(r_src, r_toks, t + 2, "K_F_FN.off", "K_F_FN.len") == 1)
+}
+
+# any(t0, te): 1 when the tokens have a region on gpu or a gpu kernel
+fn any(r_src: region u8, r_toks: region i64, t0: i64, te: i64) -> i64 {
+  var t = t0
+  loop {
+    break if !(t < te)
+    if kernel_at(r_src, r_toks, t) == 1 {
+      return 1
+    }
+    if decl_at(r_src, r_toks, t) == 1 && is_w(r_src, r_toks, t + 4, "K_F_ON.off", "K_F_ON.len") == 1 && is_w(r_src, r_toks, t + 5, "K_F_GPU.off", "K_F_GPU.len") == 1 {
+      return 1
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# decl(t): record the region declaration at t; the token after it
+fn decl(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
+  let name = t + 1
+  let n = r_ob[gpud::NREG]
+  if !(n < gpud::REG_MAX) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name, "K_G_REG_MAX.off", "K_G_REG_MAX.len")
+  }
+  var fl = 0
+  var lo = 0
+  var hi = 0
+  var slot = -1
+  var lit = 0
+  var j = t + 3
+  if is_w(r_src, r_toks, j, "K_F_F32.off", "K_F_F32.len") == 1 {
+    fl = gpud::F_F32
+  }
+  j = j + 1
+  if is_w(r_src, r_toks, j, "K_F_ON.off", "K_F_ON.len") == 1 && is_w(r_src, r_toks, j + 1, "K_F_GPU.off", "K_F_GPU.len") == 1 {
+    fl = fl | gpud::F_GPU
+    j = j + 2
+    if is_w(r_src, r_toks, j, "K_F_READONLY.off", "K_F_READONLY.len") == 1 {
+      fl = fl | gpud::F_RO
+      j = j + 1
+    }
+  }
+  if is_w(r_src, r_toks, j, "K_F_SLOT.off", "K_F_SLOT.len") == 1 {
+    if wgsl::tk(r_toks, j + 1) == defs::T_INT {
+      slot = base::tkint(r_src, r_toks, j + 1)
+    }
+    j = j + 2
+  }
+  if is_w(r_src, r_toks, j, "K_F_LEN.off", "K_F_LEN.len") == 1 {
+    if wgsl::tk(r_toks, j + 1) == defs::T_INT {
+      lo = base::tkint(r_src, r_toks, j + 1)
+      hi = lo
+      lit = 1
+    }
+    j = j + 2
+  } else if is_w(r_src, r_toks, j, "K_F_MIN.off", "K_F_MIN.len") == 1 && is_w(r_src, r_toks, j + 2, "K_F_MAX.off", "K_F_MAX.len") == 1 {
+    if wgsl::tk(r_toks, j + 1) == defs::T_INT && wgsl::tk(r_toks, j + 3) == defs::T_INT {
+      lo = base::tkint(r_src, r_toks, j + 1)
+      hi = base::tkint(r_src, r_toks, j + 3)
+      lit = 1
+    }
+    j = j + 4
+  }
+  if is_w(r_src, r_toks, j, "K_F_INPUT.off", "K_F_INPUT.len") == 1 || is_w(r_src, r_toks, j, "K_F_OUTPUT.off", "K_F_OUTPUT.len") == 1 {
+    fl = fl | gpud::F_IO
+    j = j + 1
+  }
+  if lit == 1 && 0 <= hi && hi <= gpud::MAX_COUNT {
+    fl = fl | gpud::F_LIT
+  }
+  if (fl & gpud::F_GPU) != 0 {
+    if (fl & gpud::F_F32) == 0 {
+      failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_G_F32.off", "K_G_F32.len")
+    }
+    if (fl & gpud::F_IO) != 0 {
+      failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_G_IO.off", "K_G_IO.len")
+    }
+    if (fl & gpud::F_LIT) == 0 {
+      failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_G_ROOT.off", "K_G_ROOT.len")
+    }
+    if slot < 0 || 999 < slot {
+      failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_G_SLOT.off", "K_G_SLOT.len")
+    }
+  }
+  let at = gpud::REGS + 8 * n
+  r_ob[at] = name
+  r_ob[at + 1] = fl
+  r_ob[at + 2] = lo
+  r_ob[at + 3] = hi
+  r_ob[at + 4] = slot
+  r_ob[at + 5] = 0
+  r_ob[at + 6] = 0
+  r_ob[at + 7] = j
+  r_ob[gpud::NREG] = n + 1
+  return j
+}
+
+# kdecl(t): record the kernel at `gpu` token t; the token after its body
+fn kdecl(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
+  let n = r_ob[gpud::NKERN]
+  if !(n < gpud::KERN_MAX) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_KERN_MAX.off", "K_G_KERN_MAX.len")
+  }
+  let name = t + 3
+  if wgsl::tk(r_toks, name) != defs::T_IDENT || wgsl::tk(r_toks, name + 1) != defs::T_LPAREN {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_KSYN.off", "K_G_KSYN.len")
+  }
+  let at = gpud::KERN + 16 * n
+  r_ob[at] = name
+  var np = 0
+  var j = name + 2
+  loop {
+    break if wgsl::tk(r_toks, j) == defs::T_RPAREN
+    if wgsl::tk(r_toks, j) != defs::T_IDENT || wgsl::tk(r_toks, j + 1) != defs::T_COLON {
+      fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_G_KSYN.off", "K_G_KSYN.len")
+    }
+    var ty = gpud::T_I
+    if is_w(r_src, r_toks, j + 2, "K_F_F32.off", "K_F_F32.len") == 1 {
+      ty = gpud::T_F
+    } else if is_w(r_src, r_toks, j + 2, "K_F_I64.off", "K_F_I64.len") == 0 {
+      fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j + 2, "K_G_KSYN.off", "K_G_KSYN.len")
+    }
+    if !(np < 3) {
+      failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, name, "K_G_PARAMS.off", "K_G_PARAMS.len")
+    }
+    r_ob[at + 2 + np] = j
+    r_ob[at + 6 + np] = ty
+    np = np + 1
+    j = j + 3
+    if wgsl::tk(r_toks, j) == defs::T_COMMA {
+      j = j + 1
+    }
+  }
+  j = j + 1
+  # nothing but an optional `-> i64` before the body
+  loop {
+    break if wgsl::tk(r_toks, j) == defs::T_LBRACE
+    if wgsl::tk(r_toks, j) == defs::T_EOF || (wgsl::tk(r_toks, j) == defs::T_IDENT && is_w(r_src, r_toks, j, "K_F_I64.off", "K_F_I64.len") == 0) {
+      fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_G_KSYN.off", "K_G_KSYN.len")
+    }
+    j = j + 1
+  }
+  let e = wgsl::close(r_toks, j, defs::T_LBRACE, defs::T_RBRACE)
+  if wgsl::tk(r_toks, e) != defs::T_RBRACE {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_KSYN.off", "K_G_KSYN.len")
+  }
+  r_ob[at + 1] = np
+  r_ob[at + 10] = j + 1
+  r_ob[at + 11] = e
+  r_ob[at + 12] = 0
+  r_ob[at + 13] = t
+  r_ob[gpud::NKERN] = n + 1
+  return e + 1
+}
+
+fn find_kern(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NKERN])
+    if base::tkeqt(r_src, r_toks, t, r_ob[gpud::KERN + 16 * i]) == 1 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# pair(dir, d, s): the number of the copy function of regions s -> d, added when new
+fn pair(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, dir: i64, d: i64, s: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NPAIR])
+    if r_ob[gpud::PAIRS + 4 * i + 1] == d && r_ob[gpud::PAIRS + 4 * i + 2] == s {
+      return i
+    }
+    i = i + 1
+  }
+  if !(i < gpud::PAIR_MAX) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_PAIR_MAX.off", "K_G_PAIR_MAX.len")
+  }
+  r_ob[gpud::PAIRS + 4 * i] = dir
+  r_ob[gpud::PAIRS + 4 * i + 1] = d
+  r_ob[gpud::PAIRS + 4 * i + 2] = s
+  r_ob[gpud::NPAIR] = i + 1
+  return i
+}
+
+# arg_end(j): the `,` or `)` that ends the argument starting at j
+fn arg_end(r_toks: region i64, j: i64) -> i64 {
+  var d = 0
+  var i = j
+  loop {
+    let k = wgsl::tk(r_toks, i)
+    break if k == defs::T_EOF
+    break if d == 0 && (k == defs::T_COMMA || k == defs::T_RPAREN)
+    if k == defs::T_LPAREN || k == defs::T_LBRACK {
+      d = d + 1
+    }
+    if k == defs::T_RPAREN || k == defs::T_RBRACK {
+      d = d - 1
+    }
+    i = i + 1
+  }
+  return i
+}
+
+fn alloc_word(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  return i64(is_w(r_src, r_toks, t, "K_F_LEN.off", "K_F_LEN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GROW.off", "K_F_GROW.len") == 1 || is_w(r_src, r_toks, t, "K_F_FREE.off", "K_F_FREE.len") == 1 || is_w(r_src, r_toks, t, "K_F_NEW.off", "K_F_NEW.len") == 1)
+}
+
+# copy_call(t): check `gpu_upload(g, D, S)` or `gpu_download(g, D, S)` at t; the token after the handle argument
+fn copy_call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64, up: i64) -> i64 {
+  let h = t + 2
+  let c1 = arg_end(r_toks, h)
+  if wgsl::tk(r_toks, t + 1) != defs::T_LPAREN || wgsl::tk(r_toks, c1) != defs::T_COMMA || wgsl::tk(r_toks, c1 + 2) != defs::T_COMMA || wgsl::tk(r_toks, c1 + 4) != defs::T_RPAREN {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_COPY.off", "K_G_COPY.len")
+  }
+  let d = wgsl::find_reg(r_src, r_toks, r_ob, c1 + 1)
+  let s = wgsl::find_reg(r_src, r_toks, r_ob, c1 + 3)
+  if d < 0 || s < 0 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_COPY.off", "K_G_COPY.len")
+  }
+  let fd = r_ob[gpud::REGS + 8 * d + 1]
+  let fs = r_ob[gpud::REGS + 8 * s + 1]
+  var gpu = fd
+  var cpu = fs
+  if up == 0 {
+    gpu = fs
+    cpu = fd
+  }
+  let both = fd & fs
+  if (gpu & gpud::F_GPU) == 0 || (cpu & gpud::F_GPU) != 0 || (both & gpud::F_F32) == 0 || (both & gpud::F_LIT) == 0 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_COPY.off", "K_G_COPY.len")
+  }
+  pair(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, up, d, s)
+  return c1
+}
+
+fn run_call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t: i64) -> i64 {
+  if wgsl::tk(r_toks, t + 1) != defs::T_LPAREN {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_RUN.off", "K_G_RUN.len")
+  }
+  let c1 = arg_end(r_toks, t + 2)
+  if wgsl::tk(r_toks, c1) != defs::T_COMMA || wgsl::tk(r_toks, c1 + 2) != defs::T_COMMA {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_RUN.off", "K_G_RUN.len")
+  }
+  let k = find_kern(r_src, r_toks, r_ob, c1 + 1)
+  if k < 0 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c1 + 1, "K_G_RUN.off", "K_G_RUN.len")
+  }
+  var j = c1 + 3
+  var n = 0
+  loop {
+    j = arg_end(r_toks, j)
+    n = n + 1
+    break if wgsl::tk(r_toks, j) != defs::T_COMMA
+    j = j + 1
+  }
+  if n != 1 + r_ob[gpud::KERN + 16 * k + 1] {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_RUN.off", "K_G_RUN.len")
+  }
+  r_ob[gpud::KERN + 16 * k + 12] = 1
+  return c1 + 2
+}
+
+# check(t0, te): CPU code outside the declarations and the kernels
+fn check(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t0: i64, te: i64) -> i64 {
+  var t = t0
+  var ri = 0
+  var ki = 0
+  loop {
+    break if !(t < te)
+    # skip the region declarations and the kernels, recorded in the order of the file
+    if ri < r_ob[gpud::NREG] && t == r_ob[gpud::REGS + 8 * ri] - 1 {
+      t = r_ob[gpud::REGS + 8 * ri + 7]
+      ri = ri + 1
+    } else if ki < r_ob[gpud::NKERN] && t == r_ob[gpud::KERN + 16 * ki + 13] {
+      t = r_ob[gpud::KERN + 16 * ki + 11] + 1
+      ki = ki + 1
+    } else if wgsl::tk(r_toks, t) != defs::T_IDENT {
+      t = t + 1
+    } else {
+      if reserved(r_src, r_toks, t) == 1 {
+        failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_G_RESERVED.off", "K_G_RESERVED.len")
+      }
+      if is_w(r_src, r_toks, t, "K_F_GID.off", "K_F_GID.len") == 1 {
+        fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_G_ID.off", "K_G_ID.len")
+      }
+      if is_w(r_src, r_toks, t, "K_F_GUP.off", "K_F_GUP.len") == 1 {
+        let c = copy_call(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, 1)
+        t = t + 2
+        # the handle is checked as CPU code; the two region names are not
+        loop {
+          break if !(t < c)
+          if 0 <= wgsl::find_reg(r_src, r_toks, r_ob, t) {
+            failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_G_CPU.off", "K_G_CPU.len")
+          }
+          t = t + 1
+        }
+        t = c + 5
+      } else if is_w(r_src, r_toks, t, "K_F_GDOWN.off", "K_F_GDOWN.len") == 1 {
+        let c = copy_call(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, 0)
+        t = t + 2
+        loop {
+          break if !(t < c)
+          if 0 <= wgsl::find_reg(r_src, r_toks, r_ob, t) {
+            failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_G_CPU.off", "K_G_CPU.len")
+          }
+          t = t + 1
+        }
+        t = c + 5
+      } else if is_w(r_src, r_toks, t, "K_F_GRUN.off", "K_F_GRUN.len") == 1 {
+        let c = run_call(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t)
+        t = t + 2
+        loop {
+          break if !(t < c - 2)
+          if 0 <= wgsl::find_reg(r_src, r_toks, r_ob, t) && alloc_word(r_src, r_toks, t - 2) == 0 {
+            failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_G_CPU.off", "K_G_CPU.len")
+          }
+          t = t + 1
+        }
+        # go on at the count and the arguments; the kernel name is not CPU code
+        t = c
+      } else {
+        let r = wgsl::find_reg(r_src, r_toks, r_ob, t)
+        if 0 <= r && (r_ob[gpud::REGS + 8 * r + 1] & gpud::F_GPU) != 0 {
+          var ok = i64(wgsl::tk(r_toks, t - 1) == defs::T_LPAREN && alloc_word(r_src, r_toks, t - 2) == 1)
+          if is_w(r_src, r_toks, t - 1, "K_F_MUT.off", "K_F_MUT.len") == 1 && wgsl::tk(r_toks, t - 2) == defs::T_LPAREN && alloc_word(r_src, r_toks, t - 3) == 1 {
+            ok = 1
+          }
+          if ok == 0 {
+            failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_G_CPU.off", "K_G_CPU.len")
+          }
+        }
+        if 0 <= find_kern(r_src, r_toks, r_ob, t) {
+          failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_G_KNAME.off", "K_G_KNAME.len")
+        }
+        t = t + 1
+      }
+    }
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- added text
+
+# open(): start a piece of text after the end of the source; close(ln) lexes it as tokens of line ln
+fn open(r_src: region u8, r_ob: region i64, r_mod: region i64) -> i64 {
+  let p = r_mod[defs::M_END]
+  r_src[p] = u8(32)
+  r_ob[gpud::HANDLE] = p
+  r_ob[gpud::BUILD] = p + 1
+  return 0
+}
+
+fn add(r_src: region u8, r_ob: region i64, c: i64) -> i64 {
+  let q = r_ob[gpud::BUILD]
+  if q < defs::SRC_CAP - 4 {
+    r_src[q] = truncate_u8(c)
+    r_ob[gpud::BUILD] = q + 1
+  }
+  return 0
+}
+
+fn s(r_src: region u8, r_ob: region i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    add(r_src, r_ob, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn tx(r_src: region u8, r_toks: region i64, r_ob: region i64, t: i64) -> i64 {
+  var i = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  loop {
+    break if !(i < e)
+    add(r_src, r_ob, i64(r_src[i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn num(r_src: region u8, r_ob: region i64, v: i64) -> i64 {
+  var d = 1
+  loop {
+    break if v / d < 10
+    d = d * 10
+  }
+  loop {
+    break if d == 0
+    add(r_src, r_ob, 48 + (v / d) % 10)
+    d = d / 10
+  }
+  return 0
+}
+
+fn shut(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, ln: i64) -> i64 {
+  let p = r_ob[gpud::HANDLE]
+  let q = r_ob[gpud::BUILD]
+  if !(q < defs::SRC_CAP - 4) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_G_BIG.off", "K_G_BIG.len")
+  }
+  r_mod[defs::M_END] = q
+  tst::lex_at(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, q, ln)
+  return 0
+}
+
+fn syn(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, off: i64, len: i64, ln: i64) -> i64 {
+  open(r_src, r_ob, r_mod)
+  s(r_src, r_ob, off, len)
+  shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+  return 0
+}
+
+# wrappers(ln): the functions that the rewritten calls name
+fn wrappers(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, ln: i64) -> i64 {
+  syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_DOPEN.off", "K_F_DOPEN.len", ln)
+  var k = 0
+  loop {
+    break if !(k < r_ob[gpud::NKERN])
+    let at = gpud::KERN + 16 * k
+    if r_ob[at + 12] == 1 {
+      let name = r_ob[at]
+      let np = r_ob[at + 1]
+      open(r_src, r_ob, r_mod)
+      s(r_src, r_ob, "K_F_DFN.off", "K_F_DFN.len")
+      s(r_src, r_ob, "K_F_SRUN.off", "K_F_SRUN.len")
+      tx(r_src, r_toks, r_ob, name)
+      s(r_src, r_ob, "K_F_LP.off", "K_F_LP.len")
+      var i = 0
+      loop {
+        break if !(i < np)
+        s(r_src, r_ob, "K_F_DA.off", "K_F_DA.len")
+        num(r_src, r_ob, i)
+        s(r_src, r_ob, "K_F_DCOL.off", "K_F_DCOL.len")
+        if r_ob[at + 6 + i] == gpud::T_F {
+          s(r_src, r_ob, "K_F_F32.off", "K_F_F32.len")
+        } else {
+          s(r_src, r_ob, "K_F_I64.off", "K_F_I64.len")
+        }
+        s(r_src, r_ob, "K_F_DCOM.off", "K_F_DCOM.len")
+        i = i + 1
+      }
+      s(r_src, r_ob, "K_F_DRUN1.off", "K_F_DRUN1.len")
+      i = 0
+      loop {
+        break if !(i < np)
+        if r_ob[at + 6 + i] == gpud::T_I {
+          s(r_src, r_ob, "K_F_DIF.off", "K_F_DIF.len")
+          s(r_src, r_ob, "K_F_DA.off", "K_F_DA.len")
+          num(r_src, r_ob, i)
+          s(r_src, r_ob, "K_F_DCHK.off", "K_F_DCHK.len")
+          s(r_src, r_ob, "K_F_DA.off", "K_F_DA.len")
+          num(r_src, r_ob, i)
+          s(r_src, r_ob, "K_F_DEINVAL.off", "K_F_DEINVAL.len")
+        }
+        i = i + 1
+      }
+      s(r_src, r_ob, "K_F_DRUN2.off", "K_F_DRUN2.len")
+      tx(r_src, r_toks, r_ob, name)
+      s(r_src, r_ob, "K_F_LP.off", "K_F_LP.len")
+      i = 0
+      loop {
+        break if !(i < np)
+        s(r_src, r_ob, "K_F_DA.off", "K_F_DA.len")
+        num(r_src, r_ob, i)
+        s(r_src, r_ob, "K_F_DCOM.off", "K_F_DCOM.len")
+        i = i + 1
+      }
+      s(r_src, r_ob, "K_F_DRUN3.off", "K_F_DRUN3.len")
+      shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+    }
+    k = k + 1
+  }
+  var p = 0
+  loop {
+    break if !(p < r_ob[gpud::NPAIR])
+    let dr = gpud::REGS + 8 * r_ob[gpud::PAIRS + 4 * p + 1]
+    let sr = gpud::REGS + 8 * r_ob[gpud::PAIRS + 4 * p + 2]
+    let d = r_ob[dr]
+    let src = r_ob[sr]
+    open(r_src, r_ob, r_mod)
+    s(r_src, r_ob, "K_F_DFN.off", "K_F_DFN.len")
+    s(r_src, r_ob, "K_F_SCOPY.off", "K_F_SCOPY.len")
+    num(r_src, r_ob, p)
+    s(r_src, r_ob, "K_F_DC1.off", "K_F_DC1.len")
+    tx(r_src, r_toks, r_ob, src)
+    s(r_src, r_ob, "K_F_DC2.off", "K_F_DC2.len")
+    num(r_src, r_ob, r_ob[dr + 3])
+    s(r_src, r_ob, "K_F_DC3.off", "K_F_DC3.len")
+    # a destination whose length can change grows to the length of the source
+    if r_ob[dr + 2] != r_ob[dr + 3] {
+      s(r_src, r_ob, "K_F_DG1.off", "K_F_DG1.len")
+      tx(r_src, r_toks, r_ob, d)
+      s(r_src, r_ob, "K_F_DG2.off", "K_F_DG2.len")
+      tx(r_src, r_toks, r_ob, d)
+      s(r_src, r_ob, "K_F_DG3.off", "K_F_DG3.len")
+      tx(r_src, r_toks, r_ob, d)
+      s(r_src, r_ob, "K_F_DG4.off", "K_F_DG4.len")
+    }
+    s(r_src, r_ob, "K_F_DC4.off", "K_F_DC4.len")
+    s(r_src, r_ob, "K_F_DC5.off", "K_F_DC5.len")
+    tx(r_src, r_toks, r_ob, d)
+    s(r_src, r_ob, "K_F_DC6.off", "K_F_DC6.len")
+    tx(r_src, r_toks, r_ob, src)
+    s(r_src, r_ob, "K_F_DC7.off", "K_F_DC7.len")
+    tx(r_src, r_toks, r_ob, d)
+    s(r_src, r_ob, "K_F_DC8.off", "K_F_DC8.len")
+    tx(r_src, r_toks, r_ob, src)
+    s(r_src, r_ob, "K_F_DC9.off", "K_F_DC9.len")
+    shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+    p = p + 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- the rewrite
+
+fn put_range(r_globals: region i64, r_toks: region i64, a: i64, b: i64) -> i64 {
+  var i = a
+  loop {
+    break if !(i < b)
+    tst::put(r_globals, r_toks, i)
+    i = i + 1
+  }
+  return 0
+}
+
+# remap(o): move the recorded token numbers to the copy, o places higher; the file tokens are written again
+fn remap(r_ob: region i64, o: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NREG])
+    r_ob[gpud::REGS + 8 * i] = r_ob[gpud::REGS + 8 * i] + o
+    r_ob[gpud::REGS + 8 * i + 7] = r_ob[gpud::REGS + 8 * i + 7] + o
+    i = i + 1
+  }
+  var k = 0
+  loop {
+    break if !(k < r_ob[gpud::NKERN])
+    let at = gpud::KERN + 16 * k
+    r_ob[at] = r_ob[at] + o
+    i = 0
+    loop {
+      break if !(i < r_ob[at + 1])
+      r_ob[at + 2 + i] = r_ob[at + 2 + i] + o
+      i = i + 1
+    }
+    r_ob[at + 10] = r_ob[at + 10] + o
+    r_ob[at + 11] = r_ob[at + 11] + o
+    r_ob[at + 13] = r_ob[at + 13] + o
+    k = k + 1
+  }
+  return 0
+}
+
+# kern(k): the rewritten kernel k
+fn kern(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, k: i64) -> i64 {
+  let at = gpud::KERN + 16 * k
+  let name = r_ob[at]
+  let np = r_ob[at + 1]
+  let bs = r_ob[at + 10]
+  let be = r_ob[at + 11]
+  let ln = tst::line(r_toks, name)
+  # `fn NAME(` and the parameters
+  var rp = name + 2
+  if 0 < np {
+    rp = r_ob[at + 2 + np - 1] + 3
+  }
+  loop {
+    break if wgsl::tk(r_toks, rp) == defs::T_RPAREN
+    rp = rp + 1
+  }
+  put_range(r_globals, r_toks, name - 1, rp)
+  if 0 < np && wgsl::tk(r_toks, rp - 1) != defs::T_COMMA {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SCOMMA.off", "K_F_SCOMMA.len", ln)
+  }
+  syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SGIDPARAM.off", "K_F_SGIDPARAM.len", ln)
+  tst::put(r_globals, r_toks, rp)
+  syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SSIG.off", "K_F_SSIG.len", ln)
+  tst::put(r_globals, r_toks, bs - 1)
+  var j = bs
+  loop {
+    break if !(j < be)
+    if is_w(r_src, r_toks, j, "K_F_GID.off", "K_F_GID.len") == 1 {
+      syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SGID.off", "K_F_SGID.len", tst::line(r_toks, j))
+      j = j + 3
+    } else if is_w(r_src, r_toks, j, "K_F_RETURN.off", "K_F_RETURN.len") == 1 {
+      syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SRET.off", "K_F_SRET.len", tst::line(r_toks, j))
+      j = j + 1
+    } else {
+      tst::put(r_globals, r_toks, j)
+      j = j + 1
+    }
+  }
+  if !(bs < be && is_w(r_src, r_toks, be - 1, "K_F_RETURN.off", "K_F_RETURN.len") == 1) {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SRET.off", "K_F_SRET.len", tst::line(r_toks, be))
+  }
+  tst::put(r_globals, r_toks, be)
+  return 0
+}
+
+# call(j): the rewritten GPU call at copy token j; the token after its arguments that are kept
+fn call(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, j: i64) -> i64 {
+  let ln = tst::line(r_toks, j)
+  if is_w(r_src, r_toks, j, "K_F_GOPEN.off", "K_F_GOPEN.len") == 1 {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SOPEN.off", "K_F_SOPEN.len", ln)
+    return j + 1
+  }
+  if is_w(r_src, r_toks, j, "K_F_GCLOSE.off", "K_F_GCLOSE.len") == 1 {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SCLOSE.off", "K_F_SCLOSE.len", ln)
+    return j + 1
+  }
+  if is_w(r_src, r_toks, j, "K_F_GRUN.off", "K_F_GRUN.len") == 1 {
+    let h = j + 2
+    let c1 = arg_end(r_toks, h)
+    let n = c1 + 3
+    let c3 = arg_end(r_toks, n)
+    let e = wgsl::close(r_toks, j + 1, defs::T_LPAREN, defs::T_RPAREN)
+    open(r_src, r_ob, r_mod)
+    s(r_src, r_ob, "K_F_SRUN.off", "K_F_SRUN.len")
+    tx(r_src, r_toks, r_ob, c1 + 1)
+    s(r_src, r_ob, "K_F_LP.off", "K_F_LP.len")
+    shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+    if wgsl::tk(r_toks, c3) == defs::T_COMMA {
+      put_range(r_globals, r_toks, c3 + 1, e)
+      tst::put(r_globals, r_toks, c3)
+    }
+    # the count and the handle go into one argument: a Rux function takes at most 4
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_F_SCOUNT.off", "K_F_SCOUNT.len", ln)
+    put_range(r_globals, r_toks, h, c1 + 1)
+    put_range(r_globals, r_toks, n, c3)
+    tst::put(r_globals, r_toks, e)
+    tst::put(r_globals, r_toks, e)
+    return e + 1
+  }
+  var up = 0
+  if is_w(r_src, r_toks, j, "K_F_GUP.off", "K_F_GUP.len") == 1 {
+    up = 1
+  }
+  let h = j + 2
+  let c1 = arg_end(r_toks, h)
+  let d = wgsl::find_reg(r_src, r_toks, r_ob, c1 + 1)
+  let sr = wgsl::find_reg(r_src, r_toks, r_ob, c1 + 3)
+  let p = pair(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, up, d, sr)
+  open(r_src, r_ob, r_mod)
+  s(r_src, r_ob, "K_F_SCOPY.off", "K_F_SCOPY.len")
+  num(r_src, r_ob, p)
+  s(r_src, r_ob, "K_F_LP.off", "K_F_LP.len")
+  shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+  put_range(r_globals, r_toks, h, c1)
+  tst::put(r_globals, r_toks, c1 + 4)
+  return c1 + 5
+}
+
+fn gpu_call(r_src: region u8, r_toks: region i64, t: i64) -> i64 {
+  if wgsl::tk(r_toks, t + 1) != defs::T_LPAREN {
+    return 0
+  }
+  return i64(is_w(r_src, r_toks, t, "K_F_GOPEN.off", "K_F_GOPEN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GCLOSE.off", "K_F_GCLOSE.len") == 1 || is_w(r_src, r_toks, t, "K_F_GRUN.off", "K_F_GRUN.len") == 1 || is_w(r_src, r_toks, t, "K_F_GUP.off", "K_F_GUP.len") == 1 || is_w(r_src, r_toks, t, "K_F_GDOWN.off", "K_F_GDOWN.len") == 1)
+}
+
+# rewrite(t0, te): the tokens t0 .. te written again from t0 on
+fn rewrite(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t0: i64, te: i64) -> i64 {
+  let cnt = te + 1 - t0
+  let cb = tst::TK_CAP - cnt - 8
+  if cb < 6 * cnt + t0 + 65536 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, te, "K_G_BIG.off", "K_G_BIG.len")
+  }
+  var i = 0
+  loop {
+    break if !(i < cnt)
+    let a = (t0 + i) << 2
+    let b = (cb + i) << 2
+    r_toks[b + defs::TK_KIND] = r_toks[a + defs::TK_KIND]
+    r_toks[b + defs::TK_START] = r_toks[a + defs::TK_START]
+    r_toks[b + defs::TK_END] = r_toks[a + defs::TK_END]
+    r_toks[b + defs::TK_POS] = r_toks[a + defs::TK_POS]
+    i = i + 1
+  }
+  r_globals[defs::G_NT] = t0
+  remap(r_ob, cb - t0)
+  let se = cb + cnt - 1
+  var j = cb
+  var ri = 0
+  var ki = 0
+  var added = 0
+  loop {
+    break if !(j < se)
+    # the added functions go before the entry: a function after it that nothing calls would be taken for the entry
+    if added == 0 && is_w(r_src, r_toks, j, "K_F_ENTRY.off", "K_F_ENTRY.len") == 1 && is_w(r_src, r_toks, j + 1, "K_F_FN.off", "K_F_FN.len") == 1 {
+      wrappers(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tst::line(r_toks, j))
+      added = 1
+    }
+    if ri < r_ob[gpud::NREG] && j == r_ob[gpud::REGS + 8 * ri] - 1 {
+      # `region NAME : TYPE`, then the rest without `on gpu [readonly]`
+      put_range(r_globals, r_toks, j, j + 4)
+      let fl = r_ob[gpud::REGS + 8 * ri + 1]
+      var rest = j + 4
+      if (fl & gpud::F_GPU) != 0 {
+        rest = rest + 2
+        if (fl & gpud::F_RO) != 0 {
+          rest = rest + 1
+        }
+      }
+      put_range(r_globals, r_toks, rest, r_ob[gpud::REGS + 8 * ri + 7])
+      j = r_ob[gpud::REGS + 8 * ri + 7]
+      ri = ri + 1
+    } else if ki < r_ob[gpud::NKERN] && j == r_ob[gpud::KERN + 16 * ki + 13] {
+      kern(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ki)
+      j = r_ob[gpud::KERN + 16 * ki + 11] + 1
+      ki = ki + 1
+    } else if gpu_call(r_src, r_toks, j) == 1 {
+      j = call(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j)
+    } else {
+      tst::put(r_globals, r_toks, j)
+      j = j + 1
+    }
+  }
+  if added == 0 {
+    wrappers(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tst::line(r_toks, se))
+  }
+  # the end of the file
+  let n = r_globals[defs::G_NT]
+  tst::put(r_globals, r_toks, se)
+  let e = r_mod[defs::M_END]
+  r_toks[(n << 2) + defs::TK_START] = e
+  r_toks[(n << 2) + defs::TK_END] = e
+  r_globals[defs::G_SRCLEN] = e
+  return 0
+}
+
+# pass(t0): the pass over the tokens t0 .. G_NT - 1 of the program file
+fn pass(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_ast: region i64, r_regs: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64, t0: i64) -> i64 {
+  let te = r_globals[defs::G_NT] - 1
+  if any(r_src, r_toks, t0, te) == 0 {
+    return 0
+  }
+  r_ob[gpud::HAS_GPU] = 1
+  r_ob[gpud::NREG] = 0
+  r_ob[gpud::NKERN] = 0
+  r_ob[gpud::NPAIR] = 0
+  r_ob[gpud::WLEN] = 0
+  var d = 0
+  var t = t0
+  loop {
+    break if !(t < te)
+    let k = wgsl::tk(r_toks, t)
+    if d == 0 && decl_at(r_src, r_toks, t) == 1 {
+      t = decl(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t)
+    } else if d == 0 && kernel_at(r_src, r_toks, t) == 1 {
+      t = kdecl(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t)
+    } else {
+      if k == defs::T_LBRACE {
+        d = d + 1
+      }
+      if k == defs::T_RBRACE {
+        d = d - 1
+      }
+      t = t + 1
+    }
+  }
+  check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t0, te)
+  wgsl::ws(r_ob, "K_F_HEAD.off", "K_F_HEAD.len")
+  var i = 0
+  loop {
+    break if !(i < r_ob[gpud::NKERN])
+    wgsl::kernel(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i)
+    i = i + 1
+  }
+  wgsl::bindings(r_src, r_toks, r_ob)
+  rewrite(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t0, te)
+  return 0
+}
+
+# write_wgsl(): for --wgsl, write the WGSL of the program to standard output and stop
+fn write_wgsl(r_src: region u8, r_hdr: region u8, r_body: region u8, r_globals: region i64, r_toks: region i64, r_text: region u8, r_ob: region i64, r_path: region u8, r_mod: region i64) -> i64 {
+  if r_ob[gpud::HAS_GPU] != 1 || r_ob[gpud::NKERN] == 0 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_G_NONE.off", "K_G_NONE.len")
+  }
+  let n = r_ob[gpud::WLEN]
+  var i = 0
+  loop {
+    break if !(i < n)
+    r_body[i] = truncate_u8(r_ob[gpud::WTEXT + i])
+    i = i + 1
+  }
+  sys_write(1, r_body, 0, n)
+  sys_exit(0)
+  return 0
+}

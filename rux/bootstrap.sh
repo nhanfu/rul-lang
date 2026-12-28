@@ -71,10 +71,11 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
+# --wgsl=FILE also writes the WGSL of the gpu kernels of a .rux program, only when the program is proved.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
 # comments that rux writes before each statement.
 set -e
@@ -88,6 +89,7 @@ SH=
 NK=
 DEV=
 AU=
+WG=
 L=
 NL='
 '
@@ -169,6 +171,7 @@ while :; do
     --no-kernel) NK=1; shift ;;
     --dev) NK=1; DEV=1; shift ;;
     --allow-unverified) AU=1; shift ;;
+    --wgsl=*) WG=${1#--wgsl=}; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
@@ -290,8 +293,13 @@ if [ -n "$NV" ]; then
   fi
   echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
 fi
+if [ -n "$WG" ] && [ -z "$PR" ]; then
+  echo "rulc: --wgsl needs a proved .rux program: the GPU does not check an index" >&2
+  exit 1
+fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
+if [ -n "$WG" ]; then rux "$1" --wgsl < "$1" > "$WG" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
 SH
 cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$O/"
 chmod +x "$O/rulc"
