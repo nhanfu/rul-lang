@@ -149,6 +149,8 @@ pub const Fn = struct {
     file: []const u8 = "",
     /// the unit of the function: 0 the program, else a module (its functions are lowered only when they are called)
     unit: usize = 0,
+    /// a function of a module that the program never reaches: checked, not written out
+    dead: bool = false,
 };
 
 pub const DataEntry = struct { name: []const u8, text: []const u8, hex: bool };

@@ -2518,6 +2518,166 @@ pub const Lower = struct {
         try self.emitLine("End", .{});
     }
 
+    // ---------------------------------------------------------------- the order of the functions
+
+    fn callNames(e: *const ast.Expr, out: *std.ArrayList([]const u8), alloc: std.mem.Allocator) Error!void {
+        switch (e.data) {
+            .int, .float, .str, .name => {},
+            .unary => |x| try callNames(x.a, out, alloc),
+            .binary => |x| {
+                try callNames(x.a, out, alloc);
+                try callNames(x.b, out, alloc);
+            },
+            .call => |c| {
+                try out.append(alloc, c.name);
+                for (c.args) |a| try callNames(a, out, alloc);
+            },
+            .index => |ix| try callNames(ix.idx, out, alloc),
+            .call_table => |c| {
+                try callNames(c.idx, out, alloc);
+                for (c.args) |a| try callNames(a, out, alloc);
+            },
+            .value_if => |v| {
+                try callNames(v.cond, out, alloc);
+                try callNames(v.a, out, alloc);
+                try callNames(v.b, out, alloc);
+            },
+            .forall => |fa| {
+                try callNames(fa.hi, out, alloc);
+                try callNames(fa.body, out, alloc);
+            },
+        }
+    }
+
+    fn callNamesIn(list: []const ast.Stmt, out: *std.ArrayList([]const u8), alloc: std.mem.Allocator) Error!void {
+        for (list) |s| switch (s.data) {
+            .let => |l| try callNames(l.init, out, alloc),
+            .var_ => |v| if (v.init) |i| try callNames(i, out, alloc),
+            .assign => |a| {
+                try callNames(a.lhs, out, alloc);
+                try callNames(a.rhs, out, alloc);
+            },
+            .if_ => |i| {
+                try callNames(i.cond, out, alloc);
+                try callNamesIn(i.then, out, alloc);
+                if (i.els) |e| try callNamesIn(e, out, alloc);
+            },
+            .while_ => |w| {
+                try callNames(w.cond, out, alloc);
+                if (w.inv) |x| try callNames(x, out, alloc);
+                try callNamesIn(w.body, out, alloc);
+            },
+            .loop => |l| {
+                if (l.inv) |x| try callNames(x, out, alloc);
+                try callNamesIn(l.body, out, alloc);
+            },
+            .break_ => |b| if (b.cond) |c| try callNames(c, out, alloc),
+            .continue_ => |b| if (b.cond) |c| try callNames(c, out, alloc),
+            .ret => |r| if (r) |e| try callNames(e, out, alloc),
+            .expr => |e| try callNames(e, out, alloc),
+            .switch_ => |sw| {
+                try callNames(sw.value, out, alloc);
+                for (sw.arms) |a| {
+                    try callNames(a.value, out, alloc);
+                    try callNamesIn(a.body, out, alloc);
+                }
+                if (sw.els) |e| try callNamesIn(e, out, alloc);
+            },
+            .lease => |l| try callNamesIn(l.body, out, alloc),
+        };
+    }
+
+    fn fnDepth(f: *const ast.Fn) bool {
+        for (f.attrs) |a| if (std.mem.eql(u8, a.name, "depth")) return true;
+        return false;
+    }
+
+    fn orderVisit(self: *Lower, i: usize, rank: []i64, next: *i64, cyc: *bool) Error!void {
+        rank[i] = -2;
+        const d = self.fns.items[i].decl;
+        var names: std.ArrayList([]const u8) = .empty;
+        for (d.requires) |c| try callNames(c, &names, self.alloc);
+        for (d.ensures) |c| try callNames(c, &names, self.alloc);
+        try callNamesIn(d.body, &names, self.alloc);
+        for (names.items) |n| {
+            const c = self.fn_index.get(n) orelse continue;
+            const cf = self.fns.items[c];
+            if (cf.imported or fnDepth(cf.decl)) continue;
+            if (rank[c] == -1) try self.orderVisit(c, rank, next, cyc);
+            if (rank[c] == -2) cyc.* = true;
+        }
+        rank[i] = next.*;
+        next.* += 1;
+    }
+
+    /// the order in which the functions are lowered, and their ids: a function comes after every function that it
+    /// calls (the verifier takes a call to a later function as a possible cycle), unless the declared cap has DIVERGE
+    /// or the calls form a cycle; the dead functions come last. Imported functions take the first ids.
+    fn orderFns(self: *Lower) Error![]usize {
+        const n = self.fns.items.len;
+        const rank = try self.alloc.alloc(i64, n);
+        @memset(rank, -1);
+        var next: i64 = 0;
+        var cyc = false;
+        var cyc0 = false;
+        for ([_]bool{ false, true }) |dead| {
+            for ([_]bool{ true, false }) |bounded| {
+                for (self.fns.items, 0..) |fi, i| {
+                    if (fi.imported or fi.decl.dead != dead or fnDepth(fi.decl) != bounded or rank[i] != -1) continue;
+                    try self.orderVisit(i, rank, &next, &cyc);
+                }
+            }
+            if (!dead) cyc0 = cyc;
+        }
+        const keep = !self.cap_auto and (self.cap_mask & Cap.DIVERGE) != 0;
+        if (keep or cyc0) {
+            next = 0;
+            for ([_]bool{ false, true }) |dead| {
+                for (self.fns.items, 0..) |fi, i| if (!fi.imported and fi.decl.dead == dead) {
+                    rank[i] = next;
+                    next += 1;
+                };
+            }
+        }
+        var nimp: usize = 0;
+        for (self.fns.items) |*fi| if (fi.imported) {
+            fi.id = nimp;
+            nimp += 1;
+        };
+        const order = try self.alloc.alloc(usize, n - nimp);
+        for (self.fns.items, 0..) |*fi, i| if (!fi.imported) {
+            const r: usize = @intCast(rank[i]);
+            fi.id = nimp + r;
+            order[r] = i;
+        };
+        return order;
+    }
+
+    /// a dead function is lowered for its errors, with every capability, and its output is dropped
+    fn lowerDead(self: *Lower, fi: *const FnInfo) Error!void {
+        const body_len = self.body.list.items.len;
+        const hdr_len = self.hdr_body.items.len;
+        const lab = self.label_counter;
+        const mask = self.cap_mask;
+        const cneed = self.cap_need;
+        const un = self.cap_union;
+        const nflex = self.cap_flex.items.len;
+        const ncalls = self.calls.items.len;
+        const auto = self.cap_auto;
+        self.cap_mask = 0xffff;
+        self.cap_auto = false;
+        try self.lowerFn(fi);
+        self.cap_mask = mask;
+        self.cap_auto = auto;
+        self.cap_need = cneed;
+        self.cap_union = un;
+        self.cap_flex.shrinkRetainingCapacity(nflex);
+        self.calls.shrinkRetainingCapacity(ncalls);
+        self.body.list.shrinkRetainingCapacity(body_len);
+        self.hdr_body.shrinkRetainingCapacity(hdr_len);
+        self.label_counter = lab;
+    }
+
     fn hasCycle(self: *Lower) bool {
         const n = self.fns.items.len;
         const color = self.alloc.alloc(u8, n) catch return true;
@@ -2597,9 +2757,10 @@ pub const Lower = struct {
                 self.n_data += 1;
             }
         }
-        for (self.fns.items) |*fi| {
-            if (fi.imported) continue;
-            try self.lowerFn(fi);
+        const order = try self.orderFns();
+        for (order) |i| {
+            const fi = &self.fns.items[i];
+            if (fi.decl.dead) try self.lowerDead(fi) else try self.lowerFn(fi);
         }
         if (!has_entry and !self.pipeline) {
             var any_export = false;
@@ -2618,7 +2779,7 @@ pub const Lower = struct {
         if (self.cap_auto) {
             try out.print("cap 0x{x:0>8}\n", .{self.cap_need});
         } else {
-            try out.print("cap {s}\n", .{self.cap_text});
+            try out.print("cap {s}\n", .{if (self.have_cap) self.cap_text else "NONE"});
         }
         if (self.sized) try out.str("# sized integers: the program must be proved\n");
         for (self.used_builtins.items) |i| try out.print("const {s} = {d}\n", .{ builtins[i].name, builtins[i].val });
@@ -2682,6 +2843,7 @@ pub const Lower = struct {
         try out.str(self.hdr_funcs.list.items);
         for (self.fns.items) |fi| {
             if (self.pipeline) break;
+            if (fi.decl.dead) continue;
             try out.print("{s} func {s} {d}\n", .{ if (fi.imported) "import" else "export", fi.full, fi.id });
             var ps: std.ArrayList(u8) = .empty;
             for (fi.params, 0..) |p, i| {

@@ -9,7 +9,7 @@
 //   - another unit's name is written ALIAS::NAME, ALIAS being the last word of the path or the name after `as`;
 //     a name listed in `{ }` is written bare;
 //   - a region of a module has no slot: it gets the highest slot (63 down) that no region declares.
-// prune() keeps only the module functions that the program reaches by calls (the AST dump shows all of them).
+// prune() marks dead the module functions that the program does not reach: they are checked, not written out.
 const std = @import("std");
 const Io = std.Io;
 const lex = @import("lex.zig");
@@ -387,7 +387,7 @@ fn callsInBlock(list: []const ast.Stmt, out: *std.ArrayList([]const u8), alloc: 
     };
 }
 
-/// the file without the module functions that no kept function reaches
+/// the file with the module functions that no function of the program reaches marked dead
 pub fn prune(alloc: std.mem.Allocator, f: ast.File) Error!ast.File {
     var index: std.StringHashMapUnmanaged(usize) = .empty;
     for (f.items, 0..) |it, i| if (it.data == .fn_) try index.put(alloc, it.data.fn_.name, i);
@@ -418,7 +418,9 @@ pub fn prune(alloc: std.mem.Allocator, f: ast.File) Error!ast.File {
             try work.append(alloc, j);
         };
     }
-    var items: std.ArrayList(ast.Item) = .empty;
-    for (f.items, 0..) |it, i| if (live[i]) try items.append(alloc, it);
-    return .{ .items = items.items, .first_name = f.first_name, .sized = f.sized };
+    const items = try alloc.dupe(ast.Item, f.items);
+    for (items, 0..) |*it, i| if (it.data == .fn_ and !live[i]) {
+        it.data.fn_.dead = true;
+    };
+    return .{ .items = items, .first_name = f.first_name, .sized = f.sized };
 }
