@@ -2696,7 +2696,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   comparison there, so `rulc` stops, and `--allow-unverified` builds the program with its run-time checks. Tests: `tools/cost/f64/wrong_*.rux`. No other `.rux` file of the repository
   changes its output, in any of the modes. Other choice: assume them with a tag, as in D-P81.
 - Open, found with it. The same hole exists for `!=` on `i64`: `ensures result == 0 && x != 5` and `invariant 0 <= i && x != 5` get no obligation for the second part and are built as
-  proved; the run-time check stops the program with exit code 63 for x = 5. Not changed here: the decision was about `f64` only.
+  proved; the run-time check stops the program with exit code 63 for x = 5. Not changed here: the decision was about `f64` only. Fixed by D-P107.
 - D-P100 (plan `cost-coverage.md`, M1). After an `if` the generator keeps, for a variable that an arm assigns, only a new name with no fact. When the `if` is the last statement of a loop
   body and a part of the invariant cannot be shown from the merged facts, the generator now writes that part once per path, each with the facts of its own path. This runs only where the
   program was refused before, so every other certificate keeps its bytes. A path must give the same number of parts as the merged state, else the merged obligation is written and refused.
@@ -2726,7 +2726,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   fact stack may use it as it is (it is a fact like the others, with tag 1 or 3). When a divisor, or a `requires x != 0` at a call, cannot be shown on one side, the
   generator looks for that fact and writes the goal twice: once with the fact x >= 1 and once with x <= -1. The split itself is the generator's step: the kernel checks
   each side, not that the two sides cover x != 0. This is the trust of every fact of a guard: the kernel checks the obligations it gets from their hyps. An invariant
-  `!=` gives no such fact, because that part of an invariant is not proved yet (after D-P99). Rows of the fact (x * x) that do not fit give no fact.
+  `!=` gave no such fact, because that part of an invariant was not proved (after D-P99); since D-P107 it does. Rows of the fact (x * x) that do not fit give no fact.
 - D-P105 (trap 74). `new(r, n)` has the obligations min <= n and n <= max of r, and `grow(r, n)` 0 <= n and len(r) + n <= max (kinds 26, 27), the checks of
   RegionNew and RegionGrow in `rux/x6/gen.rux`. At the start of the entry function every region holds min elements (the program has just started), so its length
   is that constant and `grow` at the start of `main` is shown. A worker starts with fresh regions too, but it may also be called as a plain function, so it
@@ -2751,3 +2751,10 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   `op_` code. Over the repository, 9 programs that the kernel accepted are refused now: the new crash case and 8 that convert an f64; those now call `i64_sat`
   (`tests/rux/f32_arith`, `rec_arr_local`, `rec_arr_types`, `std_complex`, `std_edge_complex_limits`, `std_random`, `port_check/f64_extern/let_local`, `param`,
   and `stdlib/zig/complex.rux`, whose square root converts its scaled value), with the same output.
+- D-P107 (generator fault, fixed; chore plan B1). The parts of an `ensures` or an `invariant` that give no fact (a `!=`, a `||` beside another part, the negation
+  of an `&&`, a bool value) were left out without a word when another part gave one: `ensures result == 0 && x != 5` was proved, and `invariant 0 <= k && k != 0`
+  even gave the fact k >= 1. Now each of them has its obligation, written as the same part of a `requires` at a call (D-P81, D-P104: one side, else each side of
+  a `!=`), of kind 8 at the return, 3 at the entry of the loop and 4 after its body, there once per path of a last `if` when the merged state does not show it
+  (D-P100). A part of another form is refused ("the proof slice cannot show this contract"). A `!=` of an invariant now gives the fact of D-P104 in the loop and
+  after it, and a `!=` of an ensures gives it to the caller. A disjunct of an `ensures A || B` with a `!=` is refused, no longer read without it.
+  Tests: `rux/tests/crash/c63_*`, `s63_*`.
