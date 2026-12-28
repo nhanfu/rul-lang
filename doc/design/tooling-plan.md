@@ -379,7 +379,7 @@ Level B needs no expected files and covers the whole repository, so it finds mos
 Level C has at least one sample for each row of 2.4, one for each context rule of 3.3 in both directions (the word as a keyword and as a name), and one Rul file for each form of 2.7. Level B does
 not exist for Rul, as `asm` has no token dump, so Rul relies on level C and on the check that the first word of every line of a valid file gets a directive, opcode or name scope.
 
-A new sample is written with `--bless NAME`, as in `rux/check_rux.sh`, and its expected file is read by a person before the commit.
+A new sample is written with `--bless NAME`, as in `rul test --bless`, and its expected file is read by a person before the commit.
 
 ## 4. Language server
 
@@ -584,7 +584,7 @@ The gate G for every phase is the list of `doc/design/cost-coverage.md` section 
 | Group | Gates |
 |---|---|
 | Build | `bootstrap.sh`: stage 2 equals stage 3 |
-| Language and proof | `check_rux`, `check_proof`, `check_modules`, `check_jumps`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_rulc_src`, `check_rux_comments` |
+| Language and proof | `rul test rux/tests/rux`, `check_proof`, `check_modules`, `check_jumps`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_rulc_src`, `check_rux_comments` |
 | Verifier and backends | `check_vfy`, `check_x64`, `check_cli`, `check_m7`, `check_summary`, `check_tier0`, `check_wasm` |
 | Programs | `check_employee`, `check_employee_rules`, `rux/tests/attack/run.sh`, `rux/tests/attack_div/run.sh`, `rux/tests/shared/run.sh` |
 | Cost | `check_cost.sh`, `tools/crosskernel/check_lean.sh` |

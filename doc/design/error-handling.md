@@ -422,11 +422,11 @@ P7 grows: `open_file` of `examples/employee` with the command `add` recovers fro
 
 The list of C.3 in `crosskernel-and-cost.md`, plus the three gates of the certificates and of cost:
 
-bootstrap (stage 2 equals stage 3), `tests/attack/run.sh`, `tests/attack_div/run.sh`, `check_proof`, `check_vfy`, `check_x64`, `check_cli`, `check_m7`, `check_rux`,
+bootstrap (stage 2 equals stage 3), `tests/attack/run.sh`, `tests/attack_div/run.sh`, `check_proof`, `check_vfy`, `check_x64`, `check_cli`, `check_m7`, `rul test rux/tests/rux`,
 `check_modules`, `check_employee`, `check_employee_rules`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_rulc_src`, `check_jumps`, `check_summary`,
 `check_rux_comments`, `check_tier0`, `check_wasm`, `tests/shared/run.sh`, `check_cost`, `check_crosskernel`, `tools/crosskernel/check_lean`.
 
-The counts in C.3 are older than the tree. The baseline at the start of P1 is to be run. No gate was run for this document. New tests raise the counts of `check_rux` and
+The counts in C.3 are older than the tree. The baseline at the start of P1 is to be run. No gate was run for this document. New tests raise the counts of `rul test rux/tests/rux` and
 `check_cost` by the number of new files (to be run). No old expected output may change without a written reason. New messages are added to `rux-diagnostics.md`.
 
 ## 9. Decisions for the user

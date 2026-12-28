@@ -1,6 +1,6 @@
 # Thiết kế: test trong source cho Rux (kiểu Zig), và bỏ test golden file
 
-Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S5 đã làm (mục 14 đến 16); S6, S7 và X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
+Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S6 đã làm (mục 14 đến 17); S7 và X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
 
 Bổ sung cùng ngày, theo yêu cầu của chủ dự án: ba ý lấy từ ngôn ngữ Blood, viết lại theo những gì Rux đã có: test theo tính chất có tự thu nhỏ (mục 8), effect khai báo theo hàm và thay được khi test (mục 9), chạy song song tất định khi test (mục 10).
 
@@ -601,4 +601,31 @@ Cổng:
 
 Với mọi đột biến, mọi file mà bộ trước S5 bắt thì bộ sau S5 cũng bắt. Bộ sau bắt thêm vì một file có `test` được build cùng `lib.ruxtest`, và runner đó cũng bị đột biến làm hỏng (ví dụ `Mul` thành `Add` làm `which()` đọc sai số thứ tự của test).
 
-Còn lại theo mục 11: S6 (các tài liệu và script còn nhắc `check_rux.sh` và file đi kèm), S7 (xoá `check_rux.sh`, `convert_cases.py`, `convert_exit.py`, `check_case_kinds.sh`), và X1 đến X4.
+## 17. Đã làm: S6 (2026-12-28)
+
+Không script nào còn đọc file đi kèm của `rux/tests/rux`: `check_arena.sh`, `check_rux_coverage.sh` và `check_test_drop.sh` đã đổi ở S4. `check_rulc_src.sh`, `check_depth.sh`, `check_proof.sh` và `test_diagnostics.py` chỉ dùng chính các file `.rux`, và chúng còn nguyên.
+
+Tài liệu hướng dẫn đã sửa:
+
+- `rux-guide.md`: Full check chạy `rul test rux/tests/rux`, `check_rul_test.sh` và `check_test_drop.sh` thay cho `check_rux.sh`.
+- `rux/README.md`: seed mới chỉ được lấy sau một bootstrap mà `rul test rux/tests/rux` qua.
+- `rux-modules.md`: D-N18 và D-E15 nói `rul test` thay cho `check_rux.sh`.
+- `rux-coverage.md`: đoạn Rul của một test là phần `rul` của khối `# case`, hoặc `NAME.hand.rul`.
+- `tooling-plan.md`: `--bless` như của `rul test`, và `rul test` trong nhóm kiểm tra ngôn ngữ.
+- Chú thích của `rux/cl/rcase.rux` gọi script cũ là `check_rux.sh` cũ.
+
+Để nguyên:
+
+- Các ghi chép lịch sử, tức là số lần chạy cổng và bảng kết quả trong `rux-proof.md`, `rux-io.md`, `rux-io-v2.md`, `rux-refactor.md`, `master-plan.md` và các tài liệu khác.
+- `error-handling.md` và `crash-proof-plan.md`: một nhánh khác đang sửa hai file này, nên đổi ở đây sẽ gây xung đột. Danh sách cổng của chúng nên đổi `check_rux` thành `rul test rux/tests/rux` khi hai nhánh gặp nhau.
+
+Cổng, tức là Full check mới của `rux-guide.md`:
+
+- Bootstrap: stage 2 bằng stage 3.
+- `rul test rux/tests/rux`: 738 qua.
+- `check_rul_test`, `check_test_drop` (461 file, 0 đổi), `check_rux_coverage`, `check_asm` (15 giống), `check_cli` và `check_cli_rux` (115 giống, 15 không hỗ trợ), `check_vfy`, `check_x64` (291 giống), `check_aarch64` (phần chạy chờ CI), `check_tier0`, `check_tier0_f64` (20 giống), `check_bench` (83 giống, 11 không hỗ trợ), `check_lines`: đều qua.
+- Hai cái hỏng không do nhánh này: hai script đó và thư mục `rux/tools` giống hệt `develop` `91e6a0d`.
+  - `tools/check_tools.sh`: mặc định gọi `inspect`, `graph`, `trace`, `autotune`, nhưng các công cụ đó không còn trong `rux/tools`.
+  - `check_rux_comments.sh`: cần lịch sử git sâu hơn bản clone này.
+
+Còn lại theo mục 11: S7 (xoá `check_rux.sh`, `convert_cases.py`, `convert_exit.py`, `check_case_kinds.sh`, và mọi chỗ còn nói tới chúng), và X1 đến X4.
