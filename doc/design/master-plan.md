@@ -23,22 +23,22 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Sorting and join examples | `examples/sort`, `examples/join` | DONE | none |
 | Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1 to Q6 DONE; Q7, Q8 put off by the owner, Q9 PLANNED | next phase |
 | Allocation errors and `try` (N5) | `error-handling.md` 12 | PLANNED | E10 to E15; then Q9a, Q9b |
-| Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | IN PROGRESS: P0, P1 for 72, 73, 74 and `!=`, P3 for Linux x86_64, P3b Q1 and Q2 done | decide 78 and `@bound`, P2 (`mem <N>`), P3 for the other backends |
-| Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | NOT STARTED; reproduced on 2026-12-28: a `!=` part of `ensures` or `invariant` gets no obligation | B1 |
-| Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates, CI and docs | `chore-plan.md` | PLANNED (2026-12-28) | after the `arena` rename merges: B1, B2 in the front end queue; gates, CI and docs in parallel |
+| Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | BUILT on `claude/chore`: `@bound` and `@depth` proved, 78 closed without DIVERGE, `mem N`, `trap NN:` on every backend, the trap table (P4) | owner reviews and merges; 75, 76, 77 have no obligation yet |
+| Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | BUILT on `claude/chore` | owner merges |
+| Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates and docs | `chore-plan.md` | BUILT on `claude/chore` (CI dropped, ArrowIPC deferred by the owner, 2026-12-28) | owner reviews and merges; open: growth laws of `pow2`, `ilog2`; D-CH7 (O2) put off |
 | Editor support | `tooling-plan.md` | E0 to E2 DONE; E3 to E7 PLANNED; not published until the licence is decided (U5, T8) | E3 |
 | Package manifest | `package-config.md` | phase 1 DONE; phases 2 and 3 PLANNED (decisions taken, `plan-history.md` 1.4) | write `package-plan-2-3.md` |
 | Cross-checker (Python, Lean) | `crosskernel-and-cost.md`, `crosskernel-lean.md` | DONE (P0 to P5) | none |
-| Math library | `math-library.md` | DONE, four open needs of the proof tools | see that document |
+| Math library | `math-library.md` | DONE; of the four needs of the proof tools three are BUILT on `claude/chore`, the fourth partly | growth laws of `pow2`, `ilog2` |
 | Allocator, the other plan | `rux-allocator.md` on branch `rux-allocator-zig017` | kept unmerged as a reference (U4) | use it when allocator phase 3 is planned |
 | Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1 to X4 PLANNED | X1 |
-| Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 DONE (merged into `develop`, for example `packages/verify`, `rux/check_verify.sh`); UI (D), GPU (G, now N8) and the rest proposed | see that document |
+| Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 DONE; more (UI, libraries, refined types, `@derive(Json)`, typed holes) BUILT on `claude/blood-rest`, also merged into `claude/chore` | owner merges |
 | N1. Intro site and wasm fixes | `rux-site.md` | PLANNED | D-S1, D-S2; W1, W4 |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
 | N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | PLANNED; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | D-C1; A1 to A6, B1, B2 |
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |
 | N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | PLANNED (future) | L0 any time; D-L1 to D-L6 |
-| N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | RUNNING: rename R1, R2 on branch `claude/rename-arena`; the rest PLANNED | finish the rename (R3, R4); A0; D-R, D-V, D-AW |
+| N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | the rename is BUILT on `claude/rename-arena`, also merged into `claude/chore`; `ArrowIPC` deferred; lanes PLANNED | owner merges; A0; D-R, D-V, D-AW |
 | N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md` | PLANNED | after N7 V1 and N5 Q9a; D-G1 to D-G12 |
 
 ## Colours
