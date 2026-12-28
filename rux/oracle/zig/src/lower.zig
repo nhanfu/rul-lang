@@ -1161,7 +1161,7 @@ pub const Lower = struct {
         if (arith) {
             if (!isNum(a.ty)) try self.soft(e.pos, "arithmetic needs i64 or f64 operands");
             const nm = if (eq(u8, op, "+")) "Add" else if (eq(u8, op, "-")) "Sub" else if (eq(u8, op, "*")) "Mul" else "Div";
-            if (a.ty == .f64) return self.node(dest, .f64, "{s} f64x1 {s} {s}", .{ nm, a.text, b.text });
+            if (a.ty == .f64 or a.ty == .f32) return self.node(dest, .f64, "{s} f64x1 {s} {s}", .{ nm, a.text, b.text });
             return self.node(dest, a.ty, "{s} {s} {s}", .{ nm, a.text, b.text });
         }
         const bitop = eq(u8, op, "%") or eq(u8, op, "&") or eq(u8, op, "|") or eq(u8, op, "^") or eq(u8, op, "<<") or eq(u8, op, ">>") or eq(u8, op, ">>s");
@@ -3684,6 +3684,12 @@ pub const Lower = struct {
             try self.softD(x.pos, "undefined name", x.data.name);
             return null;
         };
+        if (b.op.ty == .group and b.fut != null and !b.fut.?.done) {
+            // rux reads the group as a future (it is used up) and refuses it after (low.rux io_wait)
+            try self.softD(x.pos, "io_await, io_cancel and io_status need a future bound by let:", x.data.name);
+            b.fut.?.done = true;
+            return b;
+        }
         if (b.fut == null or b.op.ty == .group) {
             try self.softD(x.pos, "io_await, io_cancel and io_status need a future bound by let:", x.data.name);
             return null;
