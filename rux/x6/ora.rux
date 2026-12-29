@@ -3,6 +3,9 @@
 # instruction, then the lists and busy sets of scan.
 # r_bb: the block of each instruction, then the first and last instruction of each block, then per block
 # the bit sets use, def, in and out over the global vregs (the ones seen in more than one block).
+# r_log: where each vreg is live, as segments [from, to] of positions in order: per vreg the first, the last and the
+# length of all of them, then 3 words per segment: from, to, the next. Between two segments the value is not needed,
+# so another vreg can have the register there. V_START and V_END are the ends of the whole range.
 use x6.defs
 use x6.base
 use x6.ocom
@@ -212,6 +215,140 @@ fn flow(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i6
       }
       b = b - 1
     }
+  }
+  return 0
+}
+
+# v occurs at position `at` of the block that starts at position `top`
+fn touch(r_globals: arena i64, r_log: arena i64, v: i64, at: i64, top: i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  let last = r_log[nv + v]
+  if -1 < last {
+    let to = r_log[last + 1]
+    if top <= to || to + 1 == at {
+      if to < at {
+        r_log[last + 1] = at
+        r_log[nv * 2 + v] = r_log[nv * 2 + v] + at - to
+      }
+      return 0
+    }
+  }
+  let s = r_globals[ocom::G_NOUT]
+  need(r_log, s + 3)
+  r_log[s] = at
+  r_log[s + 1] = at
+  r_log[s + 2] = -1
+  if -1 < last {
+    r_log[last + 2] = s
+  } else {
+    r_log[v] = s
+  }
+  r_log[nv + v] = s
+  r_log[nv * 2 + v] = r_log[nv * 2 + v] + 1
+  r_globals[ocom::G_NOUT] = s + 3
+  return 0
+}
+
+# touch every global vreg in the bit set at `set`
+fn touch_all(r_globals: arena i64, r_vi: arena i64, r_bb: arena i64, r_log: arena i64, set: i64, at: i64, top: i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  let w = (r_globals[ocom::G_SAVE] + 63) / 64
+  var j = 0
+  while j < w {
+    var m = r_bb[set + j]
+    var bit = 0
+    while m != 0 {
+      if (m & 1) == 1 {
+        touch(r_globals, r_log, r_vi[nv * 8 + j * 64 + bit], at, top)
+      }
+      m = m >> 1
+      bit = bit + 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+fn segments(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_bb: arena i64, r_log: arena i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let nv = r_globals[ocom::G_NVR]
+  let nb = r_globals[ocom::G_NBB]
+  let w = (r_globals[ocom::G_SAVE] + 63) / 64
+  need(r_log, nv * 3 + 1)
+  var i = 0
+  while i < nv * 2 {
+    r_log[i] = -1
+    i = i + 1
+  }
+  while i < nv * 3 {
+    r_log[i] = 0
+    i = i + 1
+  }
+  r_globals[ocom::G_NOUT] = nv * 3
+  var b = 0
+  while b < nb {
+    let sets = n + nb * 2 + b * 4 * w
+    let top = r_bb[n + b * 2] * 2
+    let last = r_bb[n + b * 2 + 1]
+    touch_all(r_globals, r_vi, r_bb, r_log, sets + 2 * w, top, top)
+    i = r_bb[n + b * 2]
+    while i <= last {
+      let cnt = ocom::nops(r_ir, r_use, i)
+      var k = 0
+      while k < cnt {
+        let u = ocom::use_at(r_ir, r_use, i, k)
+        if -1 < u {
+          touch(r_globals, r_log, u, i * 2, top)
+        }
+        k = k + 1
+      }
+      let d = r_ir[i * 8 + 1]
+      if -1 < d {
+        touch(r_globals, r_log, d, i * 2 + 1, top)
+      }
+      i = i + 1
+    }
+    touch_all(r_globals, r_vi, r_bb, r_log, sets + 3 * w, last * 2 + 1, top)
+    b = b + 1
+  }
+  return 0
+}
+
+# After the registers are given out: the segments of every vreg that has one go to r_vi, V_USES of them from word
+# V_DEFS on, for `holds`
+fn pack(r_globals: arena i64, r_vi: arena i64, r_log: arena i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  need(r_vi, nv * 8 + r_globals[ocom::G_NOUT])
+  var at = nv * 8
+  var v = 0
+  while v < nv {
+    r_vi[v * 8 + ocom::V_DEFS] = at
+    var c = 0
+    if -1 < r_vi[v * 8 + ocom::V_REG] {
+      var s = r_log[v]
+      while -1 < s {
+        r_vi[at] = r_log[s]
+        r_vi[at + 1] = r_log[s + 1]
+        at = at + 2
+        c = c + 1
+        s = r_log[s + 2]
+      }
+    }
+    r_vi[v * 8 + ocom::V_USES] = c
+    v = v + 1
+  }
+  return 0
+}
+
+# 1 when v has its register from position `from` to `to`
+fn holds(r_vi: arena i64, v: i64, from: i64, to: i64) -> i64 {
+  let at = r_vi[v * 8 + ocom::V_DEFS]
+  var c = 0
+  while c < r_vi[v * 8 + ocom::V_USES] {
+    if to <= r_vi[at + c * 2 + 1] {
+      return i64(r_vi[at + c * 2] <= from)
+    }
+    c = c + 1
   }
   return 0
 }
@@ -438,25 +575,48 @@ fn span(w: i64, from: i64, to: i64) -> i64 effects(none) {
   return m
 }
 
-# take register k for v when nothing that has it is live inside v's range; the sets are at `busy`, w words each
-fn take(r_vi: arena i64, busy: i64, w: i64, k: i64, v: i64) -> i64 {
-  let from = r_vi[v * 8 + ocom::V_START]
-  let to = r_vi[v * 8 + ocom::V_END]
-  let at = busy + k * w
-  var j = from >> 6
-  while j <= (to >> 6) {
-    if (r_vi[at + j] & span(j, from, to)) != 0 {
-      return 0
+# 1 when nothing that has the register of the busy set at `at` is live where v is
+fn free(r_vi: arena i64, r_log: arena i64, at: i64, v: i64) -> i64 {
+  var s = r_log[v]
+  while -1 < s {
+    let from = r_log[s]
+    let to = r_log[s + 1]
+    var j = from >> 6
+    while j <= (to >> 6) {
+      if (r_vi[at + j] & span(j, from, to)) != 0 {
+        return 0
+      }
+      j = j + 1
     }
-    j = j + 1
+    s = r_log[s + 2]
   }
-  j = from >> 6
-  while j <= (to >> 6) {
-    r_vi[at + j] = r_vi[at + j] | span(j, from, to)
-    j = j + 1
+  return 1
+}
+
+# take register k for v when it is free; the sets are at `busy`, w words each
+fn take(r_vi: arena i64, r_log: arena i64, busy: i64, w: i64, k: i64, v: i64) -> i64 {
+  if free(r_vi, r_log, busy + k * w, v) == 0 {
+    return 0
   }
+  flip(r_vi, r_log, busy + k * w, v)
   r_vi[v * 8 + ocom::V_REG] = k
   return 1
+}
+
+# put v into a busy set it is not in, or take it out
+fn flip(r_vi: arena i64, r_log: arena i64, at: i64, v: i64) -> i64 {
+  var s = r_log[v]
+  while -1 < s {
+    let from = r_log[s]
+    let to = r_log[s + 1]
+    var j = from >> 6
+    while j <= (to >> 6) {
+      r_vi[at + j] = r_vi[at + j] ^ span(j, from, to)
+      j = j + 1
+    }
+    s = r_log[s + 2]
+  }
+  return 0
 }
 
 # the register of the vreg v names, or -1
@@ -470,7 +630,7 @@ fn wanted(r_vi: arena i64, v: i64) -> i64 {
 # Give registers in the order of use per length: a value of one expression first, then the loop variables by how
 # often they are read. A register takes every vreg whose range does not meet those it has; the lowest free one
 # is taken, so short values share few registers and leave the others free for long ranges.
-fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
+fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_log: arena i64) -> i64 {
   let n = r_globals[ocom::G_NIR]
   let nv = r_globals[ocom::G_NVR]
   let ng = r_globals[ocom::G_SAVE]
@@ -512,7 +672,7 @@ fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   while 0 <= at {
     v = r_vi[starts + at]
     while -1 < v {
-      var score = (r_vi[v * 8 + ocom::V_WEIGHT] << 10) / (r_vi[v * 8 + ocom::V_END] - r_vi[v * 8 + ocom::V_START] + 1)
+      var score = (r_vi[v * 8 + ocom::V_WEIGHT] << 10) / (r_log[nv * 2 + v] + 1)
       var bits = 0
       while 0 < score && bits < 63 {
         score = score >> 1
@@ -535,17 +695,17 @@ fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
       let h1 = wanted(r_vi, r_vi[v * 8 + ocom::V_CONST])
       # nested: take marks the register, so it must not run for the other kind
       if first <= h1 && h1 < last {
-        got = take(r_vi, busy, w, h1, v)
+        got = take(r_vi, r_log, busy, w, h1, v)
       }
       if got == 0 {
         let h2 = wanted(r_vi, r_vi[v * 8 + ocom::V_USES])
         if first <= h2 && h2 < last {
-          got = take(r_vi, busy, w, h2, v)
+          got = take(r_vi, r_log, busy, w, h2, v)
         }
       }
       var k = first
       while k < last && got == 0 {
-        got = take(r_vi, busy, w, k, v)
+        got = take(r_vi, r_log, busy, w, k, v)
         k = k + 1
       }
       if got == 1 {
@@ -559,12 +719,13 @@ fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   return 0
 }
 
-fn allocate(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i64, r_vi: arena i64, r_bb: arena i64) -> i64 {
+fn allocate(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i64, r_vi: arena i64, r_bb: arena i64, r_log: arena i64) -> i64 {
   r_globals[ocom::G_NBB] = blocks(r_globals, r_ir, r_lab, r_bb)
   r_globals[ocom::G_SAVE] = globals(r_globals, r_ir, r_use, r_vi, r_bb)
   flow(r_globals, r_ir, r_use, r_lab, r_vi, r_bb)
   ranges(r_globals, r_ir, r_use, r_lab, r_vi, r_bb)
+  segments(r_globals, r_ir, r_use, r_vi, r_bb, r_log)
   classes(r_globals, r_ir, r_use, r_vi)
-  scan(r_globals, r_ir, r_vi)
+  scan(r_globals, r_ir, r_vi, r_log)
   return 0
 }
