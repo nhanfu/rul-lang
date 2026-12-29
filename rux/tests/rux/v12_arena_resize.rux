@@ -1,0 +1,224 @@
+cap STDIO
+
+# The changes of an arena's length as the optimizing x86_64 backend writes them: new zeroes every element
+# (16 byte stores, rep stosb, stores written out for a number that is known), grow zeroes what it adds, move
+# swaps the buffers, and a length out of range traps.
+
+arena b: u8 slot 0 min 0 max 4096
+arena w: i64 slot 1 min 0 max 600
+arena spare: i64 slot 2 min 0 max 600
+arena fixed: u8 slot 3 len 16
+
+fn dirty() -> i64 {
+  new(b, 4096)
+  new(w, 600)
+  var i = 0
+  while i < len(b) @bound(4096) {
+    b[i] = u8(255)
+    i += 1
+  }
+  i = 0
+  while i < len(w) @bound(600) {
+    w[i] = -1
+    i += 1
+  }
+  return 0
+}
+
+fn bytes_set() -> i64 {
+  var n = 0
+  var i = 0
+  while i < len(b) @bound(4096) {
+    n += i64(b[i] != u8(0))
+    i += 1
+  }
+  return n
+}
+
+fn words_set() -> i64 {
+  var n = 0
+  var i = 0
+  while i < len(w) @bound(600) {
+    n += i64(w[i] != 0)
+    i += 1
+  }
+  return n
+}
+
+# every length from 0 to 80 and around the change to rep stosb, over dirty memory
+fn new_variable() -> i64 {
+  var k = 0
+  while k < 100 @bound(100) {
+    var n = k
+    if 80 < k {
+      n = 510 + (k - 81)
+    }
+    var m = n
+    if 600 < m {
+      m = 600
+    }
+    dirty()
+    new(b, n)
+    new(w, m)
+    if len(b) != n || len(w) != m || bytes_set() != 0 || words_set() != 0 {
+      return 1
+    }
+    k += 1
+  }
+  return 0
+}
+
+# the stores a known length is written out as
+fn new_known() -> i64 {
+  var bad = 0
+  dirty()
+  new(b, 8)
+  new(w, 1)
+  bad += bytes_set() + words_set()
+  dirty()
+  new(b, 9)
+  new(w, 2)
+  bad += bytes_set() + words_set()
+  dirty()
+  new(b, 15)
+  new(w, 3)
+  bad += bytes_set() + words_set()
+  dirty()
+  new(b, 16)
+  new(w, 8)
+  bad += bytes_set() + words_set()
+  dirty()
+  new(b, 17)
+  new(w, 15)
+  bad += bytes_set() + words_set()
+  dirty()
+  new(b, 127)
+  new(w, 16)
+  bad += bytes_set() + words_set()
+  dirty()
+  new(b, 128)
+  new(w, 17)
+  bad += bytes_set() + words_set()
+  dirty()
+  new(b, 7)
+  new(w, 0)
+  bad += bytes_set() + words_set()
+  if len(b) != 7 || len(w) != 0 {
+    return 100
+  }
+  return bad
+}
+
+fn growing() -> i64 {
+  var k = 1
+  while k < 40 @bound(40) {
+    dirty()
+    free(b)
+    free(w)
+    var total = 0
+    while total + k <= 600 @bound(600) {
+      grow(b, 1)
+      b[len(b) - 1] = u8(7)
+      grow(w, k)
+      total += k
+      if w[len(w) - 1] != 0 || len(w) != total {
+        return 1
+      }
+    }
+    if bytes_set() != len(b) || words_set() != 0 {
+      return 2
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn moving() -> i64 {
+  var bad = 0
+  drop(spare)
+  new(w, 4)
+  w[0] = 11
+  w[3] = 44
+  move(w, spare)
+  if len(spare) != 4 || spare[0] != 11 || spare[3] != 44 {
+    bad += 1
+  }
+  spare[1] = 22
+  move(spare, w)
+  if len(w) != 4 || w[1] != 22 {
+    bad += 2
+  }
+  new(spare, 2)
+  if spare[0] != 0 || spare[1] != 0 || w[0] != 11 {
+    bad += 4
+  }
+  return bad
+}
+
+# the constant bounds of an arena that nothing resizes stay, beside arenas that are resized
+fn leased() -> i64 {
+  var i = 0
+  while i < 16 @bound(16) {
+    fixed[i] = u8(i + 1)
+    i += 1
+  }
+  var s = 0
+  lease fixed {
+    i = 0
+    while i < 16 @bound(16) {
+      s += i64(fixed[i])
+      i += 1
+    }
+    s += load_le32(fixed, 12) + load_be32(fixed, 0) + load_le64(fixed, 8)
+  }
+  return s
+}
+
+test "new zeroes every length" {
+  expect_eq(new_variable(), 0)
+  expect_eq(new_known(), 0)
+}
+
+test "grow zeroes what it adds" {
+  expect_eq(growing(), 0)
+}
+
+test "move swaps the buffers" {
+  expect_eq(moving(), 0)
+}
+
+test "lease and wide loads of a fixed arena" {
+  expect_eq(leased(), 136 + 0x100f0e0d + 0x01020304 + 0x100f0e0d0c0b0a09)
+}
+
+test "new above the maximum traps" @exit(74) {
+  new(w, 601 + sys_argc())
+}
+
+test "new of a known length above the maximum traps" @exit(74) {
+  new(w, 601)
+}
+
+test "grow below 0 traps" @exit(74) {
+  new(w, 4)
+  grow(w, -1 - sys_argc())
+}
+
+test "grow above the maximum traps" @exit(74) {
+  new(w, 600)
+  grow(w, 1)
+}
+
+test "a load after free traps" @exit(71) {
+  new(w, 4)
+  free(w)
+  sys_exit(w[sys_argc()])
+}
+
+test "a wide load past the end of a fixed arena traps" @exit(71) {
+  sys_exit(load_le32(fixed, 13 + sys_argc()))
+}
+
+test "a wide load below a fixed arena traps" @exit(71) {
+  sys_exit(load_le64(fixed, -1 - sys_argc()))
+}
