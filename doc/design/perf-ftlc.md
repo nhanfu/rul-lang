@@ -390,3 +390,24 @@ Khi sau lời gọi chỉ còn các lệnh chép, nhảy và `return` chính k�
 `interp`, ghim một nhân hiệu năng, ít chu kỳ nhất trong 30 lần: 577 còn 509 triệu chu kỳ (`ftlc` 446 triệu), số lời gọi từ 47 còn 26 triệu (`ftlc` 37 triệu), lệnh máy từ 1,76 còn 1,72 tỉ. Các module khác không đổi số lệnh máy.
 
 Đã thử, không giữ (chu kỳ không đổi hoặc trong nhiễu khoảng 3%): nâng `COPIES` lên 1200, 2000, 4000 để chép `wrap`; căn đầu hàm 16, 32, 64 byte; thay lệnh nhảy đến `return` bằng chính `return`; bỏ khung hàm khi hàm chỉ có lời gọi cuối.
+
+## Vòng lặp từng phần tử chạy bằng SSE2, đọc rộng ở địa chỉ tĩnh (29/12/2026)
+
+| Thay đổi | Ở đâu |
+|---|---|
+| `load_le32`, `load_le64`, `load_be32` của arena độ dài cố định đọc thẳng ở địa chỉ của arena, không nạp địa chỉ từ `r15` trước | `x6/oemit` |
+| Vòng `d[i + p] = d[i + p] op s[i + q]` (`op` là `+ - & \| ^`, hai arena 8 byte khác nhau) chạy 4 phần tử một bước bằng SSE2, phần dư từng phần tử. Với `--checks`, đoạn vượt arena vẫn chạy vòng cũ và trap đúng chỗ. Vị trí bù tính trong vòng từ giá trị không đổi (`x * W`) được đưa ra trước vòng, cả cho vòng chép | `x6/oloop`, `x6/intrin` |
+
+Đo ghim một nhân hiệu năng, nhỏ nhất của 40 lần chạy:
+
+| Module | ftlc | Rux trước | Rux sau | Lệnh máy trước → sau | Chu kỳ trước → sau |
+|---|---:|---:|---:|---:|---:|
+| liveness | 24,2 ms | 26,7 ms | 23,5 ms | 284 → 225 triệu | 106 → 92 triệu |
+
+Các module khác không đổi quá nhiễu đo.
+
+Đã thử, không giữ:
+
+- `scan`: nạp ba thanh ghi kim của `find_byte3` từ hằng số thay cho dãy `pshufd` mỗi lần gọi. Bớt 10 triệu lệnh máy, chu kỳ không giảm. Một số đo lẻ cho thấy giảm 10% không lặp lại được.
+- `lexer`: đổi chuỗi `if` theo lớp ký tự thành `switch` trong bản chuyển: số lần sai nhánh và chu kỳ như cũ.
+- `lexer`: tính độ dài tên không rẽ nhánh trong bản chuyển (FTLC dùng SSE2 ở đó): bớt 0,6 triệu lần sai nhánh, thêm 100 triệu lệnh máy, chu kỳ chỉ giảm 1%.
