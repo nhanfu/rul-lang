@@ -347,3 +347,20 @@ Hai thay đổi này bớt lệnh và làm mã ngắn hơn, nhưng **không nhan
 Vá thử ảnh để bỏ việc ghi bộ đếm ngăn xếp chỉ được khoảng 5%. `lvn` và `domtree` gần như không tốn gì cho lời gọi (dưới 2% số lệnh).
 
 Máy đo có hai loại nhân: cùng một chương trình chạy trên nhân tiết kiệm điện chậm gấp đôi. Khi so hai bản, phải ghim nhân.
+
+## 15. Chép khối, `mul_high_u`, hằng số trên stack
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Chép và điền khối tính số phần tử, đích và nguồn vào `rcx`, `rdx`, `rax` khi `rsi`, `rdi` còn giữ giá trị; chỉ cất `rsi`, `rdi` khi giá trị trong đó còn cần sau lệnh (trước đây luôn `push`, `pop`) | `x6/oemit` |
+| `mul_high_u` là một lệnh `mul` với toán hạng thứ hai đọc tại chỗ, kết quả lấy từ `rdx` | `x6/oemit` |
+| Hằng số không được thanh ghi và tạo trong vòng lặp được ghi vào ô stack một lần khi vào hàm; hằng khác trên stack ghi thẳng, không qua `rax` | `x6/oevict`, `x6/oemit` |
+
+Số đo bằng `perf stat`, ghim một nhân hiệu năng, lấy lượt ít chu kỳ nhất trong 25 lượt (Intel i7-1355U):
+
+| Module | Lệnh máy trước | Lệnh máy sau | Chu kỳ trước | Chu kỳ sau | Chu kỳ ftlc |
+|---|---:|---:|---:|---:|---:|
+| hasher | 675 triệu | 626 triệu | 259 triệu | 253 triệu | 207 triệu |
+| lexer | 667 triệu | 637 triệu | 337 triệu | 333 triệu | 279 triệu |
+
+Các module khác gần như không đổi số lệnh máy. Chu kỳ của `liveness` xê dịch 2-4% khi mã trước nó ngắn đi vài byte (vòng lặp trong chỉ 8 lệnh, nhạy với vị trí mã). Bớt lệnh ở đây gần như không làm nhanh hơn: phần bị bớt không nằm trên chuỗi phụ thuộc dài nhất.
