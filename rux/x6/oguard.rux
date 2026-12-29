@@ -23,7 +23,7 @@ const MAX_BASES = 6
 
 # the length of the arena of `slot` when it cannot change, else 0
 fn length(r_globals: arena i64, r_regdecl: arena i64, slot: i64) -> i64 {
-  if r_globals[ocom::G_FIXED] != 1 || base::rd(r_regdecl, slot, 2) != 0 {
+  if ((r_globals[ocom::G_VARLEN] >> slot) & 1) != 0 || base::rd(r_regdecl, slot, 2) != 0 {
     return 0
   }
   let n = base::rd(r_regdecl, slot, 3)
@@ -356,12 +356,23 @@ fn exit_test(r_globals: arena i64, r_ir: arena i64, h: i64, j: i64) -> i64 {
   return t
 }
 
+# 1 for an instruction that cannot trap and writes no more than its vreg, or a load or store
+fn quiet(op: i64) -> i64 effects(none) {
+  if op == ocom::I_NOP || op == ocom::I_CONST || op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_CMP {
+    return 1
+  }
+  if op == ocom::I_NOT || op == ocom::I_CAST || op == ocom::I_RLEN || op == ocom::I_RLOAD || op == ocom::I_RSTORE {
+    return 1
+  }
+  return i64(op == ocom::I_LABEL || op == ocom::I_GUARD || op == ocom::I_RBASE || branches(op) == 1)
+}
+
 # 1 when the only traps of the loop (h, j) are those of loads and stores, and what it stores is not seen outside
 fn only_bounds(r_ir: arena i64, r_regdecl: arena i64, h: i64, j: i64) -> i64 {
   var i = h + 1
   while i < j {
     let op = r_ir[i * 8]
-    if op == ocom::I_DIV || op == ocom::I_UNS || op == ocom::I_WIDE || op == ocom::I_SCAN || op == ocom::I_CDLOAD || op == ocom::I_FUEL {
+    if quiet(op) == 0 {
       return 0
     }
     if op == ocom::I_RSTORE {
@@ -499,7 +510,7 @@ fn guard(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: aren
 # keep in a vreg where each arena of the loop at h is; returns how many instructions were put before it
 fn bases_at(r_globals: arena i64, r_ir: arena i64, r_tab: arena i64, h: i64) -> i64 {
   var j = inner_end(r_globals, r_ir, h)
-  if j < 0 || r_globals[ocom::G_FIXED] != 1 {
+  if j < 0 {
     return 0
   }
   # pairs of (slot, vreg) in r_tab
@@ -508,7 +519,8 @@ fn bases_at(r_globals: arena i64, r_ir: arena i64, r_tab: arena i64, h: i64) -> 
   var i = h + 1
   while i < j {
     let op = r_ir[i * 8]
-    if (op == ocom::I_RLOAD || op == ocom::I_RSTORE) && (r_ir[i * 8 + 5] & ocom::F_AIMM) == 0 {
+    # an arena that no node resizes or moves stays where it is
+    if (op == ocom::I_RLOAD || op == ocom::I_RSTORE) && (r_ir[i * 8 + 5] & ocom::F_AIMM) == 0 && ((r_globals[ocom::G_VARLEN] >> r_ir[i * 8 + 4]) & 1) == 0 {
       let slot = r_ir[i * 8 + 4]
       var c = 0
       while c < n && r_tab[c * 2] != slot {

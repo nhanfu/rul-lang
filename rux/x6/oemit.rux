@@ -547,10 +547,54 @@ fn index(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, a: i64) -> i64 
   return RAX
 }
 
+# op [rcx + ix * scale], with the register r
+fn sib(r_out: arena u8, r_globals: arena i64, r: i64, ix: i64, scale: i64) -> i64 {
+  based(r_out, r_globals, r, ix, (RCX << 2) | scale)
+  return 0
+}
+
 # [rcx + at] with the register r
 fn disp(r_out: arena u8, r_globals: arena i64, r: i64, at: i64) -> i64 {
   base::e1(r_out, r_globals, 0x81 | ((r & 7) << 3))
   base::e4(r_out, r_globals, at)
+  return 0
+}
+
+# the length of arena `slot` when nothing in the program changes it, else -1
+fn fixed_len(r_globals: arena i64, r_regdecl: arena i64, slot: i64) -> i64 {
+  if ((r_globals[ocom::G_VARLEN] >> slot) & 1) == 0 && base::rd(r_regdecl, slot, 2) == 0 {
+    if base::rd(r_regdecl, slot, 3) == base::rd(r_regdecl, slot, 4) {
+      return base::rd(r_regdecl, slot, 3)
+    }
+  }
+  return -1
+}
+
+# LoadLE32, LoadLE64, LoadBE32 of an arena of fixed length: one compare with a number, then the load into
+# the register of the result
+fn wide_fixed(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_bb: arena i64, i: i64, width: i64, known: i64) -> i64 {
+  let slot = r_ir[i * 8 + 4]
+  let d = r_ir[i * 8 + 1]
+  let ix = index(r_out, r_globals, r_vi, r_ir[i * 8 + 2])
+  alui(r_out, r_globals, 7, ix, known - width)
+  later(r_out, r_globals, r_bb, 0x87, 71)
+  rm_r15(r_out, r_globals, 0x8B, RCX, base::rdisp(slot, 0))
+  let t = target(r_vi, d)
+  if width == 8 {
+    rex(r_out, r_globals, 1, t, ix, RCX)
+  } else {
+    rex(r_out, r_globals, 0, t, ix, RCX)
+  }
+  base::e1(r_out, r_globals, 0x8B)
+  sib(r_out, r_globals, t, ix, 0)
+  if (r_ir[i * 8 + 5] >> 8) == opcode::LOADBE32 {
+    if 8 <= t {
+      base::e1(r_out, r_globals, 0x41)
+    }
+    base::e1(r_out, r_globals, 0x0F)
+    base::e1(r_out, r_globals, 0xC8 | (t & 7))
+  }
+  store(r_out, r_globals, r_vi, d, t)
   return 0
 }
 
@@ -585,12 +629,7 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
   let at = r_ir[i * 8 + 2]
   var ix = 0
   # a length that stays the declared one is compared as a constant, or not at all
-  var known = -1
-  if r_globals[ocom::G_FIXED] == 1 && base::rd(r_regdecl, slot, 2) == 0 {
-    if base::rd(r_regdecl, slot, 3) == base::rd(r_regdecl, slot, 4) {
-      known = base::rd(r_regdecl, slot, 3)
-    }
-  }
+  let known = fixed_len(r_globals, r_regdecl, slot)
   if fixed == 1 && at < known {
     ix = 0
   } else if fixed == 0 && (r_ir[i * 8 + 5] & ocom::F_SAFE) != 0 {
@@ -658,6 +697,146 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
       base::e4(r_out, r_globals, r_ir[i * 8 + 3])
     }
   }
+  return 0
+}
+
+# zero `bytes` bytes at rdx, 0 or from 8 up: stores of 8 or 16, the last one ending at the last byte
+fn zero_fixed(r_out: arena u8, r_globals: arena i64, bytes: i64) -> i64 {
+  if bytes == 0 {
+    return 0
+  }
+  if bytes < 16 {
+    base::eh(r_out, r_globals, 0x48C702, 3)
+    base::e4(r_out, r_globals, 0)
+    if 8 < bytes {
+      base::eh(r_out, r_globals, 0x48C782, 3)
+      base::e4(r_out, r_globals, bytes - 8)
+      base::e4(r_out, r_globals, 0)
+    }
+    return 0
+  }
+  base::eh(r_out, r_globals, 0x660FEFC0, 4)
+  var at = 0
+  while at < bytes @bound(9) {
+    var to = at
+    if bytes - 16 < to {
+      to = bytes - 16
+    }
+    base::eh(r_out, r_globals, 0xF30F7F82, 4)
+    base::e4(r_out, r_globals, to)
+    at += 16
+  }
+  return 0
+}
+
+# RegionNew, RegionGrow, RegionFree, RegionDrop, RegionMove: the checks and the order of the old generator
+# (x6/gen, x6/rt), in rax, rcx and rdx only, so that no live register has to be stored
+fn resize(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: arena i64, r_bb: arena i64, i: i64) -> i64 {
+  let op = r_ir[i * 8]
+  let slot = r_ir[i * 8 + 4]
+  let dbase = base::rdisp(slot, 0)
+  let dlen = base::rdisp(slot, 1)
+  let dmax = base::rdisp(slot, 2)
+  if op == ocom::I_RZLEN {
+    rm_r15(r_out, r_globals, 0xC7, 0, dlen)
+    base::e4(r_out, r_globals, 0)
+    return 0
+  }
+  if op == ocom::I_RMOVE {
+    let to = r_ir[i * 8 + 3]
+    let tbase = base::rdisp(to, 0)
+    let tlen = base::rdisp(to, 1)
+    let tmax = base::rdisp(to, 2)
+    # base and max change places (the source keeps the storage the target had), the length moves
+    rm_r15(r_out, r_globals, 0x8B, RAX, dbase)
+    rm_r15(r_out, r_globals, 0x8B, RCX, tbase)
+    rm_r15(r_out, r_globals, 0x89, RCX, dbase)
+    rm_r15(r_out, r_globals, 0x89, RAX, tbase)
+    rm_r15(r_out, r_globals, 0x8B, RAX, dlen)
+    rm_r15(r_out, r_globals, 0x89, RAX, tlen)
+    rm_r15(r_out, r_globals, 0x8B, RAX, dmax)
+    rm_r15(r_out, r_globals, 0x8B, RCX, tmax)
+    rm_r15(r_out, r_globals, 0x89, RCX, dmax)
+    rm_r15(r_out, r_globals, 0x89, RAX, tmax)
+    rm_r15(r_out, r_globals, 0xC7, 0, dlen)
+    base::e4(r_out, r_globals, 0)
+    return 0
+  }
+  let shift = 3 * i64(base::res(r_regdecl, slot) == 8)
+  let mn = base::rd(r_regdecl, slot, 3)
+  let mx = base::rd(r_regdecl, slot, 4)
+  let imm = i64((r_ir[i * 8 + 5] & ocom::F_AIMM) != 0)
+  let n = r_ir[i * 8 + 2]
+  if imm == 1 {
+    loadi(r_out, r_globals, RAX, n)
+  } else {
+    load(r_out, r_globals, r_vi, RAX, n)
+  }
+  if op == ocom::I_RNEW {
+    if imm == 1 {
+      if n < mn || mx < n {
+        later(r_out, r_globals, r_bb, -1, 74)
+      }
+    } else {
+      alui(r_out, r_globals, 7, RAX, mn)
+      later(r_out, r_globals, r_bb, 0x8C, 74)
+      alui(r_out, r_globals, 7, RAX, mx)
+      later(r_out, r_globals, r_bb, 0x8F, 74)
+    }
+    rm_r15(r_out, r_globals, 0x3B, RAX, dmax)
+    later(r_out, r_globals, r_bb, 0x8F, 74)
+    rm_r15(r_out, r_globals, 0x89, RAX, dlen)
+    rm_r15(r_out, r_globals, 0x8B, RDX, dbase)
+    rr(r_out, r_globals, 0x8B, RCX, RAX)
+  } else {
+    if imm == 1 {
+      if n < 0 {
+        later(r_out, r_globals, r_bb, -1, 74)
+      }
+    } else {
+      rr(r_out, r_globals, 0x85, RAX, RAX)
+      later(r_out, r_globals, r_bb, 0x88, 74)
+    }
+    rm_r15(r_out, r_globals, 0x8B, RCX, dlen)
+    rr(r_out, r_globals, 0x8B, RDX, RCX)
+    rr(r_out, r_globals, 0x03, RDX, RAX)
+    alui(r_out, r_globals, 7, RDX, mx)
+    later(r_out, r_globals, r_bb, 0x87, 74)
+    rm_r15(r_out, r_globals, 0x3B, RDX, dmax)
+    later(r_out, r_globals, r_bb, 0x87, 74)
+    rm_r15(r_out, r_globals, 0x89, RDX, dlen)
+    store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], RDX)
+    if imm == 1 && n == 1 {
+      # the one new element, at [base + old length]
+      rm_r15(r_out, r_globals, 0x8B, RDX, dbase)
+      if shift == 3 {
+        base::eh(r_out, r_globals, 0x48C704CA, 4)
+        base::e4(r_out, r_globals, 0)
+      } else {
+        base::eh(r_out, r_globals, 0xC6040A00, 4)
+      }
+      return 0
+    }
+    if shift == 3 {
+      base::eh(r_out, r_globals, 0x48C1E103, 4)
+    }
+    rm_r15(r_out, r_globals, 0x03, RCX, dbase)
+    rr(r_out, r_globals, 0x8B, RDX, RCX)
+    rr(r_out, r_globals, 0x8B, RCX, RAX)
+  }
+  # a number of elements that is known and small is written out, without the branches of x6/intrin
+  if op == ocom::I_RNEW && imm == 1 {
+    let bytes = n << shift
+    if 0 <= bytes && bytes <= 128 && (8 <= bytes || bytes == 0) {
+      zero_fixed(r_out, r_globals, bytes)
+      return 0
+    }
+  }
+  # rdx = the first new byte, rcx = the number of new elements
+  if shift == 3 {
+    base::eh(r_out, r_globals, 0x48C1E103, 4)
+  }
+  intrin::zero(r_out, r_globals)
   return 0
 }
 
@@ -1032,8 +1211,18 @@ fn bulk(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64,
 }
 
 # the opcodes of v1.2 through x6/intrin
-fn new_op(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_12: arena i64, i: i64) -> i64 {
+fn new_op(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: arena i64, r_bb: arena i64, r_12: arena i64, i: i64) -> i64 {
   let c = r_ir[i * 8 + 4]
+  if r_ir[i * 8] == ocom::I_WIDE {
+    var width = 4
+    if (r_ir[i * 8 + 5] >> 8) == opcode::LOADLE64 {
+      width = 8
+    }
+    let known = fixed_len(r_globals, r_regdecl, c)
+    if width <= known && known <= 0x7FFFFFFF {
+      return wide_fixed(r_out, r_globals, r_ir, r_vi, r_bb, i, width, known)
+    }
+  }
   if r_ir[i * 8] == ocom::I_UNS && c == opcode::ROTR32 {
     return rotate(r_out, r_globals, r_ir, r_vi, i)
   }
@@ -1124,8 +1313,11 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
       rm_r15(r_out, r_globals, 0x8B, t, base::rdisp(r_ir[i * 8 + 4], 0))
       store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], t)
     }
+    if op == ocom::I_RNEW || op == ocom::I_RGROW || op == ocom::I_RZLEN || op == ocom::I_RMOVE {
+      resize(r_out, r_globals, r_ir, r_vi, r_regdecl, r_bb, i)
+    }
     if op == ocom::I_UNS || op == ocom::I_WIDE || op == ocom::I_SCAN {
-      new_op(r_out, r_globals, r_ir, r_vi, r_12, i)
+      new_op(r_out, r_globals, r_ir, r_vi, r_regdecl, r_bb, r_12, i)
     }
     if op == ocom::I_BCOPY || op == ocom::I_BFILL {
       bulk(r_out, r_globals, r_ir, r_vi, i)
