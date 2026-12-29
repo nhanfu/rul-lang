@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Differential test of two Rux x86_64 toolchains on random programs.
 
-usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]] [--v12]
+usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]] [--v12] [--io]
 
 --v12 adds the builtins of .rl v1.2 (mul_high_u, div_u, load_le64, find_byte, ...); both builds need them.
+--io adds channel, task, clock and C calls between the other statements (the instructions that the optimizing
+backend leaves to the node by node one).
 
 Each program is compiled with `rulc --dev` of both rux/build directories and run; standard output and the
 exit code must be the same (a trap is an exit code, so traps must match too). A failing program is kept as
@@ -17,6 +19,7 @@ BIG = [0, 1, 2, 3, 5, 7, 8, 63, 64, 127, 128, 255, 256, 1000, 65535, 2147483647,
 
 
 V12 = False
+IO = False
 
 
 class Gen:
@@ -126,6 +129,8 @@ class Gen:
         pad = "  " * indent
         env = st["env"]
         calls = st["calls"] if st["loop_depth"] == 0 else st["cheap"]
+        if IO and st["vars"] and r.random() < 0.12:
+            return self.io(st, pad)
         k = r.randrange(14)
         e = lambda d=3: self.expr(env, d, calls)
         if k >= 12:
@@ -167,6 +172,24 @@ class Gen:
         if st["vars"]:
             return [f"{pad}{r.choice(st['vars'])} = {e(4)}"]
         return [f"{pad}arr[0] = {e()}"]
+
+    def io(self, st, pad):
+        r = self.r
+        e = self.expr(st["env"], 2, st["cheap"])
+        v, w = r.choice(st["vars"]), r.choice(st["vars"])
+        k = r.randrange(5)
+        if k == 0:
+            return [f"{pad}{v} += try_send(q, {e})"]
+        if k == 1:
+            return [f"{pad}if try_recv(q) == 1 {{", f"{pad}  {v} = {v} * 31 + recv_val(q)", f"{pad}}}"]
+        if k == 2 and st["loop_depth"] == 0:
+            h = f"i{st['counters']}"
+            st["counters"] += 1
+            st["decls"].append(h)
+            return [f"{pad}{h} = spawn(twice, {e})", f"{pad}{v} = {v} * 7 + {w}", f"{pad}{w} += join({h})"]
+        if k == 3:
+            return [f"{pad}{v} += i64(sys_clock(1) > 0) + {w}"]
+        return [f"{pad}{v} = labs({e}) + {w}"]
 
     def cell(self):
         return f"cel[{self.r.randrange(8)}]"
@@ -342,12 +365,25 @@ class Gen:
                 "arena arr2: i64 slot 5 len 16", "arena bytes2: u8 slot 6 len 32", ""]
         if V12:
             text.insert(-1, "arena text: u8 slot 3 len 128")
+        if IO:
+            text[0] = "cap STDIO | DIVERGE | TASK | CLOCK | FFI"
+            text += ["chan q: cap 3 kind i64", "chan frames: cap 1 kind arena i64 max 16",
+                     "arena box: i64 slot 7 min 0 max 16", 'extern "libc.so.6" fn labs(i64) -> i64', "",
+                     "worker fn twice(x: i64) -> i64 {", "  return x * 2 + 1", "}", "",
+                     "fn pass_box(n: i64) -> i64 effects(slot 7 owned->owned) {", "  drop(box)", "  new(box, n)",
+                     "  var k = 0", "  while k < n @bound(16) {", "    if 0 <= k {", "      if k < len(box) {",
+                     "        box[k] = n * 100 + k", "      }", "    }", "    k += 1", "  }",
+                     "  let a = send(frames, box)", "  let b = recv(frames, box)", "  var s = a + b", "  k = 0",
+                     "  while k < len(box) @bound(16) {", "    if 0 <= k {", "      if k < len(box) {",
+                     "        s = s * 31 + box[k]", "      }", "    }", "    k += 1", "  }", "  return s", "}", ""]
         for i in range(r.randrange(2, 7)):
             text += self.func(i)
         text += ["fn show(x: i64) -> i64 {", "  var i = 0", "  while i < 16 @bound(16) {",
                  "    let d = (x >> ((15 - i) * 4)) & 15", "    var c = d + 48", "    if d > 9 {", "      c = d + 87", "    }",
                  "    outb[i] = u8(c)", "    i += 1", "  }", "  outb[16] = u8(10)", "  sys_write(1, outb, 0, 17)", "  return 0", "}", ""]
         text += ["entry fn main() -> i64 {", "  var h = 0"]
+        if IO:
+            text += ["  h += try_send(q, 1) + try_recv(q)"]
         if V12:
             mul = r.randrange(1, 9)
             text += ["  var t = 0", "  while t < 128 @bound(128) {", f"    text[t] = u8(((t * {mul}) >> 1) & 7)", "    t += 1", "  }"]
@@ -355,6 +391,8 @@ class Gen:
             for _ in range(2):
                 text.append(f"  h = h * 1000003 + {name}({', '.join(self.const() for _ in range(n))})")
                 text.append("  show(h)")
+                if IO:
+                    text.append(f"  h = h * 37 + pass_box({r.randrange(0, 17)})")
         text += ["  var k = 0", "  while k < 16 @bound(16) {", "    h = h * 31 + arr[k] + i64(bytes[k]) + i64(bytes[k + 16])",
                  "    k += 1", "  }", "  show(h)", "  k = 0", "  while k < 8 @bound(8) {", "    show(cel[k])",
                  "    k += 1", "  }", "  k = 0", "  while k < 16 @bound(16) {",
@@ -392,7 +430,10 @@ def one(args):
 
 
 def main():
-    global V12
+    global V12, IO
+    if "--io" in sys.argv:
+        IO = True
+        sys.argv.remove("--io")
     if "--v12" in sys.argv:
         V12 = True
         sys.argv.remove("--v12")
