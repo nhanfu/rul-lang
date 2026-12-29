@@ -291,3 +291,36 @@ Trung vị 15 lần, máy ảo 4 CPU Xeon 2,6 GHz, cột C++ dùng `g++ -O2`. S�
 - `hasher` và `hashmap` chậm hơn khoảng 5-10% so với lúc mới gộp `perf-modules`, dù số lệnh máy chạy gần như không đổi. Đã thử căn đầu vòng lặp theo 32 byte, không nhanh hơn.
 - Lỗi có sẵn, chưa sửa: gọi qua bảng hàm bốn tham số, đối số đầu là biến, thì biên dịch bị từ chối; `cap auto` không cấp quyền ghi cho `sys_open_at`; `-x` với `f64` 0.0 cho `+0.0`.
 - Chưa chạy: gate cần Lean hoặc VS Code, gate `aarch64`, `windows`, `macos`, `zig`.
+
+## 13. `lexer` và `interp`
+
+Ngày 29/12/2026. Ba thay đổi ở backend x86_64:
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Một giá trị chỉ giữ thanh ghi ở những đoạn còn cần nó, không phải từ lần dùng đầu đến lần dùng cuối | `x6/ora` |
+| Giá trị dùng nhiều đang nằm trên stack được lấy lại thanh ghi của các giá trị dùng ít hơn | `x6/oevict` |
+| `if a && b`, `if a \|\| b` thành một nhánh cho mỗi phép so sánh, vẫn tính cả hai vế trước nên trap không đổi | `x6/obool` |
+
+877 test, 36 gate và các test ngẫu nhiên không lệch.
+
+| Module | ftlc | Rux | Rux / ftlc |
+|---|---:|---:|---:|
+| intarith | 28 ms | 22 ms | 0,8 |
+| liveness | 36 ms | 39 ms | 1,1 |
+| sha256 | 341 ms | 395 ms | 1,2 |
+| hashmap | 150 ms | 180 ms | 1,2 |
+| regalloc | 126 ms | 155 ms | 1,2 |
+| lexer | 96 ms | 118 ms | 1,2 |
+| scan | 69 ms | 89 ms | 1,3 |
+| lvn | 128 ms | 166 ms | 1,3 |
+| domtree | 86 ms | 113 ms | 1,3 |
+| hasher | 69 ms | 96 ms | 1,4 |
+| interp | 161 ms | 311 ms | 1,9 |
+
+### `interp` còn chậm vì đâu
+
+- Rux chạy 3,2 tỉ lệnh máy, bản C++ (`g++ -O2`) 1,7 tỉ.
+- Thử bỏ hết kiểm tra biên và kiểm tra độ sâu lời gọi: 309 ms còn 268 ms (13%). Phần còn lại là chất lượng mã: nạp địa chỉ arena, chép thanh ghi, lời gọi hàm.
+- Đã thử tăng ngưỡng inline: không nhanh hơn, không giữ.
+- Muốn giảm tiếp phải sửa sâu hơn: giữ địa chỉ arena trong thanh ghi suốt hàm và cách truyền đối số, giá trị trả về.
