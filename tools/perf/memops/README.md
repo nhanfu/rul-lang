@@ -16,7 +16,8 @@ loop, or gcc removes the work. `count_byte` and `find_byte3` are compared with b
 ## Numbers
 
 x86_64, 4 vCPU Intel Xeon 2.1 GHz (shared VM, about 10% noise), gcc 14, median of 7 runs. "before" and "after" are
-Rux time divided by the faster of gcc -O2 and -O3; "before" is `claude/perf-ftlc` at 2afb65e7 (median of 5).
+Rux time divided by the faster of gcc -O2 and -O3; "before" is `claude/perf-ftlc` at 2afb65e7 (median of 5). After
+the merge of `claude/perf-ftlc` at 18afe845 a second run gave the same numbers within the noise.
 
 | Opcode | Benchmark | before | after |
 |---|---|---:|---:|

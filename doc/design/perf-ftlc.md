@@ -245,3 +245,12 @@ Số đo sau cùng (cùng máy, trung vị 9 lần; kết quả tính giống b�
 | hasher | 78 ms | 80 ms | 67 ms | 116 ms | 1,7 lần |
 | scan | 75 ms | 75 ms | 66 ms | 90 ms | 1,4 lần |
 | liveness | 33 ms | 30 ms | 31 ms | 52 ms | 1,7 lần |
+
+## 11. Đã làm: tối ưu `hasher`
+
+| Thay đổi | Ở đâu |
+|---|---|
+| `/` và `%` cho hằng số từ 2 trở lên thành phép dịch hoặc nhân lấy nửa cao, không còn `idiv` | `x6/oopt.rux`, `x6/oemit.rux` |
+| Vòng lặp chỉ chép hoặc điền phần tử chạy một lần bằng chép khối, khi mọi truy cập nằm trong arena và không vượt `@bound`; nếu không thì vòng lặp chạy như cũ và trap đúng chỗ cũ | `x6/oloop.rux` |
+
+`hasher` từ 116 ms còn 87 ms (ftlc 64 ms, chậm hơn 1,4 lần), trung vị 25 lần. Phần còn lại chủ yếu là `st` và `buf` nằm trong arena, trong khi C++ giữ cả đối tượng `Hasher` trong thanh ghi.
