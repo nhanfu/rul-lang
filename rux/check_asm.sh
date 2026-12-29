@@ -14,6 +14,8 @@ hash_of() { # file -> "0x" + the 8 header bytes at offset 8, most significant fi
   r=""; for b in $h; do r="$b$r"; done
   echo "0x$r"
 }
+# no argument: the default set of the gate (every .rul of rux/ and rux/tests); a run with no files checks nothing
+[ $# -gt 0 ] || set -- "$R"/rux/*.rul "$R"/rux/tests/*/*.rul
 for f in "$@"; do
   [ -f "$f" ] || { echo "missing $f"; fail=$((fail+1)); continue; }
   p=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")
