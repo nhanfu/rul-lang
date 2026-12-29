@@ -8,6 +8,8 @@ use x6.base
 use x6.ocom
 
 const NREG = 10
+# xmm6 to xmm15 for the vregs that only f64 instructions read and write: registers NREG .. NREG + NXMM - 1
+const NXMM = 10
 const FAR = 0x7FFFFFFF
 
 fn need(r: arena i64, n: i64) -> i64 {
@@ -304,7 +306,7 @@ fn hints(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   var i = 0
   while i < r_globals[ocom::G_NIR] {
     let op = r_ir[i * 8]
-    if op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_CAST {
+    if op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_CAST || op == ocom::I_FBIN || op == ocom::I_LEA {
       let d = r_ir[i * 8 + 1]
       let a = r_ir[i * 8 + 2]
       if r_vi[d * 8 + ocom::V_CONST] == -1 {
@@ -315,6 +317,111 @@ fn hints(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
       }
     }
     i = i + 1
+  }
+  return 0
+}
+
+# 1 when operand position k of instruction i holds an f64 (k = -1: the value it writes)
+fn is_float(r_ir: arena i64, i: i64, k: i64) -> i64 {
+  let op = r_ir[i * 8]
+  if op == ocom::I_FBIN {
+    return 1
+  }
+  if op == ocom::I_FCMP {
+    return i64(-1 < k)
+  }
+  if op == ocom::I_JCC {
+    return i64((r_ir[i * 8 + 5] & ocom::F_FLOAT) != 0)
+  }
+  if op == ocom::I_CVT {
+    return i64(k == -1 || r_ir[i * 8 + 4] == ocom::CV_ROUND32)
+  }
+  if op == ocom::I_CVTT {
+    return i64(-1 < k)
+  }
+  return 0
+}
+
+# 1 when the operand can be in either kind of register: the code moves bits
+fn either(r_ir: arena i64, i: i64, k: i64) -> i64 {
+  let op = r_ir[i * 8]
+  if op == ocom::I_MOV || op == ocom::I_CONST || op == ocom::I_CALL || op == ocom::I_OPAQUE || op == ocom::I_RET {
+    return 1
+  }
+  if op == ocom::I_RLOAD {
+    return i64(k == -1)
+  }
+  return i64(op == ocom::I_RSTORE && k == 1)
+}
+
+fn mark(r_vi: arena i64, r_ir: arena i64, i: i64, k: i64, v: i64) -> i64 {
+  if is_float(r_ir, i, k) == 1 {
+    r_vi[v * 8 + ocom::V_DEFS] = r_vi[v * 8 + ocom::V_DEFS] | 1
+  } else if either(r_ir, i, k) == 0 {
+    r_vi[v * 8 + ocom::V_DEFS] = r_vi[v * 8 + ocom::V_DEFS] | 2
+  }
+  return 0
+}
+
+# V_FLAG 1 for a vreg that goes to an xmm register: some f64 instruction reads or writes it, or a copy of
+# one, and no other kind of instruction does
+fn classes(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  var v = 0
+  while v < nv {
+    r_vi[v * 8 + ocom::V_DEFS] = 0
+    v = v + 1
+  }
+  var any = 0
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    if op == ocom::I_FBIN || op == ocom::I_FCMP || op == ocom::I_CVT || op == ocom::I_CVTT {
+      any = 1
+    }
+    let cnt = ocom::nops(r_ir, r_use, i)
+    var k = 0
+    while k < cnt {
+      let u = ocom::use_at(r_ir, r_use, i, k)
+      if -1 < u {
+        mark(r_vi, r_ir, i, k, u)
+      }
+      k = k + 1
+    }
+    let d = r_ir[i * 8 + 1]
+    if -1 < d {
+      mark(r_vi, r_ir, i, -1, d)
+    }
+    i = i + 1
+  }
+  # copies of a float vreg are float
+  var changed = any
+  while changed == 1 {
+    changed = 0
+    i = 0
+    while i < r_globals[ocom::G_NIR] {
+      let op = r_ir[i * 8]
+      if op == ocom::I_MOV {
+        let d = r_ir[i * 8 + 1]
+        let a = r_ir[i * 8 + 2]
+        let x = r_vi[d * 8 + ocom::V_DEFS]
+        let y = r_vi[a * 8 + ocom::V_DEFS]
+        if x == 1 && y == 0 {
+          r_vi[a * 8 + ocom::V_DEFS] = 1
+          changed = 1
+        }
+        if y == 1 && x == 0 {
+          r_vi[d * 8 + ocom::V_DEFS] = 1
+          changed = 1
+        }
+      }
+      i = i + 1
+    }
+  }
+  v = 0
+  while v < nv {
+    r_vi[v * 8 + ocom::V_FLAG] = i64(r_vi[v * 8 + ocom::V_DEFS] == 1)
+    v = v + 1
   }
   return 0
 }
@@ -374,7 +481,7 @@ fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   let chain = starts + n * 2 + 2
   let busy = chain + nv + 1
   let w = (n * 2 + 2) / 64 + 1
-  need(r_vi, busy + NREG * w)
+  need(r_vi, busy + (NREG + NXMM) * w)
   hints(r_globals, r_ir, r_vi)
   var i = 0
   while i < 64 {
@@ -387,7 +494,7 @@ fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
     i = i + 1
   }
   i = 0
-  while i < NREG * w {
+  while i < (NREG + NXMM) * w {
     r_vi[busy + i] = 0
     i = i + 1
   }
@@ -423,18 +530,21 @@ fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
     v = r_vi[head + b]
     while -1 < v {
       var got = 0
+      let first = r_vi[v * 8 + ocom::V_FLAG] * NREG
+      let last = first + NREG
       let h1 = wanted(r_vi, r_vi[v * 8 + ocom::V_CONST])
-      if -1 < h1 {
+      # nested: take marks the register, so it must not run for the other kind
+      if first <= h1 && h1 < last {
         got = take(r_vi, busy, w, h1, v)
       }
       if got == 0 {
         let h2 = wanted(r_vi, r_vi[v * 8 + ocom::V_USES])
-        if -1 < h2 {
+        if first <= h2 && h2 < last {
           got = take(r_vi, busy, w, h2, v)
         }
       }
-      var k = 0
-      while k < NREG && got == 0 {
+      var k = first
+      while k < last && got == 0 {
         got = take(r_vi, busy, w, k, v)
         k = k + 1
       }
@@ -454,6 +564,7 @@ fn allocate(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: aren
   r_globals[ocom::G_SAVE] = globals(r_globals, r_ir, r_use, r_vi, r_bb)
   flow(r_globals, r_ir, r_use, r_lab, r_vi, r_bb)
   ranges(r_globals, r_ir, r_use, r_lab, r_vi, r_bb)
+  classes(r_globals, r_ir, r_use, r_vi)
   scan(r_globals, r_ir, r_vi)
   return 0
 }

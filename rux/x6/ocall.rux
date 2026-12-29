@@ -385,6 +385,9 @@ fn compact(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena 
 }
 
 const ALL_REGS = 0x3FF
+# the registers from here on are xmm; FI_CLOB has XMM when a call of the function may change one
+const NGPR = 10
+const XMM = 0x800
 # rsi and rdi, which carry arguments
 const ARG_REGS = 6
 
@@ -397,19 +400,31 @@ fn clobbers(r_fi: arena i64, fid: i64) -> i64 {
   return c & ALL_REGS
 }
 
+# 1 when no xmm register is changed by a call of function fid: it and its callees have code and use none
+fn keeps_xmm(r_fi: arena i64, fid: i64) -> i64 {
+  let c = r_fi[fid * 8 + FI_CLOB]
+  return i64(c != 0 && (c & XMM) == 0)
+}
+
 # FI_CLOB of function fid: its registers and those of its callees; all of them for an instruction left to the
 # old generator. A call of itself adds nothing.
 fn changes(r_globals: arena i64, r_ir: arena i64, r_fi: arena i64, fid: i64) -> i64 {
-  var clob = r_globals[ocom::G_MASK]
+  var clob = r_globals[ocom::G_MASK] & ALL_REGS
+  if (r_globals[ocom::G_MASK] >> NGPR) != 0 {
+    clob = clob | XMM
+  }
   var i = 0
   while i < r_globals[ocom::G_NIR] {
     if r_ir[i * 8] == ocom::I_OPAQUE {
-      clob = ALL_REGS
+      clob = clob | ALL_REGS | XMM
     }
     if r_ir[i * 8] == ocom::I_CALL {
       clob = clob | ARG_REGS
       if r_ir[i * 8 + 4] != fid {
         clob = clob | clobbers(r_fi, r_ir[i * 8 + 4])
+        if keeps_xmm(r_fi, r_ir[i * 8 + 4]) == 0 {
+          clob = clob | XMM
+        }
       }
     }
     i = i + 1
@@ -425,6 +440,9 @@ fn bit(r_vi: arena i64, v: i64) -> i64 {
   }
   let k = r_vi[v * 8 + ocom::V_REG]
   if k < 0 {
+    return 0
+  }
+  if NGPR <= k {
     return 0
   }
   return 1 << k

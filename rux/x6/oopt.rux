@@ -65,8 +65,8 @@ fn mirror(cc: i64) -> i64 effects(none) {
   return cc
 }
 
-# the value of I_BIN kind `kind` on two constants, as the machine computes it
-fn fold_bin(kind: i64, x: i64, y: i64) -> i64 effects(none) {
+# the value of I_BIN kind `kind` on two constants, as the machine computes it; narrow = 1 for u8
+fn fold_bin(kind: i64, x: i64, y: i64, narrow: i64) -> i64 effects(none) {
   if kind == ocom::B_ADD {
     return x + y
   }
@@ -85,7 +85,8 @@ fn fold_bin(kind: i64, x: i64, y: i64) -> i64 effects(none) {
   if kind == ocom::B_MUL {
     return x * y
   }
-  let n = y & 63
+  # a u8 shift takes the low 3 bits of the count
+  let n = y & (63 - 56 * narrow)
   if kind == ocom::B_SHL {
     return x << n
   }
@@ -166,7 +167,7 @@ fn fold(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
         if op == ocom::I_CMP {
           v = fold_cmp(flags >> 8, value_of(r_vi, a), value_of(r_vi, b))
         } else {
-          v = fold_bin(c, value_of(r_vi, a), value_of(r_vi, b))
+          v = fold_bin(c, value_of(r_vi, a), value_of(r_vi, b), narrow)
           if narrow == 1 {
             v = v & 255
           }
@@ -210,6 +211,40 @@ fn log2(c: i64) -> i64 effects(none) {
   return -1
 }
 
+# divisors that cannot trap go into the instruction, which then needs no idiv (x6/odiv)
+fn divisor(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let b = r_ir[i * 8 + 3]
+  if known(r_vi, b) != 1 {
+    return 0
+  }
+  let v = value_of(r_vi, b)
+  var ok = i64(v != 0 && v != -1 && v != -9223372036854775807 - 1)
+  if r_ir[i * 8] == ocom::I_UNS {
+    ok = i64(0 < v)
+  }
+  if ok == 1 {
+    r_ir[i * 8 + 3] = v
+    r_ir[i * 8 + 5] = r_ir[i * 8 + 5] | ocom::F_IMM
+  }
+  return 0
+}
+
+# x + 0, x << 0 and the like are copies (a u8 result is still cut to 8 bits)
+fn identity(r_ir: arena i64, i: i64) -> i64 {
+  let kind = r_ir[i * 8 + 4]
+  let flags = r_ir[i * 8 + 5]
+  if (flags & ocom::F_U8) != 0 || r_ir[i * 8 + 3] != 0 {
+    return 0
+  }
+  if kind == ocom::B_ADD || kind == ocom::B_SUB || kind == ocom::B_OR || kind == ocom::B_XOR || ocom::B_SHL <= kind {
+    r_ir[i * 8] = ocom::I_MOV
+    r_ir[i * 8 + 3] = -1
+    r_ir[i * 8 + 4] = 0
+    r_ir[i * 8 + 5] = 0
+  }
+  return 0
+}
+
 # put constants into the operand fields
 fn immediates(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   let op = r_ir[i * 8]
@@ -226,6 +261,9 @@ fn immediates(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
       }
     }
   }
+  if op == ocom::I_DIV || (op == ocom::I_UNS && (r_ir[i * 8 + 4] == opcode::DIVU || r_ir[i * 8 + 4] == opcode::REMU)) {
+    divisor(r_ir, r_vi, i)
+  }
   if op == ocom::I_RNEW || op == ocom::I_RGROW {
     if small(r_vi, a) == 1 {
       r_ir[i * 8 + 2] = value_of(r_vi, a)
@@ -236,16 +274,6 @@ fn immediates(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
     if known(r_vi, b) == 1 {
       r_ir[i * 8 + 3] = value_of(r_vi, b) & 31
       r_ir[i * 8 + 5] = flags | ocom::F_IMM
-    }
-  }
-  # nested: both sides of && are evaluated, and another op may have no b
-  if op == ocom::I_DIV && (flags & ocom::F_U8) == 0 {
-    if known(r_vi, b) == 1 {
-      let v = value_of(r_vi, b)
-      if 2 <= v && v <= 0x7FFFFFFF {
-        r_ir[i * 8 + 3] = v
-        r_ir[i * 8 + 5] = flags | ocom::F_IMM
-      }
     }
   }
   if op != ocom::I_BIN && op != ocom::I_CMP && op != ocom::I_RSTORE {
@@ -290,6 +318,9 @@ fn immediates(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   r_ir[i * 8 + 2] = left
   r_ir[i * 8 + 3] = v
   r_ir[i * 8 + 5] = cf | ocom::F_IMM
+  if op == ocom::I_BIN {
+    identity(r_ir, i)
+  }
   return 0
 }
 
@@ -464,6 +495,35 @@ fn single(r_vi: arena i64, v: i64) -> i64 {
 }
 
 
+# 1 when the setcc byte of instruction p has its opposite in cc ^ 1: every integer compare, and f64 `>`
+# (seta and setbe cover the unordered case between them); f64 `==` needs two flags
+fn invertible(r_ir: arena i64, p: i64) -> i64 {
+  let op = r_ir[p * 8]
+  return i64(op == ocom::I_CMP || (op == ocom::I_FCMP && r_ir[p * 8 + 4] == ocom::F_GT))
+}
+
+# `t = a < b; d = !t` with no other use of t: d = a >= b
+fn invert(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_NOT {
+      let t = r_ir[i * 8 + 2]
+      let p = before(r_ir, i)
+      if -1 < p && single(r_vi, t) == 1 {
+        if r_ir[p * 8 + 1] == t && invertible(r_ir, p) == 1 {
+          r_ir[p * 8 + 1] = r_ir[i * 8 + 1]
+          r_ir[p * 8 + 5] = r_ir[p * 8 + 5] ^ 256
+          r_vi[t * 8 + ocom::V_DEFS] = 0
+          r_vi[t * 8 + ocom::V_USES] = 0
+          drop(r_ir, i)
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 # a branch on a compare or a not: jump on the flags, or on the operand of the not
 fn fuse(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   var i = 0
@@ -492,7 +552,7 @@ fn fuse(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
         r_ir[i * 8] = ocom::I_BRNZ
       }
       if -1 < p && single(r_vi, t) == 1 {
-        if r_ir[p * 8] == ocom::I_CMP && r_ir[p * 8 + 1] == t {
+        if (invertible(r_ir, p) == 1 || r_ir[p * 8] == ocom::I_FCMP) && r_ir[p * 8 + 1] == t {
           # setcc 0x9x to the jcc 0x8x with the same sense, inverted for a jump on false
           var cc = (r_ir[p * 8 + 5] >> 8) - 0x10
           if when == 0 {
@@ -501,7 +561,15 @@ fn fuse(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
           r_ir[i * 8] = ocom::I_JCC
           r_ir[i * 8 + 2] = r_ir[p * 8 + 2]
           r_ir[i * 8 + 3] = r_ir[p * 8 + 3]
-          r_ir[i * 8 + 5] = (r_ir[p * 8 + 5] & ocom::F_IMM) | (cc << 8)
+          var flags = r_ir[p * 8 + 5] & ocom::F_IMM
+          if r_ir[p * 8] == ocom::I_FCMP {
+            flags = ocom::F_FLOAT
+            if r_ir[p * 8 + 4] == ocom::F_EQ {
+              # `==` needs two flags; which of je and jne is meant says whether the jump is on true
+              flags = ocom::F_FLOAT | ocom::F_FEQ
+            }
+          }
+          r_ir[i * 8 + 5] = flags | (cc << 8)
           drop(r_ir, p)
         }
       }
@@ -557,6 +625,100 @@ fn cleanup(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena 
   return 0
 }
 
+# 1, 2 or 3 when c is 3, 5 or 9 (a + a * 2, 4, 8), else 0
+fn scaled(c: i64) -> i64 effects(none) {
+  if c == 3 {
+    return 1
+  }
+  if c == 5 {
+    return 2
+  }
+  if c == 9 {
+    return 3
+  }
+  return 0
+}
+
+fn lea(r_ir: arena i64, i: i64, a: i64, shift: i64, disp: i64) -> i64 {
+  r_ir[i * 8] = ocom::I_LEA
+  r_ir[i * 8 + 2] = a
+  r_ir[i * 8 + 3] = disp
+  r_ir[i * 8 + 4] = shift
+  r_ir[i * 8 + 5] = ocom::F_IMM
+  return 0
+}
+
+# `t = a << k; d = t + c` (k <= 3) becomes one lea
+fn join_add(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let t = r_ir[i * 8 + 2]
+  let p = before(r_ir, i)
+  if p < 0 || single(r_vi, t) != 1 {
+    return 0
+  }
+  if r_ir[p * 8 + 1] != t || (r_ir[p * 8 + 5] & ocom::F_U8) != 0 {
+    return 0
+  }
+  var shift = -1
+  if r_ir[p * 8] == ocom::I_BIN && r_ir[p * 8 + 4] == ocom::B_SHL && (r_ir[p * 8 + 5] & ocom::F_IMM) != 0 {
+    if 0 < r_ir[p * 8 + 3] && r_ir[p * 8 + 3] <= 3 {
+      shift = r_ir[p * 8 + 3]
+    }
+  }
+  if shift < 0 {
+    return 0
+  }
+  lea(r_ir, i, r_ir[p * 8 + 2], shift, r_ir[i * 8 + 3])
+  r_vi[t * 8 + ocom::V_DEFS] = 0
+  r_vi[t * 8 + ocom::V_USES] = 0
+  drop(r_ir, p)
+  return 0
+}
+
+# `t = a op b; d = t op2 c` with t read nowhere else and c a number: compute in d, so that no move is needed.
+# Two cases keep the move, which the processor renames away: a shift by a register, which is slower on its
+# own register, and `& 0xFFFFFFFF`, a 32 bit move that costs a cycle from a register to itself
+fn in_place(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let t = r_ir[i * 8 + 2]
+  let d = r_ir[i * 8 + 1]
+  let p = before(r_ir, i)
+  if p < 0 || t == d || single(r_vi, t) != 1 {
+    return 0
+  }
+  let shift = r_ir[p * 8] == ocom::I_BIN && ocom::B_SHL <= r_ir[p * 8 + 4] && (r_ir[p * 8 + 5] & ocom::F_IMM) == 0
+  let low = r_ir[i * 8 + 4] == ocom::B_AND && r_ir[i * 8 + 3] == 0xFFFFFFFF
+  if shift || low {
+    return 0
+  }
+  if r_ir[p * 8 + 1] == t && (r_ir[p * 8] == ocom::I_BIN || r_ir[p * 8] == ocom::I_LEA) {
+    r_ir[p * 8 + 1] = d
+    r_ir[i * 8 + 2] = d
+    r_vi[t * 8 + ocom::V_DEFS] = 0
+    r_vi[t * 8 + ocom::V_USES] = 0
+  }
+  return 0
+}
+
+# after the loop rewrites, which look for plain adds and shifts
+fn peephole(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    let flags = r_ir[i * 8 + 5]
+    if op == ocom::I_BIN && flags == ocom::F_IMM {
+      if r_ir[i * 8 + 4] == ocom::B_MUL && 0 < scaled(r_ir[i * 8 + 3]) {
+        lea(r_ir, i, r_ir[i * 8 + 2], scaled(r_ir[i * 8 + 3]) | 256, 0)
+      } else if r_ir[i * 8 + 4] == ocom::B_ADD {
+        join_add(r_ir, r_vi, i)
+      }
+      if r_ir[i * 8] == ocom::I_BIN {
+        in_place(r_ir, r_vi, i)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 fn optimize(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64) -> i64 {
   count(r_globals, r_ir, r_use, r_vi)
   constants(r_globals, r_ir, r_vi)
@@ -568,6 +730,8 @@ fn optimize(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena
   retarget(r_globals, r_ir, r_vi)
   count(r_globals, r_ir, r_use, r_vi)
   dead(r_globals, r_ir, r_use, r_vi)
+  count(r_globals, r_ir, r_use, r_vi)
+  invert(r_globals, r_ir, r_vi)
   count(r_globals, r_ir, r_use, r_vi)
   fuse(r_globals, r_ir, r_vi)
   count(r_globals, r_ir, r_use, r_vi)
