@@ -206,6 +206,12 @@ fn immediates(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
       }
     }
   }
+  if op == ocom::I_RNEW || op == ocom::I_RGROW {
+    if small(r_vi, a) == 1 {
+      r_ir[i * 8 + 2] = value_of(r_vi, a)
+      r_ir[i * 8 + 5] = flags | ocom::F_AIMM
+    }
+  }
   if op == ocom::I_UNS && r_ir[i * 8 + 4] == opcode::ROTR32 {
     if known(r_vi, b) == 1 {
       r_ir[i * 8 + 3] = value_of(r_vi, b) & 31
@@ -472,6 +478,40 @@ fn fuse(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   return 0
 }
 
+# `t = u8(a)` needs no code when the upper bits of a are 0 already (a is `x & c`, 0 <= c <= 255), or when the
+# only reader of t is a store, which writes one byte of a u8 arena
+fn narrow(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_CAST && r_ir[i * 8 + 4] == ocom::C_ZEXT8 {
+      let t = r_ir[i * 8 + 1]
+      let a = r_ir[i * 8 + 2]
+      var clean = 0
+      let p = before(r_ir, i)
+      if -1 < p {
+        if r_ir[p * 8] == ocom::I_BIN && r_ir[p * 8 + 1] == a && r_ir[p * 8 + 4] == ocom::B_AND && (r_ir[p * 8 + 5] & ocom::F_IMM) != 0 {
+          clean = i64(0 <= r_ir[p * 8 + 3] && r_ir[p * 8 + 3] <= 255)
+        }
+      }
+      var j = i + 1
+      while j < r_globals[ocom::G_NIR] && r_ir[j * 8] == ocom::I_NOP {
+        j = j + 1
+      }
+      if j < r_globals[ocom::G_NIR] && single(r_vi, t) == 1 {
+        if r_ir[j * 8] == ocom::I_RSTORE && r_ir[j * 8 + 3] == t && (r_ir[j * 8 + 5] & ocom::F_IMM) == 0 {
+          clean = 1
+        }
+      }
+      if clean == 1 {
+        r_ir[i * 8] = ocom::I_MOV
+        r_ir[i * 8 + 4] = 0
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 # after the loop rewrites: remove the copies they leave
 fn cleanup(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64) -> i64 {
   count(r_globals, r_ir, r_use, r_vi)
@@ -489,6 +529,7 @@ fn optimize(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena
   constants(r_globals, r_ir, r_vi)
   count(r_globals, r_ir, r_use, r_vi)
   dead(r_globals, r_ir, r_use, r_vi)
+  narrow(r_globals, r_ir, r_vi)
   copies(r_globals, r_ir, r_use, r_vi)
   count(r_globals, r_ir, r_use, r_vi)
   retarget(r_globals, r_ir, r_vi)

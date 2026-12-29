@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Differential test of two Rux x86_64 toolchains on random programs.
 
-usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]] [--v12]
+usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]] [--v12] [--resize]
 
 --v12 adds the builtins of .rl v1.2 (mul_high_u, div_u, load_le64, find_byte, ...); both builds need them.
+--resize adds arenas whose length changes: new, grow, free, drop and move, sometimes out of range (a trap).
 
 Each program is compiled with `rulc --dev` of both rux/build directories and run; standard output and the
 exit code must be the same (a trap is an exit code, so traps must match too). A failing program is kept as
@@ -17,6 +18,7 @@ BIG = [0, 1, 2, 3, 5, 7, 8, 63, 64, 127, 128, 255, 256, 1000, 65535, 2147483647,
 
 
 V12 = False
+RESIZE = False
 
 
 class Gen:
@@ -116,11 +118,58 @@ class Gen:
             out += self.stmt(st, depth, indent, in_loop)
         return out
 
+    def resize(self, pad, e):
+        """One change of a growable arena, or an access to it: `grw` (i64, at most 40), `txt` (u8, at most 600)
+        and `alt` (i64, the other side of a move). A length out of range traps now and then."""
+        r = self.r
+        name, cap, cast = r.choice([("grw", 40, False), ("txt", 600, True)])
+        top = cap if cap == 40 else r.choice([8, 40, 200, 600])
+
+        def count(limit):
+            if r.random() < 0.5:
+                return str(r.choice([0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 31, 33]) % (limit + 1) if r.random() < 0.7 else limit)
+            if r.random() < 0.98:
+                return f"(({e()}) & {r.choice([x for x in (1, 7, 15, 31, 127, 511) if x <= limit])})"
+            return f"(({e()}) & 1023) - 3"
+
+        k = r.randrange(9)
+        v = f"u8(({e()}) & 255)" if cast else e()
+        at = f"(({e()}) & 1023) % len({name})"
+        value = f"i64({name}[{at}])" if cast else f"{name}[{at}]"
+        if k == 0:
+            return [f"{pad}new({name}, {count(top)})"]
+        if k == 1:
+            return [f"{pad}if len({name}) < {cap - 8} {{", f"{pad}  grow({name}, {r.choice(['1', '1', '3', '8'])})", f"{pad}}}"]
+        if k == 2:
+            if r.random() < 0.9:
+                return [f"{pad}if len({name}) + 1 <= {cap} {{", f"{pad}  grow({name}, 1)",
+                        f"{pad}  {name}[len({name}) - 1] = {v}", f"{pad}}}"]
+            return [f"{pad}grow({name}, {count(top)})"]
+        if k == 3:
+            return [f"{pad}{r.choice(['free', 'drop'])}({name})", f"{pad}new({name}, {count(top)})"]
+        if k == 4:
+            return [f"{pad}free({name})"]
+        if k == 5:
+            out = [f"{pad}drop(alt)", f"{pad}move(grw, alt)", f"{pad}if len(alt) > 0 {{",
+                   f"{pad}  alt[0] = alt[len(alt) - 1] + {r.randrange(5)}", f"{pad}}}", f"{pad}move(alt, grw)",
+                   f"{pad}new(alt, {r.randrange(0, 5)})"]
+            if r.random() < 0.5:
+                out += [f"{pad}drop(alt2)", f"{pad}move(alt, alt2)", f"{pad}new(alt, {count(40)})", f"{pad}if len(alt2) > 0 {{",
+                        f"{pad}  arr[1] = alt2[0] + len(alt2)", f"{pad}}}", f"{pad}new(alt2, 0)"]
+            return out
+        if k == 6 and r.random() < 0.1:
+            return [f"{pad}{name}[({e()}) & 7] = {v}"]
+        if k in (6, 7):
+            return [f"{pad}if len({name}) > 0 {{", f"{pad}  {name}[{at}] = {v}", f"{pad}}}"]
+        return [f"{pad}if len({name}) > 0 {{", f"{pad}  arr[({e()}) & 15] = {value} + len({name})", f"{pad}}}"]
+
     def stmt(self, st, depth, indent, in_loop):
         r = self.r
         pad = "  " * indent
         env = st["env"]
         calls = st["calls"] if st["loop_depth"] == 0 else st["cheap"]
+        if RESIZE and r.random() < 0.3:
+            return self.resize(pad, lambda: self.expr(env, 2, calls))
         k = r.randrange(14)
         e = lambda d=3: self.expr(env, d, calls)
         if k >= 12:
@@ -279,6 +328,9 @@ class Gen:
                 "arena bytes: u8 slot 2 len 32", "arena cel: i64 slot 4 len 8", ""]
         if V12:
             text.insert(-1, "arena text: u8 slot 3 len 128")
+        if RESIZE:
+            text[-1:-1] = ["arena grw: i64 slot 5 min 0 max 40", "arena txt: u8 slot 6 min 0 max 600",
+                           "arena alt: i64 slot 7 min 0 max 40", "arena alt2: i64 slot 8 min 0 max 40"]
         for i in range(r.randrange(2, 7)):
             text += self.func(i)
         text += ["fn show(x: i64) -> i64 {", "  var i = 0", "  while i < 16 @bound(16) {",
@@ -294,7 +346,13 @@ class Gen:
                 text.append("  show(h)")
         text += ["  var k = 0", "  while k < 16 @bound(16) {", "    h = h * 31 + arr[k] + i64(bytes[k]) + i64(bytes[k + 16])",
                  "    k += 1", "  }", "  show(h)", "  k = 0", "  while k < 8 @bound(8) {", "    show(cel[k])",
-                 "    k += 1", "  }", "  return h & 63", "}", ""]
+                 "    k += 1", "  }"]
+        if RESIZE:
+            for name in ("grw", "txt"):
+                value = f"i64({name}[k])" if name == "txt" else f"{name}[k]"
+                text += ["  k = 0", f"  while k < len({name}) @bound(600) {{", f"    h = h * 31 + {value}",
+                         "    k += 1", "  }", f"  show(h + len({name}))"]
+        text += ["  return h & 63", "}", ""]
         return "\n".join(text)
 
 
@@ -328,7 +386,10 @@ def one(args):
 
 
 def main():
-    global V12
+    global V12, RESIZE
+    if "--resize" in sys.argv:
+        RESIZE = True
+        sys.argv.remove("--resize")
     if "--v12" in sys.argv:
         V12 = True
         sys.argv.remove("--v12")
