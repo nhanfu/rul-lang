@@ -42,7 +42,7 @@ the merge of `claude/perf-ftlc` at 18afe845 a second run gave the same numbers w
 - `RegionNew`, `RegionGrow`, `RegionFree`, `RegionDrop` and `RegionMove` are instructions of the optimizing backend
   (`x6/oemit`), with the checks of the old generator. They use `rax`, `rcx`, `rdx` only, so no live register is
   stored around them, and functions that hold them can be inlined.
-- Zeroing: 16 byte stores up to 512 bytes, `rep stosb` above; a small known length is written out.
+- Zeroing: 16 byte stores up to 128 bytes, `rep stosb` above; a small known length is written out.
 - Whether an arena keeps its declared length is now per arena: one `grow`, or a `lease`, no longer turns off the
   constant bounds of every arena in the program.
 - Wide loads of an arena of fixed length compare with a number and load into the result register.
