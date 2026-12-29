@@ -199,6 +199,23 @@ fn target(r_vi: arena i64, d: i64) -> i64 {
   return RAX
 }
 
+# op r, [base + ix * 8 or ix], the opcode written after the REX byte: the modrm and sib bytes. A base of rbp or
+# r13 takes a zero displacement.
+fn based(r_out: arena u8, r_globals: arena i64, r: i64, ix: i64, at: i64) -> i64 {
+  let base_reg = at >> 2
+  let scale = at & 3
+  var mode = 0
+  if (base_reg & 7) == 5 {
+    mode = 0x40
+  }
+  base::e1(r_out, r_globals, mode | 0x04 | ((r & 7) << 3))
+  base::e1(r_out, r_globals, (scale << 6) | ((ix & 7) << 3) | (base_reg & 7))
+  if mode != 0 {
+    base::e1(r_out, r_globals, 0)
+  }
+  return 0
+}
+
 fn bin(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   let d = r_ir[i * 8 + 1]
   var a = r_ir[i * 8 + 2]
@@ -208,6 +225,17 @@ fn bin(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, 
   let imm = i64((flags & ocom::F_IMM) != 0)
   let narrow = i64((flags & ocom::F_U8) != 0)
   var t = target(r_vi, d)
+  # a sum of two registers into a third one is one lea
+  if kind == ocom::B_ADD && imm == 0 && narrow == 0 && t != RAX {
+    let x = reg(r_vi, a)
+    let y = reg(r_vi, b)
+    if -1 < x && -1 < y && x != t && y != t {
+      rex(r_out, r_globals, 1, t, y, x)
+      base::e1(r_out, r_globals, 0x8D)
+      based(r_out, r_globals, t, y, x << 2)
+      return 0
+    }
+  }
   # d += b rather than rax = b + d
   if imm == 0 && (kind == ocom::B_ADD || kind == ocom::B_AND || kind == ocom::B_OR || kind == ocom::B_XOR || kind == ocom::B_MUL) {
     if reg(r_vi, b) == t {
@@ -522,10 +550,9 @@ fn index(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, a: i64) -> i64 
   return RAX
 }
 
-# op [rcx + ix * scale], with the register r: the modrm and sib bytes
+# op [rcx + ix * scale], with the register r
 fn sib(r_out: arena u8, r_globals: arena i64, r: i64, ix: i64, scale: i64) -> i64 {
-  base::e1(r_out, r_globals, 0x04 | ((r & 7) << 3))
-  base::e1(r_out, r_globals, (scale << 6) | ((ix & 7) << 3) | RCX)
+  based(r_out, r_globals, r, ix, (RCX << 2) | scale)
   return 0
 }
 
@@ -588,7 +615,10 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
   if op == ocom::I_RSTORE {
     let b = r_ir[i * 8 + 3]
     if (r_ir[i * 8 + 5] & ocom::F_IMM) != 0 {
-      loadi(r_out, r_globals, RDX, b)
+      # a word takes a 32 bit constant in the store itself
+      if base::res(r_regdecl, slot) != 8 {
+        loadi(r_out, r_globals, RDX, b)
+      }
     } else {
       val = reg(r_vi, b)
       if val < 0 {
@@ -621,34 +651,53 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
     rm_r15(r_out, r_globals, 0x3B, ix, base::rdisp(slot, 1))
     later(r_out, r_globals, r_bb, 0x83, 71)
   }
-  rm_r15(r_out, r_globals, 0x8B, RCX, base::rdisp(slot, 0))
+  # the register that holds where the arena is: its own when x6/oguard kept it in a vreg, else rcx
+  var from = RCX
+  let kept = r_ir[i * 8 + 6]
+  if kept < 0 {
+    rm_r15(r_out, r_globals, 0x8B, RCX, base::rdisp(slot, 0))
+  } else {
+    from = reg(r_vi, kept)
+    if from < 0 {
+      load(r_out, r_globals, r_vi, RCX, kept)
+      from = RCX
+    }
+  }
   if op == ocom::I_RLOAD {
     let t = target(r_vi, d)
     if wide == 1 {
-      rex(r_out, r_globals, 1, t, ix, RCX)
+      rex(r_out, r_globals, 1, t, ix, from)
       base::e1(r_out, r_globals, 0x8B)
     } else {
-      rex(r_out, r_globals, 0, t, ix, RCX)
+      rex(r_out, r_globals, 0, t, ix, from)
       base::eh(r_out, r_globals, 0x0FB6, 2)
     }
     if fixed == 1 {
       disp(r_out, r_globals, t, at << (wide * 3))
     } else {
-      sib(r_out, r_globals, t, ix, wide * 3)
+      based(r_out, r_globals, t, ix, (from << 2) | (wide * 3))
     }
     store(r_out, r_globals, r_vi, d, t)
   } else {
-    if wide == 1 {
-      rex(r_out, r_globals, 1, val, ix, RCX)
+    let constant = i64(wide == 1 && (r_ir[i * 8 + 5] & ocom::F_IMM) != 0)
+    if constant == 1 {
+      val = 0
+      rex(r_out, r_globals, 1, 0, ix, from)
+      base::e1(r_out, r_globals, 0xC7)
+    } else if wide == 1 {
+      rex(r_out, r_globals, 1, val, ix, from)
       base::e1(r_out, r_globals, 0x89)
     } else {
-      rex(r_out, r_globals, 0, val, ix, RCX)
+      rex(r_out, r_globals, 0, val, ix, from)
       base::e1(r_out, r_globals, 0x88)
     }
     if fixed == 1 {
       disp(r_out, r_globals, val, at << (wide * 3))
     } else {
-      sib(r_out, r_globals, val, ix, wide * 3)
+      based(r_out, r_globals, val, ix, (from << 2) | (wide * 3))
+    }
+    if constant == 1 {
+      base::e4(r_out, r_globals, r_ir[i * 8 + 3])
     }
   }
   return 0
@@ -1183,6 +1232,14 @@ fn control(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i
     compare(r_out, r_globals, r_ir, r_vi, i)
     jump(r_out, r_globals, r_lab, r_fix, r_ir[i * 8 + 5] >> 8, c)
   }
+  if op == ocom::I_GUARD {
+    load(r_out, r_globals, r_vi, RAX, a)
+    if c != 0 {
+      alui(r_out, r_globals, 0, RAX, c)
+    }
+    alui(r_out, r_globals, 7, RAX, r_ir[i * 8 + 3])
+    later(r_out, r_globals, r_bb, 0x87, 71)
+  }
   if op == ocom::I_FUEL {
     # sub 1 borrows exactly when the fuel was 0
     let h = reg(r_vi, a)
@@ -1624,6 +1681,11 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
     if op == ocom::I_DIV {
       divide(r_out, r_globals, r_ir, r_vi, r_bb, i)
     }
+    if op == ocom::I_RBASE {
+      let t = target(r_vi, r_ir[i * 8 + 1])
+      rm_r15(r_out, r_globals, 0x8B, t, base::rdisp(r_ir[i * 8 + 4], 0))
+      store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], t)
+    }
     if op == ocom::I_RNEW || op == ocom::I_RGROW || op == ocom::I_RZLEN || op == ocom::I_RMOVE {
       resize(r_image, r_out, r_globals, r_ir, r_vi, r_regdecl, r_bb, i)
     }
@@ -1670,6 +1732,9 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
       if op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC {
         r_ir[i * 8 + 7] = base::pos(r_globals)
       }
+    }
+    if op == ocom::I_GUARD {
+      control(r_out, r_globals, r_ir, r_vi, r_lab, r_fix, r_bb, i)
     }
     i = i + 1
   }
