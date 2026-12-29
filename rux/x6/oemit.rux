@@ -1574,34 +1574,58 @@ fn address(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, v: i64, off: 
   return 0
 }
 
-# I_BCOPY and I_BFILL: rsi and rdi hold vregs, so they are saved around the operation
+# 1 when register k holds a value that instruction i reads or passes by and a later one needs
+fn kept(r_globals: arena i64, r_vi: arena i64, k: i64, i: i64) -> i64 {
+  var v = 0
+  while v < r_globals[ocom::G_NVR] {
+    # nested: both sides of && are evaluated
+    if r_vi[v * 8 + ocom::V_REG] == k {
+      if ora::holds(r_vi, v, i * 2, i * 2 + 1) == 1 {
+        return 1
+      }
+    }
+    v = v + 1
+  }
+  return 0
+}
+
+# I_BCOPY and I_BFILL: rcx = the count, rdx = the destination, rax = the source or the value, all made while
+# rsi and rdi still hold their vregs; these are saved only when a value in them is needed after the operation
 fn bulk(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   let fill = i64(r_ir[i * 8] == ocom::I_BFILL)
   let from = r_ir[i * 8 + 2]
-  let to = r_ir[i * 8 + 3]
   let c = r_ir[i * 8 + 4]
   let size = r_ir[i * 8 + 5] >> 8
-  base::e1(r_out, r_globals, 0x56)
-  base::e1(r_out, r_globals, 0x57)
-  # the destination, then the source, on the stack
-  address(r_out, r_globals, r_vi, from, r_ir[i * 8 + 7], c & 255, size)
-  base::e1(r_out, r_globals, 0x50)
+  # registers 1 and 2 are rsi and rdi
+  var si = 0
   if fill == 0 {
-    address(r_out, r_globals, r_vi, from, r_ir[i * 8 + 6], c >> 8, size)
-    base::e1(r_out, r_globals, 0x50)
+    si = kept(r_globals, r_vi, 1, i)
   }
-  oenc::load(r_out, r_globals, r_vi, RCX, to)
-  oenc::load(r_out, r_globals, r_vi, RAX, from)
-  base::eh(r_out, r_globals, 0x4829C1, 3)
+  let di = kept(r_globals, r_vi, 2, i)
+  if si == 1 {
+    base::e1(r_out, r_globals, 0x56)
+  }
+  if di == 1 {
+    base::e1(r_out, r_globals, 0x57)
+  }
+  oenc::load(r_out, r_globals, r_vi, RCX, r_ir[i * 8 + 3])
+  oenc::with(r_out, r_globals, r_vi, 0x2B, RCX, from)
+  address(r_out, r_globals, r_vi, from, r_ir[i * 8 + 7], c & 255, size)
+  oenc::rr(r_out, r_globals, 0x8B, RDX, RAX)
   if fill == 1 {
     oenc::load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 6])
   } else {
+    address(r_out, r_globals, r_vi, from, r_ir[i * 8 + 6], c >> 8, size)
+    oenc::rr(r_out, r_globals, 0x8B, RSI, RAX)
+  }
+  oenc::rr(r_out, r_globals, 0x8B, RDI, RDX)
+  intrin::bulk(r_out, r_globals, fill, size)
+  if di == 1 {
+    base::e1(r_out, r_globals, 0x5F)
+  }
+  if si == 1 {
     base::e1(r_out, r_globals, 0x5E)
   }
-  base::e1(r_out, r_globals, 0x5F)
-  intrin::bulk(r_out, r_globals, fill, size)
-  base::e1(r_out, r_globals, 0x5F)
-  base::e1(r_out, r_globals, 0x5E)
   return 0
 }
 
@@ -1628,17 +1652,19 @@ fn new_op(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
     return 0
   }
   oenc::load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
+  if r_ir[i * 8] == ocom::I_UNS && c == opcode::MULHIU {
+    # mul b: the high half is in rdx
+    oenc::with(r_out, r_globals, r_vi, 0xF7, 4, r_ir[i * 8 + 3])
+    oenc::store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], RDX)
+    return 0
+  }
   if r_ir[i * 8] == ocom::I_SCAN {
     oenc::load(r_out, r_globals, r_vi, RCX, r_ir[i * 8 + 3])
     oenc::load(r_out, r_globals, r_vi, RDX, r_ir[i * 8 + 6])
     intrin::scan(r_out, r_globals, r_12, c, r_ir[i * 8 + 5] >> 8)
   } else if r_ir[i * 8] == ocom::I_UNS {
     oenc::load(r_out, r_globals, r_vi, RCX, r_ir[i * 8 + 3])
-    if c == opcode::MULHIU {
-      intrin::mulhi(r_out, r_globals)
-    } else {
-      intrin::divu(r_out, r_globals, r_12, i64(c == opcode::REMU))
-    }
+    intrin::divu(r_out, r_globals, r_12, i64(c == opcode::REMU))
   } else {
     let op = r_ir[i * 8 + 5] >> 8
     var width = 4
