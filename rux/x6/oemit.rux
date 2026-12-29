@@ -30,6 +30,8 @@ const RDI = 7
 const ALL_REGS = 0x3FF
 const ALL = 0xFFFFF
 const NGPR = 10
+# V_REG of the result of an instruction that a return takes at once: it stays in rax (to_ret)
+const IN_RAX = -2
 
 # the x86 number of allocatable register k
 fn phys(k: i64) -> i64 effects(none) {
@@ -49,6 +51,9 @@ fn home(v: i64) -> i64 effects(none) {
 # the general register of vreg v, or -1
 fn reg(r_vi: arena i64, v: i64) -> i64 {
   let k = r_vi[v * 8 + ocom::V_REG]
+  if k == IN_RAX {
+    return RAX
+  }
   if k < 0 || NGPR <= k {
     return -1
   }
@@ -1884,6 +1889,34 @@ fn call_indirect(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: a
   return 0
 }
 
+# The vreg that instruction i computes only for the return right after it, or -1: nothing else reads it, so it
+# can stay in rax. Not when i reads it as well, its old value being elsewhere.
+fn to_ret(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  if r_globals[ocom::G_NIR] <= i + 1 {
+    return -1
+  }
+  let op = r_ir[i * 8]
+  let d = r_ir[i * 8 + 1]
+  # nested: both sides of && are evaluated
+  if d < 0 {
+    return -1
+  }
+  if r_ir[(i + 1) * 8] != ocom::I_RET || r_ir[(i + 1) * 8 + 2] != d {
+    return -1
+  }
+  if op != ocom::I_CALL && op != ocom::I_BIN && op != ocom::I_RLOAD && op != ocom::I_MOV && op != ocom::I_CONST && op != ocom::I_CMP && op != ocom::I_CAST {
+    return -1
+  }
+  if -1 < xr(r_vi, d) {
+    return -1
+  }
+  # the operand words, constants among them: a constant equal to d only loses the change
+  if r_ir[i * 8 + 2] == d || r_ir[i * 8 + 3] == d || r_ir[i * 8 + 6] == d || r_ir[i * 8 + 7] == d {
+    return -1
+  }
+  return d
+}
+
 # the machine code of function `fid`
 fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_ctl: arena i64, r_fwd: arena i64, r_regdecl: arena i64, r_err: arena u8, r_10: arena i64, r_11: arena i64, r_12: arena i64, r_ir: arena i64, r_vi: arena i64, r_lab: arena i64, r_fix: arena i64, r_fi: arena i64, r_bb: arena i64, fid: i64) -> i64 {
   let f = base::ft(r_funcs, fid, 0)
@@ -1907,9 +1940,17 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
     i = i + 1
   }
   prologue(r_out, r_globals, r_ir, r_vi, r_fi, r_bb, r_12, fid, keep)
+  var in_rax = -1
+  var was = 0
   i = 0
   while i < r_globals[ocom::G_NIR] {
     let op = r_ir[i * 8]
+    let d = to_ret(r_globals, r_ir, r_vi, i)
+    if -1 < d {
+      in_rax = d
+      was = r_vi[d * 8 + ocom::V_REG]
+      r_vi[d * 8 + ocom::V_REG] = IN_RAX
+    }
     if op == ocom::I_CONST || op == ocom::I_MOV || op == ocom::I_CMP || op == ocom::I_NOT || op == ocom::I_CAST {
       value(r_out, r_globals, r_ir, r_vi, i)
     }
@@ -1983,6 +2024,10 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
     }
     if op == ocom::I_GUARD {
       control(r_out, r_globals, r_ir, r_vi, r_lab, r_fix, r_bb, i)
+    }
+    if op == ocom::I_RET && -1 < in_rax {
+      r_vi[in_rax * 8 + ocom::V_REG] = was
+      in_rax = -1
     }
     i = i + 1
   }

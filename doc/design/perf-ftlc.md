@@ -324,3 +324,26 @@ Ngày 29/12/2026. Ba thay đổi ở backend x86_64:
 - Thử bỏ hết kiểm tra biên và kiểm tra độ sâu lời gọi: 309 ms còn 268 ms (13%). Phần còn lại là chất lượng mã: nạp địa chỉ arena, chép thanh ghi, lời gọi hàm.
 - Đã thử tăng ngưỡng inline: không nhanh hơn, không giữ.
 - Muốn giảm tiếp phải sửa sâu hơn: giữ địa chỉ arena trong thanh ghi suốt hàm và cách truyền đối số, giá trị trả về.
+
+## 14. Lời gọi hàm
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Đối số (và hai tham số đầu) mà không lời gọi nào chạy trong lúc nó còn sống thì được xếp ngay vào thanh ghi truyền (`rdi`, `rsi`) | `x6/ora` |
+| Kết quả được trả về ngay sau khi tính thì nằm luôn trong `rax` | `x6/oemit` |
+
+Đo bằng số chu kỳ, ghim một nhân hiệu năng (`taskset`), lấy nhỏ nhất của 40 lần:
+
+| Module | Lệnh máy trước | Lệnh máy sau | Chu kỳ trước | Chu kỳ sau | Chu kỳ ftlc |
+|---|---:|---:|---:|---:|---:|
+| interp | 3,21 tỉ | 3,10 tỉ | 787 triệu | 788 triệu | 446 triệu |
+| lvn | 1,30 tỉ | 1,29 tỉ | 467 triệu | 465 triệu | 380 triệu |
+| domtree | 0,54 tỉ | 0,54 tỉ | 328 triệu | 329 triệu | 274 triệu |
+
+Hai thay đổi này bớt lệnh và làm mã ngắn hơn, nhưng **không nhanh hơn**: CPU đổi tên thanh ghi nên các lệnh chép bị bớt gần như không tốn gì.
+
+Đã thử, không nhanh hơn, không giữ: kiểm tra ngăn xếp bằng `add [mem]` rồi `test byte [mem]` (bớt 3% lệnh, chu kỳ như cũ); tăng ngưỡng inline đến 300 node (chu kỳ như cũ).
+
+Vá thử ảnh để bỏ việc ghi bộ đếm ngăn xếp chỉ được khoảng 5%. `lvn` và `domtree` gần như không tốn gì cho lời gọi (dưới 2% số lệnh).
+
+Máy đo có hai loại nhân: cùng một chương trình chạy trên nhân tiết kiệm điện chậm gấp đôi. Khi so hai bản, phải ghim nhân.
