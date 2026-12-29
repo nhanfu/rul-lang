@@ -7,14 +7,14 @@ use x6.defs
 use x6.base
 use x6.ocom
 use x6.oanal
+use x6.ocall
 use x6.gen
 use x6.rt
 
 # a copy of a callee stops growing past this many vregs
 const MAX_VREGS = 40000
-# when the depth is checked at run time, a recursion holds up to 4096 frames on the 64 MiB stack: a caller
-# takes copies only up to this many vregs
-const MAX_VREGS_CHECKED = 512
+# a BrTable of up to this many compares is a chain of them, not a jump table
+const MAX_CHAIN = 4
 
 fn label(r_globals: arena i64) -> i64 {
   let l = r_globals[ocom::G_NLAB]
@@ -123,6 +123,76 @@ fn direct(r_image: arena u8, r_globals: arena i64, r_frames: arena i64, d: i64) 
     return r_frames[at * 8 + 2]
   }
   return r_frames[at * 8 + 3]
+}
+
+# `if sel cc at, go to label`, cc a setcc byte
+fn test(r_globals: arena i64, r_ir: arena i64, sel: i64, cc: i64, at: i64, to: i64) -> i64 {
+  let v = r_globals[ocom::G_NVR]
+  r_globals[ocom::G_NVR] = v + 2
+  let k = ocom::put(r_globals, r_ir, ocom::I_CONST, v)
+  ocom::set(r_ir, k, 4, at)
+  let c = ocom::put(r_globals, r_ir, ocom::I_CMP, v + 1)
+  ocom::set(r_ir, c, 2, sel)
+  ocom::set(r_ir, c, 3, v)
+  ocom::set(r_ir, c, 5, cc << 8)
+  let j = ocom::put(r_globals, r_ir, ocom::I_BRNZ, -1)
+  ocom::set(r_ir, j, 2, v + 1)
+  ocom::set(r_ir, j, 4, to)
+  return 0
+}
+
+# the BrTable at node i: entries that differ from the default one by one when they are few, else the runs of
+# equal entries from the first on when those are few, else a jump table. No target costs fuel (oanal::table_ok).
+fn table(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_frames: arena i64, i: i64, sel: i64) -> i64 {
+  let k = gen::brt_proof(r_image, r_globals, base::nb(r_image, r_globals, i))
+  let past = base::pf(r_image, r_globals, k, 1)
+  let cnt = base::pf(r_image, r_globals, k, 3)
+  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+  let other = direct(r_image, r_globals, r_frames, past)
+  var single = 0
+  var runs = 0
+  var j = 0
+  while j < cnt {
+    let d = base::in32(r_image, at + j * 4)
+    single = single + i64(d != past)
+    var next = past
+    if j + 1 < cnt {
+      next = base::in32(r_image, at + j * 4 + 4)
+    }
+    runs = runs + i64(d != next)
+    j = j + 1
+  }
+  let equal = single <= MAX_CHAIN && single <= runs
+  if !equal && MAX_CHAIN < runs {
+    let s = ocom::put(r_globals, r_ir, ocom::I_SWITCH, -1)
+    ocom::set(r_ir, s, 2, sel)
+    ocom::set(r_ir, s, 3, cnt)
+    ocom::set(r_ir, s, 4, other)
+    ocom::set(r_ir, s, 5, ocom::F_IMM)
+    j = 0
+    while j < cnt {
+      ocom::put_l(r_globals, r_ir, ocom::I_CASE, direct(r_image, r_globals, r_frames, base::in32(r_image, at + j * 4)))
+      j = j + 1
+    }
+    return 0
+  }
+  j = 0
+  while j < cnt {
+    let d = base::in32(r_image, at + j * 4)
+    var next = past
+    if j + 1 < cnt {
+      next = base::in32(r_image, at + j * 4 + 4)
+    }
+    if equal && d != past {
+      test(r_globals, r_ir, sel, 0x94, j, direct(r_image, r_globals, r_frames, d))
+    }
+    if !equal && d != next {
+      test(r_globals, r_ir, sel, 0x92, j + 1, direct(r_image, r_globals, r_frames, d))
+    }
+    j = j + 1
+  }
+  ocom::put_l(r_globals, r_ir, ocom::I_JMP, other)
+  return 0
 }
 
 # `d = 0` or `d = a`, the value an instance returns
@@ -267,40 +337,6 @@ fn memory(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base
   return 0
 }
 
-# the BrTable at node i: one case per entry, then the jump of the default. A target that costs loop fuel gets a
-# label of its own, after the default.
-fn brtable(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_frames: arena i64, i: i64, base_v: i64) -> i64 {
-  let f = r_globals[defs::G_FSTART]
-  let sel = base_v + 64 + base::na(r_image, r_globals, i)
-  let k = gen::brt_proof(r_image, r_globals, base::nb(r_image, r_globals, i))
-  let cnt = base::pf(r_image, r_globals, k, 3)
-  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
-  let first = r_globals[ocom::G_NIR]
-  var j = 0
-  while j < cnt {
-    var to = direct(r_image, r_globals, r_frames, base::in32(r_image, at + j * 4))
-    if to < 0 {
-      to = label(r_globals)
-    }
-    let c = ocom::put_l(r_globals, r_ir, ocom::I_CASE, to)
-    ocom::set(r_ir, c, 2, sel)
-    ocom::set(r_ir, c, 3, j)
-    ocom::set(r_ir, c, 5, ocom::F_IMM)
-    j = j + 1
-  }
-  branch(r_image, r_globals, r_ir, r_frames, f, base_v, base::pf(r_image, r_globals, k, 1))
-  j = 0
-  while j < cnt {
-    let d = base::in32(r_image, at + j * 4)
-    if direct(r_image, r_globals, r_frames, d) < 0 {
-      ocom::put_l(r_globals, r_ir, ocom::I_LABEL, r_ir[(first + j) * 8 + 4])
-      branch(r_image, r_globals, r_ir, r_frames, f, base_v, d)
-    }
-    j = j + 1
-  }
-  return 0
-}
-
 # the CallIndirect at node i
 fn call_table(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_fi: arena i64, i: i64, base_v: i64) -> i64 {
   let d = base_v + 64 + (i - r_globals[defs::G_FSTART])
@@ -309,12 +345,14 @@ fn call_table(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_fi: ar
   let k = rt::ct_proof(r_image, r_globals, ta & 0xFFFF)
   let cnt = base::pf(r_image, r_globals, k, 3)
   let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
-  var capable = 1
+  # the registers a target may change (all of them for one that has no code yet) and whether one counts itself
+  var changes = 0
+  var track = 0
   var j = 0
   while j < cnt {
-    if r_fi[base::in32(r_image, at + j * 4) * 8] != 1 {
-      capable = 0
-    }
+    let g = base::in32(r_image, at + j * 4)
+    changes = changes | ocall::clobbers(r_fi, g)
+    track = track | ocall::flag(r_fi, g, ocall::F_TRACK)
     j = j + 1
   }
   let t = ocom::put(r_globals, r_ir, ocom::I_TABIDX, -1)
@@ -336,7 +374,10 @@ fn call_table(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_fi: ar
       ocom::set(r_ir, c, 7, base_v + 64 + cb)
     }
   }
-  ocom::set(r_ir, c, 4, capable)
+  ocom::set(r_ir, c, 4, changes | (track << 10))
+  if track == 1 {
+    ocom::set(r_ir, c, 5, r_globals[ocom::G_INNER] << 8)
+  }
   return 0
 }
 
@@ -363,11 +404,13 @@ fn call(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
       a3 = base_v + 64 + cb
     }
   }
-  var room = i64(r_globals[ocom::G_NVR] < MAX_VREGS)
-  if r_globals[ocom::G_CHECKS] != 0 {
-    room = i64(r_globals[ocom::G_NVR] + 64 + r_fi[fid * 8 + 4] <= MAX_VREGS_CHECKED)
-  }
-  if r_fi[fid * 8 + 1] == 1 && room == 1 {
+  let around = r_globals[ocom::G_INNER]
+  if r_fi[fid * 8 + 1] == 1 && r_globals[ocom::G_NVR] < MAX_VREGS && ocall::room(r_image, r_globals, r_fi, fid) == 1 {
+    r_globals[ocom::G_INNER] = around + ocall::word(r_fi, fid)
+    if ocall::flag(r_fi, fid, ocall::F_NEED) == 1 {
+      let k = ocom::put(r_globals, r_ir, ocom::I_STACK, -1)
+      ocom::set(r_ir, k, 4, r_globals[ocom::G_INNER])
+    }
     let inner = r_globals[ocom::G_NVR]
     r_globals[ocom::G_NVR] = inner + 64 + r_fi[fid * 8 + 4]
     if -1 < a0 {
@@ -382,9 +425,6 @@ fn call(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
     if -1 < a3 {
       ocom::mov(r_globals, r_ir, inner + 3, a3)
     }
-    if r_globals[ocom::G_CHECKS] != 0 {
-      ocom::put(r_globals, r_ir, ocom::I_DEPTHCHK, -1)
-    }
     let done = label(r_globals)
     let pbase = r_globals[defs::G_PBASE]
     let plen = r_globals[defs::G_PLEN]
@@ -395,6 +435,7 @@ fn call(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
     r_globals[defs::G_FSTART] = f
     r_globals[defs::G_PBASE] = pbase
     r_globals[defs::G_PLEN] = plen
+    r_globals[ocom::G_INNER] = around
     ocom::put_l(r_globals, r_ir, ocom::I_LABEL, done)
   } else {
     let k = ocom::put(r_globals, r_ir, ocom::I_CALL, d)
@@ -403,6 +444,9 @@ fn call(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
     ocom::set(r_ir, k, 6, a2)
     ocom::set(r_ir, k, 7, a3)
     ocom::set(r_ir, k, 4, fid)
+    if ocall::flag(r_fi, fid, ocall::F_TRACK) == 1 {
+      ocom::set(r_ir, k, 5, around << 8)
+    }
   }
   return 0
 }
@@ -484,12 +528,6 @@ fn body(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
     if op == opcode::CALL {
       call(r_image, r_globals, r_funcs, r_ir, r_use, r_frames, r_match, r_fi, i, base_v)
     }
-    if op == opcode::BRTABLE {
-      brtable(r_image, r_globals, r_ir, r_frames, i, base_v)
-    }
-    if op == opcode::CALLIND {
-      call_table(r_image, r_globals, r_ir, r_fi, i, base_v)
-    }
     if op == opcode::BLOCK {
       let sp = push_frame(r_globals, r_frames, 0, i)
       r_frames[sp * 8 + 3] = label(r_globals)
@@ -567,6 +605,12 @@ fn body(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
         ocom::put_l(r_globals, r_ir, ocom::I_LABEL, skip)
       }
     }
+    if op == opcode::CALLIND {
+      call_table(r_image, r_globals, r_ir, r_fi, i, base_v)
+    }
+    if op == opcode::BRTABLE {
+      table(r_image, r_globals, r_ir, r_frames, i, base_v + 64 + a)
+    }
     if op == opcode::RETURN {
       var v = -1
       if 0 < a {
@@ -590,6 +634,7 @@ fn func(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
   r_globals[ocom::G_NLAB] = 0
   r_globals[ocom::G_NUSE] = 0
   r_globals[ocom::G_SP] = 0
+  r_globals[ocom::G_INNER] = 0
   let f = base::ft(r_funcs, fid, 0)
   r_globals[defs::G_FSTART] = f
   r_globals[ocom::G_ROOT] = f

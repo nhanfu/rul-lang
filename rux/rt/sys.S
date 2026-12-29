@@ -1784,7 +1784,13 @@ rt_task_spawn:
         mov ecx, TBLK
         rep movsb
         mov qword ptr [r14], 0
-        mov qword ptr [r14 + 40], 0
+        # the count of the call stack starts anew: 0, or W_START (x6/defs) in a program that counts frames and units
+        # in one word, which is below 0 in the block just copied
+        mov rax, [r14 + 40]
+        sar rax, 63
+        mov rcx, -17183014913
+        and rax, rcx
+        mov [r14 + 40], rax
         mov [r14 + TSLOT], r13
         mov qword ptr [r14 + CLGOT], 0
         mov qword ptr [r14 + OWN], 0

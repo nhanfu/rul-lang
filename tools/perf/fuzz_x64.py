@@ -185,10 +185,14 @@ class Gen:
             return self.io(st, pad)
         if RESIZE and r.random() < 0.3:
             return self.resize(pad, lambda: self.expr(env, 2, calls))
-        k = r.randrange(14)
+        k = r.randrange(19)
         e = lambda d=3: self.expr(env, d, calls)
         if FLOW and r.random() < 0.3:
             return self.flow(st, depth, indent, in_loop, calls)
+        if k >= 16:
+            return self.local(st, pad, e)
+        if k >= 14:
+            return self.switch(st, depth, indent, in_loop, e)
         if k >= 12:
             return self.loop(st, pad, e)
         if k < 4 and st["vars"]:
@@ -246,6 +250,135 @@ class Gen:
         if k == 3:
             return [f"{pad}{v} += i64(sys_clock(1) > 0) + {w}"]
         return [f"{pad}{v} = labs({e}) + {w}"]
+
+    def switch(self, st, depth, indent, in_loop, e):
+        """A dense switch: few cases, many, gaps, a selector past the table on either side or a constant."""
+        r = self.r
+        pad = "  " * indent
+        low = r.choice([0, 0, 1, 7, 100])
+        span = r.choice([1, 2, 3, 4, 5, 6, 8, 12, 20, 40])
+        values = r.sample(range(low, low + span), r.randrange(1, min(span, 14) + 1))
+        k = r.randrange(8)
+        if k == 0:
+            sel = str(low + r.randrange(0, span + 2))
+        elif k == 1:
+            sel = e(2)
+        elif k == 2:
+            sel = f"i64(bytes[({e(1)}) & 31])"
+        else:
+            sel = f"((({e(2)}) & {r.choice([3, 7, 15, 31, 63])}) + {max(0, low - r.randrange(0, 3))})"
+        out = [f"{pad}switch {sel} {{"]
+        for v in values + ["else"]:
+            body = []
+            if depth > 0 and r.random() < 0.4:
+                body = self.block(st, depth - 1, indent + 2, in_loop)
+            elif st["vars"]:
+                x = r.choice(st["vars"])
+                body = [f"{pad}    {x} = {x} * 3 + {self.const()}"]
+            elif r.random() < 0.8:
+                body = [f"{pad}    arr[{r.randrange(16)}] += {self.const()}"]
+            k = r.randrange(12)
+            if k == 0:
+                body += [f"{pad}    return {e(2)}"]
+            elif k < 3 and in_loop:
+                body += [f"{pad}    {r.choice(['break', 'continue'])}"]
+            out += [f"{pad}  {v} => {{"] + body + [f"{pad}  }}"]
+        return out + [f"{pad}}}"]
+
+    def local(self, st, pad, e):
+        """Accesses that x6/olocal leaves out or changes: the same few indexes again with stores, calls and grows
+        between them, indexes with a known range, offsets from one index, branches on constants. Some trap."""
+        r = self.r
+        i = f"i{st['counters']}"
+        j = f"i{st['counters'] + 1}"
+        st["counters"] += 2
+        st["decls"] += [i, j]
+        vs = st["vars"]
+        out = [f"{pad}{i} = {e(2)} & {r.choice([3, 7, 12, 15, 15])}",
+               f"{pad}{j} = {r.choice([f'{e(2)} & 7', f'{e(2)} & 15', i, f'{i} * 1', f'({e(1)} & 63) % 16', f'({e(1)} & 63) / 4'])}"]
+        names = ["arr", "arr2", "bytes", "arr", "bytes"] + (["gro", "gro", "grob"] if self.grows else [])
+        a, b = r.choice(names), r.choice(names)
+        far = 0.015
+
+        def at():
+            x = r.choice([i, i, j])
+            c = r.random()
+            if c < 0.45:
+                return x
+            if c < 0.6:
+                return f"{x} + 0"
+            if c < 0.6 + far:
+                return f"{x} + {r.choice([1, 2, 16])}" if r.random() < 0.7 else f"{x} - 1"
+            if c < 0.8:
+                return f"({x} >> 1) + {r.choice([0, 1, 2, 3])}"
+            if c < 0.9:
+                return f"({x} & 3) * 3 + {r.choice([0, 1, 2])}"
+            return str(r.randrange(8))
+
+        def get(n):
+            return f"{n}[{at()}]" if n not in ("bytes", "grob") else f"i64({n}[{at()}])"
+
+        def put(n, v):
+            return f"{n}[{at()}] = {v}" if n not in ("bytes", "grob") else f"{n}[{at()}] = u8({v} & 255)"
+
+        def one(p, depth):
+            k = r.randrange(15)
+            if k < 4:
+                return [p + put(r.choice([a, b]), r.choice([get(a), get(b), self.const(), i, e(1)]))]
+            if k < 7 and vs:
+                return [f"{p}{r.choice(vs)} = {r.choice(vs)} * 31 + {get(r.choice([a, b]))}"]
+            if k == 7 and vs:
+                x = r.choice(vs)
+                return [f"{p}{x} = {x} {r.choice(['+ 0', '* 1', '- 0', '| 0', '^ 0', '& (0 - 1)', '* 3 + 1', '* 5', '* 9 - 2'])}"]
+            if k == 8 and self.grows:
+                g = r.choice(["gro", "grob"])
+                n = r.choice(["0", "1", f"({i} & 1)", "3"])
+                return [f"{p}if len({g}) < {r.choice([18, 24, 40])} {{", f"{p}  grow({g}, {n})", f"{p}}}"]
+            if k == 9 and self.grows:
+                x = r.choice([i, j, str(r.randrange(20))])
+                return [f"{p}if {x} < len(gro) {{", f"{p}  gro[{x}] = gro[{x}] + len(gro)", f"{p}}}"]
+            if k == 10 and st["calls"] and st["loop_depth"] == 0 and vs:
+                name, n, _ = r.choice(st["calls"])
+                return [f"{p}{r.choice(vs)} = {name}({', '.join(r.choice(vs + [i, j]) for _ in range(n))})"]
+            if k == 11 and depth > 0:
+                c = r.choice([f"{i} < {r.randrange(1, 16)}", f"{i} == {j}", "0 == 0", "1 < 0", f"{i} == {i}",
+                              f"{get(a)} < {get(b)}", f"{j} != 0"])
+                o = [f"{p}if {c} {{"] + body(p + "  ", depth - 1, 3)
+                if r.random() < 0.5:
+                    o += [f"{p}}} else {{"] + body(p + "  ", depth - 1, 3)
+                return o + [f"{p}}}"]
+            if k == 12 and depth > 0:
+                z = f"i{st['counters']}"
+                st["counters"] += 1
+                st["decls"].append(z)
+                move = r.choice([f"{j} = ({j} + 1) & 15", f"{i} = ({i} + 3) & 15", f"{i} = {j}", f"{j} = {get(a)} & 15"])
+                if r.random() < 0.3:
+                    head, last = "while 0 == 0 @bound(16) {", [f"{p}  break if {r.randrange(1, 6)} < {z}"]
+                else:
+                    head, last = f"while {z} < {r.randrange(1, 7)} @bound(16) {{", []
+                return [f"{p}{z} = 0", p + head] + body(p + "  ", depth - 1, 4) + [f"{p}  {move}", f"{p}  {z} += 1"] + last + [f"{p}}}"]
+            if k == 13 and vs:
+                # a range that a branch gives, right at the end of the arena or past it
+                x, n = r.choice(vs), r.choice([15, 16, 16, 16, 16, 16]) if r.random() < 0.9 else 17
+                low = r.choice(["0 <= {x}", "0 < {x}", "0 - 1 < {x}"]).format(x=x)
+                test = r.choice([f"{x} < {n}", f"{x} <= {n - 1}", f"{n} > {x}"])
+                near = [f"{p}{x} = ({x} & {r.choice([1, 3])}) + {r.choice([12, 13, 14, 15])}"] if r.random() < 0.6 else []
+                return near + [f"{p}if {low} {{", f"{p}  if {test} {{", f"{p}    arr[{x}] = arr[{x}] + arr2[{x}]", f"{p}  }}", f"{p}}}"]
+            if k == 14 and r.random() < 0.5:
+                n = r.choice([a, b])
+                n = n if n in ("arr", "bytes") else "arr"
+                near = [f"{p}{r.choice(vs)} += {get(n)}"] if vs else []
+                return near + self.bulk(st, p) + near + near
+            m = r.choice([1, 2, 4, 8, 16])
+            return [f"{p}{put(r.choice([a, b]), f'({get(a)} & 255) {r.choice(["/", "%"])} {m}')}"]
+
+        def body(p, depth, n):
+            o = []
+            for _ in range(r.randrange(1, n + 1)):
+                o += one(p, depth)
+            return o
+
+        return out + body(pad, 2, 7) + [f"{pad}arr[{r.randrange(16)}] ^= {get(a)} + {j}"]
 
     def cell(self):
         return f"cel[{self.r.randrange(8)}]"
@@ -552,6 +685,8 @@ class Gen:
 
     def program(self):
         r = self.r
+        # a program that grows an arena has no arena of fixed length for the backend
+        self.grows = r.random() < 0.35
         text = ["cap STDIO | DIVERGE", "", "arena outb: u8 slot 0 len 32", "arena arr: i64 slot 1 len 16",
                 "arena bytes: u8 slot 2 len 32", "arena cel: i64 slot 4 len 8",
                 "arena arr2: i64 slot 5 len 16", "arena bytes2: u8 slot 6 len 32",
@@ -572,6 +707,8 @@ class Gen:
         if RESIZE:
             text[-1:-1] = ["arena grw: i64 slot 20 min 0 max 40", "arena txt: u8 slot 21 min 0 max 600",
                            "arena alt: i64 slot 22 min 0 max 40", "arena alt2: i64 slot 23 min 0 max 40"]
+        if self.grows:
+            text[-1:] = ["arena gro: i64 slot 7 min 16 max 64", "arena grob: u8 slot 8 min 16 max 64", ""]
         recursive = FLOW and r.random() < 0.5
         if FLOW:
             text += self.tables()
@@ -594,6 +731,10 @@ class Gen:
                 text.append("  show(h)")
                 if IO:
                     text.append(f"  h = h * 37 + pass_box({r.randrange(0, 17)})")
+        if self.grows:
+            text += ["  var g = 0", "  while g < len(gro) @bound(64) {", "    h = h * 31 + gro[g]", "    g += 1", "  }",
+                     "  show(h + len(gro) * 100 + len(grob))", "  g = 0", "  while g < len(grob) @bound(64) {",
+                     "    h = h * 31 + i64(grob[g])", "    g += 1", "  }", "  show(h)"]
         if recursive:
             # main is depth 1, so rec(4094, ..) is the last that fits with its call of leaf
             depths = [r.randrange(0, 50), r.choice([4090, 4092, 4093]), r.choice([4093, 4094, 4094, 4095, 4096, 5000])]
