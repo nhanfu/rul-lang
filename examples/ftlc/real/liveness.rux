@@ -1,0 +1,76 @@
+# The fixed point of the register allocator's liveness dataflow (FTLC src/backend/liveness.h, solve_liveness), built
+# with `rulc --shared --allow-unverified` and called from inside FTLC (glue.h).
+#
+#   live_out[b] |= live_in[s] for each successor s
+#   live_in[b]   = use[b] | (live_out[b] & ~def[b])
+#
+# gr: nb, words, succ_off[nb + 1], pred_off[nb + 1], succ[], pred[]. The offsets are cell indices of gr.
+# sets: use[nb * words], def[nb * words].
+# io: live_in[nb * words] (zero on entry), live_out[nb * words] (seeded with the phi uses on entry).
+# The host checks nb <= 1000000 and nb * words <= 2^19 before the call.
+arena gr: i64 slot 0 min 0 max 4194304
+arena sets: i64 slot 1 min 0 max 1048576
+arena io: i64 slot 2 min 0 max 1048576
+arena work: i64 slot 3 min 1000000 max 1000000
+arena queued: i64 slot 4 min 1000000 max 1000000
+
+export fn solve() -> i64 effects(slots 0 leased->leased, slots 1 leased->leased, slots 2 owned->owned, slots 3 owned->owned, slots 4 owned->owned) @c_export("rl_liveness", "buf_ro(0),buf_ro(1),buf_mut(2)") {
+  let nb = gr[0]
+  let words = gr[1]
+  let cells = nb * words
+  let succ_off = 2
+  let pred_off = 3 + nb
+  var i = 0
+  while i < nb @bound(1000000) {
+    work[i] = i
+    queued[i] = 1
+    i = i + 1
+  }
+  var top = nb
+  while 0 < top @bound(1000000) {
+  var steps = 0
+  while (0 < top) && (steps < 1000000) @bound(1000000) {
+    steps = steps + 1
+    top = top - 1
+    let bi = work[top]
+    queued[bi] = 0
+    let row = bi * words
+    let out = cells + row
+    var e = gr[succ_off + bi]
+    let se = gr[succ_off + bi + 1]
+    while e < se @bound(1000000) {
+      let from = gr[e] * words
+      var w = 0
+      while w < words @bound(524288) {
+        io[out + w] = io[out + w] | io[from + w]
+        w = w + 1
+      }
+      e = e + 1
+    }
+    var grew = 0
+    var w = 0
+    while w < words @bound(524288) {
+      let nv = sets[row + w] | (io[out + w] & (sets[cells + row + w] ^ -1))
+      if nv != io[row + w] {
+        io[row + w] = nv
+        grew = 1
+      }
+      w = w + 1
+    }
+    if grew == 1 {
+      var p = gr[pred_off + bi]
+      let pe = gr[pred_off + bi + 1]
+      while p < pe @bound(1000000) {
+        let q = gr[p]
+        if queued[q] == 0 {
+          queued[q] = 1
+          work[top] = q
+          top = top + 1
+        }
+        p = p + 1
+      }
+    }
+  }
+  }
+  return 0
+}
