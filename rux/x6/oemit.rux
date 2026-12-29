@@ -1388,7 +1388,7 @@ fn bare(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   var i = 0
   while i < r_globals[ocom::G_NIR] {
     let op = r_ir[i * 8]
-    if op == ocom::I_CALL || op == ocom::I_OPAQUE || op == ocom::I_BCOPY || op == ocom::I_BFILL {
+    if op == ocom::I_CALL || op == ocom::I_CALLI || op == ocom::I_OPAQUE || op == ocom::I_BCOPY || op == ocom::I_BFILL {
       return 0
     }
     i = i + 1
@@ -1756,6 +1756,74 @@ fn call(r_out: arena u8, r_globals: arena i64, r_patches: arena i64, r_ir: arena
   return 0
 }
 
+# d = e when a cc b holds, else f
+fn select(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let d = r_ir[i * 8 + 1]
+  var yes = r_ir[i * 8 + 6]
+  var no = r_ir[i * 8 + 7]
+  var cc = r_ir[i * 8 + 5] >> 8
+  compare(r_out, r_globals, r_ir, r_vi, i)
+  let t = target(r_vi, d)
+  # when the result already holds `yes`, take `no` on the opposite condition
+  if reg(r_vi, yes) == t {
+    yes = no
+    no = r_ir[i * 8 + 6]
+    cc = cc ^ 1
+  }
+  # mov does not change the flags
+  load(r_out, r_globals, r_vi, t, no)
+  with(r_out, r_globals, r_vi, 0x0F00 | cc, t, yes)
+  store(r_out, r_globals, r_vi, d, t)
+  return 0
+}
+
+# CallIndirect, the first half: the index checked (trap 76), the address of the function into rax. The table
+# (one i32 per entry, the offset of the function from the table) is jumped over. The I_CALLI follows at once,
+# and neither the stores nor the arguments write rax.
+fn table_index(r_out: arena u8, r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_10: arena i64, r_bb: arena i64, i: i64) -> i64 {
+  let cnt = r_ir[i * 8 + 3]
+  let at = r_ir[i * 8 + 4]
+  load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
+  base::eh(r_out, r_globals, 0x483D, 2)
+  base::e4(r_out, r_globals, cnt)
+  later(r_out, r_globals, r_bb, 0x83, 76)
+  # lea rcx, [rip + table]; movsxd rax, [rcx + rax * 4]; add rax, rcx
+  base::eh(r_out, r_globals, 0x488D0D, 3)
+  let lea = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  base::eh(r_out, r_globals, 0x48630481, 4)
+  base::eh(r_out, r_globals, 0x4801C8, 3)
+  let over = base::jmp(r_out, r_globals)
+  let tb = base::pos(r_globals)
+  base::patch(r_out, lea, tb)
+  var j = 0
+  while j < cnt {
+    let ep = base::pos(r_globals)
+    base::e4(r_out, r_globals, 0)
+    rt::tab_add(r_globals, r_10, ep, base::in32(r_image, at + j * 4), tb)
+    j = j + 1
+  }
+  base::patch_here(r_out, r_globals, over)
+  return 0
+}
+
+# CallIndirect, the second half: as I_CALL with the address in rax
+fn call_indirect(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let flags = r_ir[i * 8 + 5]
+  let inner = (flags & ocom::CALL_WORD) >> 8
+  # every live xmm register too: the functions of the table may change any of them
+  let xmm = ALL ^ ALL_REGS
+  across(r_out, r_globals, r_vi, 0x89, i, ((flags >> ocom::CALL_STORES) & ALL_REGS) | xmm)
+  arguments(r_out, r_globals, r_ir, r_vi, i)
+  count(r_out, r_globals, 0, inner)
+  # call rax
+  base::eh(r_out, r_globals, 0xFFD0, 2)
+  count(r_out, r_globals, 5, inner)
+  across(r_out, r_globals, r_vi, 0x8B, i, ((flags >> ocom::CALL_LOADS) & ALL_REGS) | xmm)
+  store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], RAX)
+  return 0
+}
+
 # the machine code of function `fid`
 fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_ctl: arena i64, r_fwd: arena i64, r_regdecl: arena i64, r_err: arena u8, r_10: arena i64, r_11: arena i64, r_12: arena i64, r_ir: arena i64, r_vi: arena i64, r_lab: arena i64, r_fix: arena i64, r_fi: arena i64, r_bb: arena i64, fid: i64) -> i64 {
   let f = base::ft(r_funcs, fid, 0)
@@ -1770,6 +1838,9 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
   var keep = ocall::flag(r_fi, fid, ocall::F_BOUND)
   var i = 0
   while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_CALLI {
+      keep = keep | ((r_ir[i * 8 + 4] >> 10) & 1)
+    }
     if r_ir[i * 8] == ocom::I_CALL {
       keep = keep | ocall::flag(r_fi, r_ir[i * 8 + 4], ocall::F_TRACK)
     }
@@ -1813,6 +1884,15 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
     }
     if op == ocom::I_CALL {
       call(r_out, r_globals, r_patches, r_ir, r_vi, r_fi, i)
+    }
+    if op == ocom::I_SEL {
+      select(r_out, r_globals, r_ir, r_vi, i)
+    }
+    if op == ocom::I_TABIDX {
+      table_index(r_out, r_image, r_globals, r_ir, r_vi, r_10, r_bb, i)
+    }
+    if op == ocom::I_CALLI {
+      call_indirect(r_out, r_globals, r_ir, r_vi, i)
     }
     if op == ocom::I_OPAQUE {
       spill(r_out, r_globals, r_vi, i, ALL)

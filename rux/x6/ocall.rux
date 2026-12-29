@@ -15,6 +15,7 @@ use rul.opcode
 use x6.defs
 use x6.base
 use x6.ocom
+use x6.rt
 
 const FI_CAP = 0
 const FI_INL = 1
@@ -49,8 +50,30 @@ fn mark(r_fi: arena i64, fid: i64, f: i64) -> i64 {
   return 0
 }
 
-# the first call of function f at position `at` or later, or -1. A position is a node, or past the nodes a
-# function id: a call through a table may reach every function.
+# 1 when a CallIndirect of function f has function g in its table
+fn in_table(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, f: i64, g: i64) -> i64 {
+  var i = base::ft(r_funcs, f, 0)
+  let end = base::ft(r_funcs, f, 1)
+  while i <= end {
+    if base::nop(r_image, r_globals, i) == opcode::CALLIND {
+      let k = rt::ct_proof(r_image, r_globals, base::na(r_image, r_globals, i) & 0xFFFF)
+      let cnt = base::pf(r_image, r_globals, k, 3)
+      let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+      var j = 0
+      while j < cnt {
+        if base::in32(r_image, at + j * 4) == g {
+          return 1
+        }
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the first call of function f at position `at` or later, or -1. A position is a node, or past the nodes the id of
+# a function in one of the tables f calls through.
 fn edge(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, f: i64, at: i64) -> i64 {
   let nn = r_globals[defs::G_NN]
   let nf = len(r_fi) / 8
@@ -67,8 +90,13 @@ fn edge(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena
     }
     i = nn
   }
-  if flag(r_fi, f, F_IND) == 1 && i < nn + nf {
-    return i
+  if flag(r_fi, f, F_IND) == 1 {
+    while i < nn + nf {
+      if in_table(r_image, r_globals, r_funcs, f, i - nn) == 1 {
+        return i
+      }
+      i = i + 1
+    }
   }
   return -1
 }
@@ -418,6 +446,10 @@ fn changes(r_globals: arena i64, r_ir: arena i64, r_fi: arena i64, fid: i64) -> 
     if r_ir[i * 8] == ocom::I_OPAQUE {
       clob = clob | ALL_REGS | XMM
     }
+    if r_ir[i * 8] == ocom::I_CALLI {
+      # any function of the table may run, and some may use xmm registers
+      clob = clob | ARG_REGS | (r_ir[i * 8 + 4] & ALL_REGS) | XMM
+    }
     if r_ir[i * 8] == ocom::I_CALL {
       clob = clob | ARG_REGS
       if r_ir[i * 8 + 4] != fid {
@@ -491,8 +523,12 @@ fn back(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i6
     let keep = bit(r_vi, r_ir[i * 8 + 1]) ^ ALL_REGS
     live = live & keep
     want = want & keep
-    if op == ocom::I_CALL {
-      let over = live & (clobbers(r_fi, c) | ARG_REGS)
+    if op == ocom::I_CALL || op == ocom::I_CALLI {
+      var changed_by = c & ALL_REGS
+      if op == ocom::I_CALL {
+        changed_by = clobbers(r_fi, c)
+      }
+      let over = live & (changed_by | ARG_REGS)
       let flags = r_ir[i * 8 + 5]
       if need == 0 {
         r_ir[i * 8 + 5] = (flags & ocom::CALL_WORD) | (over << ocom::CALL_LOADS)
@@ -532,7 +568,7 @@ fn homes(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64, r_vi: arena i6
         changed = 1
       }
     }
-    if op == ocom::I_CALL {
+    if op == ocom::I_CALL || op == ocom::I_CALLI {
       let flags = r_ir[i * 8 + 5]
       let over = (flags >> ocom::CALL_LOADS) & ALL_REGS
       let stores = over & (same ^ ALL_REGS)
