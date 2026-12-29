@@ -271,7 +271,7 @@ class Gen:
         if r.random() < 0.4:
             return self.bulk(st, pad)
         if r.random() < 0.3:
-            return self.counted(st, pad)
+            return self.rows(st, pad) if r.random() < 0.6 else self.counted(st, pad)
         if r.random() < 0.35 or st["loop_depth"] > 0:
             return self.shift(st, pad)
         i = f"i{st['counters']}"
@@ -380,6 +380,46 @@ class Gen:
             out += [f"{pad}  bytes[{i}] = u8(({value} + {i}) & 255)"]
         return out + [f"{pad}  {i} += {step}", f"{pad}}}"]
 
+    def rows(self, st, pad):
+        """A counted loop over one row of the word arenas, at a base the loop does not change plus the counter,
+        sometimes past the end: what x6/oguard checks once before the loop."""
+        r = self.r
+        i = f"i{st['counters']}"
+        b = f"i{st['counters'] + 1}"
+        st["counters"] += 2
+        st["decls"] += [i, b]
+        low = r.randrange(0, 3)
+        # mostly more trips than x6/oloop unrolls
+        high = r.randrange(20, 33) if r.random() < 0.85 else r.randrange(1, 9)
+        step = r.choice([1, 1, 1, 2, 3]) if high < 20 else 1
+        x, y = r.choice(["lane", "wide"]), r.choice(["lane", "wide"])
+        pick = r.random()
+        if pick < 0.5:
+            base = f"(({self.expr(st['env'], 1, st['cheap'])}) & 15)"
+        elif pick < 0.75:
+            base = str(r.randrange(0, 49 - high))
+        else:
+            # at, just past and far from the end of an arena
+            base = r.choice(["(0 - 1)", "(0 - 3)", "9223372036854775807", str(48 - high), str(49 - high), str(50 - high)])
+        out = [f"{pad}{b} = {base}", f"{pad}{i} = {low}", f"{pad}while {i} < {high} @bound(64) {{"]
+        inner = pad + "  "
+        if r.random() < 0.5:
+            out += [f"{inner}{x}[{b} + {i}] = {y}[{b} + {i}] {r.choice(['|', '^', '+'])} wide[{i} + {r.randrange(3)}]"]
+        if r.random() < 0.5:
+            out += [f"{inner}let n{i} = {x}[{b} + {i}] ^ (wide[({b} & 7) * 2 + {i} % 16] & {y}[{b} + {i}])",
+                    f"{inner}if n{i} != {y}[{b} + {i}] {{", f"{inner}  {y}[{b} + {i}] = n{i} + {i}"]
+            if r.random() < 0.5:
+                out += [f"{inner}}} else {{", f"{inner}  wide[{b} + {i}] += 1"]
+            out += [f"{inner}}}"]
+        if r.random() < 0.4:
+            out += [f"{inner}if ({i} & 1) == 0 {{", f"{inner}  wide[{b} + {i} + {r.randrange(4)}] += {b}", f"{inner}}}"]
+        if st["vars"] and r.random() < 0.6:
+            v = r.choice(st["vars"])
+            out += [f"{inner}{v} = {v} * 31 + {x}[{b} + {i}] + ({b} + {i})"]
+        if r.random() < 0.15:
+            out += [f"{inner}cel[{i} & 7] += {b} + {i}"]
+        return out + [f"{inner}{i} += {step}", f"{pad}}}"]
+
     def func(self, index):
         r = self.r
         n = r.randrange(1, 5)
@@ -411,7 +451,8 @@ class Gen:
         r = self.r
         text = ["cap STDIO | DIVERGE", "", "arena outb: u8 slot 0 len 32", "arena arr: i64 slot 1 len 16",
                 "arena bytes: u8 slot 2 len 32", "arena cel: i64 slot 4 len 8",
-                "arena arr2: i64 slot 5 len 16", "arena bytes2: u8 slot 6 len 32", ""]
+                "arena arr2: i64 slot 5 len 16", "arena bytes2: u8 slot 6 len 32",
+                "arena wide: i64 slot 12 len 48", "arena lane: i64 slot 13 len 48", ""]
         if V12:
             text.insert(-1, "arena text: u8 slot 3 len 128")
         if IO:
@@ -445,6 +486,7 @@ class Gen:
                 text.append("  show(h)")
                 if IO:
                     text.append(f"  h = h * 37 + pass_box({r.randrange(0, 17)})")
+        text += ["  var w = 0", "  while w < 48 @bound(48) {", "    h = h * 37 + wide[w] + lane[w]", "    w += 1", "  }"]
         text += ["  var k = 0", "  while k < 16 @bound(16) {", "    h = h * 31 + arr[k] + i64(bytes[k]) + i64(bytes[k + 16])",
                  "    k += 1", "  }", "  show(h)", "  k = 0", "  while k < 8 @bound(8) {", "    show(cel[k])",
                  "    k += 1", "  }", "  k = 0", "  while k < 16 @bound(16) {",
