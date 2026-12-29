@@ -97,51 +97,30 @@ fn last_status() -> i64
 fn escape(i: i64, stop: i64) -> i64
 fn utf8_len(cp: i64) -> i64
 fn utf8_byte(cp: i64, n: i64, q: i64) -> i64
-fn str_eq_out(soff: i64, slen: i64, koff: i64, klen: i64) -> i64
+fn key_put(i: i64, c: i64) -> i64
+fn key_byte(i: i64) -> i64
+fn str_eq_key(soff: i64, slen: i64, koff: i64, klen: i64) -> i64
+fn obj_member(obj_idx: i64, key_off: i64, key_len: i64) -> i64
 fn obj_find_key(obj_idx: i64, key_off: i64, key_len: i64) -> i64
+fn find(obj_idx: i64, key_len: i64) -> i64
 fn arr_get(arr_idx: i64, nth: i64) -> i64
 fn read_i64(idx: i64) -> i64
 fn unescape_str(idx: i64, dst: i64) -> i64
-```
-
-## rux.arena
-
-```
-fn fault() -> i64
-fn within(v: i64, most: i64) -> i64 requires 0 <= most ensures 0 <= result && result <= most
-fn larger(a: i64, b: i64) -> i64 requires 0 <= a && a <= 131072 && 0 <= b && b <= 131072 ensures 0 <= result && result <= 131072
-fn row<T>(s: Text<T>) -> i64 ensures 0 <= result && result <= 1024
-fn blocks<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 1024
-fn used<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 65536
-fn block<T>(p: Arena<T>, r: i64) -> i64 requires 1 <= r && r <= 1024 ensures 0 <= result && result <= 1023
-fn length<T>(p: Arena<T>, r: i64) -> i64 requires 1 <= r && r <= 1024 ensures 0 <= result && result <= 65536
-fn start<T>(p: Arena<T>, b: i64) -> i64 requires 0 <= b && b <= 1023 ensures 0 <= result && result <= 65536
-fn span<T>(p: Arena<T>, b: i64) -> i64 requires 0 <= b && b <= 1023 ensures 0 <= result && result <= 65536
-fn rounded(n: i64) -> i64 requires 0 <= n && n <= 65600 ensures 0 <= result && result <= 131072
-fn free_row<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 1024
-fn take<T>(p: Arena<T>, r: i64, need: i64) -> i64 requires 0 <= need && need <= 131072 ensures 0 - 1 <= result && result <= 1023
-fn blit_down<T>(p: Arena<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023
-fn blit_up<T>(p: Arena<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023
-fn blit<T>(p: Arena<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023
-fn widen<T>(p: Arena<T>, b: i64, need: i64) -> i64 requires 0 <= b && b <= 1023 && 0 <= need && need <= 131072
-fn grow<T>(p: Arena<T>, r: i64, need: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= need && need <= 65600 ensures 0 - 1 <= result && result <= 1023
-fn reserve<T>(p: Arena<T>, s: Text<T>, need: i64) -> i64 requires 0 <= need && need <= 65537 ensures 0 - 1 <= result && result <= 1023
-fn len<T>(p: Arena<T>, s: Text<T>) -> i64 ensures 0 <= result && result <= 65536
-fn at<T>(p: Arena<T>, s: Text<T>, i: i64) -> i64
-fn push<T>(p: Arena<T>, s: Text<T>, c: u8) -> i64
-fn clear<T>(p: Arena<T>, s: Text<T>) -> i64
-fn copy<T>(p: Arena<T>, to: Text<T>, from: Text<T>) -> i64
-fn same<T>(p: Arena<T>, r: i64, k: i64) -> i64 requires 1 <= r && r <= 1024 && 1 <= k && k <= 1024
-fn eq<T>(p: Arena<T>, a: Text<T>, b: Text<T>) -> i64
-fn swap<T>(p: Arena<T>, a: Text<T>, b: Text<T>) -> i64
-fn drop<T>(p: Arena<T>, own s: Text<T>) -> i64
-fn settle<T>(p: Arena<T>, k: i64) -> i64 requires 0 <= k && k <= 1023
-fn compact<T>(p: Arena<T>) -> i64 moves T
-fn empty<T>(p: Arena<T>, k: i64) -> i64 requires 0 <= k && k <= 1023 ensures 0 <= result && result <= 1
-fn gap<T>(p: Arena<T>, k: i64) -> i64 requires 0 <= k && k <= 1023 ensures 0 <= result && result <= 65536
-fn free_blocks<T>(p: Arena<T>) -> i64
-fn free_bytes<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 65536
-fn largest_free<T>(p: Arena<T>) -> i64 ensures 0 <= result && result <= 131072
+fn is_obj(idx: i64) -> bool
+fn is_i64(idx: i64) -> bool
+fn is_u8(idx: i64) -> bool
+fn is_bool(idx: i64) -> bool
+fn read_bool(idx: i64) -> bool
+fn is_arr(idx: i64, count: i64) -> bool
+fn str_put(i: i64, c: i64) -> i64
+fn str_load(idx: i64) -> i64
+fn is_str(idx: i64, cap_: i64) -> bool
+fn str_byte(idx: i64, k: i64) -> i64
+fn put_byte(at: i64, c: i64) -> i64
+fn put_i64(at: i64, v: i64) -> i64
+fn put_bool(at: i64, v: bool) -> i64
+fn hex_char(v: i64) -> i64
+fn put_text(at: i64, c: i64) -> i64
 ```
 
 ## rux.str
@@ -151,6 +130,46 @@ fn clear(s: Str<u8>) -> i64
 fn push(s: Str<u8>, c: u8) -> i64
 fn at(s: Str<u8>, i: i64) -> i64
 fn eq(a: Str<u8>, b: Str<u8>) -> i64
+```
+
+## rux.strpool
+
+```
+fn fault() -> i64
+fn within(v: i64, most: i64) -> i64 requires 0 <= most ensures 0 <= result && result <= most
+fn larger(a: i64, b: i64) -> i64 requires 0 <= a && a <= 131072 && 0 <= b && b <= 131072 ensures 0 <= result && result <= 131072
+fn row<T>(s: Text<T>) -> i64 ensures 0 <= result && result <= 1024
+fn blocks<T>(p: StrPool<T>) -> i64 ensures 0 <= result && result <= 1024
+fn used<T>(p: StrPool<T>) -> i64 ensures 0 <= result && result <= 65536
+fn block<T>(p: StrPool<T>, r: i64) -> i64 requires 1 <= r && r <= 1024 ensures 0 <= result && result <= 1023
+fn length<T>(p: StrPool<T>, r: i64) -> i64 requires 1 <= r && r <= 1024 ensures 0 <= result && result <= 65536
+fn start<T>(p: StrPool<T>, b: i64) -> i64 requires 0 <= b && b <= 1023 ensures 0 <= result && result <= 65536
+fn span<T>(p: StrPool<T>, b: i64) -> i64 requires 0 <= b && b <= 1023 ensures 0 <= result && result <= 65536
+fn rounded(n: i64) -> i64 requires 0 <= n && n <= 65600 ensures 0 <= result && result <= 131072
+fn free_row<T>(p: StrPool<T>) -> i64 ensures 0 <= result && result <= 1024
+fn take<T>(p: StrPool<T>, r: i64, need: i64) -> i64 requires 0 <= need && need <= 131072 ensures 0 - 1 <= result && result <= 1023
+fn blit_down<T>(p: StrPool<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023
+fn blit_up<T>(p: StrPool<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023
+fn blit<T>(p: StrPool<T>, r: i64, d: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= d && d <= 1023
+fn widen<T>(p: StrPool<T>, b: i64, need: i64) -> i64 requires 0 <= b && b <= 1023 && 0 <= need && need <= 131072
+fn grow<T>(p: StrPool<T>, r: i64, need: i64) -> i64 requires 1 <= r && r <= 1024 && 0 <= need && need <= 65600 ensures 0 - 1 <= result && result <= 1023
+fn reserve<T>(p: StrPool<T>, s: Text<T>, need: i64) -> i64 requires 0 <= need && need <= 65537 ensures 0 - 1 <= result && result <= 1023
+fn len<T>(p: StrPool<T>, s: Text<T>) -> i64 ensures 0 <= result && result <= 65536
+fn at<T>(p: StrPool<T>, s: Text<T>, i: i64) -> i64
+fn push<T>(p: StrPool<T>, s: Text<T>, c: u8) -> i64
+fn clear<T>(p: StrPool<T>, s: Text<T>) -> i64
+fn copy<T>(p: StrPool<T>, to: Text<T>, from: Text<T>) -> i64
+fn same<T>(p: StrPool<T>, r: i64, k: i64) -> i64 requires 1 <= r && r <= 1024 && 1 <= k && k <= 1024
+fn eq<T>(p: StrPool<T>, a: Text<T>, b: Text<T>) -> i64
+fn swap<T>(p: StrPool<T>, a: Text<T>, b: Text<T>) -> i64
+fn drop<T>(p: StrPool<T>, own s: Text<T>) -> i64
+fn settle<T>(p: StrPool<T>, k: i64) -> i64 requires 0 <= k && k <= 1023
+fn compact<T>(p: StrPool<T>) -> i64 moves T
+fn empty<T>(p: StrPool<T>, k: i64) -> i64 requires 0 <= k && k <= 1023 ensures 0 <= result && result <= 1
+fn gap<T>(p: StrPool<T>, k: i64) -> i64 requires 0 <= k && k <= 1023 ensures 0 <= result && result <= 65536
+fn free_blocks<T>(p: StrPool<T>) -> i64
+fn free_bytes<T>(p: StrPool<T>) -> i64 ensures 0 <= result && result <= 65536
+fn largest_free<T>(p: StrPool<T>) -> i64 ensures 0 <= result && result <= 131072
 ```
 
 ## sha256
@@ -849,7 +868,7 @@ fn lt_u8(left: u8, right: u8) -> i64
 ## zig.panic
 
 ```
-fn panic() -> i64
+fn panic() -> noreturn
 ```
 
 ## zig.priority_dequeue
@@ -1041,14 +1060,24 @@ fn pdq<T: Ord>(p: ArrayList<T>, from: i64, to: i64) -> i64
 ```
 fn class(n: i64) -> i64
 fn room(n: i64) -> i64
-fn get(at: i64) -> i64
-fn set(at: i64, v: i64) -> i64
-fn take(n: i64) -> i64
-fn give(off: i64, n: i64) -> i64
-fn copy(from: i64, to: i64, n: i64) -> i64
-fn copy_down(from: i64, to: i64, n: i64) -> i64
-fn fill(at: i64, n: i64, v: i64) -> i64
-fn move(from: i64, old: i64, new_size: i64, used: i64) -> i64
+fn size(b: Block<i64>) -> i64
+fn get(b: Block<i64>, i: i64) -> i64
+fn set(b: Block<i64>, i: i64, v: i64) -> i64
+fn take(b: Block<i64>, n: i64) -> i64
+fn give(b: Block<i64>) -> i64
+fn swap(a: Block<i64>, b: Block<i64>) -> i64
+fn check(b: Block<i64>, i: i64, n: i64) -> i64
+fn seek(b: Block<i64>, at: i64) -> i64
+fn append(a: Block<i64>, from: i64, b: Block<i64>, n: i64) -> i64
+fn copy(b: Block<i64>, from: i64, to: i64, n: i64) -> i64
+fn fill(b: Block<i64>, at: i64, n: i64, v: i64) -> i64
+fn resize(b: Block<i64>, n: i64, used: i64) -> i64
+fn hold(r: Rows<i64>, k: i64) -> i64
+fn row_get(r: Rows<i64>, k: i64, i: i64) -> i64
+fn row_set(r: Rows<i64>, k: i64, i: i64, v: i64) -> i64
+fn row_take(r: Rows<i64>, n: i64) -> i64
+fn row_give(r: Rows<i64>, k: i64) -> i64
+fn rows_deinit(r: Rows<i64>) -> i64
 fn deinit() -> i64
 ```
 
@@ -1056,10 +1085,9 @@ fn deinit() -> i64
 
 ```
 fn str::hash(q: Bytes<u8>) -> i64
-fn str::save(q: Bytes<u8>) -> i64
-fn str::size(n: i64) -> i64
-fn str::load(off: i64, n: i64, q: Bytes<u8>) -> i64
-fn str::same(off: i64, n: i64, q: Bytes<u8>) -> i64
+fn str::save(r: Rows<i64>, q: Bytes<u8>) -> i64
+fn str::load(r: Rows<i64>, k: i64, n: i64, q: Bytes<u8>) -> i64
+fn str::same(r: Rows<i64>, k: i64, n: i64, q: Bytes<u8>) -> i64
 fn index_of(p: StringMap<i64>, q: Bytes<u8>) -> i64
 fn reindex(p: StringMap<i64>) -> i64
 fn reserve(p: StringMap<i64>, n: i64) -> i64
@@ -1086,10 +1114,10 @@ fn deinit(p: StringMap<i64>) -> i64
 ## zig.table
 
 ```
-fn add(off: i64, cap: i64, h: i64, entry: i64) -> i64
-fn slot(off: i64, cap: i64, h: i64, entry: i64) -> i64
-fn drop(off: i64, cap: i64, slot: i64) -> i64
-fn close_gap(off: i64, cap: i64, entry: i64) -> i64
+fn add(b: Block<i64>, cap: i64, h: i64, entry: i64) -> i64
+fn slot(b: Block<i64>, cap: i64, h: i64, entry: i64) -> i64
+fn drop(b: Block<i64>, cap: i64, slot: i64) -> i64
+fn close_gap(b: Block<i64>, cap: i64, entry: i64) -> i64
 ```
 
 ## zig.u64

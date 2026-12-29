@@ -1,6 +1,8 @@
 # M4: AArch64 Linux backend in Rul
 
-Status: design only. Nothing here is implemented in `rux/`.
+Status (2026-12-28): implemented in `rux/aarch64.rux` and `rux/a64/`. An opcode it does not know stops with `ERR unsupported opcode`.
+Gate: `rux/check_aarch64.sh`; on x86_64 Linux it checks the structure of 28 images, and it runs them only on the target system.
+The text below is the design from before the work. The Rust files it names were removed on 2026-12-20 (`75f5cd54`).
 Source of truth: `src/aot_aarch64.rs` (18,668 lines), `src/aot.rs`.
 Every `file:line` below was checked by grep or read in the worktree at `f08dc08`.
 Milestone text: `doc/PLAN.md`, M4 ("A64 encoder, NEON lowering, ELF `e_machine = 183`.

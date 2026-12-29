@@ -1,0 +1,89 @@
+cap auto
+
+# Q4 of error-handling.md: the calls that move data and wait for events give a SysResult. EAGAIN of a socket that does not block
+# is a value: the program waits with epoll and reads again.
+arena addr: u8 slot 0 min 32 max 32
+arena buf: u8 slot 1 min 16 max 16
+arena events: i64 slot 2 min 16 max 16
+
+fn fd_of(r0: i64, code: i64) -> i64 {
+  if r0 < 0 {
+    sys_exit(code)
+  }
+  return r0
+}
+
+# the bytes of a datagram, -1 when none is there
+fn recv(fd: i64) -> i64 {
+  let r = res_recvfrom(fd, buf, 0, 16)
+  switch r {
+    SysResult.Ok(n) => { return n }
+    SysResult.Err(e) => {
+      if e == EAGAIN {
+        return 0 - 1
+      }
+      sys_exit(40)
+    }
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  var bits = 0
+  var ep = 0
+  addr[0] = u8(2)
+  addr[4] = u8(127)
+  addr[7] = u8(1)
+  # SOCK_DGRAM | SOCK_NONBLOCK
+  let rx = fd_of(sys_socket(2, 2050, 0), 41)
+  let tx = fd_of(sys_socket(2, 2, 0), 42)
+  let b = fd_of(sys_bind(rx, addr, 0, 16), 43)
+  let g = fd_of(sys_getsockname(rx, addr, 0, 28), 44)
+  if recv(rx) == 0 - 1 {
+    bits = bits | 1
+  }
+  let c = res_epoll_create(0)
+  switch c {
+    SysResult.Ok(fd) => { ep = fd }
+    SysResult.Err(e) => { sys_exit(45 + i64(e == 0)) }
+  }
+  let t = res_epoll_ctl(ep, 1, rx, 1, 9)
+  switch t {
+    SysResult.Ok(n) => { bits = bits | 2 }
+    SysResult.Err(e) => { sys_exit(47 + i64(e == 0)) }
+  }
+  let t2 = res_epoll_ctl(ep, 1, rx, 1, 9)
+  switch t2 {
+    SysResult.Ok(n) => { sys_exit(48) }
+    SysResult.Err(e) => {
+      if e == EEXIST {
+        bits = bits | 4
+      }
+    }
+  }
+  let s = res_sendto(tx, buf, 0, 5, addr, 0, 16)
+  switch s {
+    SysResult.Ok(n) => { bits = bits | i64(n == 5) * 8 }
+    SysResult.Err(e) => { sys_exit(49 + i64(e == 0)) }
+  }
+  let w = res_epoll_wait(ep, events, 0, 8, 1000)
+  switch w {
+    SysResult.Ok(n) => {
+      if n == 1 && recv(rx) == 5 {
+        bits = bits | 16
+      }
+    }
+    SysResult.Err(e) => { sys_exit(51 + i64(e == 0)) }
+  }
+  let v = res_eventfd(0, 0)
+  switch v {
+    SysResult.Ok(fd) => { bits = bits | i64(2 < fd) * 32 }
+    SysResult.Err(e) => { sys_exit(53 + i64(e == 0)) }
+  }
+  sys_exit(bits)
+  return 0
+}
+
+# case
+# exit: 63
+# --- stdout

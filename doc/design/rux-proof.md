@@ -266,7 +266,7 @@ closed: adding a rule is a decision here.
   removed (mutation checked for loop head, call, and both branch boundaries).
 - D-M13. Fixed-array length used the token index (found by test `bad_len_token`, fixed in this step). `parse_array`
   keeps the token of the length `N`, not its value, and `ob_index` used that token index as the length. For
-  `region tab: [i64; 4]` the token index of `4` is 8, so `tab[k]` under `requires k < 8` was accepted: an out-of-range
+  `arena tab: [i64; 4]` the token index of `4` is 8, so `tab[k]` under `requires k < 8` was accepted: an out-of-range
   access proved. The existing test `bad_index_guard` passed only because its length 8 equalled that token index.
   Fix: `ob_len` reads the value of the token (`tkint`) and refuses (K_OB_E8) when the token is not an integer or
   the two bounds differ. How to apply: a value taken from a token is always read with `tkint`; the test names the
@@ -2696,7 +2696,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   comparison there, so `rulc` stops, and `--allow-unverified` builds the program with its run-time checks. Tests: `tools/cost/f64/wrong_*.rux`. No other `.rux` file of the repository
   changes its output, in any of the modes. Other choice: assume them with a tag, as in D-P81.
 - Open, found with it. The same hole exists for `!=` on `i64`: `ensures result == 0 && x != 5` and `invariant 0 <= i && x != 5` get no obligation for the second part and are built as
-  proved; the run-time check stops the program with exit code 63 for x = 5. Not changed here: the decision was about `f64` only.
+  proved; the run-time check stops the program with exit code 63 for x = 5. Not changed here: the decision was about `f64` only. Fixed by D-P107.
 - D-P100 (plan `cost-coverage.md`, M1). After an `if` the generator keeps, for a variable that an arm assigns, only a new name with no fact. When the `if` is the last statement of a loop
   body and a part of the invariant cannot be shown from the merged facts, the generator now writes that part once per path, each with the facts of its own path. This runs only where the
   program was refused before, so every other certificate keeps its bytes. A path must give the same number of parts as the merged state, else the merged obligation is written and refused.
@@ -2726,11 +2726,11 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   fact stack may use it as it is (it is a fact like the others, with tag 1 or 3). When a divisor, or a `requires x != 0` at a call, cannot be shown on one side, the
   generator looks for that fact and writes the goal twice: once with the fact x >= 1 and once with x <= -1. The split itself is the generator's step: the kernel checks
   each side, not that the two sides cover x != 0. This is the trust of every fact of a guard: the kernel checks the obligations it gets from their hyps. An invariant
-  `!=` gives no such fact, because that part of an invariant is not proved yet (after D-P99). Rows of the fact (x * x) that do not fit give no fact.
+  `!=` gave no such fact, because that part of an invariant was not proved (after D-P99); since D-P107 it does. Rows of the fact (x * x) that do not fit give no fact.
 - D-P105 (trap 74). `new(r, n)` has the obligations min <= n and n <= max of r, and `grow(r, n)` 0 <= n and len(r) + n <= max (kinds 26, 27), the checks of
   RegionNew and RegionGrow in `rux/x6/gen.rux`. At the start of the entry function every region holds min elements (the program has just started), so its length
   is that constant and `grow` at the start of `main` is shown. A worker starts with fresh regions too, but it may also be called as a plain function, so it
-  gets no such fact.
+  gets no such fact (since D-P111 it does when only `spawn` starts it).
 - Programs that change: over the 2623 `.rux` files of the repository (each built as `rulc` builds it, with the program's modules), 42 that the kernel accepted
   are refused now. All are trap or refuse tests (`tests/attack`, `tests/attack_div`) or the new `tests/crash` cases, except `tests/rux/task_block_read` and
   `tests/attack_div/ok_thrspawnloop_02_churn` (a worker grows its region; neither is a proved test). Code that the proof could not see through was given the
@@ -2751,3 +2751,60 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   `op_` code. Over the repository, 9 programs that the kernel accepted are refused now: the new crash case and 8 that convert an f64; those now call `i64_sat`
   (`tests/rux/f32_arith`, `rec_arr_local`, `rec_arr_types`, `std_complex`, `std_edge_complex_limits`, `std_random`, `port_check/f64_extern/let_local`, `param`,
   and `stdlib/zig/complex.rux`, whose square root converts its scaled value), with the same output.
+- D-P107 (generator fault, fixed; chore plan B1). The parts of an `ensures` or an `invariant` that give no fact (a `!=`, a `||` beside another part, the negation
+  of an `&&`, a bool value) were left out without a word when another part gave one: `ensures result == 0 && x != 5` was proved, and `invariant 0 <= k && k != 0`
+  even gave the fact k >= 1. Now each of them has its obligation, written as the same part of a `requires` at a call (D-P81, D-P104: one side, else each side of
+  a `!=`), of kind 8 at the return, 3 at the entry of the loop and 4 after its body, there once per path of a last `if` when the merged state does not show it
+  (D-P100). A part of another form is refused ("the proof slice cannot show this contract"). A `!=` of an invariant now gives the fact of D-P104 in the loop and
+  after it, and a `!=` of an ensures gives it to the caller. A disjunct of an `ensures A || B` with a `!=` is refused, no longer read without it.
+  Tests: `rux/tests/crash/c63_*`, `s63_*`.
+- D-P108 (chore plan B6). `std::panic()` was a function with a result whose loop passes its bound, so the generator took it as a call that returns, and
+  `if x == 0 { std::panic() }` gave no fact after it. It is `noreturn` now. An empty `loop` without a `break` has no way out but its bound, so it may end a
+  `noreturn` function (as `sys_exit` does) and ends a path for the generator: `loop @bound(1) { }` is the stop with trap 70 that needs no capability. Any
+  other loop still does not count. Tests: `rux/tests/crash/s72_panic_guard`, `rux/tests/rux/nr_loop`, `err_nr_loop_body`.
+- D-P109 (chore plan B3, D-CH1). `@bound(N)` is proved. The generator (`rux/rx/lb.rux`, `obc_c.rux`) gives the loop a count K of the completed iterations and a measure m that
+  falls. The candidates are b - a for a test a < b or a <= b (also in a `break if` or an `if` that leaves, at the top of the body, negated), and v or -v for a variable that the top of
+  the body steps. At the first way back to the test it takes the first candidate for which both goals hold, and it writes them at every way back (kind 46): m now <= m at the head - RATE,
+  and K + 1 <= N, the second with the hyp m at the head <= m on entry - RATE * K. That hyp is the invariant that the first goal keeps (at the first test K = 0 and m is its value on entry);
+  as for the other loop invariants, the generator makes the induction and the kernel checks each step. RATE is the fall of the measure when one statement alone changes it by a constant,
+  else 1. After an `if` at the end of the body the goals are written once per path (D-P100). With `iterations K <= E` the goal E <= N is enough when it holds. No kernel rule is added.
+  Not proved: a bound below a logarithm that the clause gives (`iterations k <= ilog2(n)` with `@bound(20)`, n <= 64): the measure needs N >= 64 there, and a larger N costs nothing.
+  A `then` branch that leaves no longer makes the variables it sets unknown after the `if`.
+  Programs that change: the loops of `stdlib` (182), `examples/employee` (10) and the test programs whose limit was a field or a parameter without a limit got a `requires`, a guard before the
+  loop or a counter with `std::panic()` (the same exit code 70, now written in the program). A bound below an exact number of tries is a compile error now.
+- D-P110 (chore plan B3, D-CH1). `@depth(N)` is proved (`rux/rx/dp.rux`). The functions of the circle of calls through f get one measure over their parameters: an argument or the distance of
+  two. Its limits L and H are read from the `requires` and proved at the start of each function of the circle; at each call round the circle the measure moves by one or more, always the
+  same way (kind 47); and N >= H - L + 1 + the longest chain of calls below the circle, a function with `@depth(M)` counting M. A function that calls through a table counts all its members,
+  and a function with an unbounded recursion below it is refused. Recursion without `@depth` needs `cap DIVERGE`, as a loop without `@bound` (trap 78 is left for it;
+  the frames above the circle and the size of the frames are not counted here but by vfy, D-P113).
+  Tests: `rux/tests/crash/c70_*`, `s70_*`.
+- D-P111 (chore plan C8). A worker fn that only `spawn` names starts with empty regions: it always runs in a new thread, and vfy lets it use only regions with min 0. So the length of each
+  region is 0 at its start, as it is min for the entry function (D-P105), and `grow(r, n)` with n <= max is shown there. The condition is on the whole program (`ob_only_spawned` in `rux/rx/ob5.rux`): one
+  plain call, `io_async`, `io_concurrent` or `group_async`, or any `fntable` in the program, and the worker gets no fact. (The three `io` forms call the worker in the same thread under
+  `Io.blocking`. That call gets empty regions on Linux x86_64 only, `rux-io.md` "Inline tasks do not share regions", so the fact would be false on Windows.) There
+  `new(r, n)` in place of `grow` needs no fact. Checked by a run: a thread sees `len(r) == 0` while main holds 5 elements. Tests: `rux/tests/crash/s74_worker_spawned`,
+  `c74_worker_called`, `c74_worker_async`.
+- D-P112 (chore plan B2, found open by C7). The `requires` of a worker fn was no obligation where the worker is started, and the body used it as a fact: a program was built as proved and
+  its worker ran with an argument that breaks the contract, without the check of `--dev` (exit 63), so it could reach 71 or 72. `ob_start_reqs` (`rux/rx/obc_c.rux`) writes the obligations of a
+  plain call at `spawn`, `io_async`, `io_concurrent` and `group_async`: any builtin with the name of a worker fn or a coro fn among its arguments, the values after the name being those of the
+  function (a coro fn takes no contract today). The cells and the lengths are forgotten first, since the new thread has regions of its own. No program of the repository changes: none had a
+  worker with a `requires`, except two of `tests/attack`, which is built without the proof. Tests: `rux/tests/crash/c63_worker_*`, `s63_worker_start`.
+- D-P113 (crash-proof plan P4, code 78). A program without `DIVERGE` cannot stop with trap 78 any more. `vfy` (`rux/vf/depth.rux`) reads every call of the image, also those through a
+  table, and gives each function the most frames and the most frame units from its entry on (72 and one for each node, as the back end counts them at run time). On a circle of calls a function
+  with `@depth(N)` counts N frames and max(N * U, (N - 1) * U + X) units: U is the largest frame of the circle, X the most units of a chain that leaves it. The entry function (each export of a
+  shared library) must stay within 4096 frames and 1048576 units, else the build is refused, with `--dev` too. For a self-recursion the limit is exact: for the function of `c78_frame_units` the largest
+  N that builds is the largest N that runs (1959). For a circle of a small and a large function it is not, as each frame counts as the large one. No program of the repository changes.
+  With `DIVERGE` nothing is checked here and the run-time check stays. Tests: `rux/tests/crash/c78_*`, `s78_*`.
+- D-P114 (crash-proof plan P4, code 76). `call T[i](args)` had no obligations: the generator refused every program with such a call, also one with a correct guard, so only
+  `--allow-unverified` built it. It was a gap, not a decision. Now (`ob_ccall`, `rux/rx/obc_c.rux`) the index has the two obligations of a region index (kind 1, the length is the number of functions of the
+  table), and since any function of the table may run, the call has what a plain call has for each of them: every `requires`, and the fall of the measure on a circle with `@depth` (D-P110). The
+  cells and the lengths are forgotten as at any call, also when the call stands in a loop. The value is unknown: an `ensures` of the functions gives no fact. No kernel rule is added.
+  A function with `cost` still refuses the call. A circle through a table needs `cap DIVERGE` even with `@depth`, since vfy takes a table with a later function as unbounded; `cap auto` now adds it
+  for that circle too (`ft_edges`, and the oracle). Tests: `rux/tests/crash/c76_*`, `s76_guarded`, `c63_table_requires`, `c71_table_*`, `c70_depth_table`, `s70_depth_table`.
+- D-P115 (crash-proof plan P4, code 70). Two gaps of the bound prover (D-P109), closed in the generator alone; the kernel checks the same rule R1 with the same limits.
+  (1) A step of 4096 below 2^23 was refused with `@bound(2048)`, its exact count. The certificate exists (coefficient 4096 for the negated goal, sum -1), but the simplex met an entry above 2^31,
+  and its retries divide the constants by 2^6 and 2^12, which loses that last unit. After them `ob_lp` now tries once more with the negated goal multiplied by the coefficient of its symbol in another fact
+  (`ob_lp_factor`), so the entries stay small. `ob_coef_ok` and the kernel check the coefficients as before. Still refused: a limit of 2^24, since the kernel takes no number above it.
+  (2) `KEY.len` of a data key was unknown to the prover. When the value is one string the lowering counts its bytes as the assembler does (`size::key_len`) and the generator takes that constant, in a loop
+  test, a contract or an index. `KEY.off` and `KEY = hex "..."` stay unknown. The count is a fact that the generator states, like the value of a `const` or the length of a region: the kernel does not see the source.
+  Tests: `rux/tests/crash/s70_bound_step`, `c70_bound_step`, `s70_bound_key`, `c70_bound_key`; `rux/tests/traps/t74_memory.rux` has its exact bound now.

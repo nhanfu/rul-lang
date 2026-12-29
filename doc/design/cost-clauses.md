@@ -4,7 +4,7 @@ The source level of Part B of `crosskernel-and-cost.md`. The certificate level i
 
 ## 1. Ghost functions
 
-`math::min(a, b)`, `math::max(a, b)`, `math::ilog2(n)` and `math::pow2(k)` may stand in `requires`, `ensures`, `invariant`, `cost` and `iterations`. A body does not call them. A clause
+`imath::min(a, b)`, `imath::max(a, b)`, `imath::ilog2(n)` and `imath::pow2(k)` may stand in `requires`, `ensures`, `invariant`, `cost` and `iterations`. A body does not call them. A clause
 with one of them compares i64 values only, is not in the compiled program, and needs a proved program: `--shared`, `--no-kernel`, `--dev` and `--allow-unverified` do not build it.
 A function of the program with one of these names (for example from `use math.math`) keeps its meaning: the name is then that function, and the proof refuses it in a contract.
 No law speaks about `ilog2(n)` for n <= 0 and about `pow2(k)` for k < 0.
@@ -48,13 +48,13 @@ A loop that halves a value can have a logarithmic bound. The invariant states th
 ```
 fn search(key: i64, n: i64) -> i64
   requires 1 <= n && n <= 64
-  cost 4 * math::ilog2(n) + 8
+  cost 4 * imath::ilog2(n) + 8
 ...
-  while lo < hi @bound(20) iterations k <= math::ilog2(n) + 1 invariant 0 <= lo && lo <= hi && hi <= n && (hi - lo) * math::pow2(k) <= n {
+  while lo < hi @bound(20) iterations k <= imath::ilog2(n) + 1 invariant 0 <= lo && lo <= hi && hi <= n && (hi - lo) * imath::pow2(k) <= n {
 ```
 
-The arms of an `if` at the end of the body may assign the same variable. `ilog2(0)` has no value, so the function needs `requires 1 <= n`, or the clauses use `math::ilog2(math::max(n, 1))`.
-With `continue` in place of `else` the clause is `6 * math::ilog2(n) + 10`: the statement after the `if` is counted for both arms. Examples: `tools/cost/log/ok_*.rux`.
+The arms of an `if` at the end of the body may assign the same variable. `ilog2(0)` has no value, so the function needs `requires 1 <= n`, or the clauses use `imath::ilog2(imath::max(n, 1))`.
+With `continue` in place of `else` the clause is `6 * imath::ilog2(n) + 10`: the statement after the `if` is counted for both arms. Examples: `tools/cost/log/ok_*.rux`.
 
 ## 5. Refused in a function with `cost`
 
@@ -104,8 +104,8 @@ Examples: `tools/cost/min/`, `tools/cost/sort/ok_bubble_min.rux`, `tools/cost/so
 
 ## 7. Not supported
 
-- A clause with a product inside `math::min` or `math::max` may be refused with the place `head`, also when it is right: the generator does not write the line of that product. This holds
+- A clause with a product inside `imath::min` or `imath::max` may be refused with the place `head`, also when it is right: the generator does not write the line of that product. This holds
   for `cost` and `cost_min`, and is older than `cost_min`. In 600 random programs 68 right `cost_min` clauses were refused, for this reason or because no proof was found.
 
-- A right clause may be refused: the generator tries a fixed order of cases for `math::max`. In 400 random programs with three nested loops about 6 of 100 right clauses are refused.
+- A right clause may be refused: the generator tries a fixed order of cases for `imath::max`. In 400 random programs with three nested loops about 6 of 100 right clauses are refused.
   A clause that is too small is never accepted.

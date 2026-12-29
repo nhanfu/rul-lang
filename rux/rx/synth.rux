@@ -1,0 +1,842 @@
+# rux/rx/synth.rux: code that the compiler writes itself, as Rux source that goes through the parser, the checks and
+# the proof kernel as written code does. Two sources of it (doc/design/learn-from-blood.md, J and F4):
+#   `@derive(Json)` before a struct   the functions `NAME::check_json`, `NAME::from_json` and `NAME::to_json`
+#   `?NAME: T`, a typed hole          a call of a function of which only the type T of the result is known
+# `pass` runs over the tokens of one file after it is lexed: the text of the new items is put in the source pool and
+# lexed after the tokens of the file; the words `@derive(Json)` and the hole leave the token list. Every new token has
+# the position of the `@derive` or of the hole, so that a message about it points there.
+# rux/oracle/zig/src/synth.zig writes the same text.
+
+use rx.defs
+use rx.base
+use rx.parse1
+
+data d0 {
+K_Y_DERIVE = "derive"
+K_Y_JSON = "Json"
+K_Y_STRUCT = "struct"
+K_Y_USE = "use"
+K_Y_LIB = "stdlib.json_tape"
+K_Y_AS = "as"
+K_Y_ALIAS = "json_tape"
+K_Y_FN = "fn"
+K_Y_LET = "let"
+K_Y_VAR = "var"
+K_Y_I64 = "i64"
+K_Y_U8 = "u8"
+K_Y_BOOL = "bool"
+K_Y_F64 = "f64"
+K_Y_ONLY = "the only derive is `@derive(Json)`, which stands before a `struct`"
+K_Y_NOUSE = "`@derive(Json)` needs `use stdlib.json_tape`"
+K_Y_FIELD = "`@derive(Json)` reads i64 and u8 fields, arrays of i64, u8 and bool, and structs of these declared in this file, not this field:"
+K_Y_BIG = "`@derive(Json)` takes an array of at most 64 elements (a string of at most 256 bytes), not:"
+K_Y_DEEP = "`@derive(Json)` takes structs nested at most 8 deep:"
+K_Y_HOLE = "a typed hole is written `?NAME: T` with T one of i64, u8, bool and f64"
+K_Y_FILLED = "this hole is not filled:"
+K_Y_SCOPE = ", in scope: "
+G_CHECK = "::check_json(node: i64) -> bool {\nif !"
+G_ISOBJ = "::is_obj(node) {\nreturn 1 == 0\n}\n"
+G_FROM = "::from_json(node: i64) -> "
+G_OPEN = " {\n"
+G_TO = "::to_json(v: "
+G_TO2 = ", at: i64) -> i64 {\nvar p = at\n"
+G_RETP = "return p\n}\n"
+G_RETTRUE = "return 1 == 1\n}\n"
+G_RETR = "return r\n}\n"
+G_LETR = "let r = "
+G_FN = "fn "
+G_COLS = "::"
+G_KEYPUT = "::key_put("
+G_COMMA = ", "
+G_RP = ")\n"
+G_LETF = "let f"
+G_EQ = " = "
+G_FIND = "::find("
+G_NODE = "node"
+G_F = "f"
+G_IFNOT = "if !"
+G_ISI64 = "::is_i64("
+G_ISU8 = "::is_u8("
+G_ISBOOL = "::is_bool("
+G_ISOBJF = "::is_obj("
+G_ISARR = "::is_arr("
+G_ISSTR = "::is_str("
+G_ARRGET = "::arr_get("
+G_BAD = ") {\nreturn 1 == 0\n}\n"
+G_READ = "::read_i64("
+G_READB = "::read_bool("
+G_STRB = "::str_byte("
+G_TRUNC = "truncate_u8("
+G_MASK = " & 255"
+G_PUTB = "p = "
+G_PUTBYTE = "::put_byte(p, "
+G_PUTI = "::put_i64(p, "
+G_PUTBOOL = "::put_bool(p, "
+G_PUTTEXT = "::put_text(p, "
+G_I64OF = "i64("
+G_V = "v"
+G_HOLE = "hole__"
+G_ARROW = "() -> "
+G_RET0 = " {\nreturn 0\n}\n"
+G_RET0U = " {\nreturn u8(0)\n}\n"
+G_RET0B = " {\nreturn 1 == 0\n}\n"
+G_RET0F = " {\nreturn 0.0\n}\n"
+}
+
+# the pool offsets below are in r_ob[OB_HOLE + ..]: 0 the number of holes, 1 the token of the first, 2 and 3 the pool
+# range of its note
+const H_N = 0
+const H_TOK = 1
+const H_S = 2
+const H_E = 3
+# scratch of this pass: the token of the alias of json_tape, the token of the `@derive`, the next `f` number, the
+# names of the fields of the path to the value that `to_json` writes
+const S_ALIAS = 10959958
+const S_AT = 10959959
+const S_NEXT = 10959960
+const S_PATH = 10959961
+const S_SCOPE = 10959970
+const S_T0 = 10959969
+const PATH_MAX = 8
+const SCOPE_MAX = 32
+
+fn kind_of(r_toks: arena i64, t: i64) -> i64 {
+  return r_toks[(t << 2) + defs::TK_KIND]
+}
+
+# 1 when the token t is an identifier with the text of the constant off, len
+fn word(r_src: arena u8, r_toks: arena i64, t: i64, w: i64) -> i64 {
+  if r_toks[(t << 2) + defs::TK_KIND] != defs::T_IDENT {
+    return 0
+  }
+  if w == 1 {
+    return base::tkeq(r_src, r_toks, t, "K_Y_DERIVE.off", "K_Y_DERIVE.len")
+  }
+  if w == 2 {
+    return base::tkeq(r_src, r_toks, t, "K_Y_STRUCT.off", "K_Y_STRUCT.len")
+  }
+  if w == 3 {
+    return base::tkeq(r_src, r_toks, t, "K_Y_USE.off", "K_Y_USE.len")
+  }
+  if w == 4 {
+    return base::tkeq(r_src, r_toks, t, "K_Y_FN.off", "K_Y_FN.len")
+  }
+  if w == 5 {
+    return i64(base::tkeq(r_src, r_toks, t, "K_Y_LET.off", "K_Y_LET.len") == 1 || base::tkeq(r_src, r_toks, t, "K_Y_VAR.off", "K_Y_VAR.len") == 1)
+  }
+  return 0
+}
+
+# the code of a scalar type name: 1 i64, 2 u8, 3 bool, 5 f64, else 0
+fn scalar(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if base::tkeq(r_src, r_toks, t, "K_Y_I64.off", "K_Y_I64.len") == 1 {
+    return 1
+  }
+  if base::tkeq(r_src, r_toks, t, "K_Y_U8.off", "K_Y_U8.len") == 1 {
+    return 2
+  }
+  if base::tkeq(r_src, r_toks, t, "K_Y_BOOL.off", "K_Y_BOOL.len") == 1 {
+    return 3
+  }
+  if base::tkeq(r_src, r_toks, t, "K_Y_F64.off", "K_Y_F64.len") == 1 {
+    return 5
+  }
+  return 0
+}
+
+# w: append a constant of d0 to the source pool
+fn w(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    parse1::mod_byte(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn wc(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, c: i64) -> i64 {
+  parse1::mod_byte(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c)
+  return 0
+}
+
+fn wt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64) -> i64 {
+  parse1::mod_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_toks[(t << 2) + defs::TK_START], r_toks[(t << 2) + defs::TK_END])
+  return 0
+}
+
+fn wn(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, v: i64) -> i64 {
+  if v > 9 {
+    wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, v / 10)
+  }
+  parse1::mod_byte(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 48 + v % 10)
+  return 0
+}
+
+# the alias of json_tape
+fn wj(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  let t = r_ob[S_ALIAS]
+  if t < 0 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "K_Y_ALIAS.off", "K_Y_ALIAS.len")
+  } else {
+    wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t)
+  }
+  return 0
+}
+
+# `f<k>`, or `node` for k = -1
+fn wf(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, k: i64) -> i64 {
+  if k < 0 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_NODE.off", "G_NODE.len")
+  } else {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_F.off", "G_F.len")
+    wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+  }
+  return 0
+}
+
+# the alias token of `use stdlib.json_tape as NAME` in the file, -1 for the default name, -2 when it is not used
+fn find_use(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, t0: i64) -> i64 {
+  var t = t0
+  loop {
+    break if !(t + 1 < r_globals[defs::G_NT] - 1)
+    if word(r_src, r_toks, t, 3) == 1 && base::tkeq(r_src, r_toks, t + 1, "K_Y_LIB.off", "K_Y_LIB.len") == 1 {
+      if base::tkeq(r_src, r_toks, t + 2, "K_Y_AS.off", "K_Y_AS.len") == 1 {
+        return t + 3
+      }
+      return -1
+    }
+    t = t + 1
+  }
+  return -2
+}
+
+fn remove(r_globals: arena i64, r_toks: arena i64, from: i64, count: i64) -> i64 {
+  var t = from
+  loop {
+    break if !(t + count < r_globals[defs::G_NT])
+    var j = 0
+    loop {
+      break if !(j < 4)
+      r_toks[(t << 2) + j] = r_toks[((t + count) << 2) + j]
+      j = j + 1
+    }
+    t = t + 1
+  }
+  r_globals[defs::G_NT] = r_globals[defs::G_NT] - count
+  return 0
+}
+
+# lex the text from s0 to the end of the pool after the tokens read so far, each new token at the position pos
+fn lex_at(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s0: i64, pos: i64) -> i64 {
+  r_globals[defs::G_NT] = r_globals[defs::G_NT] - 1
+  var t = r_globals[defs::G_NT]
+  base::lex(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s0, r_mod[defs::M_END])
+  loop {
+    break if !(t < r_globals[defs::G_NT])
+    r_toks[(t << 2) + defs::TK_POS] = pos
+    t = t + 1
+  }
+  return 0
+}
+
+# `J::key_put(i, c)` for the key of the field named by the token name, then `let f<k> = J::find(PARENT, len)`
+fn gen_find(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, k: i64, parent: i64, name: i64) -> i64 {
+  let s = r_toks[(name << 2) + defs::TK_START]
+  let e = r_toks[(name << 2) + defs::TK_END]
+  var i = s
+  loop {
+    break if !(i < e)
+    wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_KEYPUT.off", "G_KEYPUT.len")
+    wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i - s)
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+    wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i64(r_src[i]))
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RP.off", "G_RP.len")
+    i = i + 1
+  }
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_LETF.off", "G_LETF.len")
+  wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_EQ.off", "G_EQ.len")
+  wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_FIND.off", "G_FIND.len")
+  wf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, parent)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+  wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, e - s)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RP.off", "G_RP.len")
+  return 0
+}
+
+# `if !J::is_X(` of the scalar code kind
+fn w_is(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, kind: i64) -> i64 {
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_IFNOT.off", "G_IFNOT.len")
+  wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  if kind == 1 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ISI64.off", "G_ISI64.len")
+  } else if kind == 2 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ISU8.off", "G_ISU8.len")
+  } else if kind == 3 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ISBOOL.off", "G_ISBOOL.len")
+  } else {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ISOBJF.off", "G_ISOBJF.len")
+  }
+  return 0
+}
+
+# `J::read_X(` of the scalar code kind (a u8 field takes an i64 value), or `truncate_u8(J::read_i64(` for an element
+# of a u8 array; returns the number of `)` to close
+fn w_read(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, kind: i64) -> i64 {
+  var close = 1
+  if kind == 6 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_TRUNC.off", "G_TRUNC.len")
+    close = 2
+  }
+  wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  if kind == 3 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_READB.off", "G_READB.len")
+  } else {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_READ.off", "G_READ.len")
+  }
+  return close
+}
+
+# the check of the field f<k> of a scalar or array type t = kind * 1024 + N (N = 0: a scalar)
+fn gen_check(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, k: i64, t: i64) -> i64 {
+  let kind = t >> 10
+  let n = t & 1023
+  if n == 0 {
+    w_is(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kind)
+    wf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_BAD.off", "G_BAD.len")
+    return 0
+  }
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_IFNOT.off", "G_IFNOT.len")
+  wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  if kind == 2 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ISSTR.off", "G_ISSTR.len")
+  } else {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ISARR.off", "G_ISARR.len")
+  }
+  wf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+  wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, n)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_BAD.off", "G_BAD.len")
+  if kind == 2 {
+    return 0
+  }
+  var j = 0
+  loop {
+    break if !(j < n)
+    w_is(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kind)
+    wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ARRGET.off", "G_ARRGET.len")
+    wf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+    wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, j)
+    wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_BAD.off", "G_BAD.len")
+    j = j + 1
+  }
+  return 0
+}
+
+# the value of the field f<k> in the literal of `from_json`
+fn gen_value(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, k: i64, t: i64) -> i64 {
+  let kind = t >> 10
+  let n = t & 1023
+  if n == 0 {
+    var c = w_read(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kind)
+    wf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+    if kind == 2 {
+      # the field takes an i64 that fits u8
+      wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+      w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_MASK.off", "G_MASK.len")
+      c = c - 1
+    }
+    loop {
+      break if !(c > 0)
+      wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+      c = c - 1
+    }
+    return 0
+  }
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 91)
+  var j = 0
+  loop {
+    break if !(j < n)
+    if j > 0 {
+      w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+    }
+    if kind == 2 {
+      w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_TRUNC.off", "G_TRUNC.len")
+      wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_STRB.off", "G_STRB.len")
+      wf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+      w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+      wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, j)
+      wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+      wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+    } else {
+      w_read(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, kind)
+      wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+      w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ARRGET.off", "G_ARRGET.len")
+      wf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+      w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+      wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, j)
+      wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+      wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+    }
+    j = j + 1
+  }
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 93)
+  return 0
+}
+
+# the type of the field at the token p: kind * 1024 + N, kind 4 a struct; -1 when it is not one that is read
+fn field_type(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64) -> i64 {
+  if r_toks[((p + 2) << 2) + defs::TK_KIND] != defs::T_LBRACK {
+    let k = scalar(r_src, r_toks, p + 2)
+    # a record value has no bool or f64 scalar field
+    if k == 3 || k == 5 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p + 2, "K_Y_FIELD.off", "K_Y_FIELD.len")
+    }
+    if k == 0 {
+      return 4 << 10
+    }
+    return k << 10
+  }
+  let k = scalar(r_src, r_toks, p + 3)
+  if k == 0 || k == 5 || r_toks[((p + 5) << 2) + defs::TK_KIND] != defs::T_INT {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p + 3, "K_Y_FIELD.off", "K_Y_FIELD.len")
+  }
+  let n = base::tkint(r_src, r_toks, p + 5)
+  var most = 64
+  if k == 2 {
+    most = 256
+  }
+  if n < 1 || n > most {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_Y_BIG.off", "K_Y_BIG.len")
+  }
+  return (k << 10) + n
+}
+
+# the token after the field at p and its `,`
+fn field_end(r_toks: arena i64, p: i64) -> i64 {
+  var q = p + 3
+  if r_toks[((p + 2) << 2) + defs::TK_KIND] == defs::T_LBRACK {
+    q = p + 7
+  }
+  if r_toks[(q << 2) + defs::TK_KIND] == defs::T_COMMA {
+    q = q + 1
+  }
+  return q
+}
+
+# the struct named by the type token of the field at p
+fn field_struct(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64) -> i64 {
+  var t = r_ob[S_T0]
+  loop {
+    break if !(t + 2 < r_globals[defs::G_NT])
+    if word(r_src, r_toks, t, 2) == 1 && base::tkeqt(r_src, r_toks, t + 1, p + 2) == 1 && r_toks[((t + 2) << 2) + defs::TK_KIND] == defs::T_LBRACE {
+      return t + 1
+    }
+    t = t + 1
+  }
+  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p + 2, "K_Y_FIELD.off", "K_Y_FIELD.len")
+  return -1
+}
+
+# walk the fields of the struct named by the token s, whose object is f<parent>: mode 0 finds and checks each, mode 1
+# finds each, mode 2 writes the fields of the literal. Each field takes the next f number, the same in every mode.
+fn walk(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, parent: i64, mode: i64, depth: i64) -> i64 {
+  if depth >= PATH_MAX {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s, "K_Y_DEEP.off", "K_Y_DEEP.len")
+  }
+  var p = s + 2
+  var first = 1
+  loop {
+    break if !(p < r_globals[defs::G_NT] - 1)
+    break if r_toks[(p << 2) + defs::TK_KIND] == defs::T_RBRACE
+    if r_toks[(p << 2) + defs::TK_KIND] != defs::T_IDENT || r_toks[((p + 1) << 2) + defs::TK_KIND] != defs::T_COLON {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_Y_FIELD.off", "K_Y_FIELD.len")
+    }
+    let t = field_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p)
+    let k = r_ob[S_NEXT]
+    r_ob[S_NEXT] = k + 1
+    if mode < 2 {
+      gen_find(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k, parent, p)
+    } else {
+      if first == 0 {
+        w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+      }
+      wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p)
+      wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 58)
+      wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 32)
+    }
+    first = 0
+    if t >> 10 == 4 {
+      let sub = field_struct(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p)
+      if mode == 0 {
+        w_is(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 4)
+        wf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k)
+        w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_BAD.off", "G_BAD.len")
+      }
+      if mode == 2 {
+        wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, sub)
+        w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_OPEN.off", "G_OPEN.len")
+        walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, sub, k, mode, depth + 1)
+        wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 125)
+      } else {
+        walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, sub, k, mode, depth + 1)
+      }
+    } else if mode == 0 {
+      gen_check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k, t)
+    } else if mode == 2 {
+      gen_value(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, k, t)
+    }
+    p = field_end(r_toks, p)
+  }
+  return 0
+}
+
+# `p = J::put_byte(p, c)`
+fn put(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, c: i64) -> i64 {
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_PUTB.off", "G_PUTB.len")
+  wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_PUTBYTE.off", "G_PUTBYTE.len")
+  wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, c)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RP.off", "G_RP.len")
+  return 0
+}
+
+# `v.a.b`, the last name the field at p, after the names of the path down to depth
+fn wpath(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64, depth: i64) -> i64 {
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_V.off", "G_V.len")
+  var d = 0
+  loop {
+    break if !(d < depth)
+    wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 46)
+    wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[S_PATH + d])
+    d = d + 1
+  }
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 46)
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p)
+  return 0
+}
+
+# one `p = J::put_X(p, VALUE)` line, VALUE the field at p (element j of it for j >= 0), of the scalar code kind
+fn put_value(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64, depth: i64, kj: i64) -> i64 {
+  let kind = kj >> 16
+  let j = (kj & 65535) - 1
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_PUTB.off", "G_PUTB.len")
+  wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  if kind == 3 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_PUTBOOL.off", "G_PUTBOOL.len")
+  } else if kind == 4 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_PUTTEXT.off", "G_PUTTEXT.len")
+  } else {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_PUTI.off", "G_PUTI.len")
+  }
+  if kind == 2 || kind == 4 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_I64OF.off", "G_I64OF.len")
+  }
+  wpath(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, depth)
+  if j >= 0 {
+    wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 91)
+    wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, j)
+    wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 93)
+  }
+  if kind == 2 || kind == 4 {
+    wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+  }
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RP.off", "G_RP.len")
+  return 0
+}
+
+fn walk_to(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, depth: i64) -> i64 {
+  put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 123)
+  var p = s + 2
+  var first = 1
+  loop {
+    break if !(p < r_globals[defs::G_NT] - 1)
+    break if r_toks[(p << 2) + defs::TK_KIND] == defs::T_RBRACE
+    if first == 0 {
+      put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 44)
+    }
+    first = 0
+    put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 34)
+    var i = r_toks[(p << 2) + defs::TK_START]
+    loop {
+      break if !(i < r_toks[(p << 2) + defs::TK_END])
+      put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i64(r_src[i]))
+      i = i + 1
+    }
+    put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 34)
+    put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 58)
+    let t = field_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p)
+    let kind = t >> 10
+    let n = t & 1023
+    if kind == 4 {
+      let sub = field_struct(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p)
+      r_ob[S_PATH + depth] = p
+      walk_to(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, sub, depth + 1)
+    } else if n == 0 {
+      put_value(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, depth, kind << 16)
+    } else if kind == 2 {
+      put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 34)
+      var j = 0
+      loop {
+        break if !(j < n)
+        put_value(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, depth, (4 << 16) + j + 1)
+        j = j + 1
+      }
+      put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 34)
+    } else {
+      put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 91)
+      var j = 0
+      loop {
+        break if !(j < n)
+        if j > 0 {
+          put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 44)
+        }
+        put_value(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, depth, (kind << 16) + j + 1)
+        j = j + 1
+      }
+      put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 93)
+    }
+    p = field_end(r_toks, p)
+  }
+  put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 125)
+  return 0
+}
+
+# the three functions of `@derive(Json)` for the struct named by the token s
+fn derive(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, pos: i64) -> i64 {
+  let s0 = r_mod[defs::M_END]
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_FN.off", "G_FN.len")
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_CHECK.off", "G_CHECK.len")
+  wj(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ISOBJ.off", "G_ISOBJ.len")
+  r_ob[S_NEXT] = 0
+  walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s, -1, 0, 0)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RETTRUE.off", "G_RETTRUE.len")
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_FN.off", "G_FN.len")
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_FROM.off", "G_FROM.len")
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_OPEN.off", "G_OPEN.len")
+  r_ob[S_NEXT] = 0
+  walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s, -1, 1, 0)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_LETR.off", "G_LETR.len")
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_OPEN.off", "G_OPEN.len")
+  r_ob[S_NEXT] = 0
+  walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s, -1, 2, 0)
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 125)
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 10)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RETR.off", "G_RETR.len")
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_FN.off", "G_FN.len")
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_TO.off", "G_TO.len")
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_TO2.off", "G_TO2.len")
+  walk_to(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s, 0)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RETP.off", "G_RETP.len")
+  return lex_at(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s0, pos)
+}
+
+fn line_of(r_toks: arena i64, t: i64) -> i64 {
+  return (r_toks[(t << 2) + defs::TK_POS] >> 20) & 16777215
+}
+
+fn scope_add(r_ob: arena i64, n: i64, t: i64, depth: i64) -> i64 {
+  if n < SCOPE_MAX {
+    r_ob[S_SCOPE + 2 * n] = t
+    r_ob[S_SCOPE + 2 * n + 1] = depth
+    return n + 1
+  }
+  return n
+}
+
+# the names declared before the token at in its function and still in scope, at r_ob[S_SCOPE]; returns their number
+fn scope(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, at: i64) -> i64 {
+  var t = r_ob[S_T0]
+  var n = 0
+  var depth = 0
+  var pending = -1
+  var pline = 0
+  loop {
+    break if !(t < at)
+    if pending >= 0 && line_of(r_toks, t) > pline {
+      n = scope_add(r_ob, n, pending, depth)
+      pending = -1
+    }
+    let k = r_toks[(t << 2) + defs::TK_KIND]
+    if k == defs::T_LBRACE {
+      depth = depth + 1
+    }
+    if k == defs::T_RBRACE {
+      depth = depth - 1
+      loop {
+        break if n == 0
+        break if r_ob[S_SCOPE + 2 * (n - 1) + 1] <= depth
+        n = n - 1
+      }
+    }
+    if word(r_src, r_toks, t, 4) == 1 && r_toks[((t + 2) << 2) + defs::TK_KIND] == defs::T_LPAREN {
+      n = 0
+      pending = -1
+      depth = 0
+      var q = t + 3
+      loop {
+        break if !(q + 1 < at)
+        break if r_toks[(q << 2) + defs::TK_KIND] == defs::T_RPAREN
+        if r_toks[(q << 2) + defs::TK_KIND] == defs::T_IDENT && r_toks[((q + 1) << 2) + defs::TK_KIND] == defs::T_COLON {
+          n = scope_add(r_ob, n, q, 1)
+        }
+        q = q + 1
+      }
+    }
+    if word(r_src, r_toks, t, 5) == 1 && r_toks[((t + 1) << 2) + defs::TK_KIND] == defs::T_IDENT {
+      pending = t + 1
+      pline = line_of(r_toks, t)
+    }
+    t = t + 1
+  }
+  if pending >= 0 && line_of(r_toks, at) > pline {
+    n = scope_add(r_ob, n, pending, depth)
+  }
+  return n
+}
+
+# the hole at the token i (`?` NAME `:` T) becomes `hole__i()`, and `fn hole__i() -> T` is added
+fn hole(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, i: i64) -> i64 {
+  var k = 0
+  if i + 3 < r_globals[defs::G_NT] - 1 {
+    if r_toks[((i + 1) << 2) + defs::TK_KIND] == defs::T_IDENT && r_toks[((i + 2) << 2) + defs::TK_KIND] == defs::T_COLON {
+      k = scalar(r_src, r_toks, i + 3)
+    }
+  }
+  if k == 0 || k == 4 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i, "K_Y_HOLE.off", "K_Y_HOLE.len")
+  }
+  let pos = r_toks[(i << 2) + defs::TK_POS]
+  let ns = r_mod[defs::M_END]
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 63)
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i + 1)
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 58)
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 32)
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i + 3)
+  let n = scope(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i)
+  if n > 0 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "K_Y_SCOPE.off", "K_Y_SCOPE.len")
+    var j = 0
+    loop {
+      break if !(j < n)
+      if j > 0 {
+        w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_COMMA.off", "G_COMMA.len")
+      }
+      wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[S_SCOPE + 2 * j])
+      j = j + 1
+    }
+  }
+  if r_ob[defs::OB_HOLE + H_N] == 0 {
+    r_ob[defs::OB_HOLE + H_TOK] = i
+    r_ob[defs::OB_HOLE + H_S] = ns
+    r_ob[defs::OB_HOLE + H_E] = r_mod[defs::M_END]
+  }
+  r_ob[defs::OB_HOLE + H_N] = r_ob[defs::OB_HOLE + H_N] + 1
+  let cs = r_mod[defs::M_END]
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_HOLE.off", "G_HOLE.len")
+  wn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i)
+  let ce = r_mod[defs::M_END]
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 40)
+  wc(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 41)
+  let s0 = r_mod[defs::M_END]
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_FN.off", "G_FN.len")
+  parse1::mod_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, cs, ce)
+  w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_ARROW.off", "G_ARROW.len")
+  wt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i + 3)
+  if k == 1 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RET0.off", "G_RET0.len")
+  } else if k == 2 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RET0U.off", "G_RET0U.len")
+  } else if k == 3 {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RET0B.off", "G_RET0B.len")
+  } else {
+    w(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, "G_RET0F.off", "G_RET0F.len")
+  }
+  r_toks[(i << 2) + defs::TK_START] = cs
+  r_toks[(i << 2) + defs::TK_END] = ce
+  r_toks[(i << 2) + defs::TK_KIND] = defs::T_IDENT
+  r_toks[((i + 1) << 2) + defs::TK_KIND] = defs::T_LPAREN
+  r_toks[((i + 1) << 2) + defs::TK_START] = ce
+  r_toks[((i + 1) << 2) + defs::TK_END] = ce + 1
+  r_toks[((i + 2) << 2) + defs::TK_KIND] = defs::T_RPAREN
+  r_toks[((i + 2) << 2) + defs::TK_START] = ce + 1
+  r_toks[((i + 2) << 2) + defs::TK_END] = ce + 2
+  remove(r_globals, r_toks, i + 3, 1)
+  return lex_at(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, s0, pos)
+}
+
+# pass(t0): the `@derive`s and holes of the file whose tokens are t0 .. G_NT - 1 (the last one its end)
+fn pass(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t0: i64) -> i64 {
+  r_ob[S_T0] = t0
+  var i = t0
+  var looked = 0
+  loop {
+    break if !(i < r_globals[defs::G_NT] - 1)
+    let k = r_toks[(i << 2) + defs::TK_KIND]
+    if k == defs::T_AT && word(r_src, r_toks, i + 1, 1) == 1 {
+      var ok = 0
+      if i + 7 < r_globals[defs::G_NT] - 1 {
+        if r_toks[((i + 2) << 2) + defs::TK_KIND] == defs::T_LPAREN && base::tkeq(r_src, r_toks, i + 3, "K_Y_JSON.off", "K_Y_JSON.len") == 1 && r_toks[((i + 4) << 2) + defs::TK_KIND] == defs::T_RPAREN {
+          if word(r_src, r_toks, i + 5, 2) == 1 && r_toks[((i + 6) << 2) + defs::TK_KIND] == defs::T_IDENT && r_toks[((i + 7) << 2) + defs::TK_KIND] == defs::T_LBRACE {
+            ok = 1
+          }
+        }
+      }
+      if ok == 0 {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i, "K_Y_ONLY.off", "K_Y_ONLY.len")
+      }
+      if looked == 0 {
+        looked = 1
+        r_ob[S_ALIAS] = find_use(r_src, r_globals, r_toks, t0)
+        if r_ob[S_ALIAS] == -2 {
+          base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i, "K_Y_NOUSE.off", "K_Y_NOUSE.len")
+        }
+        # the tokens of the file before the first derive do not move when it is removed
+        if r_ob[S_ALIAS] > i {
+          r_ob[S_ALIAS] = r_ob[S_ALIAS] - 5
+        }
+      } else if r_ob[S_ALIAS] > i {
+        r_ob[S_ALIAS] = r_ob[S_ALIAS] - 5
+      }
+      let pos = r_toks[(i << 2) + defs::TK_POS]
+      remove(r_globals, r_toks, i, 5)
+      derive(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i + 1, pos)
+    } else {
+      if k == defs::T_QUEST {
+        hole(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i)
+        if r_ob[S_ALIAS] > i {
+          r_ob[S_ALIAS] = r_ob[S_ALIAS] - 1
+        }
+      }
+      i = i + 1
+    }
+  }
+  r_globals[defs::G_SRCLEN] = r_mod[defs::M_END]
+  return 0
+}
+
+# the refusal of a program that still has a hole, after all other checks
+fn holes(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  if r_ob[defs::OB_HOLE + H_N] > 0 {
+    let t = r_ob[defs::OB_HOLE + H_TOK]
+    r_toks[(t << 2) + defs::TK_START] = r_ob[defs::OB_HOLE + H_S]
+    r_toks[(t << 2) + defs::TK_END] = r_ob[defs::OB_HOLE + H_E]
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_Y_FILLED.off", "K_Y_FILLED.len")
+  }
+  return 0
+}

@@ -20,6 +20,7 @@ trap 'rm -rf "$W"' EXIT
 cmp -s "$W/tier0" "$W/tier0.again" || { echo "check_tier0: tier0 build is not deterministic"; exit 1; }
 same=0
 diff=0
+traps=0
 unsup=""
 for dir in wp-tier0 tier0; do
   for p in "$S"/tests/$dir/*.rul; do
@@ -49,6 +50,18 @@ for dir in wp-tier0 tier0; do
     if [ "$e" = 2 ]; then
       unsup="$unsup $(sed -n 's/^ERR unsupported opcode \([0-9a-f]*\) at node.*/\1/p' "$W/err")"
     fi
+    # an error of the interpreter names the trap of the compiled program: its code, and its line on stderr
+    if [ "$e" = 1 ]; then
+      "$B/x64" < "$W/v.rl" > "$W/native" && chmod +x "$W/native"
+      set +e
+      (cd "$W/run" && "$W/native" < /dev/null > /dev/null 2> "$W/nerr")
+      c=$?
+      set -e
+      if ! grep -q "^trap $c: " "$W/err" || [ "$(tail -n 1 "$W/err")" != "$(cat "$W/nerr")" ]; then
+        diff=$((diff + 1)); echo "DIFF $dir/$n: no line of trap $c: $(tail -n 1 "$W/err")"; continue
+      fi
+      traps=$((traps + 1))
+    fi
     if cmp -s "$W/out" "$G/$n.out" && [ "$e" = "$(cat "$G/$n.exit")" ]; then
       same=$((same + 1))
     else
@@ -57,7 +70,7 @@ for dir in wp-tier0 tier0; do
     fi
   done
 done
-echo "check_tier0: $same same, $diff different"
+echo "check_tier0: $same same, $diff different; $traps traps with their line"
 list=$(printf '%s\n' $unsup | sort -u | tr '\n' ' ')
 if [ -n "$list" ]; then
   echo "unsupported opcodes (hex): $list"

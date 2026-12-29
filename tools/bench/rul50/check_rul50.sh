@@ -20,7 +20,9 @@
 #   check_rul50.sh --record         rewrites tools/bench/rul50/extra_oracle.txt from the .rul files.
 #   check_rul50.sh [RUL50-NN ...]   only the named stems.
 # Usage: tools/bench/rul50/check_rul50.sh   (needs rux/build from rux/bootstrap.sh; no Rust)
-# Prints: cases: N same, M different, K unsupported. Exit 1 when any case differs.
+# tools/bench/rul50/guarded.txt lists the cases where the original traps (71, 74, 76) and the .rux tests its input
+# and exits with 2 instead; they are counted apart, as guarded.
+# Prints: cases: N same, G guarded, M different, K unsupported. Exit 1 when any case differs.
 set -u
 R=$(cd "$(dirname "$0")/../../.." && pwd)
 RULC=${RULC:-$R/rux/build/rulc}
@@ -33,7 +35,11 @@ trap 'rm -rf "$T"' EXIT
 sh "$R/rux/golden/mkarena.sh" "$T" > /dev/null 2>&1 || { echo "arena inputs failed"; exit 1; }
 record=0
 if [ "${1:-}" = --record ]; then record=1; shift; : > "$T/rec"; fi
-same=0; diff=0; unsup=0
+same=0; diff=0; unsup=0; guard=0
+guarded() { # key exit oracle-exit: a listed case where a guard replaced the trap of the original
+  [ "$2" = 2 ] && { [ "$3" = 71 ] || [ "$3" = 74 ] || [ "$3" = 76 ]; } && [ ! -s "$T/o" ] && [ ! -s "$T/e" ] \
+    && grep -qx "rul50 $stem $1" "$R/tools/bench/rul50/guarded.txt"
+}
 run() { # binary stdin-file args... -> sets GOT (exit code); stdout is in $T/o
   b=$1; s=$2; shift 2
   (cd "$T" && timeout 20 "$b" "$@" < "$s" > "$T/o" 2> "$T/e"); GOT=$?
@@ -53,6 +59,7 @@ extra() { # key stdin-file args... : one extra case of $stem
     oexit=$(echo "$line" | cut -d' ' -f3); echo "$line" | cut -d' ' -f4 > "$T/want.hex"
   fi
   if [ "$got" = "$oexit" ] && [ "$(cat "$T/got.hex")" = "$(cat "$T/want.hex")" ]; then same=$((same + 1))
+  elif guarded "$key" "$got" "$oexit"; then guard=$((guard + 1))
   else diff=$((diff + 1)); echo "DIFF $stem $key (exit $got, oracle ${oexit:-none})"; fi
 }
 FILTER=" $* "   # optional: only the named stems
@@ -86,6 +93,7 @@ while [ "$n" -le 50 ]; do
     oexit=$want; cp "$G/out/tools/bench/rul50/ref/$stem/1.stdout" "$T/want.out"
   fi
   if [ "$got" = "$oexit" ] && cmp -s "$T/got.out" "$T/want.out"; then same=$((same + 1))
+  elif guarded golden "$got" "$oexit"; then guard=$((guard + 1))
   else diff=$((diff + 1)); echo "DIFF $stem (exit $got, oracle $oexit)"; fi
   # extra cases
   ap=
@@ -105,5 +113,5 @@ while [ "$n" -le 50 ]; do
   fi
 done
 if [ "$record" = 1 ]; then cp "$T/rec" "$X"; echo "recorded $(wc -l < "$X") extra cases in tools/bench/rul50/extra_oracle.txt"; exit 0; fi
-echo "cases: $same same, $diff different, $unsup unsupported"
+echo "cases: $same same, $guard guarded, $diff different, $unsup unsupported"
 [ "$diff" -eq 0 ]

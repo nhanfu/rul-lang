@@ -1,6 +1,8 @@
 # M5: AArch64 macOS backend in Rul (Mach-O 64, libSystem, ad-hoc signature)
 
-Status: design only. Nothing here is implemented in `rux/`.
+Status (2026-12-28): implemented in `rux/aarch64.rux`, built with `TARGET_DARWIN = 1`. Programs with an arena input are not in its gate.
+Gate: `rux/check_macos.sh`; on x86_64 Linux it checks the structure of 12 images, and it runs them only on the target system.
+The text below is the design from before the work. The Rust files it names were removed on 2026-12-20 (`75f5cd54`).
 Source of truth: `src/aot_macos.rs` (2,169 lines), plus the Darwin branches in
 `src/aot_aarch64.rs` (`is_macos`, 116 occurrences; `darwin_*` helpers at `:1878`-`:2170`).
 Every `file:line` below was checked by grep or read in the worktree at `f08dc08`.

@@ -47,7 +47,7 @@ wrong() {
   awk -v fn="$fn" -v from="$from" -v to="$to" '
     function swap(s,  i, out) { out = ""; while (i = index(s, from)) { out = out substr(s, 1, i - 1) to; s = substr(s, i + length(from)); hits++ } return out s }
     { if ($0 ~ /^fn /) here = (fn == "*" || index($0, "fn " fn "<") == 1 || index($0, "fn " fn "(") == 1); text = text $0 "\n"; if ($0 == "}" || $0 == "") { if (here || fn == "*") { gsub(/[ \n]+/, " ", text); text = swap(text) "\n" } printf "%s", text; text = "" } }
-    END { printf "%s", text; exit hits ? 0 : 3 }' "$LIB/rux/arena.rux" > "$W/w/$name/rux/arena.rux" || { echo "missed $name: the edit does not apply"; return; }
+    END { printf "%s", text; exit hits ? 0 : 3 }' "$LIB/rux/strpool.rux" > "$W/w/$name/rux/strpool.rux" || { echo "missed $name: the edit does not apply"; return; }
   "$S/build/rulc" --no-kernel "--lib=$W/w/$name" "$T/grow_drive.rux" "$W/w/$name/drive" 2> "$W/w/$name/err" || { echo "missed $name: it does not build: $(head -n 1 "$W/w/$name/err")"; return; }
   cached_run "$W/w/$name/drive" "$W/ops.$2" "$W/w/$name/out" 2> /dev/null
   code=$?

@@ -1,0 +1,541 @@
+# Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
+# Rux port of the CFG analyses of FTLC src/ir/cfg.cpp: compute_rpo_now, compute_dominators_now,
+# number_dominators and compute_loop_depth_now (with loop_body). A Block* is a block index (-1 for null) and
+# each field of Block is an arena; the 32 bit fields of the C++ are i64 here, because an arena holds i64 or u8.
+# The graphs are made here, the same ones as in cpp/main.cpp. `&&` evaluates both sides, so tests that guard
+# an index are nested.
+cap STDIO|DIVERGE
+
+# Function: blocks (from fat), number of blocks
+arena fat: i64 slot 0 len 128
+arena fnb: i64 slot 1 len 128
+arena blocks: i64 slot 2 len 65536
+# Block
+arena succ: i64 slot 3 len 131072
+arena nsucc: i64 slot 4 len 65536
+arena pred_at: i64 slot 5 len 65536
+arena npred: i64 slot 6 len 65536
+arena pred: i64 slot 7 len 131072
+arena id: i64 slot 8 len 65536
+arena rpo: i64 slot 9 len 65536
+arena idom: i64 slot 10 len 65536
+arena last_kid: i64 slot 11 len 65536
+arena dom_pre: i64 slot 12 len 65536
+arena dom_post: i64 slot 13 len 65536
+arena depth: i64 slot 14 len 65536
+# DomKid: block, next; the scratch vectors; stack: block, position
+arena kids: i64 slot 15 len 1024
+arena order: i64 slot 16 len 512
+arena work: i64 slot 17 len 131072
+arena latches: i64 slot 18 len 512
+arena body: i64 slot 19 len 512
+arena stack: i64 slot 20 len 1024
+arena state: u8 slot 21 len 512
+arena mark: u8 slot 22 len 512
+arena walked: i64 slot 23 len 512
+arena gen: i64 slot 24 len 1
+arena outb: u8 slot 25 len 64
+
+const NF = 128
+const ROUNDS = 40
+
+fn remove_pred(b: i64, p: i64) -> i64 {
+  let v = pred_at[b]
+  var k = 0
+  while k < npred[b] {
+    if pred[v + k] == p {
+      var j = k + 1
+      while j < npred[b] {
+        pred[v + j - 1] = pred[v + j]
+        j += 1
+      }
+      npred[b] -= 1
+      return 0
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn compute_rpo(f: i64) -> i64 {
+  let fb = fat[f]
+  var nb = fnb[f]
+  var i = 0
+  while i < nb {
+    id[blocks[fb + i]] = i
+    i += 1
+  }
+  gen[0] = (gen[0] + 1) & 255
+  if gen[0] == 0 {
+    i = 0
+    while i < 512 {
+      state[i] = u8(0)
+      i += 1
+    }
+    gen[0] = 1
+  }
+  let g = u8(gen[0])
+  var top = 0
+  var out = nb
+  stack[0] = blocks[fb]
+  stack[1] = 0
+  state[0] = g
+  while 0 <= top {
+    let b = stack[top * 2]
+    let k = stack[top * 2 + 1]
+    if k < nsucc[b] {
+      let s = succ[b * 2 + k]
+      stack[top * 2 + 1] = k + 1
+      let sid = id[s]
+      if state[sid] != g {
+        state[sid] = g
+        top += 1
+        stack[top * 2] = s
+        stack[top * 2 + 1] = 0
+      }
+    } else {
+      out -= 1
+      order[out] = b
+      top -= 1
+    }
+  }
+  if out != 0 {
+    i = 0
+    while i < nb {
+      let b = blocks[fb + i]
+      if state[id[b]] != g {
+        rpo[b] = -1
+        var k = 0
+        while k < nsucc[b] {
+          remove_pred(succ[b * 2 + k], b)
+          k += 1
+        }
+      }
+      i += 1
+    }
+  }
+  nb -= out
+  fnb[f] = nb
+  i = 0
+  while i < nb {
+    let b = order[out + i]
+    blocks[fb + i] = b
+    id[b] = i
+    rpo[b] = i
+    i += 1
+  }
+  return 0
+}
+
+fn common_dominator(x: i64, y: i64) -> i64 {
+  var a = x
+  var b = y
+  while a != b {
+    while rpo[b] < rpo[a] {
+      a = idom[a]
+    }
+    while rpo[a] < rpo[b] {
+      b = idom[b]
+    }
+  }
+  return a
+}
+
+fn dominates(a: i64, y: i64) -> i64 {
+  var b = y
+  while b != a {
+    let up = idom[b]
+    if up == b || up < 0 {
+      return 0
+    }
+    b = up
+  }
+  return 1
+}
+
+fn compute_dominators(f: i64) -> i64 {
+  let fb = fat[f]
+  let nb = fnb[f]
+  var settled = 1
+  var i = 0
+  while i < nb {
+    let b = blocks[fb + i]
+    idom[b] = -1
+    last_kid[b] = 0
+    if rpo[b] != i {
+      settled = 0
+    }
+    i += 1
+  }
+  idom[blocks[fb]] = blocks[fb]
+  var retreating = 0
+  var have_walked = 0
+  i = 1
+  while i < nb {
+    let b = blocks[fb + i]
+    var nd = -1
+    var q = pred_at[b]
+    let e = q + npred[b]
+    while q < e {
+      var p = pred[q]
+      q += 1
+      if idom[p] < 0 {
+        retreating = 1
+        continue
+      }
+      if nd < 0 {
+        nd = p
+        continue
+      }
+      if settled == 1 && 8 < npred[b] {
+        if have_walked == 0 {
+          var j = 0
+          while j < nb {
+            walked[j] = 0
+            j += 1
+          }
+          have_walked = 1
+        }
+        while rpo[nd] < rpo[p] {
+          let was = walked[rpo[p]]
+          walked[rpo[p]] = i
+          break if was == i
+          p = idom[p]
+        }
+        continue if rpo[nd] < rpo[p]
+      }
+      nd = common_dominator(p, nd)
+    }
+    idom[b] = nd
+    i += 1
+  }
+  if retreating == 1 && settled == 1 {
+    i = 1
+    while i < nb && settled == 1 {
+      let b = blocks[fb + i]
+      var q = pred_at[b]
+      let e = q + npred[b]
+      while q < e {
+        let p = pred[q]
+        if rpo[b] <= rpo[p] {
+          if dominates(b, p) == 0 {
+            settled = 0
+            break
+          }
+        }
+        q += 1
+      }
+      i += 1
+    }
+  }
+  var changed = 1 - settled
+  while changed == 1 {
+    changed = 0
+    i = 1
+    while i < nb {
+      let b = blocks[fb + i]
+      var nd = -1
+      var q = pred_at[b]
+      let e = q + npred[b]
+      while q < e {
+        let p = pred[q]
+        q += 1
+        continue if idom[p] < 0
+        if 0 <= nd {
+          nd = common_dominator(p, nd)
+        } else {
+          nd = p
+        }
+      }
+      if nd != idom[b] {
+        idom[b] = nd
+        changed = 1
+      }
+      i += 1
+    }
+  }
+  i = 1
+  while i < nb {
+    let b = blocks[fb + i]
+    let up = idom[b]
+    let last = last_kid[up]
+    kids[i * 2] = b
+    if last != 0 {
+      kids[i * 2 + 1] = kids[last * 2 + 1]
+      kids[last * 2 + 1] = i
+    } else {
+      kids[i * 2 + 1] = i
+    }
+    last_kid[up] = i
+    i += 1
+  }
+  return 0
+}
+
+fn number_dominators(f: i64) -> i64 {
+  let fb = fat[f]
+  let nb = fnb[f]
+  var i = 0
+  while i < nb {
+    let b = blocks[fb + i]
+    dom_pre[b] = -1
+    dom_post[b] = -1
+    i += 1
+  }
+  var t = 1
+  var top = 0
+  dom_pre[blocks[fb]] = 0
+  stack[0] = blocks[fb]
+  stack[1] = 0
+  while 0 <= top {
+    let x = stack[top * 2]
+    var at = stack[top * 2 + 1]
+    let last = last_kid[x]
+    if at != last {
+      if at == 0 {
+        at = last
+      }
+      at = kids[at * 2 + 1]
+      stack[top * 2 + 1] = at
+      let c = kids[at * 2]
+      dom_pre[c] = t
+      top += 1
+      stack[top * 2] = c
+      stack[top * 2 + 1] = 0
+    } else {
+      dom_post[x] = t
+      top -= 1
+    }
+    t += 1
+  }
+  return 0
+}
+
+fn dom_holds(a: i64, b: i64) -> i64 {
+  if dom_pre[a] < 0 {
+    return 0
+  }
+  if dom_pre[b] < dom_pre[a] {
+    return 0
+  }
+  return i64(dom_post[b] <= dom_post[a])
+}
+
+fn loop_body(h: i64, nl: i64) -> i64 {
+  var n = 1
+  var w = 0
+  body[0] = h
+  mark[id[h]] = u8(1)
+  while w < nl {
+    work[w] = latches[w]
+    w += 1
+  }
+  while w != 0 {
+    w -= 1
+    let x = work[w]
+    let xid = id[x]
+    continue if mark[xid] != u8(0)
+    mark[xid] = u8(1)
+    body[n] = x
+    n += 1
+    var q = pred_at[x]
+    let e = q + npred[x]
+    while q < e {
+      let p = pred[q]
+      if mark[id[p]] == u8(0) {
+        work[w] = p
+        w += 1
+      }
+      q += 1
+    }
+  }
+  return n
+}
+
+fn compute_loop_depth(f: i64) -> i64 {
+  let fb = fat[f]
+  let nb = fnb[f]
+  var i = 0
+  while i < nb {
+    depth[blocks[fb + i]] = 0
+    i += 1
+  }
+  var first = nb
+  i = 0
+  while i < nb && first == nb {
+    let b = blocks[fb + i]
+    var q = pred_at[b]
+    let e = q + npred[b]
+    while q < e {
+      if rpo[b] <= rpo[pred[q]] {
+        first = i
+        break
+      }
+      q += 1
+    }
+    i += 1
+  }
+  if first == nb {
+    return 0
+  }
+  number_dominators(f)
+  i = 0
+  while i < nb {
+    mark[i] = u8(0)
+    i += 1
+  }
+  i = first
+  while i < nb {
+    let h = blocks[fb + i]
+    var nl = 0
+    var q = pred_at[h]
+    let e = q + npred[h]
+    while q < e {
+      let p = pred[q]
+      if rpo[h] <= rpo[p] {
+        if dom_holds(h, p) == 1 {
+          latches[nl] = p
+          nl += 1
+        }
+      }
+      q += 1
+    }
+    if nl != 0 {
+      let n = loop_body(h, nl)
+      var j = 0
+      while j < n {
+        let x = body[j]
+        if depth[x] < 32767 {
+          depth[x] += 1
+        }
+        mark[id[x]] = u8(0)
+        j += 1
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+# xorshift64, the same generator as the C++ side.
+fn next(s: i64) -> i64 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+fn add_edge(b: i64, to: i64) -> i64 {
+  succ[b * 2 + nsucc[b]] = to
+  nsucc[b] += 1
+  npred[to] += 1
+  return 0
+}
+
+fn make_graphs() -> i64 {
+  var seed = 88172645463325252
+  var at = 0
+  var f = 0
+  while f < NF {
+    seed = next(seed)
+    let nb = 16 + ((seed >> 8) & 255) + ((seed >> 20) & 127)
+    let last = at + nb - 1
+    fat[f] = at
+    fnb[f] = nb
+    var b = at
+    while b < last {
+      blocks[b] = b
+      seed = next(seed)
+      let kind = seed & 31
+      let r = (seed >> 8) & 127
+      var to = -1
+      if kind < 10 {
+        to = b + 2 + (r & 15)
+      }
+      if 10 <= kind && kind < 14 {
+        to = b - (r & 15)
+      }
+      if kind == 14 || kind == 15 {
+        to = last
+      }
+      if kind == 17 {
+        to = b + 2 + (r & 3)
+      }
+      if kind == 18 {
+        to = b - r
+      }
+      if kind != 16 && !(kind == 17 && to <= last) {
+        add_edge(b, b + 1)
+      }
+      if at <= to && to <= last && to != b + 1 {
+        add_edge(b, to)
+      }
+      b += 1
+    }
+    blocks[last] = last
+    at += nb
+    f += 1
+  }
+  var sum = 0
+  var b = 0
+  while b < at {
+    pred_at[b] = sum
+    sum += npred[b]
+    npred[b] = 0
+    b += 1
+  }
+  b = 0
+  while b < at {
+    var k = 0
+    while k < nsucc[b] {
+      let s = succ[b * 2 + k]
+      pred[pred_at[s] + npred[s]] = b
+      npred[s] += 1
+      k += 1
+    }
+    b += 1
+  }
+  return 0
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+entry fn main() -> i64 {
+  make_graphs()
+  var h = 0
+  var r = 0
+  while r < ROUNDS {
+    var f = 0
+    while f < NF {
+      compute_rpo(f)
+      compute_dominators(f)
+      compute_loop_depth(f)
+      let fb = fat[f]
+      let nb = fnb[f]
+      var i = 0
+      while i < nb {
+        let b = blocks[fb + i]
+        h = (h ^ (b + rpo[idom[b]] * 65536 + depth[b] * 4294967296)) * 1099511628211
+        i += 1
+      }
+      f += 1
+    }
+    r += 1
+  }
+  print_u(h)
+  sys_exit(0)
+  return 0
+}

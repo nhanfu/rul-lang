@@ -184,7 +184,7 @@ their operands are unchanged, so the ISA and the verifier do not change.
   ConcurrencyUnavailable`: Rux has no sum type, so the unavailable case is a state read with `io_status`.
   Under Io.blocking `io_status` is 1 and the value is 0; `io_concurrent` never runs `f`. Guessed: this encoding.
 - L6. Io.blocking `io_await` of a ConcFuture stops the program with status 63: the lowering asks for 70 (`_ = SysExit`) and
-  `sys_exit` caps the status at 63. Nothing was started, so there is no value.
+  `sys_exit` caps the status at 63. Nothing was started, so there is no value. `cap auto` adds STDIO for it (`io_await_cap`).
 - L7. Io is not linear in v1 (the spec lists it under S3). It is a capability passed to many calls, so it may be
   used many times. Future and ConcFuture are linear. S9 (no escape) is partly in place: an Io or a future cannot
   be a function result, a parameter of a future type, or a region type (K_S600 to K_S602). Channel sends of an Io
@@ -298,6 +298,8 @@ Not done (the P4 gate is NOT met):
   received (the channel was empty or closed)` to stderr and exits with status 77 (the `rul run --tier0`
   interpreter exits with status 2). `recv` and `try_recv` still return their status: 1 got, 0 closed, -11 empty.
   A spawned worker starts with no received value.
+  Since 2026-12-28 `res_send`, `res_try_send`, `res_recv`, `res_try_recv` and `res_spawn` give the same codes as a
+  `SysResult`, and `res_recv` of a region gives `Err(ENOMEM)` where `recv` traps 74 (`error-handling.md`, section 3.3).
 - L24. A program that receives from a channel (`recv`, `try_recv`, `queue_get`) and has no `send`, `try_send` or
   `queue_put` for it is refused. Not checked for an `export chan` or `import chan`, or in a module compiled alone
   (`--module`). `io_select` is not a receive for this rule.
@@ -317,7 +319,7 @@ Done in the x64 backend and runtime:
 - A successful scalar or region send, and `close`, call `rt_wake`, which writes 1 to each eventfd bound to the
   channel. `SysClose` of a bound eventfd removes its bindings (spec 0x8C: the bind is removed with the fd).
 - `SysEpollWait` returns the ready eventfd.
-- The blob (K_RTSYS) and the RTE_* offsets are regenerated with rt/mkblob.sh.
+- The blob (K_RTSYS) and the RTE_* offsets are written by rt/blob.py (it runs rt/mkblob.sh; `--check` compares).
 
 Tests (rux/tests/rux): chan_bind_evented and chan_bind_threaded (both exit 10: the epoll wait returns after the
 worker's send, with the same result under Io.evented and Io.threaded); chan_bind_unbound (no bind: the epoll wait
@@ -600,7 +602,8 @@ What the code does:
 - D-P1e. A blocking operation that cannot proceed calls rt_wait: it records the progress word, counts itself in nwait,
   releases the lock and sleeps (FUTEX_WAIT on the word). Every operation that changes state calls rt_progress: it
   advances the word, clears nwait and wakes the sleepers. A non-blocking operation that fails (EAGAIN) calls
-  sched_yield, so polling loops let the other threads run.
+  sched_yield, so polling loops let the other threads run. FUTEX_WAIT may return while the word has not moved; rt_wait
+  then sleeps again, so that a thread is counted in nwait once (chore U2).
 - D-P1f. Deadlock: when rt_wait finds nwait + 1 == live (every live thread is waiting, this one included), the process
   exits with 75. Before, this was after 4 million unsuccessful waits; now it is at once. Without tasks the result is
   the same.

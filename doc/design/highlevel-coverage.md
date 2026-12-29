@@ -102,7 +102,7 @@ Syntax is a proposal; names can change, the mapping cannot. "D" = proof derived 
 
 | Rul | Rux |
 |---|---|
-| `region_decl` (D) | `region name: ty slot N min a max b [input\|output]` |
+| `region_decl` (D) | `arena name: ty slot N min a max b [input\|output]` |
 | `RegionNew Grow Len Load Store Free` | `new(r, n)`, `grow(r, d)`, `len(r)`, `r[i]`, `r[i] = v`, `free(r)` |
 | `RegionIndexInBounds` (D for constant index below `min`) | `r[i] @bound(hi)` otherwise |
 | `RegionLease/EndLease` | `lease r { ... }` |
@@ -130,7 +130,7 @@ narrower is an error; wider is a warning. A reviewer sees least privilege in the
 
 | Rul | Rux |
 |---|---|
-| `chan` + `ChanDecl` (D) | `chan name: slot N cap C kind i64` or `kind region<u8> max M` |
+| `chan` + `ChanDecl` (D) | `chan name: slot N cap C kind i64` or `kind arena<u8> max M` |
 | `ChanSend TrySend Recv TryRecv RecvVal Close BindEventfd` | `send try_send recv try_recv recv_val close bind_eventfd` |
 | `TaskSpawn TaskJoin TaskSelf SysCpuCount` | `spawn(worker, a, b)`, `join(h)`, `task_self()`, `cpu_count()` |
 | worker constraints (no Input/Output regions, no leased) | `worker fn`; compiler checks and emits `slot=none` effect |
@@ -148,7 +148,7 @@ narrower is an error; wider is a warning. A reviewer sees least privilege in the
 
 | Rul | Rux |
 |---|---|
-| `export func/region/chan` | `export fn`, `export region`, `export chan` |
+| `export func/region/chan` | `export fn`, `export arena`, `export chan` |
 | `import func/region/chan` + stub proofs | `import fn math::add1(x: i64) -> i64` (compiler emits `func_sig` and effect) |
 | `rul link --stdlib vec` | `use stdlib::vec` reads an interface file generated from the stdlib `.rul` exports; linking stays `rul link` |
 | `FuncProofBase` | emitted by the linker as today; Rux warns near 255 proofs per function |
@@ -254,9 +254,9 @@ Each card: goal, deliverable, gate. Order is a dependency order; cards on one li
 
 | ID | Task | Deliverable | Gate | Needs |
 |---|---|---|---|---|
-| T0 | Read `src/verifier.rs`; answer: does `vfy` check that an index is below a `RegionIndexInBounds`/`ConstDataInBounds`/`GatherIndexInBounds` `hi`, or only `hi <= len`? Also answer the 4 open questions in `highlevel.md` (`RegionGrow` args, untyped `Cast`, `End 0` vs `Return 0`, `region` slot numbering) | short note in `design/` | each answer cites file and line | none |
+| T0 | Read `src/verifier.rs`; answer: does `vfy` check that an index is below a `RegionIndexInBounds`/`ConstDataInBounds`/`GatherIndexInBounds` `hi`, or only `hi <= len`? Also answer the 4 open questions in `highlevel.md` (`RegionGrow` args, untyped `Cast`, `End 0` vs `Return 0`, `arena` slot numbering) | short note in `design/` | each answer cites file and line | none |
 | T1 | Opcode inventory: count opcodes and directives used across `rux/**`, `tests/**`, `examples/**`, `stdlib/*.rul`; list what each phase must cover | table in `design/` | counts reproducible by a script | none |
-| T2 | Lexer and parser for the C0 subset in `rux.rul` (`fn`, `let/var`, `if/while/loop/break/continue/return`, calls, scalar ops, `region`, `cap`) | `rux/rux.rul` part 1, AST dump mode | golden AST for `lines.rux` | T0 |
+| T2 | Lexer and parser for the C0 subset in `rux.rul` (`fn`, `let/var`, `if/while/loop/break/continue/return`, calls, scalar ops, `arena`, `cap`) | `rux/rux.rul` part 1, AST dump mode | golden AST for `lines.rux` | T0 |
 | T3 | Lowering for the C0 subset | `rux` emits `.rul` | `lines.rux` gives the same `.rl` bytes as `tests/rux/lines.rul` | T2 |
 | T4 | Test gate script `check_rux.sh` and the first 10 feature tests (red then green) | `rux/check_rux.sh`, `tests/rux/*` | script green; each test has expected `.rul` and `.rl` | T3 |
 | T5 | Bootstrap integration: build `rux` as a fourth tool, `rulc` accepts `.rux` | `bootstrap.sh`, `rulc` | stage 2 == stage 3 still holds | T3 |

@@ -1,6 +1,8 @@
 # Rux: a readable source language that compiles to `.rul`
 
-Status: design draft (P0). Nothing is implemented. "Rux" and `.rux` are working names.
+Status (2026-12-28): implemented. Rux is the source language of the compiler itself (`rux/rux.rux` and `rux/rx/`); its tests are in
+`rux/tests/rux` (`rul test`). The text below is the first design; what the language is today is in `rux-guide.md`, the coverage
+of the Rul features in `highlevel-coverage.md`.
 
 ## Goal
 
@@ -82,8 +84,8 @@ After:
 ```
 module vf
 
-region msg:     u8  slot 1 max 65536
-region globals: i64 slot 2 len 256
+arena msg:     u8  slot 1 max 65536
+arena globals: i64 slot 2 len 256
 data   strings: u8  seg 0
 
 export fn putc(c: i64) -> i64 {
@@ -119,7 +121,8 @@ The `proof` and `func_region_effect` lines disappear: the compiler derives them 
 are 64-bit values whose range is a proof obligation (`usize` is `u64`, `isize` is `i64`). `f32` is an `f64` rounded
 to single precision after every operation (x86_64 only); it converts only from and to `f64`.
 `fn f() -> noreturn` never returns: its body ends in `sys_exit` or a `noreturn` call (or an `if`/`else` of them),
-it has no value, and a branch that ends in such a call ends the path. A loop does not count. Narrowing and widening are
+it has no value, and a branch that ends in such a call ends the path. The only loop that counts is an empty one:
+`loop @bound(1) { }` has no way out, its bound stops the program (trap 70). Narrowing and widening are
 explicit calls: `u8(x)`, `i64(x)`, `f64(x)`. `bool` and `i64` never convert implicitly; the
 compiler inserts the `Cast` that `.rul` needs only when the source writes `i64(b)`.
 `T(x)` into a narrower type, `u8` included, is refused unless the value is proved to fit; `rulc` checks it, the plain
@@ -171,7 +174,7 @@ never writes it.
 
 ### Declarations
 - `const NAME = expr` (compile-time integer; same as `.rul`).
-- `region name: ty slot N max M` / `len L` emits the `proof ... rule=region_decl`.
+- `arena name: ty slot N max M` / `len L` emits the `proof ... rule=region_decl`.
 - `data name: ty seg N` for constant data segments.
 - `struct Frame { kind, hdr, res }` makes `F_KIND = 0, F_HDR = 1, ...` and `F_SIZE = 3` from
   field order. This replaces the hand-numbered `F_*` / `FN_*` / `G_*` constant blocks.
@@ -180,7 +183,7 @@ never writes it.
 
 ### Proofs
 Derived, not written:
-- `region_decl`: from `region` declarations.
+- `region_decl`: from `arena` declarations.
 - `func_sig`: from the signature.
 - `func_region_effect`: default is today's behavior (all declared slots, `pre=owned post=owned`).
   Narrowing is an optional annotation `fn f() effects(msg, globals)`. Narrowing is a separate
@@ -197,7 +200,7 @@ superseded by `highlevel-coverage.md` (phases C0 to C10).
 - **P1** `rux.rul`: lexer, parser, lowering for `let/var/if/while/loop/break/continue/return/fn/call`,
   scalar ops. Tests in `rux/tests/rux/`: one tiny `.rux` per feature with expected `.rul` and
   `.rl`, red before green. Gate `check_rux.sh`, same style as `check_asm.sh`.
-- **P2** `region`, `data`, `const`, `struct`, `grow`, `asm { }`.
+- **P2** `arena`, `data`, `const`, `struct`, `grow`, `asm { }`.
 - **P3** derived proofs and `switch`.
 - **P4** port `cli.rul` (smallest), then `asm.rul`, `vfy.rul`, `x64.rul`, in function-group PRs.
   Each PR: byte-identical `.rl`, or unchanged goldens with the list of differences.
@@ -219,7 +222,7 @@ superseded by `highlevel-coverage.md` (phases C0 to C10).
 2. `Cast $c` without a type, as in `vfy.rul:1517`: which source and destination types?
 3. Whether `End 0` for a void-like function and `Return 0` are the same node pattern.
 4. Resolved in `highlevel-coverage.md`: `>>` unsigned, `>>s` signed, `<u` unsigned compare.
-5. Should `region` slot numbers stay explicit (`slot 2`), or be assigned by order like export ids?
+5. Should `arena` slot numbers stay explicit (`slot 2`), or be assigned by order like export ids?
    Explicit is safer for parity; order-assigned reads better.
 
 
@@ -244,11 +247,11 @@ Everything above is the original design. This section is what `rux/rux.rux` impl
 file     = item*
 item     = module NAME | cap (NAME ("|" NAME)* | auto | NUM) | default attr* | const NAME = expr
          | struct NAME { f: ty, f: [ty; N], .. } | enum NAME { a, b(i64, ..), .. } | data NAME { K = "text" | hex "..", .. }
-         | region NAME: ty slot N (len L | min A max B) [input|output] | export region .. | import region ..
-         | region NAME: ENUM slot N len L          (a union region: N elements, see rux-types.md section 11)
-         | region NAME: [ty; N] slot S              (a fixed array: no grow, free, move, drop, lease)
+         | arena NAME: ty slot N (len L | min A max B) [input|output] | export arena .. | import arena ..
+         | arena NAME: ENUM slot N len L          (a union arena: N elements, see rux-types.md section 11)
+         | arena NAME: [ty; N] slot S              (a fixed array: no grow, free, move, drop, lease)
          | arena NAME: len N [mut] [align A] [ver V]
-         | chan NAME: slot N cap C kind (i64 | region T max N)
+         | chan NAME: slot N cap C kind (i64 | arena T max N)
          | extern "lib" fn NAME(ro|mut|i64, ..) -> ty [worker_safe]
          | fntable NAME = [f, g, ..]
          | [export|import] [worker|kernel|pipeline|entry] fn NAME(p: ty, ..) -> ty [effects(..)] attr* block
@@ -279,24 +282,26 @@ raw      = op_Name(args) | un_Name(..) | st_Name(..) | nd_Name("lane", "k=v", ..
 | `sys_*` | `SysArgc .. SysExit`, network syscalls (`cap NET`) |
 | `send recv try_* recv_val close bind_eventfd`, `spawn join task_self cpu_count` | `Chan*`, `Task*`, `SysCpuCount` |
 
-`task_self` and `cpu_count` are not supported on x86-64: the backend refuses a program that reaches one and names it.
+`task_self` and `cpu_count` work on x86-64 Linux. The x86-64 Windows target refuses a program that reaches one and names it.
 | `col`, `store_col`, `sum`, `max_of`, `min_of`, `select`, `compact`, `slice`, `gather`, `assert_finite`, `ring_enqueue` | pipeline: `ArenaInput`, `ArenaMutate`, `Reduce*`, `SelectZero`, `FilterCompact`, `ArenaSlice`, `Gather`, `AssertContract`, `RingEnqueue`; kernel: `RegionColumn`, `RegionColumnStore` |
 | `len(data)`, `data[i]` | `ConstDataLen`, `ConstDataLoad` |
 
 ## Loops, recursion and `DIVERGE`
 
-A program without `cap DIVERGE` always ends. It has two ways to say where a repetition stops, and both are checked while it runs:
+A program without `cap DIVERGE` always ends. It has two ways to say where a repetition stops. `rulc` proves both (a number that it cannot show is a compile error), and both are also checked while the program runs, which matters for `--dev` and `--allow-unverified`:
 
-- `while c @bound(N)`: the loop exits with code 70 when it passes N iterations.
-- `fn f(..) @depth(N)`, N from 1 to 4096: from the entry of `f` at most N frames, `f` included, are on the call stack; one more exits with code 70. Every call cycle needs `@depth` on one of its functions. A chain of calls outside cycles that is already deeper than N is refused at compile time (only without `DIVERGE`). `@depth` does not cover recursion through a `fntable`, which needs `DIVERGE`.
+- `while c @bound(N)`, `loop @bound(N)`: the loop goes back to its test at most N times; once more exits with code 70. The proof takes a measure from the test of the loop, from a `break if` or a leaving `if` at the top of the body, or from a variable that the body steps, and shows that it falls at each way back. So the limit of the loop needs a number: a `requires n <= N`, a guard before the loop, or a counter of the tries that the loop tests. For another measure write `iterations K <= E` with an invariant (`cost-clauses.md`).
+- `fn f(..) @depth(N)`, N from 1 to 4096: from the entry of `f` at most N frames, `f` included, are on the call stack; one more exits with code 70. The proof needs a `requires` with both limits of an argument (or of the distance of two) that moves one way at each call round the circle. Every call cycle needs `@depth` on one of its functions. A chain of calls outside cycles that is already deeper than N is refused at compile time (only without `DIVERGE`). `@depth` does not cover recursion through a `fntable`, which needs `DIVERGE`.
 
-With `cap DIVERGE` loops and recursion need no bound. The call stack still ends at 4096 frames or 1048576 frame units: exit code 78 and the line `stack limit exceeded (call depth over 4096 or frame budget over 1048576)` on stderr (a `--shared` library and the Windows target give the code without the line). Code 75 means a blocked program.
+With `cap DIVERGE` loops and recursion need no bound. The call stack still ends at 4096 frames or 1048576 frame units: exit code 78 and the line `stack limit exceeded (call depth over 4096 or frame budget over 1048576)` on stderr (a `--shared` library gives the code without the line). Both limits also hold without `DIVERGE`: `@depth(4096)` called from `main` is 4097 frames, and a smaller N with a large frame passes the units. Code 75 means a blocked program.
+
+`mem N` in the program is its memory budget: `rux` adds the longest length of every region, in bytes, those of the modules and of the compiler included, and refuses the program when the sum is above `N`. What it does not count is listed in `crash-proof-plan.md`, P2.
 
 `cap auto` adds `DIVERGE` for a loop without `@bound` and for a call cycle without `@depth`, including a cycle through a `fntable`.
 
 `@depth` is checked by the x64 backend and by the interpreter `tier0`. The aarch64 and wasm backends do not count calls, so they refuse a program with `@depth` and name it.
 
-The proof of memory safety covers `loop`, `switch`, `break` and `continue` (`rux-proof.md`, section 51). For a loop without `@bound` it says nothing about the end of the loop; the accesses of every iteration are still proved.
+The proof of memory safety covers `loop`, `switch`, `break` and `continue` (`rux-proof.md`, section 51). For a loop without `@bound` it says nothing about the end of the loop (cap `DIVERGE` tells so); the accesses of every iteration are still proved.
 
 ## Proof forms added in the last round
 

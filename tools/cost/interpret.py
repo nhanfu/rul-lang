@@ -12,7 +12,7 @@ BINDING = {"||": 1, "&&": 2, "<": 3, "<=": 3, ">": 3, ">=": 3, "==": 3, "!=": 3,
            "*": 9, "/": 9, "%": 9}
 ASSIGNING = {"=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="}
 RESERVED = {"let", "var", "if", "else", "while", "loop", "break", "continue", "return", "switch", "for", "lease", "call", "fn", "defer", "asm",
-            "requires", "ensures", "cost", "cost_min", "invariant", "iterations", "region", "const", "struct", "record", "spawn"}
+            "requires", "ensures", "cost", "cost_min", "invariant", "iterations", "region", "arena", "const", "struct", "record", "spawn"}
 CLAUSES = ("requires", "ensures", "cost", "cost_min")
 LOW, HIGH = -2 ** 63, 2 ** 63 - 1
 FRAMES = 4096
@@ -283,11 +283,14 @@ class Program:
             self.at += 1
         elif word == "fn":
             self.routine()
-        elif word in ("const", "region", "use"):
+        elif word in ("const", "region", "use", "arena"):
             stop = self.at
             while stop < len(self.stream) and self.stream[stop].line == line:
                 stop += 1
-            getattr(self, word)(self.stream[self.at + 1:stop])
+            part = self.stream[self.at + 1:stop]
+            # `arena NAME: len N` is the columnar declaration, which this interpreter does not read
+            if not (word == "arena" and len(part) > 2 and part[2].text == "len"):
+                getattr(self, "region" if word == "arena" else word)(part)
             self.at = stop
         else:
             start = self.at
@@ -410,11 +413,11 @@ def quotient(left, right):
 
 
 def ghost(name, given):
-    if name == "math::min":
+    if name == "imath::min":
         return min(given)
-    if name == "math::max":
+    if name == "imath::max":
         return max(given)
-    if name == "math::ilog2":
+    if name == "imath::ilog2":
         if given[0] < 1:
             raise Meaningless(name)
         return given[0].bit_length() - 1
@@ -507,7 +510,7 @@ class Machine:
             return int(values[0])
         routine = self.program.routines.get(name)
         if routine is None:
-            if self.exact and name in ("math::min", "math::max", "math::ilog2", "math::pow2"):
+            if self.exact and name in ("imath::min", "imath::max", "imath::ilog2", "imath::pow2"):
                 return ghost(name, values)
             raise Unsupported("a call to " + name)
         if not self.exact and not self.met(routine, values):

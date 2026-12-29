@@ -10,11 +10,13 @@
 # tag i32); tag low 4 bits = kind (1 file, 2 socket, 3 epoll, 4 eventfd), 0x10 can read,
 # 0x20 can write, 0 free, 0x80000000 being claimed.
 #
-# Rebuild the byte string with rux/rt/mkblob.sh after editing this file.
+# After editing this file run rux/rt/blob.py: it writes the byte string and the entry offsets into the backend.
 
         .intel_syntax noprefix
         .text
         .set CAP, 48
+        .set ARGV, 16
+        .set ARGC, 24
         .set VFD, 56
         .set A0, 2304
         .set A1, 2312
@@ -26,6 +28,22 @@
         .set STB, 2112
         .set PATH, 4096
 
+# Bindings of channels to eventfds: one table for the whole program, in the block of the thread that spawned first
+# (the main thread). Each block holds its address in BINDP (0: the program has not spawned, the table is its own).
+# BINDN, relative to the table, is one past the highest entry ever used: 0 means that no channel was ever bound.
+        .set BIND, 3328
+        .set BINDP, 3624
+        .set BINDN, 304
+        .set VDSO, 3640
+
+.macro bind_table reg
+        mov \reg, [r15 + BINDP]
+        test \reg, \reg
+        jnz 90f
+        lea \reg, [r15 + BIND]
+90:
+.endm
+
 rt_base:
 
 # desc: rax = slot -> r9 = &region descriptor, rbx = base, r8 = len
@@ -36,7 +54,7 @@ rt_desc:
         mov r8, [r9 + 8]
         ret
 
-# slice: r12 = offset, r13 = length, r8 = region length; exit 71 unless it fits
+# slice: r12 = offset, r13 = length, r8 = region length; trap 71 unless it fits
 rt_slice:
         test r12, r12
         js 1f
@@ -49,8 +67,34 @@ rt_slice:
         ja 1f
         ret
 1:      mov edi, 71
-        mov eax, 60
+
+# rt_die: edi = 71, 74 or 75: the line of that trap on stderr (the texts of K_TRAP71, K_TRAP74 and K_TRAP75 in
+# rux/x6/base.rux), then the whole process ends with the code
+rt_die:
+        lea rsi, [rip + .Ltrap71]
+        mov edx, .Ltrap74 - .Ltrap71
+        cmp edi, 71
+        je 2f
+        lea rsi, [rip + .Ltrap74]
+        mov edx, .Ltrap75 - .Ltrap74
+        cmp edi, 74
+        je 2f
+        lea rsi, [rip + .Ltrap75]
+        mov edx, .Ltrap_end - .Ltrap75
+2:      mov r12d, edi
+        mov edi, 2
+        mov eax, 1
         syscall
+        mov edi, r12d
+        mov eax, 231
+        syscall
+.Ltrap71:
+        .ascii "trap 71: index out of range\n"
+.Ltrap74:
+        .ascii "trap 74: a region would pass its max, or the system refused memory\n"
+.Ltrap75:
+        .ascii "trap 75: the program is blocked: no thread can go on\n"
+.Ltrap_end:
 
 # path: copy rbx[r12 .. r12+r13] to [r15+PATH] with a NUL; rax = 0, -2, -36 or -22
 rt_path:
@@ -361,10 +405,13 @@ rt_close:
         jz .Lr_ebadf
         cmp rdi, 1024
         jae .Lr_ebadf
-        lea r9, [r15 + BIND]
+        bind_table r9
+        cmp qword ptr [r9 + BINDN], 0
+        je 6f
+        call rt_lock
         xor r10d, r10d
-5:      cmp r10, 16
-        jae 6f
+5:      cmp r10, [r9 + BINDN]
+        jae 8f
         mov r11, r10
         shl r11, 4
         cmp qword ptr [r9 + r11 + 8], rdi
@@ -375,6 +422,7 @@ rt_close:
         mov qword ptr [r9 + r11 + 8], 0
 7:      inc r10
         jmp 5b
+8:      call rt_unlock
 6:      lea rcx, [rcx + rdi*8]
 1:      mov rax, [rcx]
         mov rdx, rax
@@ -485,15 +533,129 @@ rt_clock:
         mov rdi, [r15 + A0]
         cmp rdi, 1
         ja .Lr_einval
-        lea rsi, [r15 + STB]
-        mov eax, 228
-        syscall
+        mov rax, [r15 + VDSO]
         test rax, rax
+        jnz 1f
+        call rt_vdso_find
+        mov [r15 + VDSO], rax
+        mov rdi, [r15 + A0]
+1:      lea rsi, [r15 + STB]
+        cmp rax, 1
+        je 2f
+        mov rbx, rsp
+        and rsp, -16
+        call rax
+        mov rsp, rbx
+        movsxd rax, eax
+        jmp 3f
+2:      mov eax, 228
+        syscall
+3:      test rax, rax
         js .Lr_ret
         mov rax, [r15 + STB]
         imul rax, rax, 1000000000
         add rax, [r15 + STB + 8]
         ret
+
+# rt_vdso_find: rax = the address of __vdso_clock_gettime, or 1 when there is none (no program arguments, as in a
+# --shared library, no vDSO, or no such symbol). The auxiliary vector follows the environment pointers on the start
+# stack; AT_SYSINFO_EHDR (33) is the ELF header of the vDSO. Clobbers rbx, rcx, rdx, rsi, rdi, r8 to r13.
+rt_vdso_find:
+        mov rsi, [r15 + ARGV]
+        test rsi, rsi
+        jz .Lv_none
+        mov rcx, [r15 + ARGC]
+        lea rsi, [rsi + rcx*8 + 8]
+1:      cmp qword ptr [rsi], 0
+        lea rsi, [rsi + 8]
+        jne 1b
+2:      mov rax, [rsi]
+        test rax, rax
+        jz .Lv_none
+        mov rbx, [rsi + 8]
+        add rsi, 16
+        cmp rax, 33
+        jne 2b
+        test rbx, rbx
+        jz .Lv_none
+        # program headers: r8 = load bias (of PT_LOAD), r9 = the dynamic section (PT_DYNAMIC, a file offset)
+        mov rsi, [rbx + 32]
+        add rsi, rbx
+        movzx ecx, word ptr [rbx + 56]
+        mov r8, -1
+        xor r9d, r9d
+3:      test ecx, ecx
+        jz 6f
+        cmp dword ptr [rsi], 1
+        jne 4f
+        mov r8, rbx
+        add r8, [rsi + 8]
+        sub r8, [rsi + 16]
+4:      cmp dword ptr [rsi], 2
+        jne 5f
+        mov r9, [rsi + 8]
+        add r9, rbx
+5:      add rsi, 56
+        dec ecx
+        jmp 3b
+6:      cmp r8, -1
+        je .Lv_none
+        test r9, r9
+        jz .Lv_none
+        # dynamic entries: r10 = DT_STRTAB (5), r11 = DT_SYMTAB (6), r12 = DT_HASH (4)
+        xor r10d, r10d
+        xor r11d, r11d
+        xor r12d, r12d
+7:      mov rax, [r9]
+        mov rdx, [r9 + 8]
+        add r9, 16
+        test rax, rax
+        jz 11f
+        add rdx, r8
+        cmp rax, 5
+        jne 8f
+        mov r10, rdx
+8:      cmp rax, 6
+        jne 9f
+        mov r11, rdx
+9:      cmp rax, 4
+        jne 7b
+        mov r12, rdx
+        jmp 7b
+11:     test r10, r10
+        jz .Lv_none
+        test r11, r11
+        jz .Lv_none
+        test r12, r12
+        jz .Lv_none
+        # every symbol: a defined function with the wanted name
+        mov r13d, [r12 + 4]
+12:     test r13d, r13d
+        jz .Lv_none
+        mov al, [r11 + 4]
+        and al, 15
+        cmp al, 2
+        jne 13f
+        cmp word ptr [r11 + 6], 0
+        je 13f
+        mov esi, [r11]
+        add rsi, r10
+        lea rdi, [rip + .Lv_name]
+        mov ecx, .Lv_name_end - .Lv_name
+        repe cmpsb
+        jne 13f
+        mov rax, r8
+        add rax, [r11 + 8]
+        ret
+13:     add r11, 24
+        dec r13d
+        jmp 12b
+.Lv_none:
+        mov eax, 1
+        ret
+.Lv_name:
+        .ascii "__vdso_clock_gettime\0"
+.Lv_name_end:
 
 # ---- sockets, epoll (mirrors src/aot.rs emit_sc_sys_* on Linux; same checks, order and errno)
 # Argument block: A0..A7 (2304..2360). Scratch: EVB (epoll events, 64 x 12 bytes), NSC (16 bytes:
@@ -501,7 +663,6 @@ rt_clock:
 
         .set A7, 2360
         .set EVB, 2560
-        .set BIND, 3328
         .set NSC, 3584
 
 .Lr_enotsock:
@@ -1167,6 +1328,8 @@ rt_epoll_wait:
 # Does nothing when the program has no tasks: then only the main thread exists. Preserves every register but the
 # flags.
 rt_lock:
+        cmp qword ptr [r15 + TASKS], 0
+        je 9f
         push rax
         push rcx
         push rdx
@@ -1175,8 +1338,6 @@ rt_lock:
         push r10
         push r11
         mov rcx, [r15 + TASKS]
-        test rcx, rcx
-        jz 8f
         xor eax, eax
         mov edx, 1
         lock cmpxchg dword ptr [rcx], edx
@@ -1200,11 +1361,13 @@ rt_lock:
         pop rdx
         pop rcx
         pop rax
-        ret
+9:      ret
 
 # rt_unlock: releases the task table lock and wakes one sleeper of the lock when there is one. Preserves every
 # register but the flags.
 rt_unlock:
+        cmp qword ptr [r15 + TASKS], 0
+        je 9f
         push rax
         push rcx
         push rdx
@@ -1213,8 +1376,6 @@ rt_unlock:
         push r10
         push r11
         mov rcx, [r15 + TASKS]
-        test rcx, rcx
-        jz 8f
         xor eax, eax
         xchg dword ptr [rcx], eax
         cmp eax, 2
@@ -1231,12 +1392,14 @@ rt_unlock:
         pop rdx
         pop rcx
         pop rax
-        ret
+9:      ret
 
 # rt_progress (lock held): the state of a channel or a task changed. Advances the progress word and, when threads
 # sleep in rt_wait, wakes them all and clears nwait (they count themselves again when they sleep once more).
 # Preserves every register but the flags.
 rt_progress:
+        cmp qword ptr [r15 + TASKS], 0
+        je 9f
         push rax
         push rcx
         push rdx
@@ -1245,8 +1408,6 @@ rt_progress:
         push r10
         push r11
         mov rcx, [r15 + TASKS]
-        test rcx, rcx
-        jz 8f
         inc dword ptr [rcx + 8]
         cmp qword ptr [rcx + 16], 0
         je 8f
@@ -1263,13 +1424,15 @@ rt_progress:
         pop rdx
         pop rcx
         pop rax
-        ret
+9:      ret
 
 # rt_wait (lock held): the running operation has to wait for another thread. Deadlock: when every live thread already
 # waits (nwait + 1 == live: the count includes this thread), no thread can make progress, so the process exits with
 # 75. Otherwise this thread counts itself in nwait, records the progress word, releases the lock and sleeps until the
-# progress word changes (FUTEX_WAIT returns at once when it has already changed). Returns with the lock released;
-# the caller retries.
+# progress word changes (FUTEX_WAIT returns at once when it has already changed). FUTEX_WAIT may also return with the
+# word unchanged; the thread then sleeps again. It must not go back to its caller: it is still in nwait, only
+# rt_progress clears the count, and a second count of one thread would look like a deadlock. Returns with the lock
+# released; the caller retries.
 rt_wait:
         mov rcx, [r15 + TASKS]
         test rcx, rcx
@@ -1282,18 +1445,21 @@ rt_wait:
         jae .Ldead
         mov [rcx + 16], rsi
         call rt_unlock
-        mov rdi, [r15 + TASKS]
+1:      mov rdi, [r15 + TASKS]
         add rdi, 8
         xor esi, esi
         mov rdx, [r15 + TSEQ]
         xor r10d, r10d
         mov eax, 202
         syscall
+        mov rcx, [r15 + TASKS]
+        mov eax, [rcx + 8]
+        cmp eax, [r15 + TSEQ]
+        je 1b
         ret
 .Ldead:
         mov edi, 75
-        mov eax, 231
-        syscall
+        jmp rt_die
 
 # rt_os_yield: lets another thread run (sched_yield). Only when the program has tasks.
 rt_os_yield:
@@ -1558,8 +1724,7 @@ rt_mmap:
 
 .Loom:
         mov edi, 74
-        mov eax, 231
-        syscall
+        jmp rt_die
 
 # rt_task_spawn: A0 = entry address of the worker, A1..A4 = its arguments (copied into the child block).
 # rax = handle (gen << 16 | slot), or -11 (EAGAIN) when all 64 slots are in use or the kernel refuses a thread.
@@ -1602,17 +1767,30 @@ rt_task_spawn:
         mov r12, rcx
         mov r13, rdx
         call rt_unlock
+        cmp qword ptr [r15 + BINDP], 0
+        jne 9f
+        lea rax, [r15 + BIND]
+        mov [r15 + BINDP], rax
+9:      mov rax, [r13 + 56]
+        test rax, rax
+        jnz 9f
         mov esi, TBLK
         call rt_mmap
         test rax, rax
         js .Loom
-        mov r14, rax
+9:      mov r14, rax
         mov rdi, rax
         mov rsi, r15
         mov ecx, TBLK
         rep movsb
         mov qword ptr [r14], 0
-        mov qword ptr [r14 + 40], 0
+        # the count of the call stack starts anew: 0, or W_START (x6/defs) in a program that counts frames and units
+        # in one word, which is below 0 in the block just copied
+        mov rax, [r14 + 40]
+        sar rax, 63
+        mov rcx, -17183014913
+        and rax, rcx
+        mov [r14 + 40], rax
         mov [r14 + TSLOT], r13
         mov qword ptr [r14 + CLGOT], 0
         mov qword ptr [r14 + OWN], 0
@@ -1639,18 +1817,23 @@ rt_task_spawn:
 7:      inc rbx
         cmp rbx, 64
         jb 5b
+        mov [r13 + 40], r14
+        mov qword ptr [r13 + 16], 0
+        mov rax, [r13 + 48]
+        test rax, rax
+        jnz 9f
         mov esi, TSTK
         call rt_mmap
         test rax, rax
         js .Loom
-        mov [r13 + 32], rax
-        mov [r13 + 40], r14
-        mov qword ptr [r13 + 16], 0
+        mov [r13 + 48], rax
         mov rdi, rax
         mov esi, 4096
         xor edx, edx
         mov eax, 10
         syscall
+        mov rax, [r13 + 48]
+9:      mov [r13 + 32], rax
         mov rsi, [r13 + 32]
         add rsi, TSTK
         lea rdx, [r13 + 16]
@@ -1772,8 +1955,10 @@ rt_task_join:
 # r14 = its block; the slot is still claimed by the caller, so no other thread touches these fields. Clobbers rbx.
 rt_task_release:
         mov rdi, [r13 + 32]
-        mov esi, TSTK
-        mov eax, 11
+        add rdi, 4096
+        mov esi, TSTK - 4096 - 65536
+        mov edx, 4
+        mov eax, 28
         syscall
         xor ebx, ebx
 1:      mov r9, rbx
@@ -1793,11 +1978,51 @@ rt_task_release:
 2:      inc rbx
         cmp rbx, 64
         jb 1b
-        mov rdi, r14
-        mov esi, TBLK
-        mov eax, 11
-        syscall
+        mov [r13 + 56], r14
         ret
+
+# TaskSelf: rax = 0 on the main thread, else gen << 16 | slot of the running task (the handle its spawner got)
+        .globl rt_task_self
+rt_task_self:
+        mov rax, [r15 + TSLOT]
+        test rax, rax
+        jz 1f
+        mov rcx, rax
+        sub rcx, [r15 + TASKS]
+        sub rcx, 64
+        shr rcx, 6
+        mov rax, [rax + 8]
+        shl rax, 16
+        or rax, rcx
+1:      ret
+
+# SysCpuCount: the number of processors in the affinity mask of the thread, at least 1
+        .globl rt_cpu_count
+rt_cpu_count:
+        sub rsp, 128
+        mov eax, 204
+        xor edi, edi
+        mov esi, 128
+        mov rdx, rsp
+        syscall
+        xor ecx, ecx
+        test rax, rax
+        jle 3f
+1:      movzx edx, byte ptr [rsp + rax - 1]
+2:      test edx, edx
+        jz 4f
+        lea esi, [rdx - 1]
+        and edx, esi
+        inc ecx
+        jmp 2b
+4:      dec rax
+        jnz 1b
+3:      add rsp, 128
+        mov eax, ecx
+        test eax, eax
+        jnz 5f
+        inc eax
+5:      ret
 
 # SysEventfd: A0 init (u32), A1 flags (EFD_SEMAPHORE 1, EFD_NONBLOCK 0x800; EFD_CLOEXEC is always set).
 # Claims a guest fd in the VFD table with kind 4 (eventfd), as rt_epoll_create does with kind 3.
@@ -1837,18 +2062,20 @@ rt_eventfd:
 # rt_wake: rbx = channel header. Writes 1 to every eventfd bound to this channel (BIND table: 16 entries of
 # [header address, guest fd]). Preserves all registers.
 rt_wake:
+        push r9
+        bind_table r9
+        cmp qword ptr [r9 + BINDN], 0
+        je 4f
         push rax
         push rcx
         push rdx
         push rsi
         push rdi
         push r8
-        push r9
         push r10
         push r11
-        lea r9, [r15 + BIND]
         xor r10d, r10d
-1:      cmp r10, 16
+1:      cmp r10, [r9 + BINDN]
         jae 3f
         mov r11, r10
         shl r11, 4
@@ -1867,18 +2094,23 @@ rt_wake:
         jmp 1b
 3:      pop r11
         pop r10
-        pop r9
         pop r8
         pop rdi
         pop rsi
         pop rdx
         pop rcx
         pop rax
+4:      pop r9
         ret
 
 # ChanBindEventfd: A0 channel header address, A1 guest fd of an eventfd (VFD kind 4), or -1 to unbind the channel.
 # A bind replaces an earlier bind of the same channel. Returns 0, -9 (EBADF), -22 (EINVAL), or -12 (ENOMEM: 16 binds in use).
 rt_chan_bind:
+        call rt_lock
+        call .Lbind
+        call rt_unlock
+        ret
+.Lbind:
         mov rbx, [r15 + A0]
         mov r8, [r15 + A1]
         cmp r8, -1
@@ -1893,7 +2125,7 @@ rt_chan_bind:
         and eax, 15
         cmp eax, 4
         jne .Lr_einval
-        lea r9, [r15 + BIND]
+        bind_table r9
         mov r11, -1
         xor r10d, r10d
 1:      cmp r10, 16
@@ -1918,9 +2150,13 @@ rt_chan_bind:
         shl rdx, 4
         mov [r9 + rdx], rbx
         mov [r9 + rdx + 8], r8
-        xor eax, eax
+        inc r11
+        cmp r11, [r9 + BINDN]
+        jbe 6f
+        mov [r9 + BINDN], r11
+6:      xor eax, eax
         ret
-8:      lea r9, [r15 + BIND]
+8:      bind_table r9
         xor r10d, r10d
 9:      cmp r10, 16
         jae 10f

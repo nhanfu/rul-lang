@@ -1,12 +1,12 @@
 # Bộ cấp phát bộ nhớ và chuỗi dùng chung cho Rux: kế hoạch
 
-Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 ĐÃ LÀM (mục 14); giai đoạn 3 chưa làm. Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
+Trạng thái: giai đoạn 1 ĐÃ LÀM (mục 13); giai đoạn 2 ĐÃ LÀM (mục 14); giai đoạn 3 chưa làm. Ngày 2026-12-28 chủ dự án quyết `ArrowIPC` sẽ thay `Arena<T>` (`arena-arrow-lanes.md` mục 4): ba mục của giai đoạn 3 hoãn, riêng việc sửa `store.rux` đã làm (`chore-plan.md`, B4). Bản đầu viết trên commit `3f736f07`; bản này sửa trên `1e49849e`, thêm việc dồn kho và lấy chứng minh an toàn bộ nhớ làm kết quả chính.
 Các câu hỏi người dùng phải quyết định nằm ở mục 11.
 Thứ tự ưu tiên của người dùng: (1) an toàn bộ nhớ, có chứng minh; (2) điều gì quyết định được khi biên dịch thì quyết định khi biên dịch.
 
 Từ dùng trong tài liệu:
 
-- **Vùng nhớ** (`region`): mảng khai báo tĩnh, là nơi duy nhất chứa dữ liệu của Rux.
+- **Vùng nhớ** (`arena`): mảng khai báo tĩnh, là nơi duy nhất chứa dữ liệu của Rux.
 - **Kho** (`Arena<T>`): một struct nằm trong vùng nhớ, chứa các byte để cấp phát. **Khối**: một đoạn byte của kho. **Bảng của kho**: các mảng nằm trong kho, ghi mỗi chuỗi ở khối nào và dài bao nhiêu. Mỗi chuỗi là một **hàng** của bảng.
 - **Vị trí**: số thứ tự của byte đầu một khối. Dồn kho làm vị trí cũ sai.
 - **Thẻ** (`Text<T>`): struct nhỏ chỉ chứa số hàng. **Ô giữ thẻ**: chỗ trong vùng nhớ chứa một thẻ, ví dụ `cache[3].name`.
@@ -35,7 +35,7 @@ Các chương trình thử được dịch bằng `rux/build/rulc` có sẵn tro
 |---|---|
 | Đặt lại kho, cấp khối mới, rồi đọc bằng thẻ cũ | Dịch được, nhân báo `proved 133`, đọc ra dữ liệu của thẻ mới (22 thay vì 11) |
 | Sửa trường của thẻ sau khi trả khối | Dịch được, `proved 210`, đọc ra dữ liệu của chuỗi khác |
-| `store::give(xs.off, xs.size)` trên một `ArrayList` đang dùng | Dịch được, `proved 150`, hai danh sách dùng chung một khối |
+| `store::give(xs.off, xs.size)` trên một `ArrayList` đang dùng | Dịch được, `proved 150`, hai danh sách dùng chung một khối. **Đã sửa (B4)**: lỗi biên dịch, vị trí chỉ nằm trong `opaque struct Block` |
 | Thẻ của kho kiểu A đưa vào kho kiểu B | **Bị từ chối**: "the arguments give two different types for the type parameter" |
 | Hai kho cùng kiểu A, dùng lẫn thẻ | Dịch được, `proved 86` |
 | Hàm `worker` gọi hàm đọc một struct có tham số kiểu trong vùng nhớ | Dịch được, `proved 45`, chạy thì dừng với mã 71 |
@@ -104,11 +104,11 @@ Số quyết định cũ được giữ. Bốn quyết định cũ đã bị tha
 
 ### Kho và thẻ
 
-- **D-A2. Kho có kích thước cố định, do chương trình khai báo và được truyền vào mỗi lời gọi.** Ví dụ `region pool: Arena<Names>`.
+- **D-A2. Kho có kích thước cố định, do chương trình khai báo và được truyền vào mỗi lời gọi.** Ví dụ `arena pool: Arena<Names>`.
   - Lý do: người đọc thấy ngay bộ nhớ lấy từ đâu. Giới hạn là hằng số nên nhân chứng minh được. Lựa chọn khác: vùng nhớ lớn dần như `stdlib/zig/store.rux`. Khi đó mỗi lần đọc phải so với độ dài lúc chạy.
   - Ví dụ hệ quả: kho đầy thì `push` trả -1, không tự xin thêm bộ nhớ của hệ điều hành.
 - **D-A4. Kho được nhận biết bằng kiểu `T`, và mỗi kiểu chỉ có một kho.** Struct `Arena` được khai báo với từ `unique`.
-  - Luật: chỉ được có một `region` kiểu `Arena<Names>` trong cả chương trình. Không được viết `len` cho nó, và không được đặt nó làm trường của struct khác.
+  - Luật: chỉ được có một `arena` kiểu `Arena<Names>` trong cả chương trình. Không được viết `len` cho nó, và không được đặt nó làm trường của struct khác.
   - Lý do: trình biên dịch đã từ chối hai kiểu khác nhau (mục 2). Luật này đóng nốt trường hợp hai kho cùng kiểu. Lựa chọn khác: ghi số của kho vào thẻ và so lúc chạy. Điều này quyết định được khi biên dịch, nên không làm vậy.
   - Ví dụ hệ quả: cần hai kho thì viết `Arena<Names>` và `Arena<Notes>`.
 - **D-A5. Thêm struct kín: `opaque struct`.** Ngoài module khai báo, không được đọc hay ghi trường và không được viết giá trị cho nó.
@@ -136,6 +136,7 @@ Số quyết định cũ được giữ. Bốn quyết định cũ đã bị tha
   - Ví dụ hệ quả: `requires i <= 63` với khối 64 byte được chấp nhận; đổi thành `i <= 64` thì nhân từ chối.
 - **D-A13. Hết chỗ là một kết quả bình thường: hàm trả -1 và không đổi gì.** Hàm không tự dồn kho.
   - Lý do: kho đầy hay không phụ thuộc dữ liệu. Tự dồn sẽ trái yêu cầu của người dùng. Lựa chọn khác: dừng chương trình. Khi đó một tệp quá lớn làm mất cả phần đã xử lý. Ví dụ hệ quả: `push` trả -1 thì chương trình có thể gọi `compact(pool)` rồi thử lại.
+  - Đề xuất thay đổi (2026-12-28, chưa làm, `error-handling.md` mục 12, giai đoạn Q9): `push`, `copy`, `reserve` trả `SysResult`, `Ok(độ dài mới)` hoặc `Err(ENOMEM)` thay cho -1, nên bên gọi buộc phải xem kết quả (R1, R7') và viết được `let n = try arena::push(pool, name, c)`. Trạng thái của kho khi `Err` vẫn như D-A13: không đổi gì, không tự dồn. Kèm dạng `push_fit` có `requires` về chỗ trống, không trả lỗi, cho chỗ nào chương trình chứng minh được là đủ chỗ.
 - **D-A14. Kho thuộc về một luồng.** `worker` và `coro` không được chạm tới kho hay thẻ, kể cả qua hàm khác.
   - Lý do: hôm nay `worker` gọi hàm đọc kho vẫn dịch được rồi dừng với mã 71. Mảng thường thì bị từ chối khi biên dịch, và kho phải giống như vậy. Lựa chọn khác: thao tác nguyên tử như `ArenaAllocator` của Zig. Cách đó không ngăn hai luồng cùng ghi một chuỗi. Ví dụ hệ quả: muốn đưa một tên cho `worker` thì chép các byte qua một kênh.
 - **D-A15. Thư viện `--shared` chỉ trả số và dữ liệu đã chép.** Không trả thẻ, không nhận bộ đệm ghi được của người gọi.
@@ -154,13 +155,13 @@ Số quyết định cũ được giữ. Bốn quyết định cũ đã bị tha
   - Ví dụ hệ quả: sau khi dồn, `cache[3].name` vẫn chứa số hàng 7, còn hàng 7 đã chỉ tới vị trí mới.
 - **D-A19. Thẻ chỉ được nằm trong vùng nhớ; hàm chỉ mượn thẻ trong thời gian một lời gọi.** Đây là cách trình biên dịch biết mọi thẻ đang sống của một kho: chúng là các trường kiểu `Text<T>` của các vùng nhớ đã khai báo.
   - Lý do: tập các ô này hữu hạn và đọc được từ khai báo. Biến cục bộ thì sống chết theo dòng chạy, và quên trả sẽ làm mất hàng. Lựa chọn khác: cho biến cục bộ giữ thẻ và theo dõi việc chuyển. Cần thêm luật cho nhánh, vòng lặp và `return` sớm.
-  - Ví dụ hệ quả: chuỗi tạm phải khai báo `region tmp: Text<Names>`.
+  - Ví dụ hệ quả: chuỗi tạm phải khai báo `arena tmp: Text<Names>`.
 
   Trình biên dịch kiểm từng trường hợp như sau:
 
   | Nơi có thẻ | Quyết định | Kiểm gì |
   |---|---|---|
-  | Vùng nhớ `region tmp: Text<Names>` | Cho phép, được ghi trong bảng | Struct kín; không `free`, `new`, `grow` (có sẵn) |
+  | Vùng nhớ `arena tmp: Text<Names>` | Cho phép, được ghi trong bảng | Struct kín; không `free`, `new`, `grow` (có sẵn) |
   | Trường của struct trong vùng nhớ, `cache[i].name` | Cho phép, được ghi trong bảng | Như trên; không gán cả struct (có sẵn) |
   | Tham số mượn `s: Text<Names>` | Cho phép tới hết lời gọi | Hết dùng được sau lời gọi có `moves Names` (D-A20) |
   | Tham số `own s: Text<Names>` | Cho phép tới khi bị lấy | Như trên, và hết dùng được sau khi truyền cho `own` |
@@ -202,8 +203,8 @@ use rux.arena { Arena, Text }
 struct Names { x: i64 }
 struct Employee { id: i64, name: Text<Names>, role: Text<Names> }
 
-region pool: Arena<Names>
-region cache: Employee len 8
+arena pool: Arena<Names>
+arena cache: Employee len 8
 
 fn tidy() -> i64 moves Names {
   if arena::largest_free(pool) * 2 < arena::free_bytes(pool) {
@@ -408,7 +409,7 @@ Test chạy, đỏ hôm nay vì chưa có module `rux.arena`. Mỗi test có t�
 | Test | Kiểm |
 |---|---|
 | `arena_text_rw` | ghi rồi đọc lại 1024 byte; byte thứ 1025 nhận -1 |
-| `arena_text_region` | thẻ trong `region cache: Emp len 8`, chỉ số là biến |
+| `arena_text_region` | thẻ trong `arena cache: Emp len 8`, chỉ số là biến |
 | `arena_block_reuse` | khối đã trả được dùng lại; ô đã trả đọc ra -1 |
 | `arena_full` | lần cấp thứ 65 trả -1 và không chuỗi nào đổi |
 | `arena_two_brands` | hai kho khác kiểu không ảnh hưởng nhau |
@@ -460,7 +461,7 @@ Thêm ba bản thư viện cố ý sai: không ghi lại khối nào thuộc hà
 | Khoảng giá trị cho trường, bỏ phép so khi đọc bảng | trình biên dịch; định lý mới trong Lean | `ok_field_range`, `bad_field_range` |
 | Nối mã thư viện với mô hình (câu hỏi 6) | thêm byte và struct vào L0 | định lý `arena_refines` |
 | Số đại diện cho bên C | thư viện, theo cách của `stdlib/slab.rux` | `ticket_stale`, `ticket_other_thread` |
-| Chuyển `store.rux` sang struct kín | thư viện | `err_store_give` |
+| Chuyển `store.rux` sang struct kín. **ĐÃ LÀM** (B4 của `chore-plan.md`): `Block` giữ một khối, `Rows` giữ bảng nhiều khối; mọi lần đọc ghi được so với khối | thư viện | `err_store_give` |
 
 Nhân, vfy và các phần sau nó không đổi ở cả hai giai đoạn. Bản mồi cũng không đổi, miễn là `rux.rux` và các module nó dùng không dùng cú pháp mới.
 

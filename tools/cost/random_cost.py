@@ -35,7 +35,7 @@ def times(count, value):
 def larger(left, right):
     if isinstance(left, int) and isinstance(right, int):
         return max(left, right)
-    return "math::max(%s, %s)" % (left, right)
+    return "imath::max(%s, %s)" % (left, right)
 
 
 class Maker:
@@ -126,14 +126,15 @@ def program(rng, slack):
         texts.append("fn %s(a: i64) -> i64\n  requires 0 <= a && a <= %d\n  cost %s\n{\n  return a\n}\n" % (name, TOP, cost))
         callees.append((name, "(%s)" % cost if "a" in cost else int(cost)))
     again = rng.random() < 0.3
+    frames = TOP + (1 if callees else 0)  # the frame of a called function counts for @depth
     lines, cost = Maker(rng, callees, again).body([], 1 if again else NEST, 3)
     cost = plus(cost, 2)
     if again:
         lines += ["if 1 < n {", "  r = f(n - 1, m)", "}"]
-        cost = "%d * (%s)" % (TOP, plus(cost, 2))
+        cost = "%d * (%s)" % (frames, plus(cost, 2))
     clause = "%s - 1" % cost if slack < 0 else str(cost)
     texts.append("fn f(n: i64, m: i64) -> i64%s\n  requires 1 <= n && n <= %d\n  requires 1 <= m && m <= %d\n  cost %s\n{\n  var r = 0\n%s  return r\n}\n"
-                 % (" @depth(%d)" % TOP if again else "", TOP, TOP, clause, "".join("  %s\n" % line for line in lines)))
+                 % (" @depth(%d)" % frames if again else "", TOP, TOP, clause, "".join("  %s\n" % line for line in lines)))
     return "cap auto\n\n" + "\n".join(texts) + "\nentry fn main() -> i64 {\n  return 0\n}\n"
 
 

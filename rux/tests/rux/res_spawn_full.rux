@@ -1,0 +1,78 @@
+cap auto
+
+# C5: res_spawn gives Ok(handle), or Err(EAGAIN) when the 64 places for tasks are in use. The program goes on: it opens the gate,
+# joins the tasks that started and starts another one in a free place.
+chan gate: cap 1 kind i64
+chan done: cap 1 kind i64
+
+arena hs: i64 slot 0 min 80 max 80
+
+worker fn wait(x: i64) -> i64 {
+  let r = res_recv(gate)
+  switch r {
+    SysResult.Ok(n) => { return x + n }
+    SysResult.Err(e) => { return e }
+  }
+  return 0
+}
+
+worker fn put(x: i64) -> i64 {
+  let s = res_send(done, x)
+  switch s {
+    SysResult.Ok(n) => { return 0 }
+    SysResult.Err(e) => { return e }
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  var ok = 0
+  var full = 0
+  var i = 0
+  while i < 70 {
+    let t = res_spawn(wait, 1)
+    switch t {
+      SysResult.Ok(h) => {
+        if 0 <= ok && ok < 80 {
+          hs[ok] = h
+        }
+        ok += 1
+      }
+      SysResult.Err(e) => {
+        if e == EAGAIN {
+          full += 1
+        }
+      }
+    }
+    i += 1
+  }
+  let p = send(gate, 5)
+  let c = close(gate)
+  var sum = 0
+  i = 0
+  while i < 80 {
+    if i < ok {
+      sum = sum + join(hs[i])
+    }
+    i += 1
+  }
+  # one task got the value (1 + 1), the others the end (1 + 0)
+  var bits = i64(ok + full == 70 && 0 < full) + i64(sum == ok + 1) * 2
+  let t = res_spawn(put, 4)
+  switch t {
+    SysResult.Ok(h) => {
+      let r = res_recv(done)
+      switch r {
+        SysResult.Ok(n) => { bits = bits + i64(n == 1) * recv_val(done) + join(h) }
+        SysResult.Err(e) => { sys_exit(40 + i64(e == 0)) }
+      }
+    }
+    SysResult.Err(e) => { sys_exit(42 + i64(e == 0)) }
+  }
+  sys_exit(bits)
+  return 0
+}
+
+# case
+# exit: 7
+# --- stdout

@@ -1,6 +1,11 @@
 # Self-hosting plan: all platforms, then remove Rust
 
-Status: plan, not started beyond Phases 1–3 (Linux x86_64). Nothing here is committed.
+Status (2026-12-28): history of the move away from Rust. The Rust compiler was removed on 2026-12-20 (`75f5cd54`), so M9 is
+done, and the compiler, now written in Rux, builds itself from `rux/seed` (`rux/bootstrap.sh`). The backends of M3 to M6 are in
+the tree: `rux/x64.rux` (Linux, and Windows with `TARGET_WIN = 1`) and `rux/aarch64.rux` (Linux, and macOS with
+`TARGET_DARWIN = 1`). On an x86_64 Linux host `check_aarch64.sh`, `check_macos.sh` and `check_windows.sh` check the structure
+of the images only (28, 12 and 12 cases); running them needs the other machines. The text below was written earlier
+and names files that are gone (`src/*.rs`, `*.rul` of the compiler). Current work: `design/master-plan.md`.
 
 ## Decisions (confirmed)
 

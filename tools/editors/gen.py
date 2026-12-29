@@ -127,7 +127,7 @@ def whole(root, main, prefix=None):
     units = {file.stem for file in seen}
     out = [text]
     for _, t in texts:
-        t = re.sub(r"\br_\w+: region \w+(?:, |(?=\)))", "", t)
+        t = re.sub(r"\br_\w+: (?:region|arena) \w+(?:, |(?=\)))", "", t)
         t = re.sub(r"(?<![\w:])(?:%s)::(\w+)\(" % "|".join(sorted(units)), r"\1(", t)
         t = t.replace("defs::", "")
         t = re.sub(r"(?<![\w:])(%s)\(" % "|".join(sorted(names, key=len, reverse=True)), prefix + r"\1(", t)
@@ -163,7 +163,7 @@ def collect(root, config):
             problems.append(f"{name} {label} and is not listed in words.json")
         for name in sorted(set(known) - now):
             problems.append(f"{name} is listed in words.json, but no longer {label}")
-    for group, name in table["tables"].items():
+    for group, name in ((g, n) for g, t in table["tables"].items() for n in ([t] if isinstance(t, str) else t)):
         words = [line.split(" ")[0] for line in rux.get(name, "").splitlines()]
         if not words:
             problems.append(f"the table {name} is empty or missing")

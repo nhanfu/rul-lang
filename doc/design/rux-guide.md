@@ -24,8 +24,8 @@ End 0
 the form of a Rux program (named regions, operators), which lowers to the Rul nodes:
 
 ```
-region msg:     u8  slot 1 min 0 max 65536
-region globals: i64 slot 2 len 256
+arena msg:     u8  slot 1 min 0 max 65536
+arena globals: i64 slot 2 len 256
 
 fn putc(c: i64) -> i64 {
   let n = globals[G_ERRL]
@@ -45,8 +45,8 @@ the name of a node: each is an error that says what to write instead.
 
 ## An error that must be handled
 
-`res_open_at` takes the arguments of `sys_open_at` and gives a `SysResult`. It has to be matched once, and the `Err` arm has to exit or
-return the error:
+`res_open_at` takes the arguments of `sys_open_at` and gives a `SysResult`. It has to be matched once, and the `Err` arm has to exit,
+return the error or read it:
 
 ```
 let r = res_open_at(AT_FDCWD, path, 0, n, O_RDONLY, 0)
@@ -57,7 +57,7 @@ switch r {
 ```
 
 A function gives a `SysResult` with `fn f() -> SysResult` and `return SysResult.Ok(n)`, `return SysResult.Err(e)` or `return r`. The rules are
-in `error-handling.md`, section 2.3. `sys_open_at` stays for code that goes on after an error.
+in `error-handling.md`, section 2.3. The other file, network, channel and task calls have a `res_` form too.
 
 ## Build and check
 
@@ -71,7 +71,7 @@ Full check:
 
 ```sh
 sh rux/bootstrap.sh && rux/build/rul test rux/tests/rux && sh rux/check_rul_test.sh && sh rux/check_test_drop.sh \
- && sh rux/check_docs.sh && sh rux/check_verify.sh && sh rux/check_rewrite.sh && sh rux/check_proof_cache.sh && sh rux/check_rux_coverage.sh \
+ && sh rux/check_docs.sh && sh rux/check_ratchet.sh && sh rux/check_libs.sh && sh rux/check_ui.sh && sh rux/check_diag.sh && sh rux/check_derive.sh && sh rux/check_verify.sh && sh rux/check_rewrite.sh && sh rux/check_proof_cache.sh && sh rux/check_rux_coverage.sh \
  && sh rux/check_asm.sh rux/tests/asm/*.rul && sh rux/check_cli.sh && sh rux/check_cli_rux.sh \
  && sh rux/check_vfy.sh && sh rux/check_x64.sh && sh rux/check_aarch64.sh && sh rux/tier0/check_tier0.sh \
  && sh rux/tier0/check_tier0_f64.sh && sh rux/tools/check_tools.sh && sh rux/check_bench.sh && sh rux/check_rux_comments.sh

@@ -1,6 +1,6 @@
 # Plan: errors of system calls as values that must be handled
 
-Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4), and since 2026-12-27 also R7' and phases Q1 and Q2 (section 11). The rest is a plan. Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
+Status: P1, P2, P3 and `res_open_at` of P4 are built (section 2.4), and since 2026-12-27 also R7' and phases Q1 and Q2 (section 11), and since 2026-12-28 phases Q3 to Q6. The rest is a plan. Section 12 (2026-12-28, planned) adds allocation errors as values and `try` (phase Q9). Written 2026-12-26 at head `256165fa`; section 1 describes the state at that commit.
 
 Revised 2026-12-27 at head `db7227f5` (section 11): the owner decided that an error that comes from outside the program must come back as a value that the program can handle
 and recover from, and must not end the program. So rule R7 is replaced by R7' (section 2.3), the list of calls grows into phases Q1 to Q8 (sections 3.2 and 7), and section 9 has new
@@ -63,7 +63,7 @@ in the sense of this plan, and the name is taken (decision E1).
 ### 1.4 What enums with data can do today
 
 - `enum NAME { m, m(i64, ..) }`; payloads are `i64` only (`rux-types.md` U1).
-- A value of such an enum exists only as an element of a region `region R: NAME slot S len N` (U2). It cannot be a local, a parameter or a result. `fn f() -> Res` is refused
+- A value of such an enum exists only as an element of a region `arena R: NAME slot S len N` (U2). It cannot be a local, a parameter or a result. `fn f() -> Res` is refused
   with `unknown type` (probe).
 - Payload names are readable only inside their arm.
 - A `switch` without `else` that misses a member: `rux` itself accepts it; the proof refuses it (`the cases leave a gap and there is no else`), and `rulc --allow-unverified`
@@ -261,7 +261,7 @@ Decided while building, all on the strict side:
   implement a trait.
 - Such a function takes no `ensures`. It may have `requires`.
 - A function that ends with the `switch` still needs a `return` after it, as after an `if` whose two branches return.
-- No file, program or module, can declare an item (`fn`, `enum`, `struct`, `trait`, `const`, `region` and the others) with the name `SysResult` or `res_open_at`.
+- No file, program or module, can declare an item (`fn`, `enum`, `struct`, `trait`, `const`, `arena` and the others) with the name `SysResult` or `res_open_at`.
   This is an exception to D-N6 of `rux-modules.md`. A name with a prefix, such as `io::res_open_at`, is another name and is allowed. No file in the tree declared one.
 - The rules R1 to R7 hold across files: a module can have a function with the result `SysResult`, and the program that calls it has to match the result.
 
@@ -294,8 +294,8 @@ The goal of E3': every error that the operating system reports to the program co
 | Q2 | `res_read`, `res_write`, `res_close`, `res_stat`, `res_fstat` | count, count, 0, 0, 0 | files: the most used calls; `io::write_all_buf` and `io::write_all_out` move to `res_write` as the first user |
 | Q3 | `res_socket`, `res_setsockopt`, `res_bind`, `res_listen`, `res_accept`, `res_connect`, `res_getsockname` | descriptor or 0 | setting up a connection; `ECONNREFUSED` and `EADDRINUSE` are ordinary outcomes |
 | Q4 | `res_sendto`, `res_recvfrom`, `res_epoll_create`, `res_epoll_ctl`, `res_epoll_wait`, `res_eventfd` | count, count, descriptor, 0, number of events, descriptor | moving data; `EAGAIN` on a non-blocking socket is the normal "not yet", so these need R7' most |
-| Q5 | channel calls that return a code today (`-32`, `-11`, `rux-io.md`) and the receive of a region, whose `mmap` traps 74 today (`rux/x64.rux`, around line 2790) | as today | the codes become `Err`; an `mmap` that the OS refuses during a receive becomes `Err(ENOMEM)` instead of trap 74. Needs a look at `rux-io.md` S3 first; not designed here |
-| Q6 | `sys_argv` | length | a missing argument is bad input, not an OS error; it may stay `-errno`, decide after Q2 |
+| Q5 | channel calls that return a code today (`-32`, `-11`, `rux-io.md`) and the receive of a region, whose `mmap` traps 74 today (`rux/x64.rux`, around line 2790) | as today | the codes become `Err`; an `mmap` that the OS refuses during a receive becomes `Err(ENOMEM)` instead of trap 74. Built: section 3.3 |
+| Q6 | `sys_argv` | length | a missing argument is bad input, not an OS error. Built 2026-12-28 as `res_argv`: `Ok(length)`, `Err(EINVAL)` for no such argument, `Err(ERANGE)` when it does not fit |
 
 Not moved, with the reason:
 
@@ -319,6 +319,39 @@ decision, after Q4.
 
 Each new call keeps the capability and the range obligations of the old one. A version that loses the range check of `sys_read` would be a memory safety fault, so each one has
 a red test for it.
+
+### 3.3 Channels and tasks (phase Q5, built 2026-12-28)
+
+Chore plan C5; the recommended answers of its three questions were taken. The old calls keep their codes and their bytes.
+
+| Call | `Ok` | `Err` |
+|---|---|---|
+| `res_send(ch, v)` | 0 | `EPIPE`: the channel is closed |
+| `res_try_send(ch, v)` | 0 | `EPIPE`, `EAGAIN` (full) |
+| `res_recv(ch)`, `res_recv(ch, r)` | 1: got an item, 0: closed and drained, like the end of a file in `res_read` | `ENOMEM`: only with a region |
+| `res_try_recv(ch)`, `res_try_recv(ch, r)` | 1, 0 | `EAGAIN` (empty), `ENOMEM` |
+| `res_spawn(worker, a)` | the handle for `join` | `EAGAIN`: all 64 places are in use, or the system refuses a thread |
+
+A scalar is read with `recv_val(ch)` after `Ok(1)`. `close`, `recv_val`, `join`, `task_self` and `cpu_count` have no such form: they return no error code. Capabilities, the rule that a receive needs a send (L24 of
+`rux-io.md`) and the proof of the worker's `requires` (D-P112) are those of the old calls.
+
+**The state of the region.**
+
+- After `Ok` of a receive the program owns the region (with length 0 after `Ok(0)`); after `Err` it is dropped, as it was before the call. So a retry needs no `drop`, and a function call in the `Err` arm needs a `new`
+  first (a call is refused while a region is dropped, K_S274).
+- `res_try_send` of a region is the other way round: after `Ok` the region is gone, after `Err` it is still owned with its contents and can be sent again. `res_send` moves the region away on both paths, as `send` does.
+- The switch must be the statement right after a `res_recv`, `res_try_recv` or `res_try_send` of a region (`err_res_recv_next`), because the state of the region is known only in its arms. So the result cannot be
+  returned to a caller (`err_res_recv_return`).
+- The two arms must leave the region in the same state (the rule of every `if`), unless an arm ends the program, returns or jumps (`err_res_recv_join`, `res_recv_retry`).
+
+**Lowering.** The receive of a region writes `ChanRecvRes` or `ChanTryRecvRes` (0x94, 0x95), which give -12 where `ChanRecv` traps 74; everything else writes the old nodes. The x86_64 code asks for the new buffer
+before it gives the old one back and before it calls the runtime routine that takes the item, so on failure the channel and the region are as they were; `rux/rt/sys.S` did not change. `vfy` treats the two nodes as
+`ChanRecv` (the region is owned and empty on failure, which is safe), and `rux` starts the `Err` arm with `RegionDrop`, so `vfy` refuses a use of the region there. In the same way the `Ok` arm of `res_try_send`
+starts with `RegionDrop`. An arm that ends the program gets a `FailExit` that no run reaches, since `vfy` does not know that a `noreturn` function does not return.
+
+Other backends: `tier0` runs the two nodes as `ChanRecv` and `ChanTryRecv` (a region moves with its memory there); `aarch64`, `wasm` and Windows have no channels at all.
+
+When does a receive need memory? Only when the buffer of the region is smaller than the `max` of the channel, which happens after a `move` from a smaller region.
 
 ## 4. What the compiler catches and what it does not
 
@@ -411,10 +444,11 @@ Phases of the revision (plan, 2026-12-27). Same rule: red test first, its failur
 | Q2 `res_read`, `res_write`, `res_close`, `res_stat`, `res_fstat`; `io::write_all_*` on `res_write` | run tests for success, end of file, a closed descriptor (`EBADF`); `err_res_read_range`, `err_res_write_range` | same results as the `-errno` calls; the ranges are refused; `stdlib/io.rux` users give the same output |
 | Q3 socket set-up calls | loopback: bind, listen, connect, accept; a refused connection gives `Err(ECONNREFUSED)` and the program goes on; a range test for each address | the same |
 | Q4 data and event calls | a non-blocking `recvfrom` that gets `EAGAIN` and tries again after `epoll_wait`; range tests | the program does not exit on `EAGAIN` |
-| Q5 channel codes and the receive of a region | to be designed with `rux-io.md` | to be designed |
-| Q6 `sys_argv` | decide after Q2 | |
+| Q5 channel codes and the receive of a region | `res_chan`, `res_chan_region`, `res_recv_retry`, `res_spawn_full`; `enomem_recv` under `ulimit -v` | built 2026-12-28 (section 3.3) |
+| Q6 `sys_argv` | `res_argv`, `tests/crash/c71_res_argv_range` | built 2026-12-28 |
 | Q7 optional: a result with a payload other than `i64` | see section 9, E8 | |
 | Q8 optional: a short form that passes the error on | see section 9, E9 | |
+| Q9 allocation errors as values and `try` | section 12.3 | section 12.3 |
 
 P7 grows: `open_file` of `examples/employee` with the command `add` recovers from a missing file with `res_open_at` under R7', which is the case that section 2.3 named.
 
@@ -475,3 +509,100 @@ The counts in C.3 are older than the tree. The baseline at the start of P1 is to
 - 2026-12-27: the owner took the recommendations of E3'a to E3'c, E8 and E9: a read of `e` as in 2.3.1 point 4; `let x = e` is not a read; a deliberate ignore
   is `io::ignore(e)`; no payload other than `i64` now (the payload goes into a region of the caller; `Res<T>` waits for union values as locals); `?` is decided
   after Q2 by counting the `Err` arms that only pass the error on.
+- 2026-12-28 (plan, not built): section 12, phase Q9: the owner asked for Zig-style error handling with `try` on arena calls. E9 is answered by that request; E10 to E15 are open.
+- 2026-12-28: Q3 and Q4 are built (chore plan C4). The 13 network calls have one table in the compiler, `K_NET` in `rux/rx/gen3.rux`: `res_X` writes the node of `sys_X`, with the same capability, the
+  same forms (`res_accept` with 2 or 4 arguments, `res_sendto` and `res_recvfrom` with 4 or 7) and the same range obligations. The 13 names belong to the language, as `res_open_at` does. Tests: `res_net_setup` (a
+  refused connection gives `ECONNREFUSED`, the program then listens and connects), `res_net_data` (`EAGAIN`, then `res_epoll_wait` and the read), `err_res_net_dropped`, `err_res_name_net`, and
+  `tests/crash/c71_res_{bind,connect,getsockname,accept,sendto,sendto_addr,recvfrom,epoll_wait}_range`. Not run: a socket over a real network. Found with it: `vfy` kept the address
+  region of `SysSendTo` and `SysRecvFrom` in the word that holds the type of local 1 (`G_PADDR` in `rux/vf/defs.rux`), so a program with two variables was refused, and a wrong `.rul` file could change a type; it has a word of its own now (`net_two_locals`).
+
+- 2026-12-28: Q5 is built (chore plan C5), section 3.3. Tests: `res_chan`, `res_chan_region`, `res_recv_retry`, `res_spawn_full`, `err_res_chan_dropped`, `err_res_name_chan`, `err_res_recv_{read_err,join,next,return,stale_len}`,
+  `tests/crash/{c63_worker_res_spawn,s74_worker_res_spawned}`, `tests/traps/enomem_recv` in `check_traps.sh` (`ulimit -v`: `Err(ENOMEM)`, then the item is received into another region), and four images in
+  `golden/vfy/mutants/rux/recvres_*` that `vfy` must refuse.
+- 2026-12-28: Q6 is built (chore plan C6). `res_argv(i, r, off, max)` writes the node of `sys_argv`, with its capability and its range obligation; `sys_argv` stays, as every `-errno` call does (E4). A missing or
+  too long argument comes from outside the program, so the owner's rule of 2026-12-27 (such an error is a value that the program handles) decides that the form exists; the two errors are those that `sys_argv`
+  has today. New constants in the prelude: `EINVAL` -22 and `ERANGE` -34.
+
+## 12. Allocation errors as values, and `try` (phase Q9, planned 2026-12-28)
+
+Asked by the owner on 2026-12-28: handle errors as Zig does, for example `try` on an arena call. Errors stay values; there is no exception and no `catch`. In this section `try` means what Zig's `try` and Rust's `?` mean: if the value is an error, return it to the caller; otherwise give the success value. This is decision E9 of section 9, now asked for by the owner; item N5 of `master-plan.md`.
+
+### 12.1 State today (read on `develop` 2b9af35)
+
+Name change planned by N7 (`arena-arrow-lanes.md`, decided 2026-12-28): the keyword `region` becomes `arena`, and the string library `Arena<T>` of `stdlib/rux/arena.rux` is renamed (proposed `TextPool<T>`). In this section `arena::push` and "the arena" mean that string library; after the rename they read `textpool::push`. The rename comes before Q9a in the roadmap (`roadmap.md` section 9).
+
+| Where memory can run out | What happens today | Class (`crash-proof-plan.md` 1.1) |
+|---|---|---|
+| `new(r, n)`, `grow(r, n)` on a region | proved at compile time against the region's `max` (D-P105); not proved is a compile error | A, closed |
+| `mmap` of the regions at start | trap 74 before `main`; with `MAP_NORESERVE` it almost never fails | C |
+| receive of a region over a channel | `recv`, `try_recv`: its `mmap` traps 74; `res_recv`, `res_try_recv`: `Err(ENOMEM)` (Q5, section 3.3) | B, closed for the `res_` calls |
+| `arena::push`, `copy`, `reserve` (`stdlib/rux/arena.rux`) | return -1 and change nothing (D-A13 of `rux-allocator.md`); the caller may ignore it | B, not forced |
+| `bytes::push`, `push_int`, `push_word` (`stdlib/zig/bytes.rux`, 4096 bytes) | `push` on a full buffer returns 0 and **drops the byte without a word**; `at` out of range calls `std::panic()` (exit 70) | B, silent data loss |
+| `deque::push_back`, `push_front` (`stdlib/zig/deque.rux`) | return a code | B, not forced |
+
+Counted with `grep` on the whole tree (`*.rux`): `arena::push`/`copy` 56 calls, 24 of them a bare statement that drops the result; `deque::push*` 18 calls, 16 bare; `bytes::push*` 804 calls, 798 bare (most in `rux/tests/rux` and `stdlib/zig`). The count that E9 asked for after Q2: in `stdlib`, `examples` and `packages` there are 2 `Err` arms (both in `stdlib/io.rux`) and none of them only passes the error on; in the whole tree 44 arms, none a plain pass-through on the next line. So the count alone does not decide E9; the reason to add `try` now is the owner's request and the allocation calls that move to results below.
+
+### 12.2 Proposal
+
+**T1. Allocation calls return a result.** `arena::push`, `copy`, `reserve`, `deque::push_back`, `push_front` and `bytes::push*` return `SysResult`: `Ok(n)` with the new length (or row), `Err(ENOMEM)` (-12, already in the prelude since Q1) when the store is full. Nothing changes in the store on `Err`, as D-A13 says today. R1 to R8 hold for them as for a system call: a bare call that drops the result is a compile error (R1), and the `Err` arm must exit, return the error or read `e` (R7'). The one-word representation (E2) stays, so no new opcode and no change of the ISA; E8 holds: the payload is `i64`, a new `Text` handle is still written into the caller's slot.
+
+**T2. `try`.** `let n = try arena::push(pool, name, c)` means exactly
+
+```
+let r = arena::push(pool, name, c)
+switch r {
+  SysResult.Ok(v) => { n = v }
+  SysResult.Err(e) => { return SysResult.Err(e) }
+}
+```
+
+Rules:
+
+| # | Rule | Reason |
+|---|---|---|
+| T2a | `try` is allowed only in a function whose result is `SysResult` | the error must have somewhere to go; E9 already said this |
+| T2b | not in `entry fn main` or a `worker fn` (they return `i64`) | the error would have to become an exit code, and "end the program" must be written by the program (R7', `crash-proof-plan.md` 4) |
+| T2c | `try` takes a call that returns `SysResult` and stands as `let x = try f(..)`, `try f(..)` as a statement (the `Ok` value dropped on purpose), or `return try f(..)` | linearity (R1 to R3) is met by construction |
+| T2d | no conversion of the error in the first version: the `Err` code goes up unchanged | a mapping form (Zig's `catch |e| ..`, Rust's `map_err`) is a `switch` today |
+| T2e | at a `try`, no linear value (`linear struct`, an unconsumed `SysResult`, a `Future`) may still be live in the function | the early return would drop it. This is the place where Zig needs `errdefer` |
+
+**T3. Cleanup on the error path (`errdefer`).** Not in the first version. T2e makes the problem a compile error instead of a leak: a function that holds a `Text` it must give back, then calls `try`, is refused and must write the `switch` and the cleanup by hand. Count those refusals during the migration (T5); if they are frequent, design `errdefer` then, as a block that the lowering copies into the `Err` path of every later `try` of the same block.
+
+**T4. Errors that can be proved impossible need no result.** Zig has `ensureTotalCapacity` followed by `appendAssumeCapacity`; Rux can prove the second instead of assuming it. Beside each fallible call, a form with a `requires` on the free space and a plain result:
+
+```
+fn push_fit(q: Bytes<u8>, c: u8) -> i64 requires q.len < 4096
+let r = try bytes::reserve(q, 3)    # one fallible call
+bytes::push_fit(q, 1)               # then calls that are proved to fit
+```
+
+The caller proves the room (with a guard, or from the `ensures` of `reserve`), so no `try` is needed after the first. Regions already work this way (D-P105). Limit found while writing this: a fact about a field is lost after a call (D-D68), so a chain of `push_fit` needs an `ensures` on `q.len` that survives the call, or the length kept in a `let`. The red test for T4 checks this first; if it cannot be proved without `old(x)` (not in v1, D-P5), T4 starts with one `push_fit` per guard.
+
+**T5. Lowering, proof and cost.**
+- `try` lowers in `rux` to the `if r < 0 { return r }` that the `switch` above becomes today (E9's note). No new node kind, no change in `vfy`, the backends or the `.rl` format.
+- Proof kernel: it sees an ordinary `If` and `Return`. R8's goal `x < 0` for the `return SysResult.Err(e)` is met by the branch condition, and after the `try` the fact `n >= 0` (the `Ok` payload) is known to the generator, as in the `Ok` arm today. Nothing changes in the kernel, `check.py` or Lean.
+- Cost: one compare and one branch per `try`; upper bounds (`cost <=`) count them as any `if`. A `try` is an early exit, so a function with `try` and a `cost_min` has a data-dependent exit: its lower bound needs T6 (`cost-t6.md`) or holds only for the `Ok` path; the checker refuses `cost_min` with `try` until T6.
+
+**T6. Channel receive of a region (Q5).** With T1 and T2 in place, Q5 becomes: `res_recv_region(ch, r)` returns `Err(ENOMEM)` when the `mmap` of the received region fails, instead of trap 74, and callers use `try` or a `switch`. Built without `try` on 2026-12-28 under the name `res_recv` (section 3.3): the item stays in the channel and the sender does not learn of the failure.
+
+### 12.3 Steps, red tests first
+
+| Step | Change | Red tests first | Gate |
+|---|---|---|---|
+| Q9a | `try` in `rux` (T2) | `try_pass_up` (f returns `Err(ENOMEM)`, g uses `try`, h reads the code and exits 5); `try_ok_fact` (after `let n = try f()`, `n` used where `n >= 0` is needed, accepted); `err_try_in_i64_fn`; `err_try_in_main`; `err_try_not_result` (`try` on an `i64` call); `err_try_linear_live` (a `linear struct` live at the `try`) | the tests pass; a program without `try` gives the same `.rl` bytes as before; `try` and the hand-written `switch` give the same `.rl` bytes |
+| Q9b | arena calls return `SysResult` (T1), callers migrated | `arena_full_res` (the 1025th block gives `Err(ENOMEM)`, the program calls `compact`, tries again and goes on); `err_arena_push_dropped` (a bare `arena::push`) | every program, test and example gives the same stdout, stderr and exit code as before the change (byte for byte); `check_arena`, `check_arena_grow`, the Lean model of the arena unchanged (the store does not change on `Err`, as before) |
+| Q9c | `deque` and `bytes` (T1, T4) | `bytes_full_res` (the 4097th byte gives `Err(ENOMEM)`, not a silent drop); `bytes_push_fit` (proved room, no result); `err_bytes_push_fit_unproved` | as Q9b. For the 798 bare `bytes::push` calls, a mechanical rewrite in `rul rewrite` (as `--add-mut` did): a call inside a function that already returns `SysResult` gets `try`; any other gets a `switch` that exits with the old behaviour written out, or `push_fit` where the room is provable; each kind counted and reported |
+| Q9d | Q5 with `try` (T6) | `res_recv` exists (section 3.3); `try` on it needs a rule for the region, which is dropped on the path that `try` returns on | |
+
+Seed: the compiler's own sources (`rux/*.rux`) use `arena`; if Q9b changes calls in them, the seed must read `try` first (step 4 of "Editing a tool" in `rux-guide.md`), as for `mut`.
+
+### 12.4 Decisions for the owner
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| E10 | Syntax | (a) `try f(..)` as in Zig; (b) `f(..)?` as in Rust | (a): the owner asked for Zig's form, and a keyword at the start of the line is easy to see and to search |
+| E11 | Error codes | (a) negative numbers: errno, and a program's own codes below -4096 (E8 c); (b) named error sets as in Zig (`error{OutOfMemory, NotFound}`), checked by the compiler | (a) now. The set of possible errors of a function can already be stated and proved as an `ensures` (`result >= 0 || result == ENOMEM || result == ENOENT`); a short form for that `ensures` can come later |
+| E12 | One type for system calls and allocation | (a) use `SysResult` for both; (b) a second built-in type with the same rules; (c) rename `SysResult` to a general name | (a): no new mechanism; the name is a little wrong for an arena. (c) can follow at any time with a rename |
+| E13 | `errdefer` | (a) not now, T2e refuses the case; (b) design it now | (a), and count the refusals during Q9b and Q9c |
+| E14 | Proved-fit forms (T4) | (a) add `push_fit` and the like beside the fallible calls; (b) results only | (a): a store whose size the program proves needs no error path, as regions today |
+| E15 | `try` in `main` | (a) refused (T2b); (b) allowed, an error ends the program with an exit code | (a): ending the program on an error is a decision the program writes down |

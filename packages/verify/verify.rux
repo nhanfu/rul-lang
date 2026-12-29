@@ -5,7 +5,7 @@
 #
 #   verify::start(width, max_states)
 #   verify::set(j, v) for the fields of the first state, then verify::init()
-#   while verify::take() == 1 {                     # takes the next state to expand
+#   while rounds < N @bound(N) { break if verify::take() == 0; rounds += 1     # takes the next state; N = max_states
 #     for every action a: read the state with verify::get(j); when a is enabled, call verify::begin()
 #       (the successor starts as a copy), change it with verify::set(j, v), call verify::emit(a)
 #       (1: the successor is new), and check the invariants of a new state with verify::peek(j):
@@ -13,6 +13,13 @@
 #     verify::close(ok)                             # ok = 1: a state with no successor is fine here
 #   }
 #   let r = verify::report()
+#
+# Liveness (V2): "after P, eventually Q" (P ~> Q) under weak fairness. In the loop, verify::label(x) gives the
+# labels of the current state: 1 when P holds in it, 2 when Q holds. verify::fair(mask) names the actions (0..62, one
+# bit each) that are weakly fair: an action that stays enabled for ever is taken for ever. After report() gave
+# PROVED, `let l = verify::live()` answers PROVED, or VIOLATED when a fair run reaches a state of P and never one of Q
+# (it prints the path and the states of the loop), or BOUNDED when there were too many transitions to keep.
+# `<> Q` is P in the first state only; `[]<> Q` is P in every state.
 #
 # The strength of the answer:
 #   0 PROVED    every reachable state of the MODEL was visited (this says nothing about the code it models)
@@ -29,22 +36,39 @@ const UNKNOWN = 3
 
 # at most MAXS states of at most 32 fields
 const MAXS = 262144
+const MAXE = 1048576
+const EMASK = 1048575
 const SMASK = 262143
 const CMASK = 8388607
 const HSIZE = 524288
 const HMASK = 524287
 
-region cells: [i64; 8388608]
-region table: [i64; 524288]
-region parent: [i64; 262144]
-region via: [i64; 262144]
-region cur: [i64; 32]
-region nxt: [i64; 32]
+arena cells: [i64; 8388608]
+arena table: [i64; 524288]
+arena parent: [i64; 262144]
+arena via: [i64; 262144]
+arena cur: [i64; 32]
+arena nxt: [i64; 32]
 # ctl: 0 width, 1 limit, 2 states, 3 head, 4 state being expanded, 5 successors of it, 6 result, 7 code,
-# 8 the state that failed, 9 limit was hit, 10 transitions
-region ctl: [i64; 16]
-region line: [u8; 64]
-region path: [i64; 262144]
+# 8 the state that failed, 9 limit was hit, 10 transitions, 11 the state of the last intern, 12 transitions kept,
+# 13 fair actions, 14 a transition was not kept; liveness: 15 next number, 16 size of members, 17 depth of calls,
+# 18 next component, 19 the P state of the current search, 20 found, 21 state of the loop, 22 component of the loop
+arena ctl: [i64; 32]
+arena line: [u8; 64]
+arena path: [i64; 262144]
+# liveness: the transitions (target | action << 20), the first one and the number of each state's, the enabled
+# actions and the labels of each state, and the arrays of Tarjan's components
+arena edge: [i64; 1048576]
+arena efirst: [i64; 262144]
+arena ecount: [i64; 262144]
+arena enabled: [i64; 262144]
+arena labels: [i64; 262144]
+arena num_: [i64; 262144]
+arena low: [i64; 262144]
+arena comp: [i64; 262144]
+arena members: [i64; 262144]
+arena calls: [i64; 262144]
+arena cpos: [i64; 262144]
 
 # ---------------------------------------------------------------- the search
 
@@ -61,8 +85,16 @@ export fn start(width: i64, limit: i64) -> i64 {
     i += 1
   }
   i = 0
-  while i < 16 @bound(16) {
+  while i < 32 @bound(32) {
     ctl[i] = 0
+    i += 1
+  }
+  i = 0
+  while i < MAXS @bound(262144) {
+    efirst[i] = 0
+    ecount[i] = 0
+    enabled[i] = 0
+    labels[i] = 0
     i += 1
   }
   var w = width
@@ -157,9 +189,11 @@ fn intern(from: i64, action: i64) -> i64 {
       parent[n & SMASK] = from
       via[n & SMASK] = action
       ctl[2] = n + 1
+      ctl[11] = n
       return n
     }
     if same(e - 1) == 1 {
+      ctl[11] = e - 1
       return -1
     }
     h = (h + 1) & HMASK
@@ -200,10 +234,30 @@ export fn take() -> i64 {
   return 1
 }
 
+# keeps the transition from the current state to state `to`, for liveness
+fn keep(to: i64, action: i64) -> i64 {
+  let from = ctl[4] & SMASK
+  enabled[from] = enabled[from] | (1 << (action & 63))
+  let k = ctl[12]
+  if k < 0 || k >= MAXE || to < 0 {
+    ctl[14] = 1
+    return 0
+  }
+  if ecount[from] == 0 {
+    efirst[from] = k
+  }
+  edge[k] = (to & SMASK) | ((action & 63) << 20)
+  ecount[from] = ecount[from] + 1
+  ctl[12] = k + 1
+  return 0
+}
+
 export fn emit(action: i64) -> i64 {
   ctl[5] = ctl[5] + 1
   ctl[10] = ctl[10] + 1
+  ctl[11] = -1
   let n = intern(ctl[4], action)
+  keep(ctl[11], action)
   if n >= 0 {
     ctl[8] = n
     return 1
@@ -314,7 +368,7 @@ fn show(s: i64) -> i64 {
 fn trace(last: i64) -> i64 {
   var s = last
   var n = 0
-  while n < MAXS @bound(262144) {
+  while n < MAXS @bound(262144) invariant 0 <= n && n <= 262144 {
     if s >= 0 {
       path[n & SMASK] = s
       s = parent[s & SMASK]
@@ -371,5 +425,218 @@ export fn report() -> i64 {
   if r == VIOLATED {
     let t = trace(ctl[8])
   }
+  return r
+}
+
+# ---------------------------------------------------------------- liveness (V2)
+
+export fn label(bits: i64) -> i64 {
+  labels[ctl[4] & SMASK] = bits
+  return 0
+}
+
+export fn fair(mask: i64) -> i64 {
+  ctl[13] = mask
+  return 0
+}
+
+fn visit(s: i64) -> i64 {
+  let v = s & SMASK
+  let k = ctl[15] + 1
+  ctl[15] = k
+  num_[v] = k
+  low[v] = k
+  comp[v] = 0
+  members[ctl[16] & SMASK] = v
+  ctl[16] = ctl[16] + 1
+  calls[ctl[17] & SMASK] = v
+  cpos[ctl[17] & SMASK] = 0
+  ctl[17] = ctl[17] + 1
+  return 0
+}
+
+# the component with root v is complete: its states are on top of members. A run can stay in it for ever and be fair
+# when it has a transition of its own (or no action at all), and every fair action is taken inside it or disabled in one
+# of its states.
+fn component(v: i64) -> i64 {
+  let c = ctl[18] + 1
+  ctl[18] = c
+  let top = ctl[16]
+  var at = top
+  var everywhere = -1
+  var i = 0
+  var done = 0
+  while i < MAXS @bound(262144) {
+    if done == 0 && at > 0 {
+      at -= 1
+      let m = members[at & SMASK] & SMASK
+      comp[m] = c
+      everywhere = everywhere & enabled[m]
+      if m == v {
+        done = 1
+      }
+    }
+    i += 1
+  }
+  var taken = 0
+  var loops = 0
+  var stuck = 0
+  i = at
+  var k = 0
+  while k < MAXS @bound(262144) {
+    if i < top {
+      let m = members[i & SMASK] & SMASK
+      if enabled[m] == 0 {
+        stuck = 1
+      }
+      var j = 0
+      while j < 64 @bound(64) {
+        if j < ecount[m] {
+          let e = edge[(efirst[m] + j) & EMASK]
+          let to = e & SMASK
+          if comp[to] == c {
+            loops = 1
+            taken = taken | (1 << ((e >> 20) & 63))
+          }
+        }
+        j += 1
+      }
+      i += 1
+    }
+    k += 1
+  }
+  ctl[16] = at
+  if (loops == 1 || stuck == 1) && ((everywhere & ctl[13]) & (taken ^ -1)) == 0 && ctl[20] == 0 {
+    ctl[20] = 1
+    ctl[21] = v
+    ctl[22] = c
+  }
+  return 0
+}
+
+# one step of the depth first search: the next transition of the state on top, or the end of that state
+fn step() -> i64 {
+  let d = ctl[17] - 1
+  if d < 0 {
+    return 0
+  }
+  let v = calls[d & SMASK] & SMASK
+  let p = cpos[d & SMASK]
+  if p < ecount[v] {
+    cpos[d & SMASK] = p + 1
+    let to = edge[(efirst[v] + p) & EMASK] & SMASK
+    if (labels[to] & 2) == 0 {
+      if num_[to] == 0 {
+        visit(to)
+      } else {
+        if comp[to] == 0 && num_[to] < low[v] {
+          low[v] = num_[to]
+        }
+      }
+    }
+    return 1
+  }
+  ctl[17] = d
+  if d > 0 {
+    let up = calls[(d - 1) & SMASK] & SMASK
+    if low[v] < low[up] {
+      low[up] = low[v]
+    }
+  }
+  if low[v] == num_[v] {
+    component(v)
+  }
+  return 1
+}
+
+# the path to the P state, then states of the loop
+fn show_loop() -> i64 {
+  var k = word(0, 4919430807402006870)
+  k = put(k, 32)
+  k = word(k, 138602236236)
+  k = num(k, ctl[2])
+  k = put(k, 32)
+  k = num(k, ctl[12])
+  let f = flush(k)
+  let t = trace(ctl[19])
+  k = word(0, 435610155363)
+  let g = flush(k)
+  let n = ctl[2]
+  let c = ctl[22]
+  var shown = 0
+  var i = 0
+  while i < MAXS @bound(262144) {
+    if i < n && comp[i & SMASK] == c && shown < 16 {
+      let h = show(i)
+      shown += 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+export fn live() -> i64 {
+  var r = PROVED
+  if ctl[6] == VIOLATED {
+    r = UNKNOWN
+  }
+  if ctl[6] == UNKNOWN || ctl[9] == 1 || ctl[14] == 1 {
+    r = BOUNDED
+  }
+  if r == PROVED {
+    let n = ctl[2]
+    var i = 0
+    while i < MAXS @bound(262144) {
+      num_[i] = 0
+      comp[i] = 0
+      i += 1
+    }
+    ctl[15] = 0
+    ctl[16] = 0
+    ctl[17] = 0
+    ctl[18] = 0
+    ctl[20] = 0
+    i = 0
+    while i < MAXS @bound(262144) {
+      if i < n && ctl[20] == 0 {
+        let l = labels[i & SMASK]
+        if (l & 1) == 1 && (l & 2) == 0 && num_[i & SMASK] == 0 {
+          ctl[19] = i
+          visit(i)
+          # at most 1310720 transitions and states
+          var a = 0
+          while a < 4 @bound(4) {
+            var b = 0
+            while b < 1000000 @bound(1000000) {
+              if step() == 0 {
+                break
+              }
+              b += 1
+            }
+            a += 1
+          }
+        }
+      }
+      i += 1
+    }
+    if ctl[20] == 1 {
+      r = VIOLATED
+    }
+  }
+  if r == VIOLATED {
+    let s = show_loop()
+    return r
+  }
+  var k = word(0, 138602236236)
+  if r == PROVED {
+    k = word(k, 75064591471184)
+  }
+  if r == BOUNDED {
+    k = word(k, 19216458090630978)
+  }
+  if r == UNKNOWN {
+    k = word(k, 22051046311022165)
+  }
+  let f = flush(k)
   return r
 }

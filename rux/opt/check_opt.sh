@@ -4,6 +4,9 @@
 # Inputs: the 106 corpus images in golden/asm and the 5 pass tests in golden/opt/in.
 # 1. byte check: the output must equal the frozen Rust output in golden/opt/out (0 different).
 # 2. verifier: every output must be accepted by rux/build/vfy (exit 2 = unsupported, counted apart).
+#    Two inputs are programs with an index outside a region, written to test that trap, so the verifier
+#    refuses them before the optimizer runs, and the optimizer keeps the fault (EXPECT_REFUSED below).
+#    They count as expected only when the input and the output are refused with the same error.
 # 3. semantics: for each output the Rul backend can build, the optimized and the unoptimized
 #    executable must print the same stdout and exit with the same code (stdin: golden/x64/stdin.txt).
 # 4. JSON report: `OPT --json <label>` prints the `rul optimize --json` line of the same input
@@ -27,6 +30,17 @@ if [ -z "${OPT:-}" ]; then
   OPT=$T/opt.bin
 fi
 inputs=$( (cd "$S/golden/asm" && find . -name '*.rl' | sed 's|^\./||' | sort | sed 's|^|asm/|'; cd "$G/in" && ls *.rl | sed 's|^|in/|') )
+# r05_bounds loads index 2 of 2 elements, w2_oob stores at index 4 of 4 elements
+EXPECT_REFUSED=" asm/rux/tests/wp-tier0/r05_bounds.rl asm/rux/wasm/tests/w2_oob.rl "
+verr() { # image: the first error of the verifier, without the node number (the optimizer removes nodes)
+  "$B/vfy" < "$1" 2>&1 > /dev/null | head -n 1 | sed 's/node #[0-9]*/node/'
+}
+expected_refusal() { # rel input output
+  case $EXPECT_REFUSED in *" $1 "*) ;; *) return 1 ;; esac
+  e=$(verr "$2")
+  case $e in *RegionIndexOutOfBounds*) [ "$e" = "$(verr "$3")" ] ;; *) return 1 ;; esac
+}
+vexp=0
 same=0; diff=0; ofail=0; vok=0; vunsup=0; vrej=0; sem=0; semdiff=0; semskip=0
 for rel in $inputs; do
   case $rel in
@@ -42,7 +56,8 @@ for rel in $inputs; do
   case $rc in
     0) vok=$((vok+1)) ;;
     2) vunsup=$((vunsup+1)) ;;
-    *) vrej=$((vrej+1)); echo "REJECT verifier on optimized $rel (exit $rc)" ;;
+    *) if expected_refusal "$rel" "$src" "$T/$name.out"; then vexp=$((vexp+1))
+       else vrej=$((vrej+1)); echo "REJECT verifier on optimized $rel (exit $rc)"; fi ;;
   esac
   if [ $rc -eq 2 ] || [ $rc -eq 0 ]; then
     if "$B/x64" < "$src" > /dev/null 2>&1 && timeout 60 "$B/vfy" < "$src" > "$T/$name.vin" 2>/dev/null \
@@ -89,8 +104,8 @@ for rel in $inputs; do
   if cmp -s "$T/$name.lint" "$want"; then lsame=$((lsame+1)); else ldiff=$((ldiff+1)); echo "LINT DIFF $rel"; fi
 done
 echo "bytes: same=$same diff=$diff optimizer-fail=$ofail"
-echo "verifier on output: accepted=$vok unsupported=$vunsup rejected=$vrej"
+echo "verifier on output: accepted=$vok unsupported=$vunsup refused-as-expected=$vexp rejected=$vrej"
 echo "semantics: compared=$sem different=$semdiff skipped=$semskip"
 echo "json report: same=$jsame diff=$jdiff fail=$jfail"
 echo "lint report: same=$lsame diff=$ldiff fail=$lfail"
-[ $ldiff -eq 0 ] && [ $lfail -eq 0 ] && [ $diff -eq 0 ] && [ $ofail -eq 0 ] && [ $vrej -eq 0 ] && [ $semdiff -eq 0 ] && [ $jdiff -eq 0 ] && [ $jfail -eq 0 ]
+[ $ldiff -eq 0 ] && [ $lfail -eq 0 ] && [ $diff -eq 0 ] && [ $ofail -eq 0 ] && [ $vrej -eq 0 ] && [ $vexp -eq 2 ] && [ $semdiff -eq 0 ] && [ $jdiff -eq 0 ] && [ $jfail -eq 0 ]

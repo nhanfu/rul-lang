@@ -26,7 +26,7 @@ The probes were small programs in a temporary folder outside the repository, bui
 | F1 | `ensures result == 0 && x > 100.0` with `x: f64` is built as proved, the kernel says `proved 2`, and `f(0.5)` stops with exit code 63. No NaN is needed | 4 |
 | F2 | The language computes `x <= x` and `x >= x` as true for NaN, in a body and in a contract check. So a NaN case of F1 written with `<=` does not even stop | 4 |
 | F3 | With `continue` in place of `else`, binary search with `0 <= lo && lo <= hi && hi <= n` is proved, and `cost 124` with `@bound(20)` only is accepted; `cost 123` is refused | 2 |
-| F4 | An invariant with `s * math::pow2(q) <= n` is already refused on entry, before any iteration | 2 |
+| F4 | An invariant with `s * imath::pow2(q) <= n` is already refused on entry, before any iteration | 2 |
 | F5 | `ilog2(0)` is an unknown integer for the kernel. So a clause with `ilog2(n)` and `requires 0 <= n` cannot be shown, whatever the generator does | 2 |
 | F6 | A function with `cost` may not use `switch`. `interpret.py` and `bridge_cost.py` do not read `switch` or `enum` | 6 |
 | F7 | A call through a function table is outside the proof even without a cost clause (`the proof slice does not support this expression`) | 1 |
@@ -85,7 +85,7 @@ So the cost part is the second step. The first step is the ordinary proof of a t
 | 2 | Only the facts that every member gives are known after the call. First version: none | generator |
 | 3 | Every member has a `cost` clause, and the same number of parameters | generator |
 | 4 | The table gives an edge to every member, for the test of circles and for the order of the blocks | generator |
-| 5 | The certificate writes one `part call` per member and joins them with `part alt`. The bound is `math::max` of the clauses. No new line, so no kernel rule and no Lean rule | generator |
+| 5 | The certificate writes one `part call` per member and joins them with `part alt`. The bound is `imath::max` of the clauses. No new line, so no kernel rule and no Lean rule | generator |
 | 6 | The calls inside the index and the arguments are counted once, before the choice | generator |
 | 7 | The bridge reads `fntable` and `call T[e](../../rux)` and expects the same choice. The interpreter runs it | tools |
 
@@ -129,7 +129,7 @@ Risk: low for the refusal. For support: medium. Point 1 is a soundness matter ou
 For M4 the generator can write the induction of `le_ilog2` into the certificate of the program and apply it with rule R11. This was not tried. The first step of the implementation is one
 certificate written by hand, accepted by all three checkers. If it cannot be written, stop and report, as C8 did.
 
-For M5 no work on the generator helps. The clause needs `requires 1 <= n`, or `ilog2(math::max(n, 1))` in place of `ilog2(n)` (decision U4).
+For M5 no work on the generator helps. The clause needs `requires 1 <= n`, or `ilog2(imath::max(n, 1))` in place of `ilog2(n)` (decision U4).
 
 ### The two clauses
 
@@ -155,11 +155,11 @@ All are in `log/`, have `requires 1 <= n && n <= 64` unless said otherwise, and 
 | `ok_halve` | M2 and M3 | `s = s / 2`, `iterations q <= 20`, invariant `s * pow2(q) <= n` | accepted | red |
 | `wrong_halve_entry` | M2 is sound | invariant `s * pow2(q) <= n - 1` with `s == n` on entry | refused, `error:` may not hold on entry | to be run |
 | `wrong_halve_step` | M3 is sound | `s = s - 1` in place of `s = s / 2` | refused, `error:` may not be preserved | to be run |
-| `ok_halve_log` | M4 | `iterations q <= math::ilog2(n)`, `cost 2 * math::ilog2(n) + 3` | accepted | red |
-| `small_halve_log` | M4 | `cost 2 * math::ilog2(n) + 2` | refused, `error:` cost may be higher | red |
-| `ok_search_else` | all | `4 * math::ilog2(n) + 8` | accepted | red |
-| `ok_search_continue` | all but M1 | `6 * math::ilog2(n) + 10` | accepted | red |
-| `wrong_search_iterations` | the bound is exact | `iterations k <= math::ilog2(n)` | refused, `error:` more iterations | red |
+| `ok_halve_log` | M4 | `iterations q <= imath::ilog2(n)`, `cost 2 * imath::ilog2(n) + 3` | accepted | red |
+| `small_halve_log` | M4 | `cost 2 * imath::ilog2(n) + 2` | refused, `error:` cost may be higher | red |
+| `ok_search_else` | all | `4 * imath::ilog2(n) + 8` | accepted | red |
+| `ok_search_continue` | all but M1 | `6 * imath::ilog2(n) + 10` | accepted | red |
+| `wrong_search_iterations` | the bound is exact | `iterations k <= imath::ilog2(n)` | refused, `error:` more iterations | red |
 
 A red `error:` case is refused today with another message, or has no certificate.
 
@@ -199,7 +199,7 @@ No function with a loop is chosen. The loops of the application (`text`, `write`
 |---|---|---|
 | 1 | The application builds as proved with the five clauses, and its bytes are those without them | done in a copy: yes |
 | 2 | The Rux kernel, `check.py` and the Lean checker accept the certificate | done for the first two on a one-file copy: `proved 126` |
-| 3 | `interpret.py` runs each function with random arguments that meet `requires`; no run takes more steps than the clause | does not work: it does not read `region x: [u8; N]`, has no contents for this region, and does not read `use` |
+| 3 | `interpret.py` runs each function with random arguments that meet `requires`; no run takes more steps than the clause | does not work: it does not read `arena x: [u8; N]`, has no contents for this region, and does not read `use` |
 | 4 | `bridge_cost.py` matches the five blocks with the source | four are `ok`; `put` is `not bridged: argument 2 of a call to add cannot be evaluated` |
 
 So two tool changes come first: the interpreter reads the regions of this file, and the bridge accepts an argument such as `hex(c / 16)` or `c & 15` when the clause of the callee does not use that
@@ -247,7 +247,7 @@ Refused today, added to `cases.txt` now:
 |---|---|---|---|
 | `refused_ensures_alone` | `ensures x == x` | `an ensures atom the proof slice does not model` | compiler only |
 | `refused_requires` | `requires x == x && 0 < 1` | `the proof slice cannot show this requires` | compiler only |
-| `refused_ghost_mix` | `ensures result == math::max(0, 0) && x == x` | `a contract with a ghost function takes only comparisons of i64 values` | compiler only |
+| `refused_ghost_mix` | `ensures result == imath::max(0, 0) && x == x` | `a contract with a ghost function takes only comparisons of i64 values` | compiler only |
 | `refused_disjunct` | `ensures result == 1 \|\| x < 1.0 \|\| 1.0 <= x` | `an ensures disjunct must be a conjunction of at most two comparisons` | compiler only |
 
 Accepted today and wrong. Kept in `f64/pending.txt`, not in `cases.txt`, until the fix (decision U5):
@@ -429,7 +429,7 @@ Every step ends with `check_cost.sh`, `check_lean.sh` and the gates of C.3 of `c
 | U1 | Keep the refusal of table calls (decision Q3)? | Yes, and keep it as a test | support needs the ordinary proof of table calls first |
 | U2 | Path facts after an `if` in the generator (M1)? | Yes, used only when an obligation is otherwise not shown, so old certificates keep their bytes | binary search is written with `continue`, and its clause is `6 * ilog2(n) + 10` |
 | U3 | How does a program certificate get `le_ilog2` (M4)? | The generator writes the induction into the certificate. No kernel change, no Lean theorem. Try one by hand first | a sixth law: a change of `rux/proof/laws.rux`, `check.py`, the Lean checker, and a new theorem |
-| U4 | `ilog2(n)` with n = 0 (M5)? | Keep the kernel as it is. Write `requires 1 <= n` or `ilog2(math::max(n, 1))` | a new law for n <= 0, in both checkers and in Lean |
+| U4 | `ilog2(n)` with n = 0 (M5)? | Keep the kernel as it is. Write `requires 1 <= n` or `ilog2(imath::max(n, 1))` | a new law for n <= 0, in both checkers and in Lean |
 | U5 | Where do the wrong `f64` cases wait? | In `f64/pending.txt` with a script that reports them | left out until the fix, and the hole has no test |
 | U6 | Fix the `f64` hole, and how? | Yes, as its own task, soon. The generator refuses every `f64` comparison in `ensures` and `invariant` of a proved program, as D-P81 does for `requires` | the hole stays and is written in `cost-clauses.md` and `rux-proof.md` |
 | U6b | `<=` and `>=` on `f64` are true for NaN (F2). Change it? | Not in this plan. Write it in the language document and decide separately | it changes compiled programs on all targets |
@@ -580,7 +580,7 @@ row "generator" is refused before there is a certificate, so only the compiler d
 | `ok_call` / `wrong_call` | the `cost_min` of a callee at its arguments | accepted / error | all | `call` |
 | `ok_call_unclaimed` / `wrong_call_unclaimed` | a callee without `cost_min` counts 0 | accepted / error | all | `call` |
 | `ok_both_exact` | `cost` and `cost_min` are the same formula | accepted | all | both blocks |
-| `ok_ghost_max` | `math::max(n - 1, 0)` in the clause | accepted | all | existing law of `min` |
+| `ok_ghost_max` | `imath::max(n - 1, 0)` in the clause | accepted | all | existing law of `min` |
 | `wrong_part_negative` | a part claims a value that is not shown to be at least 0 | error | all | the condition of L.1 |
 | `wrong_block_as_upper` | a lower block presented where an upper one is needed | error | all | separate blocks |
 | `refused_start_above` | `requires` allows n < c | generator | compiler | none |

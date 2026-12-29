@@ -4,7 +4,7 @@ Status: option (c), part files, was accepted, built and then DROPPED by the user
 
 ## 1. The problem
 
-Phase 0 of the split (master plan, section 2.4) took the SHA-256 code out of `rux/aarch64.rux` as a module and failed. Each of the twelve files over 2000 lines has one `data` block, one `cap` line and 7 to 21 regions that all its functions read and write. A module cannot reach them:
+Phase 0 of the split (`plan-history.md`, section 2.4) took the SHA-256 code out of `rux/aarch64.rux` as a module and failed. Each of the twelve files over 2000 lines has one `data` block, one `cap` line and 7 to 21 regions that all its functions read and write. A module cannot reach them:
 
 - D-N5: a file sees only its own items, its modules and the built-ins;
 - D-N7: a region of a module is private, and a module exports no region;
@@ -13,7 +13,7 @@ Phase 0 of the split (master plan, section 2.4) took the SHA-256 code out of `ru
 
 A module is the right tool for a library (its data can only be broken by its own functions). The split needs something else: one unit of code in several files.
 
-## 2. What the split must keep (from master plan, section 2.1)
+## 2. What the split must keep (from `plan-history.md`, section 2.1)
 
 - Every expected output byte for byte: bootstrap stage 2 equal to stage 3, the golden outputs, every gate count of section 3.
 - The obligations and the trust table of the kernel: a split changes the layout of the sources, not the rules.
@@ -23,8 +23,8 @@ A module is the right tool for a library (its data can only be broken by its own
 
 | Option | What it is | Cost | Keeps section 2? |
 |---|---|---|---|
-| (a) exported region | `pub region` in a module, read as `mod::r[i]` | breaks the reason of D-N7 for every module; the slots stay the compiler's (D-N8), so `input` and output regions still cannot move | the program still holds the state, so a split moves only functions; the names of the moved functions change (`aarch64::` instead of `cg::`), so the output bytes change |
-| (b) region parameter | `fn f(r: region u8)`, a region passed by its slot | new type in the parser, the lowering, the verifier (a call with a slot operand) and the kernel (bounds from `len(r)`) | changes the trusted part; the largest change |
+| (a) exported region | `pub arena` in a module, read as `mod::r[i]` | breaks the reason of D-N7 for every module; the slots stay the compiler's (D-N8), so `input` and output regions still cannot move | the program still holds the state, so a split moves only functions; the names of the moved functions change (`aarch64::` instead of `cg::`), so the output bytes change |
+| (b) region parameter | `fn f(r: arena u8)`, a region passed by its slot | new type in the parser, the lowering, the verifier (a call with a slot operand) and the kernel (bounds from `len(r)`) | changes the trusted part; the largest change |
 | (c) part file | the unit names `part DIR.FILE`; the file is more text of the same unit, not a module | the module loader learns a second kind of file; a part has no scope of its own | yes, if the parts are read in the order they are named: same unit, same names, same regions, same obligations |
 | (d) no split | the twelve files stay exceptions | none now; the files keep growing | yes |
 
@@ -33,7 +33,7 @@ A module is the right tool for a library (its data can only be broken by its own
 A part is text of the unit that names it, kept in another file:
 
 1. A program, a package or a module may write `part DIR.FILE` at the top, after `cap` and before its items. The file `DIR/FILE.rux` is found as a module file is (D-N11 search), and the rule of C1 holds (no file in the folder of a dependency).
-2. A part holds only `fn`, `const`, `enum`, `struct` and `impl` items; no `cap`, `data`, `region`, `entry`, `export`, `extern`, `use` or `part`. The unit keeps its `data` block, its regions and its `use` lines in its main file, so the place of the state does not move.
+2. A part holds only `fn`, `const`, `enum`, `struct` and `impl` items; no `cap`, `data`, `arena`, `entry`, `export`, `extern`, `use` or `part`. The unit keeps its `data` block, its regions and its `use` lines in its main file, so the place of the state does not move.
 3. The items of a part belong to the unit: same qualifier (`cg::sha_init` stays `cg::sha_init`), same regions, same `data`. The compiler reads the parts after the main file, in the order of the `part` lines, so the lowered `.rul` is the same text as before the split; that is what keeps the bootstrap and the golden outputs.
 4. A file is the part of one unit only. A second `part` line for it, or a `use` of it, is an error (no copy of code, no second view of the state).
 5. Places: the `# FILE:LINE` comments name the part file, so `rulc` and the language server report the error where it is. The language server checks a part through its unit (it finds the unit by the `part` line; until then a part file alone reports that it is a part of no unit).
@@ -50,7 +50,7 @@ Why not (a) or (b): (a) weakens D-N7 for all modules and still does not let the 
 ## 6. Plan once accepted
 
 - P0, red test first: the SHA-256 part of `rux/aarch64.rux` as `part`, with the bootstrap equal and `check_aarch64` the same. Stop and report if the lowered `.rul` differs.
-- P1 to P12: the phases of master plan section 2.2, smallest file first, each with its red test (the file over 2000 lines in `check_lines`) and the full gate list.
+- P1 to P12: the phases of `plan-history.md` section 2.2, smallest file first, each with its red test (the file over 2000 lines in `check_lines`) and the full gate list.
 
 ## 7. What happened (2026-12-27)
 
@@ -66,12 +66,12 @@ Asked by the user: take a stage that builds state and is followed by a stage tha
 
 What the language allows today, tried on small programs:
 - A region cannot be a parameter or a result of a function (section 2.4: `expected slot`), and the regions of a module are private (D-N7), so neither side can name the other's region. A module holds no `chan` (D-N10), so a channel cannot cross the boundary either.
-- A region of a generic struct owned by the program can be passed by reference to a function of a module (D-D65), and the module can fill it: `region toks: Toks<i64>` with a field `kind: [i64; 65536]`, filled by `lexer::scan(toks, 1000)` in a module, works.
-- But an array field has at most 65536 elements (D-D48), and a region of records has a fixed `len` when it has such fields (D-D50): no `grow`. The tables of the tools are larger and grow: `r_toks`, the node tables and the output buffers have up to 8 million cells (`r_fwd` of aarch64.rux, max 8388608) or 64 MiB to 256 MiB of bytes (`r_out`, `r_image`). A non-generic struct as the type of a region is refused too (`region toks: Toks` gives `expected slot`).
+- A region of a generic struct owned by the program can be passed by reference to a function of a module (D-D65), and the module can fill it: `arena toks: Toks<i64>` with a field `kind: [i64; 65536]`, filled by `lexer::scan(toks, 1000)` in a module, works.
+- But an array field has at most 65536 elements (D-D48), and a region of records has a fixed `len` when it has such fields (D-D50): no `grow`. The tables of the tools are larger and grow: `r_toks`, the node tables and the output buffers have up to 8 million cells (`r_fwd` of aarch64.rux, max 8388608) or 64 MiB to 256 MiB of bytes (`r_out`, `r_image`). A non-generic struct as the type of a region is refused too (`arena toks: Toks` gives `expected slot`).
 
 So no stage of the twelve files can be taken out today without a change of the language. Every stage reads or writes at least one table above these limits: the input image and the output buffer of each backend, the token, node and output tables of `rux.rux`, the node tables of `vfy.rux`, `tier0.rux`, `tier2.rux`, `opt.rux`, `link.rux` and `decompile.rux`.
 
-The smallest change that would allow it, with no new opcode and no change to the trusted parts (vfy, the backends, the kernel): a region parameter of a module function that the front end specializes. `fn scan(r: region i64, n: i64)` in a module; a call `lexer::scan(r_toks, n)` in the program makes, inside `rux`, a copy of `scan` whose accesses to `r` are accesses to the slot of `r_toks`, once for each region passed. The Rul program that comes out is the one that would be written by hand today, so vfy and the kernel see nothing new; the module still owns no region of the program and cannot name one that it is not given. The other change, lifting the limit of 65536 elements and allowing `grow` for records with array fields, touches the layout rules D-D48 to D-D50 and is larger.
+The smallest change that would allow it, with no new opcode and no change to the trusted parts (vfy, the backends, the kernel): a region parameter of a module function that the front end specializes. `fn scan(r: arena i64, n: i64)` in a module; a call `lexer::scan(r_toks, n)` in the program makes, inside `rux`, a copy of `scan` whose accesses to `r` are accesses to the slot of `r_toks`, once for each region passed. The Rul program that comes out is the one that would be written by hand today, so vfy and the kernel see nothing new; the module still owns no region of the program and cannot name one that it is not given. The other change, lifting the limit of 65536 elements and allowing `grow` for records with array fields, touches the layout rules D-D48 to D-D50 and is larger.
 
 This needs the user's decision and its own design document before any of the twelve files is split at a stage boundary.
 
@@ -80,9 +80,9 @@ This needs the user's decision and its own design document before any of the twe
 
 The user accepted the change of section 8: a function takes a region as a parameter, and the front end makes one copy of the function for each set of regions it is called with. Like a template of C++ or a generic of Rust, only the code is copied; no data is copied and the module is not copied. Decisions:
 
-- D-N23. A parameter `NAME: region T` is a region parameter. T is the element type, written as the type of a region (`i64`, `u8`, `f64`, `i32` ..). Example: `fn scan(src: region u8, toks: region i64, len: i64) -> i64`. The other parameters are the value parameters, at most 4 as before; region parameters do not count, and a function has at most 13 of them (D-N31).
+- D-N23. A parameter `NAME: arena T` is a region parameter. T is the element type, written as the type of a region (`i64`, `u8`, `f64`, `i32` ..). Example: `fn scan(src: arena u8, toks: arena i64, len: i64) -> i64`. The other parameters are the value parameters, at most 4 as before; region parameters do not count, and a function has at most 13 of them (D-N31).
 - D-N24. A function with region parameters is a plain `fn`: not `entry`, `export`, `extern`, a worker, a coroutine, `pure`, `spec`, with a type parameter, a record parameter, an `effects` clause, `@depth` or a `-> never` result. Reason: each of these gives the function one fixed shape in the output (a symbol, a table entry, a fixed effect on slots, one recursion count) that a set of copies cannot have. Message: "a function with region parameters is a plain fn ..". A program and a module may both declare one.
-- D-N25. At a call the argument of a region parameter is the name of a region that the caller sees: one of its own regions, or one of its own region parameters. It is not an expression. Messages: "this parameter takes a region, give the name of a region here" (a number, a variable, an expression, a data block), "the region has another element type than this region parameter" (`r_toks: i64` given to `src: region u8`), and "this region cannot be a region parameter" for a region of records or of a struct and a union region, whose cells are reached through fields.
+- D-N25. At a call the argument of a region parameter is the name of a region that the caller sees: one of its own regions, or one of its own region parameters. It is not an expression. Messages: "this parameter takes a region, give the name of a region here" (a number, a variable, an expression, a data block), "the region has another element type than this region parameter" (`r_toks: i64` given to `src: arena u8`), and "this region cannot be a region parameter" for a region of records or of a struct and a union region, whose cells are reached through fields.
 - D-N26. Copies. Before lowering, the front end walks the calls of every function. A call of `f` with the regions (r1, .., rk) makes the copy of `f` for that tuple, once; the body of a copy is walked in turn, so a region parameter passed on to another function gives that function's copy for the real region. Copies are named `NAME/1`, `NAME/2` .. in the order they are found (`lexer::scan/1`); `/` is not a character of a Rux name, so no copy can clash with a function. In the body of a copy a region parameter IS the region given: `src[i]` is `RegionLoad u8x1 <slot of r_src> i`, written as the hand-written function would be. So there is no new opcode and no change to `asm`, `vfy`, the backends or the kernel. A function that is never called has no copy and is not lowered (its body is checked in each copy, as in C++).
 - D-N27. Privacy (D-N7 unchanged). A module function reaches only the regions it is given; a name in module code still never names a region of the program, and the program never names a region of the module. A module may give its own private region to its own function with a region parameter.
 - D-N28. In the body a region parameter is used as a region: index read and store, `len`, `grow`, the built-ins that take a region, and passed on to a region parameter. It is not a value: `let x = src` stops with "this expression has no value", and passing it to a value parameter stops with "a region cannot be passed to a function", the messages of today.
@@ -159,7 +159,7 @@ Tests: `md_extern` (a program and a module declare the same `abs`), `md_extern_p
 Parts of a module:
 
 - D-N42. A module may write `part DIR.FILE` lines at its top level. The file is found as a module file is (D-N2). Its text is more text of the module: its functions have the module's qualifier, and they see the module's regions, `data`, constants and library functions, and call the module's functions, and the module's functions call theirs, in any order. A part is read after the module's own text, in the order of the `part` lines. Reason: modules use each other without cycles (D-N11), so a cycle of functions longer than 2000 lines cannot be split into modules; the parts of one module can.
-- D-N43. A part holds only `fn`, `const`, `record`, `struct`, `enum`, `trait` and `impl`; no `use`, `region`, `data`, `extern`, `part`, `cap`, `entry`, `export` or `chan`. The module keeps its state and its links in its own file. Message: "a part holds only fn, const, record, struct, enum, trait and impl, not:".
+- D-N43. A part holds only `fn`, `const`, `record`, `struct`, `enum`, `trait` and `impl`; no `use`, `arena`, `data`, `extern`, `part`, `cap`, `entry`, `export` or `chan`. The module keeps its state and its links in its own file. Message: "a part holds only fn, const, record, struct, enum, trait and impl, not:".
 - D-N44. A file is the part of one module, named once. A second `part` line for it, or a `use` of a part file, is refused: no copy of code and no second view of the module's state. Messages: "the module names this part twice:", "this file is a part of a module; it is not used as a module:".
 - D-N45. A program and a package have no parts: a program puts such a cycle in a module. Message: "only a module has parts, a program or a package has none:". Places: errors and the `# FILE:LINE` comments name the part file; `rux --units` lists the part files with the modules, so that `rulc` builds again when a part changes.
 - D-N46. Use: parts are for a cycle of functions that does not fit in one file. Everything else is a module of its own.

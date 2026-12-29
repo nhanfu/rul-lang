@@ -1,0 +1,220 @@
+# rux/x6/oevict.rux: a second look at the registers x6/ora gave out. ora goes by use per length, so a value that
+# lives through a whole function gets a register only when no shorter one was put there first. Here a vreg that
+# is left at home takes the register whose vregs, where both are live, save less than half the loads and stores it
+# does; those look for another register, and may in turn push out vregs that save less than they do.
+use x6.ocom
+use x6.ora
+
+# registers of one kind (ora::NREG, ora::NXMM)
+const CLASS = 10
+# vregs looked at in one function
+const MAX_EVICT = 4096
+
+# 1 when u and v are live at the same time
+fn meets(r_log: arena i64, v: i64, u: i64) -> i64 {
+  var s = r_log[v]
+  var t = r_log[u]
+  while -1 < s && -1 < t {
+    if r_log[s + 1] < r_log[t] {
+      s = r_log[s + 2]
+    } else if r_log[t + 1] < r_log[s] {
+      t = r_log[t + 2]
+    } else {
+      return 1
+    }
+  }
+  return 0
+}
+
+# a register of the class from `first` on that is free where v is, or -1
+fn other(r_vi: arena i64, r_log: arena i64, busy: i64, w: i64, first: i64, v: i64) -> i64 {
+  var k = first
+  while k < first + CLASS {
+    if ora::free(r_vi, r_log, busy + k * w, v) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# the number of bits of x, the list of vregs that save x
+fn bits(x: i64) -> i64 effects(none) {
+  var n = 0
+  var y = x
+  while 0 < y {
+    y = y >> 1
+    n = n + 1
+  }
+  return n
+}
+
+fn enter(r_vi: arena i64, head: i64, next: i64, v: i64) -> i64 {
+  let b = bits(r_vi[v * 8 + ocom::V_WEIGHT])
+  r_vi[next + v] = r_vi[head + b]
+  r_vi[head + b] = v
+  return 0
+}
+
+# V_WEIGHT becomes the loads and stores a register saves: one per use and definition, less one per call or node of
+# the old generator inside the range, which stores and loads the registers
+fn savings(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_log: arena i64, diff: i64, calls: i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  var depth = 0
+  var sum = 0
+  var i = 0
+  while i < n {
+    depth = depth + r_vi[diff + i]
+    r_vi[calls + i] = sum
+    let op = r_ir[i * 8]
+    if op == ocom::I_CALL || op == ocom::I_CALLI || op == ocom::I_OPAQUE {
+      var d = depth
+      if 5 < d {
+        d = 5
+      }
+      sum = sum + (1 << (d * 3))
+    }
+    i = i + 1
+  }
+  r_vi[calls + n] = sum
+  var v = 0
+  while v < r_globals[ocom::G_NVR] {
+    let at = v * 8
+    if r_vi[at + ocom::V_START] < ora::FAR {
+      var t = r_log[v]
+      while -1 < t {
+        # the instructions strictly inside
+        let from = (r_log[t] >> 1) + 1
+        let to = r_log[t + 1] >> 1
+        if from < to {
+          r_vi[at + ocom::V_WEIGHT] = r_vi[at + ocom::V_WEIGHT] - (r_vi[calls + to] - r_vi[calls + from])
+        }
+        t = r_log[t + 2]
+      }
+      if r_vi[at + ocom::V_WEIGHT] < 0 {
+        r_vi[at + ocom::V_WEIGHT] = 0
+      }
+    }
+    v = v + 1
+  }
+  return 0
+}
+
+# after ora::allocate, on the lists and busy sets that ora::scan leaves in r_vi
+fn improve(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_log: arena i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let nv = r_globals[ocom::G_NVR]
+  # the layout of ora::scan
+  let diff = nv * 8 + r_globals[ocom::G_SAVE]
+  let head = diff + n + 2
+  let next = head + 64
+  let w = (n * 2 + 2) / 64 + 1
+  let busy = next + nv + 1 + n * 2 + 2 + nv + 1
+  let calls = busy + (ora::NREG + ora::NXMM) * w
+  let cost = calls + n + 1
+  # the vregs pushed out for one other
+  let moved = cost + CLASS
+  ora::need(r_vi, moved + nv)
+  var v = 0
+  var home = 0
+  while v < nv {
+    if r_vi[v * 8 + ocom::V_START] < ora::FAR && r_vi[v * 8 + ocom::V_REG] < 0 {
+      home = home + 1
+    }
+    v = v + 1
+  }
+  if home == 0 {
+    return 0
+  }
+  savings(r_globals, r_ir, r_vi, r_log, diff, calls)
+  var i = 0
+  while i < 64 {
+    r_vi[head + i] = -1
+    i = i + 1
+  }
+  v = nv - 1
+  while 0 <= v {
+    if r_vi[v * 8 + ocom::V_START] < ora::FAR && r_vi[v * 8 + ocom::V_REG] < 0 {
+      enter(r_vi, head, next, v)
+    }
+    v = v - 1
+  }
+  var tries = 0
+  var b = 63
+  while 0 < b && tries < MAX_EVICT {
+    v = r_vi[head + b]
+    if v < 0 {
+      b = b - 1
+      continue
+    }
+    r_vi[head + b] = r_vi[next + v]
+    tries = tries + 1
+    let first = r_vi[v * 8 + ocom::V_FLAG] * ora::NREG
+    i = 0
+    while i < CLASS {
+      r_vi[cost + i] = 0
+      i = i + 1
+    }
+    var u = 0
+    while u < nv {
+      let k = r_vi[u * 8 + ocom::V_REG] - first
+      if 0 <= k && k < CLASS {
+        if meets(r_log, v, u) == 1 {
+          r_vi[cost + k] = r_vi[cost + k] + 1
+          if other(r_vi, r_log, busy, w, first, u) < 0 {
+            r_vi[cost + k] = r_vi[cost + k] + r_vi[u * 8 + ocom::V_WEIGHT]
+          }
+        }
+      }
+      u = u + 1
+    }
+    var best = 0
+    i = 1
+    while i < CLASS {
+      if r_vi[cost + i] < r_vi[cost + best] {
+        best = i
+      }
+      i = i + 1
+    }
+    # twice: a short value at home makes the code that reads it at once wait for the store
+    if r_vi[cost + best] * 2 < r_vi[v * 8 + ocom::V_WEIGHT] {
+      let k = first + best
+      var c = 0
+      u = 0
+      while u < nv {
+        if r_vi[u * 8 + ocom::V_REG] == k {
+          if meets(r_log, v, u) == 1 {
+            ora::flip(r_vi, r_log, busy + k * w, u)
+            r_vi[u * 8 + ocom::V_REG] = -1
+            r_vi[moved + c] = u
+            c = c + 1
+          }
+        }
+        u = u + 1
+      }
+      ora::take(r_vi, r_log, busy, w, k, v)
+      i = 0
+      while i < c {
+        u = r_vi[moved + i]
+        let to = other(r_vi, r_log, busy, w, first, u)
+        if to < 0 {
+          enter(r_vi, head, next, u)
+        } else {
+          ora::take(r_vi, r_log, busy, w, to, u)
+        }
+        i = i + 1
+      }
+    }
+  }
+  var mask = 0
+  v = 0
+  while v < nv {
+    let k = r_vi[v * 8 + ocom::V_REG]
+    if 0 <= k {
+      mask = mask | (1 << k)
+    }
+    v = v + 1
+  }
+  r_globals[ocom::G_MASK] = mask
+  return 0
+}
