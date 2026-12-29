@@ -15,57 +15,65 @@ The piece replaced is the fixed point of the liveness dataflow of the register a
 flat data out, and it runs once per function. It is also small: about 0.25 % of a compile. The pointer-based passes that
 take more time would first need their data turned into arrays.
 
-`liveness.rux` is the loop. `glue.h` turns the block graph into an index array, calls the library, and copies the result
-back. `patch.py` puts the call into a copy of the FTLC sources, under `-DFTL_RUX_LIVENESS`. `build.sh FTLC_DIR OUT`
+`liveness.rux` is the loop. `glue.h` writes the block graph as an index array in one pass over the blocks, calls the
+library, and copies the result back. `patch.py` puts the call into a copy of the FTLC sources, under `-DFTL_RUX_LIVENESS`. `build.sh FTLC_DIR OUT`
 builds both compilers with the released FTLC and the release flags; its `ftlc-base` is byte for byte the released
 binary. If the sizes are above what the library takes (8 MiB of sets per call), or the call fails, the C++ loop runs.
 None of the 7,287 calls of FTLC compiling itself fell back.
 
 ## Output is the same
 
-- 21,773 `.c` and `.cpp` files found on the machine, `-S` at `-O0` and `-O3`: the 1,697 that compile as a single file (746
-  different contents; the rest fail for missing headers or the like, with the same exit code in both) give the same
-  assembly in both compilers. No file differed.
+- 21,773 `.c` and `.cpp` files found on the machine, `-S` at `-O0` and `-O3`: the 1,697 that compile as a single file
+  give the same assembly in both compilers; the rest fail with the same exit code in both. No file differed, and no
+  call fell back to the C++ loop.
 - The 51 training programs of FTLC, linked at `-O0` and `-O3`: 102 identical executables.
 - FTLC compiling itself: the same executable as the released one, also eight times in a row with all cores.
 
 ## Numbers
 
 i7-1355U, pinned to one core with `taskset -c 0`, `-j1`, minimum of the runs. Other work ran on the machine, so wall
-times are good to about 1 %.
+times of whole compiles moved by more than the difference looked for; counts and ticks are given instead.
 
-| Compile | runs | C++ | Rux | difference |
-|---|---|---|---|---|
-| FTLC itself, `-O3` | 15 | 10,890 ms | 10,925 ms | +0.3 % |
-| FTLC itself, `-O0` | 15 | 2,101 ms | 2,111 ms | +0.5 % |
-| `all_headers.cpp`, `-O3` | 60 | 57.4 ms | 57.4 ms | +0.1 % |
-| `algorithms.cpp`, `-O3` | 60 | 22.7 ms | 22.5 ms | -0.8 % |
-
-User instructions for the first row rise by 0.26 % (48.11 to 48.24 billion). Peak memory rises from 1,304 to 1,314 MB.
-
-The replaced part, in FTLC compiling itself: 7,287 calls, 96 blocks and 364 words of sets per call on average. Time
-stamp counter ticks (2.61 GHz), minimum of 5:
+**The kernel alone** (the 7,287 recorded inputs replayed in a program built by FTLC, minimum of 60): the Rux call, with
+its export entry and the copy of the writable buffer in and out, now takes as long as FTLC's own loop.
 
 | | ticks | time |
 |---|---|---|
-| C++ loop | 82 M | 31 ms |
-| Rux, with the host's marshaling | 132 M | 51 ms |
-| of that, inside the call | 84 M | 32 ms |
-| of that, marshaling in `glue.h` (graph to arrays, sets copied together and back) | 48 M | 19 ms |
+| C++ loop | 48.3 M | 18.5 ms |
+| Rux call | 47.7 M | 18.3 ms |
+| Rux call, first version | 1.17 times the C++ loop | |
 
-The same 7,287 inputs, recorded and replayed in a separate program built by FTLC (minimum of 60):
+**Inside FTLC** compiling itself it is still slower (time stamp counter ticks at 2.61 GHz, minimum of 9, the three
+builds run in turn):
 
-| | ticks | time |
-|---|---|---|
-| C++ loop | 51.8 M | 19.8 ms |
-| Rux call (export entry, copy of the writable buffer in and out, loop) | 60.5 M | 23.2 ms |
+| | ticks | time | first version |
+|---|---|---|---|
+| C++ loop | 61.4 M | 23.5 ms | 61.4 M |
+| Rux with the host's marshaling | 114.1 M | 43.7 ms | 133.7 M |
+| of that, inside the call | 78.7 M | 30.2 ms | 87.3 M |
+| of that, marshaling in `glue.h` | 35.4 M | 13.6 ms | 46.5 M |
 
-So the Rux code with its boundary takes 1.17 times as long as FTLC's own code, and an export call with empty buffers
-costs 51 ticks (20 ns). The larger loss is on the host side: the graph is made of pointers and must be rewritten as
-indices for every call.
+So 1.86 times FTLC's own time, down from 2.18 in the same run. An earlier session measured 31 ms against 51 ms (1.6
+times) for the first version: the ratio depends on the load of the machine, the order does not. Of the whole compile,
+user instructions rise by 0.2 % (48.23 to 48.34 billion) and cycles are equal within 0.01 %.
 
-The replacement is not worth taking for speed: it makes this part slower, and the part is 0.25 % of a compile. It shows
-that the path works and what it lacks.
+**Parity inside FTLC is not reached and is not within reach for this module.** The call inside FTLC alone, with its
+cold caches, takes longer than the whole C++ loop, and the host must still walk the block graph to write the indices
+(about 6 ms of the marshaling, when measured alone). The C++ loop works on the graph as it is. No other hot part of
+FTLC has flat input: the profile is IR passes and register allocation over pointer structures.
+
+## What made the kernel faster
+
+- `live_in` is kept in an arena of its own, so `out |= in` reads one arena and writes another, which the x86-64
+  generator does four words at a time (SSE2). It is copied to the buffer at the end.
+- That rewrite did not run in any library: it was off in a program where some arena can grow, and the library runtime
+  has such arenas. `x6/oloop` no longer requires this (the loops read an arena's length when they run;
+  `rux/tests/rux/x64_vector_grow.rux`).
+- The second loop finds a change with `diff | (new ^ old)` in place of a branch and a store per word, and is skipped
+  for the common case of one word per block.
+- In the host: no `std::vector` for the graph, one offsets table, and buffers that are not set to zero.
+
+The second loop is still one word at a time. Unrolling it in the source (2 and 4 words) did not make it faster.
 
 ## What is not verified
 
@@ -78,8 +86,9 @@ checks:
 
 The entry of the export does check the buffers (null, length, overlap, the maximum of each region). A wrong graph or a
 mistake in the loop writes wrong memory inside the compiler. The same body built as a program (not a library) is refused
-with 49 obligations the kernel cannot show: 43 indices and 6 loop bounds. It would need a guard or an invariant at each
-place where an index is read from data.
+with 67 errors: 59 indices and 8 loop bounds (the first version had 49). It would need a guard or an invariant at
+each place where an index is read from data, and a guard inside a word loop keeps it from being done four words at a
+time. The library would still get no obligations (below), so this was not done.
 
 ## What Rux and its library interface lack for this
 
