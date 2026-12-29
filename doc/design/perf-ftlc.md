@@ -364,3 +364,21 @@ Số đo bằng `perf stat`, ghim một nhân hiệu năng, lấy lượt ít ch
 | lexer | 667 triệu | 637 triệu | 337 triệu | 333 triệu | 279 triệu |
 
 Các module khác gần như không đổi số lệnh máy. Chu kỳ của `liveness` xê dịch 2-4% khi mã trước nó ngắn đi vài byte (vòng lặp trong chỉ 8 lệnh, nhạy với vị trí mã). Bớt lệnh ở đây gần như không làm nhanh hơn: phần bị bớt không nằm trên chuỗi phụ thuộc dài nhất.
+
+## 15. `interp`: chép hàm nằm trên vòng gọi
+
+Đo theo chu kỳ cho thấy `interp` không chậm vì cache (gần như mọi lần đọc trúng L1, không có lỗi chuyển tiếp store sang load, sai nhánh bằng bản C++) mà vì chuỗi phụ thuộc và số lời gọi: bản Rux gọi hàm 65 triệu lần, `ftlc` 37 triệu lần. Trong đó `operand` và `binary` nằm trên vòng gọi `eval` → `binary` → `operand` → `eval`, nên trước đây không bao giờ được chép vào nơi gọi, dù tăng ngưỡng inline.
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Hàm trên vòng gọi cũng được chép, miễn mỗi vòng còn giữ một hàm được gọi thật (bản chép không chứa lại chính nó) và mọi bản chép vẫn trong ngưỡng cũ. Số frame và đơn vị frame vẫn đếm như khi còn gọi, nên trap 78 và 70 xảy ra đúng chỗ cũ | `x6/oanal` |
+
+Trên cùng máy, ghim một nhân hiệu năng, nhỏ nhất của 20 đến 30 lần: từ 775 còn 728 triệu chu kỳ (`ftlc` 440 triệu), lệnh máy từ 2,89 còn 2,71 tỉ. Bản thử bỏ hết kiểm tra lúc chạy: từ 677 còn 602 triệu chu kỳ.
+
+Đã thử, không giữ: nâng ngưỡng inline lên 200 node và 4000 node cho mọi bản chép (khi còn kiểm tra: nhanh thêm khoảng 4%; khi bỏ kiểm tra: khoảng 1,5%; trình biên dịch to thêm 40%).
+
+Với kiểm tra còn bật, phần "chờ backend" gần như hoàn toàn do ô đếm ngăn xếp: mỗi lời gọi đọc rồi ghi cùng một ô nhớ lúc vào và lúc ra.
+
+## Kiểm tra lúc chạy đã bỏ (29/12/2026)
+
+Theo quyết định của chủ dự án, mã x86-64 không còn kiểm tra an toàn lúc chạy (chỉ số, độ dài vùng nhớ, độ sâu lời gọi, stack, giới hạn vòng lặp, bảng hàm), dù chương trình đã được chứng minh hay chưa. `x64 --checks` giữ lại các kiểm tra để so sánh. Lỗi mà phần chứng minh không bắt được sẽ đọc hoặc ghi sai bộ nhớ.
