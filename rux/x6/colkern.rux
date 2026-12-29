@@ -1,0 +1,468 @@
+# rux/x6/colkern.rux: the AVX2 element loop of a columnar Func (a kernel fn over RegionColumn).
+# colfn (dyn.rux) calls vloop after the loop length, the bounds checks and the accumulator start values;
+# vloop runs steps of 8 and at most one of 4 and leaves 1 to 4 elements to the scalar loop of colfn, so
+# every node slot holds the values of the last element after the loop, as with the scalar loop alone.
+# Results are the same bit for bit: every instruction keeps the operand order, and element k of a
+# reduction goes to lane k & 7.
+#
+# A kernel is vectorized when its column stores are f64 and its values fit the registers: ymm0..ymm13
+# hold the accumulators (two per reduction) and the values, ymm14 and ymm15 broadcast the scalars.
+# Otherwise colfn's scalar loop runs all elements.
+#
+# The allocator walks the body in order; a value's register is free after its last reader, found by
+# scanning the body (kernels are short). Its state is in three globals that only the arena programs of
+# the other columnar path use (a program with functions has no such path): G_DEND the first element
+# node, G_FILT and G_GATH the node of each register.
+
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.colf
+use x6.colvec
+
+# 1 for f64x1 arithmetic that reads a reduction result directly or through other such nodes: scalar
+# code after the loop, not an element. The verifier takes no column operand in an f64x1 node, so this is
+# a node that comes after the first reduction and that no f64x4 or f64x8 node reads.
+fn post(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let ar = op == opcode::ADD || op == opcode::SUB || op == opcode::MUL || op == opcode::DIV
+  if !(ar && (base::nlane(r_image, r_globals, i) & 15) == 1) {
+    return 0
+  }
+  let fs = r_globals[defs::G_FSTART]
+  var j = fs + 1
+  var seen = 0
+  while j < i && seen == 0 {
+    let o = base::nop(r_image, r_globals, j)
+    if o == opcode::REDSUM || o == opcode::REDMAX || o == opcode::REDMIN {
+      seen = 1
+    }
+    j = j + 1
+  }
+  if seen == 0 {
+    return 0
+  }
+  j = i + 1
+  while j < r_globals[defs::G_NN] && base::nop(r_image, r_globals, j) != opcode::END {
+    if 1 < (base::nlane(r_image, r_globals, j) & 15) && reads(r_image, r_globals, j, i - fs) == 1 {
+      return 0
+    }
+    j = j + 1
+  }
+  return 1
+}
+
+fn isred(op: i64) -> i64 effects(none) {
+  return i64(op == opcode::REDSUM || op == opcode::REDMAX || op == opcode::REDMIN)
+}
+
+# 1 when node j (absolute) has the function-relative node x as a value operand
+fn reads(r_image: arena u8, r_globals: arena i64, j: i64, x: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, j)
+  let a = base::na(r_image, r_globals, j)
+  let b = base::nb(r_image, r_globals, j)
+  var r = 0
+  if op == opcode::ADD || op == opcode::SUB || op == opcode::MUL || op == opcode::DIV || op == opcode::SELECTZERO {
+    r = i64(a == x || b == x)
+  }
+  if isred(op) == 1 {
+    r = i64(a == x)
+  }
+  if op == opcode::RCOLST {
+    r = i64(b == x)
+  }
+  return r
+}
+
+# 1 when node j (absolute) is computed per element and has a value: a column load, or arithmetic in the
+# loop. Constants and the scalars before the loop are not: they are broadcast from their frame slots.
+fn valued(r_image: arena u8, r_globals: arena i64, j: i64, first: i64) -> i64 {
+  if j < first {
+    return 0
+  }
+  let op = base::nop(r_image, r_globals, j)
+  var r = 0
+  if op == opcode::RCOL || op == opcode::SELECTZERO {
+    r = 1
+  }
+  if op == opcode::ADD || op == opcode::SUB || op == opcode::MUL || op == opcode::DIV {
+    if base::nelem(r_image, r_globals, j) == 1 && post(r_image, r_globals, j) == 0 {
+      r = 1
+    }
+  }
+  return r
+}
+
+# the last node of the body that reads value j, or -1
+fn lastuse(r_image: arena u8, r_globals: arena i64, j: i64, end: i64) -> i64 {
+  let fs = r_globals[defs::G_FSTART]
+  var k = end - 1
+  while j < k {
+    if reads(r_image, r_globals, k, j - fs) == 1 {
+      return k
+    }
+    k = k - 1
+  }
+  return -1
+}
+
+# the number of reductions before node j
+fn redno(r_image: arena u8, r_globals: arena i64, j: i64) -> i64 {
+  var k = r_globals[defs::G_FSTART] + 1
+  var n = 0
+  while k < j {
+    n = n + isred(base::nop(r_image, r_globals, k))
+    k = k + 1
+  }
+  return n
+}
+
+# the number of values alive at once at most, or 99 when the body has a node the loop cannot take
+fn pressure(r_image: arena u8, r_globals: arena i64, r_regdecl: arena i64, first: i64) -> i64 {
+  let fs = r_globals[defs::G_FSTART]
+  let end = endof(r_image, r_globals)
+  var j = first
+  var most = 0
+  while j < end {
+    let op = base::nop(r_image, r_globals, j)
+    # && does not short-circuit: the operand of another node is no region slot
+    if op == opcode::RCOLST {
+      if base::res(r_regdecl, base::na(r_image, r_globals, j) & 65535) != 8 {
+        return 99
+      }
+    }
+    if valued(r_image, r_globals, j, first) == 1 && -1 < lastuse(r_image, r_globals, j, end) {
+      # the values defined at or before j and read after it
+      var live = 1
+      var k = first
+      while k < j {
+        if valued(r_image, r_globals, k, first) == 1 && j < lastuse(r_image, r_globals, k, end) {
+          live = live + 1
+        }
+        k = k + 1
+      }
+      if most < live {
+        most = live
+      }
+    }
+    j = j + 1
+  }
+  return most
+}
+
+# the End node of the Func at G_FSTART
+fn endof(r_image: arena u8, r_globals: arena i64) -> i64 {
+  var j = r_globals[defs::G_FSTART] + 1
+  while base::nop(r_image, r_globals, j) != opcode::END {
+    j = j + 1
+  }
+  return j
+}
+
+# the registers of the values: 9 bits per register, 0 free, else 1 + the node's offset from the first
+# element node (registers 0..6 in G_FILT, 7..13 in G_GATH)
+fn regnode(r_globals: arena i64, reg: i64) -> i64 {
+  var w = r_globals[defs::G_FILT]
+  if 6 < reg {
+    w = r_globals[defs::G_GATH]
+  }
+  return (w >> ((reg % 7) * 9)) & 511
+}
+
+fn setreg(r_globals: arena i64, reg: i64, v: i64) -> i64 {
+  let s = (reg % 7) * 9
+  let keep = (511 << s) ^ -1
+  if reg < 7 {
+    r_globals[defs::G_FILT] = (r_globals[defs::G_FILT] & keep) | (v << s)
+  } else {
+    r_globals[defs::G_GATH] = (r_globals[defs::G_GATH] & keep) | (v << s)
+  }
+  return 0
+}
+
+# the register that holds node j, or -1
+fn regof(r_globals: arena i64, rel: i64) -> i64 {
+  var k = 0
+  while k < 14 {
+    if regnode(r_globals, k) == rel + 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# the operand of value x (function-relative): its register, or a broadcast of its frame slot
+fn operand(r_image: arena u8, r_out: arena u8, r_globals: arena i64, x: i64, scratch: i64) -> i64 {
+  let first = r_globals[defs::G_DEND]
+  let j = x + r_globals[defs::G_FSTART]
+  var r = -1
+  if first <= j {
+    r = regof(r_globals, j - first)
+  }
+  if r < 0 {
+    colvec::vex(r_out, r_globals, colvec::Y2 | 0x190000, scratch, 0, colvec::mbp(base::nd(x)))
+    r = scratch
+  }
+  return r
+}
+
+# free the registers of the operands of node j that have their last reader at j
+fn release(r_image: arena u8, r_globals: arena i64, j: i64) -> i64 {
+  let first = r_globals[defs::G_DEND]
+  let end = endof(r_image, r_globals)
+  var k = 0
+  while k < 14 {
+    let v = regnode(r_globals, k)
+    if 0 < v {
+      if lastuse(r_image, r_globals, first + v - 1, end) == j {
+        setreg(r_globals, k, 0)
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# a free register for the value of node j (0 when nothing reads it: it is computed into ymm15)
+fn take(r_image: arena u8, r_globals: arena i64, j: i64) -> i64 {
+  if lastuse(r_image, r_globals, j, endof(r_image, r_globals)) < 0 {
+    return 15
+  }
+  var k = 0
+  while 0 < regnode(r_globals, k) {
+    k = k + 1
+  }
+  setreg(r_globals, k, j - r_globals[defs::G_DEND] + 1)
+  return k
+}
+
+# the slot of column node j (absolute), or -1
+fn colslot(r_image: arena u8, r_globals: arena i64, j: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, j)
+  var s = -1
+  if op == opcode::RCOL {
+    s = base::na(r_image, r_globals, j)
+  }
+  if op == opcode::RCOLST {
+    s = base::na(r_image, r_globals, j) & 65535
+  }
+  return s
+}
+
+# the register that holds the base of region slot `slot` through the loop (r8..r11, rsi, rdi for the
+# first six slots of the body), or 0 (rax, loaded at each use)
+fn gpr(r_image: arena u8, r_globals: arena i64, slot: i64) -> i64 {
+  var j = r_globals[defs::G_DEND]
+  var seen = 0
+  var n = 0
+  while base::nop(r_image, r_globals, j) != opcode::END {
+    let s = colslot(r_image, r_globals, j)
+    if -1 < s {
+      if s == slot {
+        seen = 1
+      }
+      # count a slot at its first node only
+      if seen == 0 && first_of(r_image, r_globals, j) == 1 {
+        n = n + 1
+      }
+    }
+    j = j + 1
+  }
+  var r = 0
+  if n < 4 {
+    r = 8 + n
+  }
+  if n == 4 {
+    r = 6
+  }
+  if n == 5 {
+    r = 7
+  }
+  return r
+}
+
+# 1 when no column node before j in the loop has j's slot
+fn first_of(r_image: arena u8, r_globals: arena i64, j: i64) -> i64 {
+  let s = colslot(r_image, r_globals, j)
+  var k = r_globals[defs::G_DEND]
+  var r = 1
+  while k < j {
+    if colslot(r_image, r_globals, k) == s {
+      r = 0
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# mov reg, [r15 + the base of region slot `slot`]
+fn loadbase(r_out: arena u8, r_globals: arena i64, reg: i64, slot: i64) -> i64 {
+  base::e1(r_out, r_globals, 0x49 | ((reg >> 3) << 2))
+  base::e1(r_out, r_globals, 0x8B)
+  base::e1(r_out, r_globals, 0x87 | ((reg & 7) << 3))
+  base::e4(r_out, r_globals, base::rdisp(slot, 0))
+  return 0
+}
+
+# the register with the base of region slot `slot` at this use
+fn regbase(r_image: arena u8, r_out: arena u8, r_globals: arena i64, slot: i64) -> i64 {
+  let r = gpr(r_image, r_globals, slot)
+  if r == 0 {
+    loadbase(r_out, r_globals, 0, slot)
+  }
+  return r
+}
+
+# the code of element node j for the step half `part` (elements rcx + 4*part ..)
+fn node(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, j: i64, part: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, j)
+  let a = base::na(r_image, r_globals, j)
+  let b = base::nb(r_image, r_globals, j)
+  let first = r_globals[defs::G_DEND]
+  if op == opcode::RCOLST {
+    let v = operand(r_image, r_out, r_globals, b, 14)
+    let bs = regbase(r_image, r_out, r_globals, a & 65535)
+    colvec::store(r_out, r_globals, colvec::mix(bs, 1, part << 5), v)
+    release(r_image, r_globals, j)
+  }
+  if valued(r_image, r_globals, j, first) == 1 {
+    if op == opcode::RCOL {
+      release(r_image, r_globals, j)
+      # a column that nothing reads has nothing to load: its bounds are checked before the loop
+      if -1 < lastuse(r_image, r_globals, j, endof(r_image, r_globals)) {
+        let t = take(r_image, r_globals, j)
+        let bs = regbase(r_image, r_out, r_globals, a)
+        if base::res(r_regdecl, a) == 8 {
+          colvec::load(r_out, r_globals, t, colvec::mix(bs, 1, part << 5))
+        } else {
+          # vpmovzxbq ymm_t, [base + rcx + 4*part]
+          colvec::vex(r_out, r_globals, colvec::Y2 | 0x320000, t, 0, colvec::mib(bs, 1, part << 2))
+        }
+      }
+    } else {
+      let s1 = operand(r_image, r_out, r_globals, a, 14)
+      let s2 = operand(r_image, r_out, r_globals, b, 15)
+      release(r_image, r_globals, j)
+      let t = take(r_image, r_globals, j)
+      if op == opcode::SELECTZERO {
+        # ymm14 = 0 - mask; the zero is in ymm15, and a broadcast value that was there is made again
+        if s1 == 14 {
+          colvec::yop(r_out, r_globals, 0xEF, 15, 15, 15)
+          colvec::yop(r_out, r_globals, 0xFB, 14, 15, 14)
+          if s2 == 15 {
+            colvec::vex(r_out, r_globals, colvec::Y2 | 0x190000, 15, 0, colvec::mbp(base::nd(b)))
+          }
+        } else {
+          colvec::yop(r_out, r_globals, 0xEF, 14, 14, 14)
+          colvec::yop(r_out, r_globals, 0xFB, 14, 14, s1)
+        }
+        colvec::yop(r_out, r_globals, 0xDB, t, 14, s2)
+      } else {
+        var vop = 0x58
+        if op == opcode::SUB {
+          vop = 0x5C
+        }
+        if op == opcode::MUL {
+          vop = 0x59
+        }
+        if op == opcode::DIV {
+          vop = 0x5E
+        }
+        colvec::yop(r_out, r_globals, vop, t, s1, s2)
+      }
+    }
+  }
+  if isred(op) == 1 {
+    var vop = 0x58
+    if op == opcode::REDMAX {
+      vop = 0x5F
+    }
+    if op == opcode::REDMIN {
+      vop = 0x5D
+    }
+    let v = operand(r_image, r_out, r_globals, a, 14)
+    let acc = 13 - (redno(r_image, r_globals, j) * 2 + part)
+    colvec::yop(r_out, r_globals, vop, acc, acc, v)
+    release(r_image, r_globals, j)
+  }
+  return 0
+}
+
+# the accumulators from the runtime block into registers (op 0x10) or back (op 0x11)
+fn accs(r_out: arena u8, r_globals: arena i64, nred: i64, op: i64) -> i64 {
+  var k = 0
+  while k < nred * 2 {
+    colvec::yop(r_out, r_globals, op, 13 - k, 0, colvec::mix(15, 4, colf::RT_ACC + (k << 5)))
+    k = k + 1
+  }
+  return 0
+}
+
+# the vector loop: returns 1 when it was written; then RT_COLK is the number of elements it did
+fn vloop(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64) -> i64 {
+  let fs = r_globals[defs::G_FSTART]
+  let end = endof(r_image, r_globals)
+  # the first element node: a column, or a reduction of a scalar
+  var first = fs + 1
+  while first < end && base::nop(r_image, r_globals, first) != opcode::RCOL && base::nop(r_image, r_globals, first) != opcode::RCOLST {
+    first = first + 1
+  }
+  let nred = redno(r_image, r_globals, end)
+  if 511 < end - first || 6 < nred || 14 - nred * 2 < pressure(r_image, r_globals, r_regdecl, first) {
+    return 0
+  }
+  r_globals[defs::G_DEND] = first
+  r_globals[defs::G_FILT] = 0
+  r_globals[defs::G_GATH] = 0
+  accs(r_out, r_globals, nred, 0x10)
+  # xor ecx, ecx; mov rdx, [r15 + RT_COLN]
+  base::eh(r_out, r_globals, 0x31C9, 2)
+  base::r15op(r_out, r_globals, "0x8B", defs::RDX, defs::RT_COLN)
+  var m = first
+  while m < end {
+    let slot = colslot(r_image, r_globals, m)
+    if -1 < slot && first_of(r_image, r_globals, m) == 1 {
+      let r = gpr(r_image, r_globals, slot)
+      if r != 0 {
+        loadbase(r_out, r_globals, r, slot)
+      }
+    }
+    m = m + 1
+  }
+  colvec::align(r_out, r_globals)
+  let top = base::pos(r_globals)
+  # lea rax, [rcx + 8]; cmp rax, rdx; jge out
+  base::eh(r_out, r_globals, 0x488D4108, 4)
+  base::eh(r_out, r_globals, 0x4839D0, 3)
+  let out = base::jcc(r_out, r_globals, 0x8D)
+  var part = 0
+  while part < 2 {
+    var j = fs + 1
+    while j < end {
+      node(r_image, r_out, r_globals, r_regdecl, j, part)
+      j = j + 1
+    }
+    part = part + 1
+  }
+  # add rcx, 8
+  base::eh(r_out, r_globals, 0x4883C108, 4)
+  base::patch(r_out, base::jmp(r_out, r_globals), top)
+  base::patch_here(r_out, r_globals, out)
+  # one step of 4 when more than 4 are left: lea rax, [rcx + 4]; cmp rax, rdx; jge; add rcx, 4
+  base::eh(r_out, r_globals, 0x488D4104, 4)
+  base::eh(r_out, r_globals, 0x4839D0, 3)
+  let last = base::jcc(r_out, r_globals, 0x8D)
+  var k = fs + 1
+  while k < end {
+    node(r_image, r_out, r_globals, r_regdecl, k, 0)
+    k = k + 1
+  }
+  base::eh(r_out, r_globals, 0x4883C104, 4)
+  base::patch_here(r_out, r_globals, last)
+  accs(r_out, r_globals, nred, 0x11)
+  base::r15op(r_out, r_globals, "0x89", defs::RCX, defs::RT_COLK)
+  # vzeroupper
+  base::eh(r_out, r_globals, 0xC5F877, 3)
+  return 1
+}

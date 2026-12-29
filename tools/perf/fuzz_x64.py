@@ -530,8 +530,8 @@ class Gen:
                      "  while k < len(box) @bound(16) {", "    if 0 <= k {", "      if k < len(box) {",
                      "        s = s * 31 + box[k]", "      }", "    }", "    k += 1", "  }", "  return s", "}", ""]
         if RESIZE:
-            text[-1:-1] = ["arena grw: i64 slot 7 min 0 max 40", "arena txt: u8 slot 8 min 0 max 600",
-                           "arena alt: i64 slot 9 min 0 max 40", "arena alt2: i64 slot 10 min 0 max 40"]
+            text[-1:-1] = ["arena grw: i64 slot 20 min 0 max 40", "arena txt: u8 slot 21 min 0 max 600",
+                           "arena alt: i64 slot 22 min 0 max 40", "arena alt2: i64 slot 23 min 0 max 40"]
         recursive = FLOW and r.random() < 0.5
         if FLOW:
             text += self.tables()
