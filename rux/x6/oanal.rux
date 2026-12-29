@@ -20,18 +20,46 @@ const INLINE_NODES = 80
 # depth passes 4096
 const LIGHT_NODES = 184
 
-# 1 when the program can be optimized: functions only, no channel, task, FFI or vector node
+# 1 when the channel `slot` carries regions (the kind byte of its ChanDecl, proof rule 13)
+fn region_chan(r_image: arena u8, r_globals: arena i64, slot: i64) -> i64 {
+  var k = 0
+  var found = 0
+  while k < r_globals[defs::G_NP] {
+    if base::pf(r_image, r_globals, k, 0) == 13 && base::pf(r_image, r_globals, k, 1) == slot {
+      found = i64((base::pf(r_image, r_globals, k, 4) & 255) == 1)
+    }
+    k = k + 1
+  }
+  return found
+}
+
+# 1 when the program can be optimized: functions only, no vector node. Channel, task and FFI nodes are opaque
+# instructions: the old generator emits them between the optimized ones.
 fn usable(r_image: arena u8, r_globals: arena i64) -> i64 {
   var i = 0
   var ok = 1
-  r_globals[ocom::G_FIXED] = 1
+  r_globals[ocom::G_VARLEN] = 0
   while i < r_globals[defs::G_NN] {
     let op = base::nop(r_image, r_globals, i)
     # these write arena lengths
-    if op == opcode::RNEW || op == opcode::RGROW || op == opcode::RFREE || op == opcode::RDROP || op == opcode::RMOVE || op == opcode::RLEASE || op == 0x01 || op == 0x03 || op == 0x04 || op == 0x20 || op == 0x23 {
-      r_globals[ocom::G_FIXED] = 0
+    if op == opcode::RNEW || op == opcode::RGROW || op == opcode::RFREE || op == opcode::RDROP || op == opcode::RMOVE {
+      let slot = base::na(r_image, r_globals, i)
+      r_globals[ocom::G_VARLEN] = r_globals[ocom::G_VARLEN] | (1 << (slot & 63))
+      if op == opcode::RMOVE {
+        r_globals[ocom::G_VARLEN] = r_globals[ocom::G_VARLEN] | (1 << (base::nb(r_image, r_globals, i) & 63))
+      }
     }
-    if (0x84 < op && op < 0x93) || op == opcode::CHANRECVRES || op == opcode::CHANTRYRECVRES || op == opcode::RCOL || op == opcode::RCOLST {
+    # the columnar nodes name arenas in other ways
+    if op == 0x01 || op == 0x03 || op == 0x04 || op == 0x20 || op == 0x23 {
+      r_globals[ocom::G_VARLEN] = -1
+    }
+    # a send moves the region away and a receive fills it: the length of the slot is not the declared one
+    if (opcode::CHANSEND <= op && op <= opcode::CHANTRYRECV) || op == opcode::CHANRECVRES || op == opcode::CHANTRYRECVRES {
+      if region_chan(r_image, r_globals, base::na(r_image, r_globals, i)) == 1 {
+        r_globals[ocom::G_VARLEN] = r_globals[ocom::G_VARLEN] | (1 << (base::nb(r_image, r_globals, i) & 63))
+      }
+    }
+    if op == opcode::RCOL || op == opcode::RCOLST {
       ok = 0
     }
     i = i + 1
@@ -66,6 +94,7 @@ fn opaque(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
   }
   let value = op == opcode::CONSTI64 || op == opcode::CONSTF64 || op == opcode::LOCALGET || op == opcode::LOCALSET
   let mem = op == opcode::RLOAD || op == opcode::RSTORE || op == opcode::RLEN || op == opcode::RLEASE || op == opcode::RENDLEASE
+  let size = op == opcode::RNEW || op == opcode::RGROW || op == opcode::RFREE || op == opcode::RDROP || op == opcode::RMOVE
   let flow = (0x4F < op && op < 0x57) || op == opcode::RETURN || op == opcode::CALL || op == opcode::BRTABLE || op == opcode::CALLIND
   if op == opcode::CALLARG {
     let next = base::nop(r_image, r_globals, i + 1)
@@ -73,7 +102,7 @@ fn opaque(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
   }
   let uns = opcode::MULHIU <= op && op <= opcode::LOADLE64
   let scan = opcode::LOADBE32 <= op && op <= opcode::ROTR32
-  return i64(!(value || mem || flow || uns || scan))
+  return i64(!(value || mem || size || flow || uns || scan))
 }
 
 # 1 when a depth of br_table `id` reaches `out`, the level of the function
@@ -227,6 +256,19 @@ fn light(r_globals: arena i64, r_fi: arena i64) -> i64 {
   return 0
 }
 
+# 1 when the program starts tasks, whose stacks are 8 MiB (rux/rt/sys.S TSTK) and not 64 MiB
+fn spawns(r_image: arena u8, r_globals: arena i64) -> i64 {
+  var i = 0
+  var found = 0
+  while i < r_globals[defs::G_NN] {
+    if base::nop(r_image, r_globals, i) == opcode::TASKSPAWN {
+      found = 1
+    }
+    i = i + 1
+  }
+  return found
+}
+
 # mark the functions small and simple enough to be copied into their callers. When the call stack is checked
 # at run time, only a function that calls nothing and holds no loop is copied, and only when the frame units need
 # no count: the copy keeps the check of the depth (I_DEPTHCHK).
@@ -263,6 +305,16 @@ fn inlinable(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: 
 fn program(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: arena i64, r_fi: arena i64) -> i64 {
   scan(r_image, r_globals, r_funcs, r_match, r_fi)
   r_globals[ocom::G_CHECKS] = depth(r_image, r_globals, r_funcs, r_fi)
+  # A frame written here can be larger than the units it counts for (fresh vregs of the rewrites), and a task has
+  # 8 MiB of stack, not 64 MiB: when tasks are started and the depth is not known, the node by node generator,
+  # whose frames the units bound, takes the whole program.
+  if r_globals[ocom::G_CHECKS] != 0 && spawns(r_image, r_globals) == 1 {
+    var fid = 0
+    while fid < len(r_fi) / 8 {
+      r_fi[fid * 8 + FI_CAP] = 0
+      fid = fid + 1
+    }
+  }
   light(r_globals, r_fi)
   inlinable(r_image, r_globals, r_funcs, r_fi)
   return 0
