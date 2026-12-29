@@ -411,3 +411,30 @@ Các module khác không đổi quá nhiễu đo.
 - `scan`: nạp ba thanh ghi kim của `find_byte3` từ hằng số thay cho dãy `pshufd` mỗi lần gọi. Bớt 10 triệu lệnh máy, chu kỳ không giảm. Một số đo lẻ cho thấy giảm 10% không lặp lại được.
 - `lexer`: đổi chuỗi `if` theo lớp ký tự thành `switch` trong bản chuyển: số lần sai nhánh và chu kỳ như cũ.
 - `lexer`: tính độ dài tên không rẽ nhánh trong bản chuyển (FTLC dùng SSE2 ở đó): bớt 0,6 triệu lần sai nhánh, thêm 100 triệu lệnh máy, chu kỳ chỉ giảm 1%.
+
+## Tách khoảng sống ở vòng lặp (29/12/2026)
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Sau lần cấp thanh ghi đầu, giá trị phải nằm trên stack mà một vòng lặp không gọi hàm có đọc hoặc ghi được một bản riêng cho vòng đó: chép vào trước vòng, ghi ngược sau mỗi lần gán nếu còn đọc sau vòng. Cấp thanh ghi lại; cặp nào cả hai bên đều không được thanh ghi thì nhập lại như cũ. Chỉ áp dụng cho vòng ngoài cùng không có lời gọi, không có node của bộ sinh mã cũ, chỉ vào từ đầu vòng | `x6/osplit` |
+
+Đo bằng `perf stat`, ghim một nhân hiệu năng, ít chu kỳ nhất trong 20 lần:
+
+| Module | Chu kỳ trước | Chu kỳ sau | Chu kỳ ftlc |
+|---|---:|---:|---:|
+| hasher | 231 triệu | 222 triệu | 207 triệu |
+| hashmap | 452 triệu | 440 triệu | 439 triệu |
+| regalloc | 407 triệu | 404 triệu | 375 triệu |
+| lexer | 336 triệu | 337 triệu | 279 triệu |
+| lvn | 429 triệu | 426 triệu | 379 triệu |
+| interp | 511 triệu | 512 triệu | 444 triệu |
+
+Mức tăng nhỏ: CPU đo (Raptor Lake) chuyển tiếp ghi rồi đọc trên stack gần như miễn phí, nên bỏ được ghi-đọc trong vòng lặp không bớt nhiều chu kỳ.
+
+Phần chênh còn lại, theo bộ đếm của CPU:
+
+- `interp`: số lệnh và số lần sai nhánh gần bằng bản của ftlc, chênh nằm ở phía nạp lệnh (front-end), tức cách xếp mã.
+- `lvn`: chênh nằm ở số micro-op phải chạy (nhiều hơn khoảng 30%), rải trên nhiều chỗ.
+- `lexer`: sai nhánh nhiều hơn (6,3 so với 4,5 triệu); ftlc phân lớp ký tự bằng bảng nhảy, bản Rux là chuỗi `if`.
+
+Đã thử, không giữ: thêm lượt tách thứ hai ở vòng lặp trong cùng (chu kỳ không đổi).
