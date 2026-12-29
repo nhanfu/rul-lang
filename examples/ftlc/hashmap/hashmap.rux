@@ -2,82 +2,94 @@
 # Rux port of a symbol table on FTLC's hash map and growable vector: the core of __ftl_otable
 # (src/rt/prelude/unordered.hpp; UnorderedMap in src/support/containers.h is only an alias of
 # std::unordered_map) and ThinVec<u64> (src/support/containers.h).
-# Same layout as the C++ side: a node is 5 words (key, value, next in the bucket, next and previous in the
-# order of insertion) and a vector is one block with its size and capacity in the first word. A pointer is the
-# index of the first word in the arena; 0 is the null pointer (heap[0] stays 0: the empty vector of ThinVec).
-# A block of a vector is 4 << k words, as ThinVec's rounding to 16 bytes gives; `freed` is the free list
-# of each size, in place of malloc and free.
+# A node is a number, 1 to 16384, and its fields (key, value, next in the bucket, next and previous in the order of
+# insertion) are in one arena each; 0 is the null pointer. A vector is one block of `heap` with its size and capacity in
+# the first word, as on the C++ side; a pointer to it is the index of that word (heap[0] stays 0: the empty vector of
+# ThinVec). A block is 4 << k words, as ThinVec's rounding to 16 bytes gives; `freed` is the free list of each size, in
+# place of malloc and free. Arenas that hold pointers have a `range`, so the proof knows that a pointer read from them
+# is inside the arenas it indexes; `heap` has twice the room that the run takes, since a pointer plus a size must be in it.
 cap STDIO|DIVERGE
 
-arena node: i64 slot 0 len 81925
-arena bucket: i64 slot 1 len 65536
+arena node_key: i64 slot 0 len 16385
+arena node_val: i64 slot 8 len 16385
+arena node_bn: i64 slot 9 len 16385 range 0..16385
+arena node_next: i64 slot 10 len 16385 range 0..16385
+arena node_prev: i64 slot 11 len 16385 range 0..16385
+arena bucket: i64 slot 1 len 65536 range 0..16385
 arena tab: i64 slot 2 len 8
+# the first and last node of the order of insertion, and the free nodes
+arena ends: i64 slot 12 len 3 range 0..16385
 arena names: i64 slot 3 len 16384
-arena uses: i64 slot 4 len 16385
-arena heap: i64 slot 5 len 4194304
-arena freed: i64 slot 6 len 64
+arena uses: i64 slot 4 len 16385 range 0..PTRS
+arena heap: i64 slot 5 len 8388608
+arena freed: i64 slot 6 len 64 range 0..PTRS
 arena outb: u8 slot 7 len 64
 
+const PTRS = 4194304
+const PTR_MASK = 4194303
 const NAMES = 16384
 const OPS = 6000000
 const MUL = -7130207206358921105
 const M32 = 4294967295
 
-# node
-const KEY = 0
-const VAL = 1
-const BN = 2
-const NEXT = 3
-const PREV = 4
-const NODE = 5
 
 # tab
 const T_NB = 0
 const T_SH = 1
 const T_N = 2
-const T_HEAD = 3
-const T_TAIL = 4
-const T_SPARE = 5
 const T_BRK = 6
+
+# ends
+const E_HEAD = 0
+const E_TAIL = 1
+const E_SPARE = 2
 
 # the vector `log` is the last element of uses
 const LOG = 16384
 
-fn find_code(k: i64, c: i64) -> i64 {
-  var p = bucket[c >> tab[T_SH]]
-  while p != 0 {
-    if node[p + KEY] == k {
+fn find_code(k: i64, c: i64) -> i64
+  ensures 0 <= result && result < 16385
+{
+  var p = bucket[(c >> tab[T_SH]) & 65535]
+  while p != 0 invariant 0 <= p && p < 16385 {
+    if node_key[p] == k {
       return p
     }
-    p = node[p + BN]
+    p = node_bn[p]
   }
   return 0
 }
 
-fn place(p: i64, c: i64) -> i64 {
-  let q = c >> tab[T_SH]
-  node[p + BN] = bucket[q]
+fn place(p: i64, c: i64) -> i64
+  requires 0 <= p && p < 16385
+{
+  let q = (c >> tab[T_SH]) & 65535
+  node_bn[p] = bucket[q]
   bucket[q] = p
   return 0
 }
 
-fn unplace(p: i64, c: i64) -> i64 {
-  let q = c >> tab[T_SH]
+fn unplace(p: i64, c: i64) -> i64
+  requires 0 <= p && p < 16385
+{
+  let q = (c >> tab[T_SH]) & 65535
   var at = bucket[q]
   if at == p {
-    bucket[q] = node[p + BN]
+    bucket[q] = node_bn[p]
     return 0
   }
-  while node[at + BN] != p {
-    at = node[at + BN]
+  while node_bn[at] != p invariant 0 <= at && at < 16385 {
+    at = node_bn[at]
   }
-  node[at + BN] = node[p + BN]
+  node_bn[at] = node_bn[p]
   return 0
 }
 
-fn reindex(cnt: i64) -> i64 {
+fn reindex(cnt: i64) -> i64
+  requires 0 <= cnt && cnt <= 65536
+{
   var i = 0
-  while i < cnt {
+  while i < cnt invariant 0 <= i {
     bucket[i] = 0
     i += 1
   }
@@ -89,105 +101,119 @@ fn reindex(cnt: i64) -> i64 {
   }
   tab[T_NB] = cnt
   tab[T_SH] = sh
-  var p = tab[T_TAIL]
-  while p != 0 {
-    place(p, node[p + KEY] * MUL)
-    p = node[p + PREV]
+  var p = ends[E_TAIL]
+  while p != 0 invariant 0 <= p && p < 16385 {
+    place(p, node_key[p] * MUL)
+    p = node_prev[p]
   }
   return 0
 }
 
 # insert a key that is not there, c its code
 fn attach(k: i64, v: i64, c: i64) -> i64 {
-  if tab[T_NB] <= tab[T_N] {
-    reindex(tab[T_NB] * 2)
+  let nb = tab[T_NB]
+  if nb <= tab[T_N] && 0 <= nb && nb <= 32768 {
+    reindex(nb * 2)
   }
-  let nd = tab[T_SPARE]
-  tab[T_SPARE] = node[nd + BN]
-  node[nd + KEY] = k
-  node[nd + VAL] = v
-  node[nd + NEXT] = 0
-  let tail = tab[T_TAIL]
-  node[nd + PREV] = tail
+  let nd = ends[E_SPARE]
+  ends[E_SPARE] = node_bn[nd]
+  node_key[nd] = k
+  node_val[nd] = v
+  node_next[nd] = 0
+  let tail = ends[E_TAIL]
+  node_prev[nd] = tail
   if tail != 0 {
-    node[tail + NEXT] = nd
+    node_next[tail] = nd
   } else {
-    tab[T_HEAD] = nd
+    ends[E_HEAD] = nd
   }
-  tab[T_TAIL] = nd
+  ends[E_TAIL] = nd
   place(nd, c)
   tab[T_N] += 1
   return 0
 }
 
-fn erase(p: i64) -> i64 {
-  unplace(p, node[p + KEY] * MUL)
-  let prev = node[p + PREV]
-  let nxt = node[p + NEXT]
+fn erase(p: i64) -> i64
+  requires 0 <= p && p < 16385
+{
+  unplace(p, node_key[p] * MUL)
+  let prev = node_prev[p]
+  let nxt = node_next[p]
   if prev != 0 {
-    node[prev + NEXT] = nxt
+    node_next[prev] = nxt
   } else {
-    tab[T_HEAD] = nxt
+    ends[E_HEAD] = nxt
   }
   if nxt != 0 {
-    node[nxt + PREV] = prev
+    node_prev[nxt] = prev
   } else {
-    tab[T_TAIL] = prev
+    ends[E_TAIL] = prev
   }
   tab[T_N] -= 1
-  node[p + BN] = tab[T_SPARE]
-  tab[T_SPARE] = p
+  node_bn[p] = ends[E_SPARE]
+  ends[E_SPARE] = p
   return 0
 }
 
 # ThinVec::grow for the block at h (0 for none): twice the room, the old block to the free list
-fn vec_grow(h: i64) -> i64 {
+fn vec_grow(h: i64) -> i64
+  requires 0 <= h && h < PTRS
+  ensures 0 <= result && result < PTRS
+{
   var cap = 3
   var size = 0
   var k = 2
   if h != 0 {
-    size = heap[h] & M32
+    size = heap[h] & PTR_MASK
     let old = heap[h] >> 32
     cap = old * 2 + 1
-    while (1 << k) <= old {
+    while k < 40 && (1 << k) <= old @bound(38) invariant 2 <= k && k <= 40 {
       k += 1
     }
     k += 1
   }
+  # what is known of a variable set in a branch is lost after it: the masks change nothing and give the range back
+  k = k & 63
   var to = freed[k]
   if to != 0 {
-    freed[k] = heap[to]
+    freed[k] = heap[to] & PTR_MASK
   } else {
-    to = tab[T_BRK]
+    to = tab[T_BRK] & PTR_MASK
     tab[T_BRK] = to + (1 << k)
   }
+  to = to & PTR_MASK
+  size = size & PTR_MASK
   var i = 1
-  while i <= size {
+  while i <= size invariant 1 <= i {
     heap[to + i] = heap[h + i]
     i += 1
   }
   heap[to] = size | (cap << 32)
   if h != 0 {
-    heap[h] = freed[k - 1]
-    freed[k - 1] = h
+    heap[h] = freed[(k - 1) & 63]
+    freed[(k - 1) & 63] = h
   }
   return to
 }
 
-fn push_slow(v: i64, x: i64) -> i64 {
+fn push_slow(v: i64, x: i64) -> i64
+  requires 0 <= v && v < 16385
+{
   let h = vec_grow(uses[v])
   uses[v] = h
   let w = heap[h] + 1
   heap[h] = w
-  heap[h + (w & M32)] = x
+  heap[h + (w & PTR_MASK)] = x
   return 0
 }
 
 # ThinVec::push_back on the vector v
-fn push(v: i64, x: i64) -> i64 {
+fn push(v: i64, x: i64) -> i64
+  requires 0 <= v && v < 16385
+{
   let h = uses[v]
   let w = heap[h]
-  let n = w & M32
+  let n = w & PTR_MASK
   if n == (w >> 32) {
     return push_slow(v, x)
   }
@@ -223,20 +249,20 @@ fn print_u(x: i64) -> i64 {
 fn leave(sum: i64) -> i64 {
   var acc = sum
   var k = 0
-  while k < 4 {
+  while k < 4 @bound(4) invariant 0 <= k && k <= 4 {
     let h = uses[LOG]
     let w = heap[h]
-    let n = w & M32
+    let n = w & PTR_MASK
     if n == 0 {
       return acc
     }
     let key = heap[h + n]
     heap[h] = w - 1
     let p = find_code(key, key * MUL)
-    let u = uses[node[p + VAL] & (NAMES - 1)]
-    let size = heap[u] & M32
+    let u = uses[node_val[p] & (NAMES - 1)]
+    let size = heap[u] & PTR_MASK
     var i = 1
-    while i <= size {
+    while i <= size invariant 1 <= i {
       acc = acc * 31 + heap[u + i]
       i += 1
     }
@@ -251,18 +277,18 @@ entry fn main() -> i64 {
   var seed = 88172645463325252
   var acc = 0
   var i = 0
-  while i < NAMES {
+  while i < NAMES invariant 0 <= i && i <= NAMES {
     seed = next(seed)
     names[i] = seed
     i += 1
   }
   tab[T_BRK] = 1
   i = NAMES
-  while 0 < i {
+  while 0 < i invariant 0 <= i && i <= NAMES {
     i -= 1
-    let p = NODE + i * NODE
-    node[p + BN] = tab[T_SPARE]
-    tab[T_SPARE] = p
+    let p = i + 1
+    node_bn[p] = ends[E_SPARE]
+    ends[E_SPARE] = p
   }
   reindex(16)
   var r = 0
@@ -278,7 +304,7 @@ entry fn main() -> i64 {
         attach(key, id, c)
         push(LOG, key)
       } else {
-        node[p + VAL] = node[p + VAL] ^ NAMES
+        node_val[p] = node_val[p] ^ NAMES
       }
     } else if op == 6 {
       acc = leave(acc)
@@ -286,7 +312,7 @@ entry fn main() -> i64 {
       let key = names[id]
       let p = find_code(key, key * MUL)
       if p != 0 {
-        let v = node[p + VAL]
+        let v = node_val[p]
         acc += v
         if op < 16 {
           push(v & (NAMES - 1), r)
@@ -297,10 +323,10 @@ entry fn main() -> i64 {
     }
     r += 1
   }
-  var p = tab[T_HEAD]
-  while p != 0 {
-    acc = (acc ^ node[p + VAL]) * 1099511628211
-    p = node[p + NEXT]
+  var p = ends[E_HEAD]
+  while p != 0 invariant 0 <= p && p < 16385 {
+    acc = (acc ^ node_val[p]) * 1099511628211
+    p = node_next[p]
   }
   acc += tab[T_N]
   print_u(acc)
