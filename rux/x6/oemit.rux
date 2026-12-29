@@ -1,5 +1,7 @@
 # rux/x6/oemit.rux: x86_64 machine code for the instructions of x6/ocom after x6/ora. rax, rcx and rdx are
-# scratch; rbx, rsi, rdi and r8 to r14 hold vregs; r15 is the runtime block, as in the old generator. Every
+# scratch; rbx, rsi, rdi and r8 to r14 hold vregs; r15 is the runtime block, as in the old generator. The
+# vregs of f64 instructions are in xmm6 to xmm15, with xmm0 and xmm1 as scratch; the old generator and the
+# blobs of x6/intrin write xmm0 to xmm5 only, so only an optimized function has to keep the others. Every
 # function saves the registers it writes, so a call keeps them. r_vi holds the register and live range of
 # each vreg; r_lab holds 2 words per label (code position or -1, first fixup or -1); r_fix 2 words per
 # forward jump (position of its rel32, next).
@@ -9,11 +11,16 @@ use x6.base
 use x6.ocom
 use x6.intrin
 use x6.pe
+use x6.osse
+use x6.odiv
 
 const RAX = 0
 const RCX = 1
 const RDX = 2
+# the general registers, and with the xmm registers
 const ALL_REGS = 0x3FF
+const ALL = 0xFFFFF
+const NGPR = 10
 
 # the x86 number of allocatable register k
 fn phys(k: i64) -> i64 effects(none) {
@@ -30,13 +37,22 @@ fn home(v: i64) -> i64 effects(none) {
   return (v + 1) * (-8)
 }
 
-# the register of vreg v, or -1
+# the general register of vreg v, or -1
 fn reg(r_vi: arena i64, v: i64) -> i64 {
   let k = r_vi[v * 8 + ocom::V_REG]
-  if k < 0 {
+  if k < 0 || NGPR <= k {
     return -1
   }
   return phys(k)
+}
+
+# the xmm register of vreg v, or -1
+fn xr(r_vi: arena i64, v: i64) -> i64 {
+  let k = r_vi[v * 8 + ocom::V_REG]
+  if k < NGPR {
+    return -1
+  }
+  return k - NGPR + 6
 }
 
 fn rex(r_out: arena u8, r_globals: arena i64, w: i64, r: i64, x: i64, b: i64) -> i64 {
@@ -91,6 +107,10 @@ fn with(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, op: i64, r: i64,
 
 # mov r, v
 fn load(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, r: i64, v: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    osse::to_gpr(r_out, r_globals, r, xr(r_vi, v))
+    return 0
+  }
   if reg(r_vi, v) != r {
     with(r_out, r_globals, r_vi, 0x8B, r, v)
   }
@@ -99,6 +119,10 @@ fn load(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, r: i64, v: i64) 
 
 # mov v, r
 fn store(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, v: i64, r: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    osse::from_gpr(r_out, r_globals, xr(r_vi, v), r)
+    return 0
+  }
   let h = reg(r_vi, v)
   if -1 < h {
     if h != r {
@@ -112,6 +136,198 @@ fn store(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, v: i64, r: i64)
 
 fn fits32(c: i64) -> i64 effects(none) {
   return i64(-2147483648 <= c && c <= 2147483647)
+}
+
+# movq x, v
+fn fload(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, x: i64, v: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    osse::move(r_out, r_globals, x, xr(r_vi, v))
+  } else if -1 < reg(r_vi, v) {
+    osse::from_gpr(r_out, r_globals, x, reg(r_vi, v))
+  } else {
+    osse::from_mem(r_out, r_globals, x, home(v))
+  }
+  return 0
+}
+
+# movq v, x
+fn fstore(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, v: i64, x: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    osse::move(r_out, r_globals, xr(r_vi, v), x)
+  } else if -1 < reg(r_vi, v) {
+    osse::to_gpr(r_out, r_globals, reg(r_vi, v), x)
+  } else {
+    osse::to_mem(r_out, r_globals, home(v), x)
+  }
+  return 0
+}
+
+# the xmm register holding v: its own, else `scratch`
+fn fuse_reg(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, v: i64, scratch: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    return xr(r_vi, v)
+  }
+  fload(r_out, r_globals, r_vi, scratch, v)
+  return scratch
+}
+
+# the instruction `ins` of x6/osse on x and v: v from its xmm register, its home, or through xmm1
+fn fwith(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, ins: i64, x: i64, v: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    osse::reg_reg(r_out, r_globals, ins, x, xr(r_vi, v))
+  } else if -1 < reg(r_vi, v) {
+    osse::from_gpr(r_out, r_globals, 1, reg(r_vi, v))
+    osse::reg_reg(r_out, r_globals, ins, x, 1)
+  } else {
+    osse::reg_mem(r_out, r_globals, ins, x, home(v))
+  }
+  return 0
+}
+
+# Add, Sub, Mul, Div of f64. The operands are not swapped: with two NaNs the result has the bits of the
+# first, as in the old generator
+fn fbin(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let d = r_ir[i * 8 + 1]
+  let a = r_ir[i * 8 + 2]
+  let b = r_ir[i * 8 + 3]
+  let op = r_ir[i * 8 + 4]
+  var code = osse::ADDSD
+  if op == opcode::SUB {
+    code = osse::SUBSD
+  }
+  if op == opcode::MUL {
+    code = osse::MULSD
+  }
+  if op == opcode::DIV {
+    code = osse::DIVSD
+  }
+  var t = xr(r_vi, d)
+  if t < 0 {
+    t = 0
+  }
+  # the destination is b's register and not a's: compute aside
+  if xr(r_vi, b) == t {
+    if xr(r_vi, a) != t {
+      t = 0
+    }
+  }
+  fload(r_out, r_globals, r_vi, t, a)
+  fwith(r_out, r_globals, r_vi, code, t, b)
+  fstore(r_out, r_globals, r_vi, d, t)
+  return 0
+}
+
+# ucomisd a, b of an I_FCMP or a float I_JCC
+fn fcompare(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let x = fuse_reg(r_out, r_globals, r_vi, r_ir[i * 8 + 2], 0)
+  fwith(r_out, r_globals, r_vi, osse::UCOMISD, x, r_ir[i * 8 + 3])
+  return 0
+}
+
+# `>` is seta (NaN: false); `==` is cmpeqsd (ucomisd would need ZF and no PF, unordered sets both)
+fn fcmp(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let d = r_ir[i * 8 + 1]
+  if r_ir[i * 8 + 4] == ocom::F_EQ {
+    # cmpeqsd gives all ones for equal (never with a NaN): movq eax; and eax, 1
+    fload(r_out, r_globals, r_vi, 0, r_ir[i * 8 + 2])
+    fwith(r_out, r_globals, r_vi, osse::CMPSD, 0, r_ir[i * 8 + 3])
+    base::e1(r_out, r_globals, 0)
+    osse::to_gpr(r_out, r_globals, RAX, 0)
+    base::eh(r_out, r_globals, 0x83E001, 3)
+    store(r_out, r_globals, r_vi, d, RAX)
+    return 0
+  }
+  fcompare(r_out, r_globals, r_ir, r_vi, i)
+  base::e1(r_out, r_globals, 0x0F)
+  base::e1(r_out, r_globals, r_ir[i * 8 + 5] >> 8)
+  base::e1(r_out, r_globals, 0xC0)
+  zext_al(r_out, r_globals)
+  store(r_out, r_globals, r_vi, d, RAX)
+  return 0
+}
+
+# the conversions to f64 and the rounding to single precision
+fn convert(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let d = r_ir[i * 8 + 1]
+  let a = r_ir[i * 8 + 2]
+  var t = xr(r_vi, d)
+  if t < 0 {
+    t = 0
+  }
+  if r_ir[i * 8 + 4] == ocom::CV_I2F {
+    # cvtsi2sd keeps the high half of t: clear it, so that t does not wait for its old value
+    osse::zero(r_out, r_globals, t)
+    if -1 < reg(r_vi, a) {
+      osse::reg_reg(r_out, r_globals, osse::CVTSI2SD, t, reg(r_vi, a))
+    } else {
+      osse::reg_mem(r_out, r_globals, osse::CVTSI2SD, t, home(a))
+    }
+  } else {
+    fload(r_out, r_globals, r_vi, t, a)
+    osse::reg_reg(r_out, r_globals, osse::CVTSD2SS, t, t)
+    osse::reg_reg(r_out, r_globals, osse::CVTSS2SD, t, t)
+  }
+  fstore(r_out, r_globals, r_vi, d, t)
+  return 0
+}
+
+# f64 to i64 or u8, trap 73 outside the range and on NaN, as the old generator
+fn truncate(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_bb: arena i64, i: i64) -> i64 {
+  let d = r_ir[i * 8 + 1]
+  let x = fuse_reg(r_out, r_globals, r_vi, r_ir[i * 8 + 2], 0)
+  if r_ir[i * 8 + 4] == ocom::CV_F2I {
+    # -2^63 <= x, and x < 2^63; unordered sets CF
+    base::movi(r_out, r_globals, RAX, -4332462841530417152)
+    osse::from_gpr(r_out, r_globals, 1, RAX)
+    osse::reg_reg(r_out, r_globals, osse::UCOMISD, x, 1)
+    later(r_out, r_globals, r_bb, 0x82, 73)
+    base::movi(r_out, r_globals, RAX, 4890909195324358656)
+    osse::from_gpr(r_out, r_globals, 1, RAX)
+    osse::reg_reg(r_out, r_globals, osse::UCOMISD, 1, x)
+    later(r_out, r_globals, r_bb, 0x86, 73)
+    osse::reg_reg(r_out, r_globals, osse::CVTTSD2SI, RAX, x)
+  } else {
+    osse::reg_reg(r_out, r_globals, osse::CVTTSD2SI, RAX, x)
+    # cmp rax, 255; ja
+    base::eh(r_out, r_globals, 0x483DFF000000, 6)
+    later(r_out, r_globals, r_bb, 0x87, 73)
+  }
+  store(r_out, r_globals, r_vi, d, RAX)
+  return 0
+}
+
+# lea t, [a * 2^s + disp], or with c >> 8 = 1 lea t, [a + a * 2^s] (disp 0)
+fn lea(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let d = r_ir[i * 8 + 1]
+  let a = r_ir[i * 8 + 2]
+  let s = r_ir[i * 8 + 4] & 255
+  let with_a = r_ir[i * 8 + 4] >> 8
+  var h = reg(r_vi, a)
+  if h < 0 {
+    load(r_out, r_globals, r_vi, RCX, a)
+    h = RCX
+  }
+  # rbp and r13 as a base need a displacement, which makes the lea slow
+  if with_a == 1 && (h & 7) == 5 {
+    load(r_out, r_globals, r_vi, RCX, a)
+    h = RCX
+  }
+  let t = target(r_vi, d)
+  if with_a == 1 {
+    rex(r_out, r_globals, 1, t, h, h)
+    base::e1(r_out, r_globals, 0x8D)
+    base::e1(r_out, r_globals, 0x04 | ((t & 7) << 3))
+    base::e1(r_out, r_globals, (s << 6) | ((h & 7) << 3) | (h & 7))
+  } else {
+    # no base: mod 00, rm 100, base 101, disp32
+    rex(r_out, r_globals, 1, t, h, 0)
+    base::e1(r_out, r_globals, 0x8D)
+    base::e1(r_out, r_globals, 0x04 | ((t & 7) << 3))
+    base::e1(r_out, r_globals, (s << 6) | ((h & 7) << 3) | 5)
+    base::e4(r_out, r_globals, r_ir[i * 8 + 3])
+  }
+  store(r_out, r_globals, r_vi, d, t)
+  return 0
 }
 
 # mov r, c
@@ -196,6 +412,40 @@ fn target(r_vi: arena i64, d: i64) -> i64 {
   return RAX
 }
 
+# lea t, [h + g], or with g = -1 lea t, [h + disp32] up to the displacement. No third part: a lea with base,
+# index and displacement takes three cycles on many x86 cores
+fn add_lea(r_out: arena u8, r_globals: arena i64, t: i64, h: i64, g: i64) -> i64 {
+  if g < 0 {
+    rex(r_out, r_globals, 1, t, 0, h)
+    base::e1(r_out, r_globals, 0x8D)
+    base::e1(r_out, r_globals, 0x80 | ((t & 7) << 3) | (h & 7))
+    # rsp and r12 as a base need a sib byte
+    if (h & 7) == 4 {
+      base::e1(r_out, r_globals, 0x24)
+    }
+    return 0
+  }
+  # rbp and r13 as a base have no mod 00: put the other register there
+  var bs = h
+  var ix = g
+  if (h & 7) == 5 {
+    bs = g
+    ix = h
+  }
+  rex(r_out, r_globals, 1, t, ix, bs)
+  base::e1(r_out, r_globals, 0x8D)
+  if (bs & 7) == 5 {
+    # both are: mod 01 and a zero disp8
+    base::e1(r_out, r_globals, 0x44 | ((t & 7) << 3))
+    base::e1(r_out, r_globals, ((ix & 7) << 3) | (bs & 7))
+    base::e1(r_out, r_globals, 0)
+  } else {
+    base::e1(r_out, r_globals, 0x04 | ((t & 7) << 3))
+    base::e1(r_out, r_globals, ((ix & 7) << 3) | (bs & 7))
+  }
+  return 0
+}
+
 fn bin(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   let d = r_ir[i * 8 + 1]
   var a = r_ir[i * 8 + 2]
@@ -210,6 +460,21 @@ fn bin(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, 
     if reg(r_vi, b) == t {
       b = a
       a = r_ir[i * 8 + 3]
+    }
+  }
+  # d = a + b or a + c into a third register: lea, not a move and an add
+  if kind == ocom::B_ADD && narrow == 0 && -1 < reg(r_vi, d) && -1 < reg(r_vi, a) {
+    let h = reg(r_vi, a)
+    var g = -1
+    if imm == 0 {
+      g = reg(r_vi, b)
+    }
+    if h != t && (imm == 1 || (-1 < g && g != t)) {
+      add_lea(r_out, r_globals, t, h, g)
+      if imm == 1 {
+        base::e4(r_out, r_globals, b)
+      }
+      return 0
     }
   }
   if imm == 1 && kind == ocom::B_AND && b == 0xFFFFFFFF {
@@ -302,7 +567,17 @@ fn bin(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, 
       }
     }
   }
+  # movzx from al straight into the register of d, which the processor can rename away
   if narrow == 1 {
+    let h = reg(r_vi, d)
+    if -1 < h {
+      if 8 <= h {
+        base::e1(r_out, r_globals, 0x44)
+      }
+      base::eh(r_out, r_globals, 0x0FB6, 2)
+      base::e1(r_out, r_globals, 0xC0 | ((h & 7) << 3))
+      return 0
+    }
     zext_al(r_out, r_globals)
   }
   store(r_out, r_globals, r_vi, d, t)
@@ -310,6 +585,15 @@ fn bin(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, 
 }
 
 fn divide(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_bb: arena i64, i: i64) -> i64 {
+  if (r_ir[i * 8 + 5] & ocom::F_IMM) != 0 {
+    load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
+    odiv::signed(r_out, r_globals, r_ir[i * 8 + 3], r_ir[i * 8 + 4])
+    if (r_ir[i * 8 + 5] & ocom::F_U8) != 0 {
+      zext_al(r_out, r_globals)
+    }
+    store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], RAX)
+    return 0
+  }
   load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
   load(r_out, r_globals, r_vi, RCX, r_ir[i * 8 + 3])
   base::eh(r_out, r_globals, 0x4885C9, 3)
@@ -359,12 +643,46 @@ fn value(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64
     loadi(r_out, r_globals, t, c)
     store(r_out, r_globals, r_vi, d, t)
   }
+  # nested: both sides of && are evaluated, and another op may have no a
+  if op == ocom::I_MOV {
+    if -1 < xr(r_vi, d) {
+      fload(r_out, r_globals, r_vi, xr(r_vi, d), a)
+      return 0
+    }
+    if -1 < xr(r_vi, a) {
+      fstore(r_out, r_globals, r_vi, d, xr(r_vi, a))
+      return 0
+    }
+  }
   if op == ocom::I_MOV {
     var t = target(r_vi, d)
     load(r_out, r_globals, r_vi, t, a)
     store(r_out, r_globals, r_vi, d, t)
   }
   if op == ocom::I_CMP {
+    let w = target(r_vi, d)
+    let x = reg(r_vi, a)
+    var other = -1
+    if (r_ir[i * 8 + 5] & ocom::F_IMM) == 0 {
+      other = reg(r_vi, r_ir[i * 8 + 3])
+    }
+    # with the result register cleared first, setcc needs no movzx. A spilled a goes through rax
+    if -1 < x && w != x && w != other {
+      if (w >> 3) != 0 {
+        base::e1(r_out, r_globals, 0x45)
+      }
+      base::e1(r_out, r_globals, 0x31)
+      base::e1(r_out, r_globals, 0xC0 | ((w & 7) << 3) | (w & 7))
+      compare(r_out, r_globals, r_ir, r_vi, i)
+      if 4 <= w {
+        base::e1(r_out, r_globals, 0x40 | (w >> 3))
+      }
+      base::e1(r_out, r_globals, 0x0F)
+      base::e1(r_out, r_globals, r_ir[i * 8 + 5] >> 8)
+      base::e1(r_out, r_globals, 0xC0 | (w & 7))
+      store(r_out, r_globals, r_vi, d, w)
+      return 0
+    }
     compare(r_out, r_globals, r_ir, r_vi, i)
     base::e1(r_out, r_globals, 0x0F)
     base::e1(r_out, r_globals, r_ir[i * 8 + 5] >> 8)
@@ -383,15 +701,32 @@ fn value(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64
     alui(r_out, r_globals, 6, t, 1)
     store(r_out, r_globals, r_vi, d, t)
   }
-  if op == ocom::I_CAST {
+  if op == ocom::I_CAST && c == ocom::C_ZEXT8 {
+    let t = target(r_vi, d)
+    let h = reg(r_vi, a)
+    if -1 < h {
+      # movzx t32, h8: sil, dil and r8b up need a REX prefix
+      if 8 <= t || 4 <= h {
+        base::e1(r_out, r_globals, 0x40 | ((t >> 3) << 2) | (h >> 3))
+      }
+      base::eh(r_out, r_globals, 0x0FB6, 2)
+      base::e1(r_out, r_globals, 0xC0 | ((t & 7) << 3) | (h & 7))
+    } else {
+      load(r_out, r_globals, r_vi, RAX, a)
+      if 8 <= t {
+        base::e1(r_out, r_globals, 0x44)
+      }
+      base::eh(r_out, r_globals, 0x0FB6, 2)
+      base::e1(r_out, r_globals, 0xC0 | ((t & 7) << 3))
+    }
+    store(r_out, r_globals, r_vi, d, t)
+  }
+  if op == ocom::I_CAST && c != ocom::C_ZEXT8 {
     var t = target(r_vi, d)
     if c != ocom::C_COPY {
       t = RAX
     }
     load(r_out, r_globals, r_vi, t, a)
-    if c == ocom::C_ZEXT8 {
-      zext_al(r_out, r_globals)
-    }
     if c == ocom::C_BOOL {
       base::eh(r_out, r_globals, 0x4885C0, 3)
       base::eh(r_out, r_globals, 0x0F95C0, 3)
@@ -437,7 +772,11 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
     return 0
   }
   var val = RDX
-  if op == ocom::I_RSTORE {
+  var fval = -1
+  if op == ocom::I_RSTORE && (r_ir[i * 8 + 5] & ocom::F_IMM) == 0 {
+    fval = xr(r_vi, r_ir[i * 8 + 3])
+  }
+  if op == ocom::I_RSTORE && fval < 0 {
     let b = r_ir[i * 8 + 3]
     if (r_ir[i * 8 + 5] & ocom::F_IMM) != 0 {
       loadi(r_out, r_globals, RDX, b)
@@ -479,6 +818,19 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
     later(r_out, r_globals, r_bb, 0x83, 71)
   }
   rm_r15(r_out, r_globals, 0x8B, RCX, base::rdisp(slot, 0))
+  if op == ocom::I_RLOAD && wide == 1 {
+    if -1 < xr(r_vi, d) {
+      osse::element(r_out, r_globals, xr(r_vi, d), ix, fixed, at)
+      return 0
+    }
+  }
+  if -1 < fval {
+    if wide == 1 {
+      osse::element(r_out, r_globals, 16 + fval, ix, fixed, at)
+      return 0
+    }
+    load(r_out, r_globals, r_vi, RDX, r_ir[i * 8 + 3])
+  }
   if op == ocom::I_RLOAD {
     let t = target(r_vi, d)
     if wide == 1 {
@@ -537,6 +889,12 @@ fn cdata(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_ir: arena i
 }
 
 fn push_v(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, v: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    # movq rax, x; push rax
+    osse::to_gpr(r_out, r_globals, RAX, xr(r_vi, v))
+    base::e1(r_out, r_globals, 0x50)
+    return 0
+  }
   let h = reg(r_vi, v)
   if -1 < h {
     if 7 < h {
@@ -584,6 +942,18 @@ fn arguments(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena
   return 0
 }
 
+# store (op 0x89) or load (op 0x8B) allocator register k at [rbp + disp]
+fn move_reg(r_out: arena u8, r_globals: arena i64, op: i64, k: i64, disp: i64) -> i64 {
+  if k < NGPR {
+    rm_rbp(r_out, r_globals, op, phys(k), disp)
+  } else if op == 0x89 {
+    osse::to_mem(r_out, r_globals, disp, k - NGPR + 6)
+  } else {
+    osse::from_mem(r_out, r_globals, k - NGPR + 6, disp)
+  }
+  return 0
+}
+
 # before instruction p: store the registers of `mask` whose vregs are live into it
 fn spill(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, p: i64, mask: i64) -> i64 {
   let nv = r_globals[ocom::G_NVR]
@@ -593,7 +963,7 @@ fn spill(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, p: i64, mask: i
     if -1 < k {
       if ((mask >> k) & 1) == 1 {
         if r_vi[v * 8 + ocom::V_START] <= p * 2 && p * 2 <= r_vi[v * 8 + ocom::V_END] {
-          rm_rbp(r_out, r_globals, 0x89, phys(k), home(v))
+          move_reg(r_out, r_globals, 0x89, k, home(v))
         }
       }
     }
@@ -612,7 +982,7 @@ fn reload(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, p: i64, mask: 
       if ((mask >> k) & 1) == 1 {
         let across = r_vi[v * 8 + ocom::V_START] <= p * 2 + 1 && p * 2 + 1 < r_vi[v * 8 + ocom::V_END]
         if across || v == d {
-          rm_rbp(r_out, r_globals, 0x8B, phys(k), home(v))
+          move_reg(r_out, r_globals, 0x8B, k, home(v))
         }
       }
     }
@@ -625,9 +995,14 @@ fn reload(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, p: i64, mask: 
 fn saved(r_out: arena u8, r_globals: arena i64, op: i64) -> i64 {
   let nv = r_globals[ocom::G_NVR]
   var k = 0
-  while k < 10 {
+  while k < 20 {
     if ((r_globals[ocom::G_MASK] >> k) & 1) == 1 {
-      rm_rbp(r_out, r_globals, op, phys(k), home(nv + k))
+      # the slots nv + 10 and nv + 11 are taken (the @depth budget is kept in nv + 11)
+      var at = nv + k
+      if NGPR <= k {
+        at = nv + k + 2
+      }
+      move_reg(r_out, r_globals, op, k, home(at))
     }
     k = k + 1
   }
@@ -668,7 +1043,11 @@ fn stack_checks(r_out: arena u8, r_globals: arena i64, r_12: arena i64, nodes: i
 # registers, the parameters into their homes, then the registers of the vregs live at the start
 fn prologue(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, r_12: arena i64, nodes: i64) -> i64 {
   let nv = r_globals[ocom::G_NVR]
-  let fr = (((nv + 12) * 8) + 15) & -16
+  var extra = 12
+  if (r_globals[ocom::G_MASK] >> NGPR) != 0 {
+    extra = 22
+  }
+  let fr = (((nv + extra) * 8) + 15) & -16
   base::eh(r_out, r_globals, 0x554889E5, 4)
   base::eh(r_out, r_globals, 0x4881EC, 3)
   base::e4(r_out, r_globals, fr)
@@ -682,10 +1061,10 @@ fn prologue(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, r_12: arena 
   rm_rbp(r_out, r_globals, 0x89, 1, home(3))
   var v = 0
   while v < nv {
-    let h = reg(r_vi, v)
-    if -1 < h {
+    let k = r_vi[v * 8 + ocom::V_REG]
+    if -1 < k {
       if r_vi[v * 8 + ocom::V_START] == 0 {
-        rm_rbp(r_out, r_globals, 0x8B, h, home(v))
+        move_reg(r_out, r_globals, 0x8B, k, home(v))
       }
     }
     v = v + 1
@@ -763,8 +1142,23 @@ fn control(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i
     }
     jump(r_out, r_globals, r_lab, r_fix, cc, c)
   }
-  if op == ocom::I_JCC {
-    compare(r_out, r_globals, r_ir, r_vi, i)
+  if op == ocom::I_JCC && (r_ir[i * 8 + 5] & ocom::F_FEQ) != 0 {
+    # unordered sets ZF, so PF is looked at first
+    fcompare(r_out, r_globals, r_ir, r_vi, i)
+    if (r_ir[i * 8 + 5] >> 8) == 0x84 {
+      # jp over the je (6 bytes)
+      base::eh(r_out, r_globals, 0x7A06, 2)
+    } else {
+      jump(r_out, r_globals, r_lab, r_fix, 0x8A, c)
+    }
+    jump(r_out, r_globals, r_lab, r_fix, r_ir[i * 8 + 5] >> 8, c)
+  }
+  if op == ocom::I_JCC && (r_ir[i * 8 + 5] & ocom::F_FEQ) == 0 {
+    if (r_ir[i * 8 + 5] & ocom::F_FLOAT) != 0 {
+      fcompare(r_out, r_globals, r_ir, r_vi, i)
+    } else {
+      compare(r_out, r_globals, r_ir, r_vi, i)
+    }
     jump(r_out, r_globals, r_lab, r_fix, r_ir[i * 8 + 5] >> 8, c)
   }
   if op == ocom::I_FUEL {
@@ -835,6 +1229,12 @@ fn new_op(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
   if r_ir[i * 8] == ocom::I_UNS && c == opcode::ROTR32 {
     return rotate(r_out, r_globals, r_ir, r_vi, i)
   }
+  if r_ir[i * 8] == ocom::I_UNS && c != opcode::MULHIU && (r_ir[i * 8 + 5] & ocom::F_IMM) != 0 {
+    load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
+    odiv::unsigned(r_out, r_globals, r_ir[i * 8 + 3], i64(c == opcode::REMU))
+    store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], RAX)
+    return 0
+  }
   load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
   if r_ir[i * 8] == ocom::I_SCAN {
     load(r_out, r_globals, r_vi, RCX, r_ir[i * 8 + 3])
@@ -892,11 +1292,11 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
   var i = 0
   while i < r_globals[ocom::G_NIR] {
     if r_ir[i * 8] == ocom::I_OPAQUE {
-      r_globals[ocom::G_MASK] = ALL_REGS
+      r_globals[ocom::G_MASK] = r_globals[ocom::G_MASK] | ALL_REGS
     }
     if r_ir[i * 8] == ocom::I_CALL {
       if r_fi[r_ir[i * 8 + 4] * 8] != 1 {
-        r_globals[ocom::G_MASK] = ALL_REGS
+        r_globals[ocom::G_MASK] = r_globals[ocom::G_MASK] | ALL_REGS
       }
     }
     i = i + 1
@@ -927,12 +1327,27 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
       call(r_out, r_globals, r_patches, r_ir, r_vi, r_fi, i)
     }
     if op == ocom::I_OPAQUE {
-      spill(r_out, r_globals, r_vi, i, ALL_REGS)
+      spill(r_out, r_globals, r_vi, i, ALL)
       r_globals[defs::G_FSTART] = f
       pe::node(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, r_ir[i * 8 + 4])
-      reload(r_out, r_globals, r_vi, i, ALL_REGS, r_ir[i * 8 + 1])
+      reload(r_out, r_globals, r_vi, i, ALL, r_ir[i * 8 + 1])
     }
-    if ocom::I_LABEL <= op {
+    if op == ocom::I_FBIN {
+      fbin(r_out, r_globals, r_ir, r_vi, i)
+    }
+    if op == ocom::I_FCMP {
+      fcmp(r_out, r_globals, r_ir, r_vi, i)
+    }
+    if op == ocom::I_CVT {
+      convert(r_out, r_globals, r_ir, r_vi, i)
+    }
+    if op == ocom::I_CVTT {
+      truncate(r_out, r_globals, r_ir, r_vi, r_bb, i)
+    }
+    if op == ocom::I_LEA {
+      lea(r_out, r_globals, r_ir, r_vi, i)
+    }
+    if ocom::I_LABEL <= op && op <= ocom::I_RET {
       control(r_out, r_globals, r_ir, r_vi, r_lab, r_fix, r_bb, i)
     }
     i = i + 1

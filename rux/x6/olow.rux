@@ -164,6 +164,10 @@ fn binop(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base_
   if base::nelem(r_image, r_globals, i) == 5 {
     flags = ocom::F_U8
   }
+  # u8 values are zero-extended, so their and, or and xor need no cut to 8 bits
+  if op == opcode::BITAND || op == opcode::BITOR || op == opcode::BITXOR {
+    flags = 0
+  }
   if op == opcode::DIV || op == opcode::REM {
     let k = ocom::put(r_globals, r_ir, ocom::I_DIV, d)
     ocom::set(r_ir, k, 2, a)
@@ -202,6 +206,58 @@ fn binop(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base_
   ocom::set(r_ir, k, 3, b)
   ocom::set(r_ir, k, 4, kind)
   ocom::set(r_ir, k, 5, flags)
+  return 0
+}
+
+# Add, Sub, Mul, Div and the compares of f64 operands
+fn float_op(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base_v: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let d = base_v + 64 + (i - r_globals[defs::G_FSTART])
+  var a = base_v + 64 + base::na(r_image, r_globals, i)
+  var b = base_v + 64 + base::nb(r_image, r_globals, i)
+  if op == opcode::CMPGT || op == opcode::CMPLT || op == opcode::CMPEQ {
+    var kind = ocom::F_GT
+    var cc = 0x97
+    if op == opcode::CMPLT {
+      let t = a
+      a = b
+      b = t
+    }
+    if op == opcode::CMPEQ {
+      kind = ocom::F_EQ
+      cc = 0x94
+    }
+    let k = ocom::put(r_globals, r_ir, ocom::I_FCMP, d)
+    ocom::set(r_ir, k, 2, a)
+    ocom::set(r_ir, k, 3, b)
+    ocom::set(r_ir, k, 4, kind)
+    ocom::set(r_ir, k, 5, cc << 8)
+    return 0
+  }
+  let k = ocom::put(r_globals, r_ir, ocom::I_FBIN, d)
+  ocom::set(r_ir, k, 2, a)
+  ocom::set(r_ir, k, 3, b)
+  ocom::set(r_ir, k, 4, op)
+  return 0
+}
+
+# Cast from or to f64 (opaque() lets through only the lanes handled here)
+fn float_cast(r_globals: arena i64, r_ir: arena i64, d: i64, a: i64, se: i64, de: i64) -> i64 {
+  if se == 1 && de == 1 {
+    return ocom::mov(r_globals, r_ir, d, a)
+  }
+  var op = ocom::I_CVT
+  var kind = ocom::CV_I2F
+  if se == 1 {
+    op = ocom::I_CVTT
+    kind = ocom::CV_F2I
+    if de == 5 {
+      kind = ocom::CV_F2U8
+    }
+  }
+  let k = ocom::put(r_globals, r_ir, op, d)
+  ocom::set(r_ir, k, 2, a)
+  ocom::set(r_ir, k, 4, kind)
   return 0
 }
 
@@ -336,9 +392,27 @@ fn body(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
       ocom::mov(r_globals, r_ir, d, base_v + 64 + b)
     }
     if other == 0 && ((0x0F < op && op < 0x15) || op == opcode::CMPLT || op == opcode::CMPEQ || op == opcode::MASKAND || op == opcode::MASKOR || op == opcode::MASKNOT || (0x29 < op && op < 0x30) || op == opcode::SHRS || op == opcode::CMPLTU) {
-      binop(r_image, r_globals, r_ir, i, base_v)
+      if op != opcode::MASKNOT && (base::nelem(r_image, r_globals, f + a) == 1 || base::nelem(r_image, r_globals, i) == 1) {
+        float_op(r_image, r_globals, r_ir, i, base_v)
+      } else {
+        binop(r_image, r_globals, r_ir, i, base_v)
+      }
     }
-    if other == 0 && op == opcode::CAST {
+    if other == 0 && op == opcode::ROUNDF32 {
+      let k = ocom::put(r_globals, r_ir, ocom::I_CVT, d)
+      ocom::set(r_ir, k, 2, base_v + 64 + a)
+      ocom::set(r_ir, k, 4, ocom::CV_ROUND32)
+    }
+    var cast = i64(other == 0 && op == opcode::CAST)
+    if cast == 1 {
+      let se = base::nelem(r_image, r_globals, f + a)
+      let de = base::nelem(r_image, r_globals, i)
+      if se == 1 || de == 1 {
+        float_cast(r_globals, r_ir, d, base_v + 64 + a, se, de)
+        cast = 0
+      }
+    }
+    if cast == 1 {
       let se = base::nelem(r_image, r_globals, f + a)
       let de = base::nelem(r_image, r_globals, i)
       var how = ocom::C_COPY
@@ -348,9 +422,14 @@ fn body(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
       if de == 3 && se != 3 {
         how = ocom::C_BOOL
       }
-      let k = ocom::put(r_globals, r_ir, ocom::I_CAST, d)
-      ocom::set(r_ir, k, 2, base_v + 64 + a)
-      ocom::set(r_ir, k, 4, how)
+      # a cast that keeps the bits is a copy, which the rewrites remove
+      if how == ocom::C_COPY {
+        ocom::mov(r_globals, r_ir, d, base_v + 64 + a)
+      } else {
+        let k = ocom::put(r_globals, r_ir, ocom::I_CAST, d)
+        ocom::set(r_ir, k, 2, base_v + 64 + a)
+        ocom::set(r_ir, k, 4, how)
+      }
     }
     if other == 0 && (op == opcode::RLOAD || op == opcode::RSTORE || op == opcode::RLEN || op == opcode::CDLOAD || op == opcode::CDLEN) {
       memory(r_image, r_globals, r_ir, i, base_v)

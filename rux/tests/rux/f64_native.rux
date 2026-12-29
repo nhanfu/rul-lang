@@ -1,0 +1,114 @@
+cap DIVERGE | STDIO
+
+# f64 arithmetic, compares, casts and f32 rounding as the optimizing x86_64 backend writes them: values in
+# registers over a loop, in an arena, across calls, with NaN, infinities and -0.0.
+arena a: f64 slot 0 len 8
+arena s: i64 slot 1 len 4
+
+# too long to be copied into its caller, so the values are passed through a call
+fn mix(x: f64, y: f64, n: i64) -> f64 {
+  var p = x
+  var q = y
+  var r = x + y
+  var t = x * y
+  var i = 0
+  while i < n {
+    p = p + q
+    q = q * 0.5 + r
+    r = r - p * 0.25
+    t = t / 1.5 + q
+    var u = p
+    p = q
+    q = u
+    i = i + 1
+  }
+  return p + q * 3.0 + r * 5.0 + t * 7.0
+}
+
+# 1 when `>`, `<`, `==` and their negations are right for x and y, as values and as branches. want: 1 `>`, 2 `<`,
+# 4 `==`
+fn compares(x: f64, y: f64, want: i64) -> i64 {
+  let gt = want & 1
+  let lt = (want >> 1) & 1
+  let eq = (want >> 2) & 1
+  if i64(x > y) != gt { return 0 }
+  if i64(x < y) != lt { return 0 }
+  if i64(x == y) != eq { return 0 }
+  if i64(!(x > y)) != 1 - gt { return 0 }
+  if i64(x != y) != 1 - eq { return 0 }
+  var k = 0
+  if x > y { k = k + 1 }
+  if x < y { k = k + 2 }
+  if x == y { k = k + 4 }
+  if !(x > y) { k = k + 8 }
+  if x != y { k = k + 16 }
+  if k != gt + 2 * lt + 4 * eq + 8 * (1 - gt) + 16 * (1 - eq) { return 0 }
+  return 1
+}
+
+fn run() -> i64 {
+  a[0] = 0.0
+  a[1] = 1.0
+  a[2] = 2.5
+  a[3] = 0.1
+  let zero = a[0]
+  let one = a[1]
+  let half = a[2]
+  let tenth = a[3]
+  let inf = one / zero
+  let nan = zero / zero
+  let minus = zero * (0.0 - 1.0)
+  if compares(half, one, 1) != 1 { return 1 }
+  if compares(one, half, 2) != 1 { return 2 }
+  if compares(one, one, 4) != 1 { return 3 }
+  if compares(nan, one, 0) != 1 { return 4 }
+  if compares(one, nan, 0) != 1 { return 5 }
+  if compares(nan, nan, 0) != 1 { return 6 }
+  if compares(minus, zero, 4) != 1 { return 7 }
+  if compares(inf, one, 1) != 1 { return 8 }
+  # 0.1 added ten times is not 1.0; rounded to f32 it is another value
+  var sum = zero
+  var i = 0
+  while i < 10 {
+    sum = sum + tenth
+    i = i + 1
+  }
+  if sum == one { return 9 }
+  if !(sum < one) { return 10 }
+  if f64(f32(tenth)) == tenth { return 11 }
+  if i64(f64(f32(tenth)) * 1000000000.0) != 100000001 { return 12 }
+  # casts in both directions, truncating toward zero
+  if i64(half) != 2 { return 13 }
+  if i64(zero - half) != 0 - 2 { return 14 }
+  s[0] = 9007199254740993
+  s[1] = 0 - 7
+  if i64(f64(s[0])) != 9007199254740992 { return 15 }
+  if f64(s[1]) * half != 0.0 - 17.5 { return 16 }
+  # elements of an arena, read, written and summed
+  i = 0
+  while i < 8 {
+    a[i] = f64(i) * half
+    i = i + 1
+  }
+  var total = zero
+  i = 0
+  while i < 8 {
+    total = total + a[i]
+    i = i + 1
+  }
+  if total != 70.0 { return 17 }
+  if i64(mix(one, half, 40) * 1000.0) != i64(mix(a[0] + one, a[1], 40) * 1000.0) { return 18 }
+  s[2] = i64(mix(one, half, 7) * 1000000.0)
+  if s[2] != 0 - 84533108 { return 19 }
+  return 0
+}
+
+entry fn main() -> i64 {
+  sys_exit(run())
+  return 0
+}
+
+# case
+# exit: 0
+# --- stdout
+# --- warnings
