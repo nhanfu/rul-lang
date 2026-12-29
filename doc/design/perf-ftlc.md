@@ -438,3 +438,16 @@ Phần chênh còn lại, theo bộ đếm của CPU:
 - `lexer`: sai nhánh nhiều hơn (6,3 so với 4,5 triệu); ftlc phân lớp ký tự bằng bảng nhảy, bản Rux là chuỗi `if`.
 
 Đã thử, không giữ: thêm lượt tách thứ hai ở vòng lặp trong cùng (chu kỳ không đổi).
+
+## Xếp mã: đường lạnh ra cuối hàm, xoay vòng lặp (30/12/2026)
+
+| Thay đổi | Ở đâu |
+|---|---|
+| `if c { ...; return k }` không gọi hàm nào được coi là không chạy: thân chuyển ra cuối hàm, nhánh trước nó đảo lại, đường đi tiếp chạy thẳng | `x6/olayout::layout` |
+| Đầu vòng lặp chỉ gồm một nhánh thì lệnh nhảy ngược ở cuối vòng thành nhánh đảo về thân vòng | `x6/olayout::rotate` |
+
+`interp`: số nhánh được nhảy từ 228 còn 195 triệu (`ftlc` 196 triệu). Chu kỳ phụ thuộc mạnh vào vị trí mã (từ 514 đến 581 triệu khi chỉ thêm một hàm phía trước), nên đo ở sáu độ dịch mã: trung bình 547 còn 505 triệu. Gần hết phần này do đường lạnh. Xoay vòng cho `sha256`, `hashmap` và `domtree` thêm 1-2%.
+
+Đã thử, không giữ: chuyển cả thân kết thúc bằng lệnh nhảy (`return` của hàm đã được chép vào) thì `hasher` chậm 9% và `lvn` chạy thêm 4% số nhánh, vì nhiều thân như vậy chạy thường xuyên.
+
+`lexer` vẫn sai nhánh nhiều hơn (6,3 so với 4,6 triệu). Đo từng lệnh: chuỗi `if` theo lớp ký tự sai khoảng 2,5 triệu lần, bảng nhảy của `ftlc` 2,2 triệu; nhánh khoảng trắng hai bên như nhau; nhánh SWAR tính độ dài tên trong bản chuyển sai khoảng 0,55 triệu lần, phần còn lại rải ở nhiều nhánh nhỏ. Hai thay đổi trên không đổi số này.
