@@ -128,9 +128,13 @@ def u8_sources(case):
             body.append(f"{prev} = {text}")
         body.append(f"_ = LocalSet u8x1 0 {prev}")
     head = []
+    # stored at an index the compiler does not know (element 2, never written, is 0), so that it cannot forward the
+    # values to the loads
+    head += ["$at2 = ConstI64 2", "$p0 = RegionLoad i64x1 0 $at2", "$p1q = ConstI64 1", "$p1 = Add $p0 $p1q"]
     for slot, v in enumerate((121, 13)):
-        head += [f"$c{slot} = ConstI64 {v}", f"RegionStore i64x1 0 {slot} $c{slot}", f"$l{slot} = RegionLoad i64x1 0 {slot}",
-                 f"$b{slot} = Cast u8x1 $l{slot}", f"_ = LocalSet u8x1 {slot} $b{slot}"]
+        head += [f"$c{slot} = ConstI64 {v}", f"RegionStore i64x1 0 $p{slot} $c{slot}", f"$a{slot} = ConstI64 {slot}",
+                 f"$l{slot} = RegionLoad i64x1 0 $a{slot}", f"$b{slot} = Cast u8x1 $l{slot}",
+                 f"_ = LocalSet u8x1 {slot} $b{slot}"]
     for nm, v in (("one", 1), ("k", 200), ("seven", 7)):
         head += [f"$q{nm} = ConstI64 {v}", f"${nm} = Cast u8x1 $q{nm}"]
     lines = ["cap DIVERGE", "proof 1 rule=region_decl target=0 lo=8 hi=8 witness=i64:plain", "export func main 0",
@@ -208,7 +212,8 @@ def sources(case):
 
 arena p: i64 slot 1 len 8
 {fdecl}
-fn kernel() -> i64 {{
+# @depth keeps the call: copied into main, the values main stores would be known constants here
+fn kernel() -> i64 @depth(4) {{
   var x = p[0]
   let y = p[1]
   let z = p[2]

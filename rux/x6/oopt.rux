@@ -179,6 +179,26 @@ fn fold(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   return 0
 }
 
+# a jump table on a constant: one jump
+fn fold_switch(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  if known(r_vi, r_ir[i * 8 + 2]) == 1 {
+    let v = value_of(r_vi, r_ir[i * 8 + 2])
+    let cnt = r_ir[i * 8 + 3]
+    var to = r_ir[i * 8 + 4]
+    if 0 <= v && v < cnt {
+      to = r_ir[(i + 1 + v) * 8 + 4]
+    }
+    var j = i
+    while j <= i + cnt {
+      drop(r_ir, j)
+      j = j + 1
+    }
+    r_ir[i * 8] = ocom::I_JMP
+    r_ir[i * 8 + 4] = to
+  }
+  return 0
+}
+
 # the power of two c is, or -1
 fn log2(c: i64) -> i64 effects(none) {
   var k = 0
@@ -309,6 +329,9 @@ fn constants(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   var i = 0
   while i < r_globals[ocom::G_NIR] {
     fold(r_ir, r_vi, i)
+    if r_ir[i * 8] == ocom::I_SWITCH {
+      fold_switch(r_ir, r_vi, i)
+    }
     if r_ir[i * 8] == ocom::I_CONST {
       let d = r_ir[i * 8 + 1]
       if r_vi[d * 8 + ocom::V_DEFS] == 1 {
@@ -340,7 +363,7 @@ fn drop(r_ir: arena i64, i: i64) -> i64 {
   return 0
 }
 
-# drop pure instructions whose value nothing reads, until none is left
+# drop pure instructions, and loads and divisions that cannot trap, whose value nothing reads, until none is left
 fn dead(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64) -> i64 {
   var changed = 1
   while changed != 0 {
@@ -348,7 +371,7 @@ fn dead(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64
     var i = r_globals[ocom::G_NIR] - 1
     while 0 <= i {
       let op = r_ir[i * 8]
-      if ocom::pure(op) == 1 {
+      if ocom::pure(op) == 1 || (op == ocom::I_RLOAD && (r_ir[i * 8 + 5] & ocom::F_SAFE) != 0) || (op == ocom::I_DIV && (r_ir[i * 8 + 5] & ocom::F_IMM) != 0) {
         let d = r_ir[i * 8 + 1]
         var gone = i64(r_vi[d * 8 + ocom::V_USES] == 0)
         if op == ocom::I_MOV && r_ir[i * 8 + 2] == d {

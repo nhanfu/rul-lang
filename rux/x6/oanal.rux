@@ -1,18 +1,22 @@
 # rux/x6/oanal.rux: what the optimizing generator may take, before any code is written.
 # r_match: the End node of each Block, Loop, If and Func (the words from 2 * nn on are its stack).
-# r_fi: 8 words per function id: 0 capable, 1 may be inlined, 2 call depth, 3 frame units, 4 nodes.
+# r_fi: 8 words per function id (x6/ocall).
 use rul.opcode
 use x6.defs
 use x6.base
 use x6.ocom
+use x6.ocall
+use x6.gen
 
-const FI_CAP = 0
-const FI_INL = 1
-const FI_DEPTH = 2
-const FI_UNITS = 3
-const FI_NODES = 4
-const FI = 8
+# a function of at most INLINE_NODES nodes is copied into its callers, one of at most ONCE_NODES when it has one
+# call; with the callees copied into it a copy has at most the ALL nodes
 const INLINE_NODES = 80
+const INLINE_ALL = 400
+const ONCE_NODES = 200
+const ONCE_ALL = 400
+# all copies of a function together have at most COPIES nodes, unless one copy has at most TINY
+const COPIES = 600
+const TINY = 20
 
 # 1 when the channel `slot` carries regions (the kind byte of its ChanDecl, proof rule 13)
 fn region_chan(r_image: arena u8, r_globals: arena i64, slot: i64) -> i64 {
@@ -94,13 +98,37 @@ fn opaque(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
   let value = op == opcode::CONSTI64 || op == opcode::CONSTF64 || op == opcode::LOCALGET || op == opcode::LOCALSET || op == opcode::ROUNDF32
   let mem = op == opcode::RLOAD || op == opcode::RSTORE || op == opcode::RLEN || op == opcode::RLEASE || op == opcode::RENDLEASE
   let size = op == opcode::RNEW || op == opcode::RGROW || op == opcode::RFREE || op == opcode::RDROP || op == opcode::RMOVE
-  let flow = (0x4F < op && op < 0x57) || op == opcode::RETURN || op == opcode::CALL
+  let flow = (0x4F < op && op < 0x57) || op == opcode::RETURN || op == opcode::CALL || op == opcode::BRTABLE
   if op == opcode::CALLARG {
     return i64(base::nop(r_image, r_globals, i + 1) != opcode::CALL)
   }
   let uns = opcode::MULHIU <= op && op <= opcode::LOADLE64
   let scan = opcode::LOADBE32 <= op && op <= opcode::ROTR32
   return i64(!(value || mem || size || flow || uns || scan))
+}
+
+# 1 when every target of the BrTable at node i, inside `sp` open scopes, is a Block, an If or a Loop with no
+# @bound (the verifier takes no other)
+fn table_ok(r_image: arena u8, r_globals: arena i64, r_match: arena i64, i: i64, sp: i64) -> i64 {
+  let k = gen::brt_proof(r_image, r_globals, base::nb(r_image, r_globals, i))
+  let cnt = base::pf(r_image, r_globals, k, 3)
+  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+  var j = 0
+  while j <= cnt {
+    var d = base::pf(r_image, r_globals, k, 1)
+    if j < cnt {
+      d = base::in32(r_image, at + j * 4)
+    }
+    if sp - 1 <= d {
+      return 0
+    }
+    let to = r_match[r_globals[defs::G_NN] * 2 + sp - 1 - d]
+    if base::nop(r_image, r_globals, to) == opcode::LOOP && 0 < base::nproof(r_image, r_globals, to) {
+      return 0
+    }
+    j = j + 1
+  }
+  return 1
 }
 
 # fill r_match and the capable flag of every function
@@ -135,9 +163,17 @@ fn scan(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: ar
         r_fi[fid * 8 + 4] = i - open + 1
       }
     }
-    var bad = op == opcode::BRTABLE || op == opcode::CALLIND || op == opcode::RCOL || op == opcode::RCOLST
+    var bad = op == opcode::CALLIND || op == opcode::RCOL || op == opcode::RCOLST
     # a task-isolated call, a jump to the level of the function, a local out of range: left to the old generator
+    if op == opcode::CALLIND {
+      ocall::mark(r_fi, fid, ocall::F_IND)
+    }
     if op == opcode::CALL {
+      let need = (a + 1) * 8
+      if len(r_fi) < need {
+        grow(r_fi, need - len(r_fi))
+      }
+      r_fi[a * 8 + ocall::FI_SITES] = r_fi[a * 8 + ocall::FI_SITES] + 1
       bad = (base::in8(r_image, base::nbase(r_globals, i) + 2) >> 4) == 15
     }
     if op == opcode::BR {
@@ -145,6 +181,9 @@ fn scan(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: ar
     }
     if op == opcode::BRIF {
       bad = sp - 1 <= base::nb(r_image, r_globals, i)
+    }
+    if op == opcode::BRTABLE {
+      bad = table_ok(r_image, r_globals, r_match, i, sp) == 0
     }
     if op == opcode::LOCALGET || op == opcode::LOCALSET {
       bad = 63 < a
@@ -161,87 +200,53 @@ fn scan(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: ar
   return 0
 }
 
-# the longest chain of calls, in frames and in frame units, per function; returns 1 when the run-time
-# checks of the call stack must stay (a cycle, a call through a table, a @depth, or a chain too long)
-fn depth(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64) -> i64 {
-  let nn = r_globals[defs::G_NN]
+# mark the functions simple and small enough to be copied into their callers, callees first (the order that
+# ocall::limits leaves in r_t). A function on a call cycle or with a @depth(N) keeps its calls.
+fn inlinable(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, r_t: arena i64) -> i64 {
   let nf = len(r_fi) / 8
-  var need = i64(r_globals[defs::G_HASDEPTH] != 0)
-  var rounds = 0
-  var changed = 1
-  while changed != 0 && rounds <= nf + 1 {
-    changed = 0
-    var fid = 0
-    var i = 0
-    while i < nn {
-      let op = base::nop(r_image, r_globals, i)
-      let a = base::na(r_image, r_globals, i)
-      if op == opcode::FUNC {
-        fid = a
-      }
-      if op == opcode::CALLIND {
-        need = 1
-      }
-      if op == opcode::FUNC || op == opcode::CALL {
-        var d = 1
-        var u = r_fi[fid * 8 + 4] + 72
-        if op == opcode::CALL && a < nf {
-          d = 1 + r_fi[a * 8 + 2]
-          u = u + r_fi[a * 8 + 3]
-        }
-        if 1000000000 < u {
-          u = 1000000000
-        }
-        if r_fi[fid * 8 + 2] < d {
-          r_fi[fid * 8 + 2] = d
-          changed = 1
-        }
-        if r_fi[fid * 8 + 3] < u {
-          r_fi[fid * 8 + 3] = u
-          changed = 1
-        }
-        if 4096 < d || 1048576 < u {
-          need = 1
-        }
-      }
-      i = i + 1
+  var k = 0
+  while k < nf {
+    let fid = r_t[nf * 6 + k]
+    let nodes = r_fi[fid * 8 + ocall::FI_NODES]
+    var most = INLINE_NODES
+    var most_all = INLINE_ALL
+    if r_fi[fid * 8 + ocall::FI_SITES] == 1 {
+      most = ONCE_NODES
+      most_all = ONCE_ALL
     }
-    rounds = rounds + 1
-  }
-  if changed != 0 {
-    need = 1
-  }
-  return need
-}
-
-# mark the functions small and simple enough to be copied into their callers
-fn inlinable(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64) -> i64 {
-  let nf = len(r_fi) / 8
-  var fid = 0
-  while fid < nf {
     var ok = 0
-    if r_fi[fid * 8 + 0] == 1 && r_globals[ocom::G_CHECKS] == 0 && r_fi[fid * 8 + 4] <= INLINE_NODES {
+    var all = nodes
+    if r_fi[fid * 8 + ocall::FI_CAP] == 1 && ocall::flag(r_fi, fid, ocall::F_CYCLE | ocall::F_BOUND) == 0 && nodes <= most {
       ok = 1
-      let f = base::ft(r_funcs, fid, 0)
       let end = base::ft(r_funcs, fid, 1)
-      r_globals[defs::G_FSTART] = f
-      var i = f + 1
-      while i <= end {
+      r_globals[defs::G_FSTART] = base::ft(r_funcs, fid, 0)
+      var i = r_globals[defs::G_FSTART] + 1
+      while i <= end && ok == 1 {
         if opaque(r_image, r_globals, i) == 1 {
           ok = 0
         }
+        if base::nop(r_image, r_globals, i) == opcode::CALL {
+          let g = base::na(r_image, r_globals, i)
+          if r_fi[g * 8 + ocall::FI_INL] == 1 {
+            all = all + r_t[nf * 7 + g]
+          }
+        }
         i = i + 1
       }
+      if most_all < all || (TINY < all && COPIES < all * r_fi[fid * 8 + ocall::FI_SITES]) {
+        ok = 0
+      }
     }
-    r_fi[fid * 8 + 1] = ok
-    fid = fid + 1
+    r_t[nf * 7 + fid] = all
+    r_fi[fid * 8 + ocall::FI_INL] = ok
+    k = k + 1
   }
   return 0
 }
 
-fn program(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: arena i64, r_fi: arena i64) -> i64 {
+fn program(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: arena i64, r_fi: arena i64, r_t: arena i64) -> i64 {
   scan(r_image, r_globals, r_funcs, r_match, r_fi)
-  r_globals[ocom::G_CHECKS] = depth(r_image, r_globals, r_funcs, r_fi)
-  inlinable(r_image, r_globals, r_funcs, r_fi)
+  ocall::limits(r_image, r_globals, r_funcs, r_fi, r_t)
+  inlinable(r_image, r_globals, r_funcs, r_fi, r_t)
   return 0
 }

@@ -5,6 +5,7 @@
 
 use rul.opcode
 use x6.defs
+use x6.ocom
 
 # globals (region 2)
 const G_POS = 0
@@ -791,6 +792,11 @@ fn call_add(r_globals: arena i64, r_patches: arena i64, at: i64, fid: i64) -> i6
 }
 
 fn stack_guard(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
+  return stack_guard_if(r_out, r_globals, r_12, "0x87")
+}
+
+# trap 78 on condition cc
+fn stack_guard_if(r_out: arena u8, r_globals: arena i64, r_12: arena i64, cc: i64) -> i64 {
   var over
   var skip
   if r_globals[G_STKSTUB] == 0 {
@@ -799,7 +805,7 @@ fn stack_guard(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
     stack_stub(r_out, r_globals, r_12)
     patch_here(r_out, r_globals, skip)
   }
-  over = jcc(r_out, r_globals, "0x87")
+  over = jcc(r_out, r_globals, cc)
   patch(r_out, over, r_globals[G_STKSTUB])
   return 0
 }
@@ -808,6 +814,9 @@ fn depth_guard(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
   var keep
   if r_globals[defs::G_HASDEPTH] == 0 {
     return 0
+  }
+  if r_globals[ocom::G_CHECKS] == 1 {
+    return depth_guard_word(r_out, r_globals, r_12)
   }
   if 0 < r_globals[defs::G_BOUND] {
     ldg(r_out, r_globals, defs::RAX, defs::RT_CUT)
@@ -824,6 +833,70 @@ fn depth_guard(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
   eh(r_out, r_globals, "0x483D", 2)
   e4(r_out, r_globals, 4096)
   trap_if(r_out, r_globals, r_12, "0x8F", 70)
+  return 0
+}
+
+# rax = the frames less 4097 (below 0 within the limit), from the word that counts the call stack
+fn frames_over(r_out: arena u8, r_globals: arena i64) -> i64 {
+  ldg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  eh(r_out, r_globals, "0x48C1F8", 3)
+  e1(r_out, r_globals, defs::W_SHIFT)
+  return 0
+}
+
+# depth_guard for that word
+fn depth_guard_word(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
+  if 0 < r_globals[defs::G_BOUND] {
+    ldg(r_out, r_globals, defs::RAX, defs::RT_CUT)
+    st(r_out, r_globals, defs::RAX, r_globals[G_SAVED])
+    frames_over(r_out, r_globals)
+    # neg rax; sub rax, N
+    eh(r_out, r_globals, "0x48F7D8", 3)
+    eh(r_out, r_globals, "0x482D", 2)
+    e4(r_out, r_globals, r_globals[defs::G_BOUND])
+    r15op(r_out, r_globals, "0x3B", defs::RAX, defs::RT_CUT)
+    let keep = jcc(r_out, r_globals, "0x8E")
+    stg(r_out, r_globals, defs::RAX, defs::RT_CUT)
+    patch_here(r_out, r_globals, keep)
+  }
+  frames_over(r_out, r_globals)
+  r15op(r_out, r_globals, "0x03", defs::RAX, defs::RT_CUT)
+  trap_if(r_out, r_globals, r_12, "0x89", 70)
+  return 0
+}
+
+# what a frame of `units` adds to the word; more units than the limit are over it all the same
+fn frame_word(units: i64) -> i64 effects(none) {
+  if 1048577 < units {
+    return defs::W_FRAME + 1048577
+  }
+  return defs::W_FRAME + units
+}
+
+# rax = the word with `add` more; the flags are those of the sum
+fn count_frame(r_out: arena u8, r_globals: arena i64, add: i64) -> i64 {
+  ldg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  eh(r_out, r_globals, "0x4805", 2)
+  e4(r_out, r_globals, add)
+  return 0
+}
+
+# test eax, W_OVER
+fn test_units(r_out: arena u8, r_globals: arena i64) -> i64 {
+  e1(r_out, r_globals, "0xA9")
+  e4(r_out, r_globals, defs::W_OVER)
+  return 0
+}
+
+# the checks of prologue with one word for both counts
+fn count_checks(r_out: arena u8, r_globals: arena i64, r_12: arena i64, units: i64) -> i64 {
+  count_frame(r_out, r_globals, frame_word(units))
+  stg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  stack_guard_if(r_out, r_globals, r_12, "0x89")
+  depth_guard(r_out, r_globals, r_12)
+  ldg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  test_units(r_out, r_globals)
+  stack_guard_if(r_out, r_globals, r_12, "0x85")
   return 0
 }
 
@@ -965,16 +1038,20 @@ fn prologue(r_out: arena u8, r_globals: arena i64, r_12: arena i64, n: i64) -> i
   eh(r_out, r_globals, "0x554889E5", 4)
   eh(r_out, r_globals, "0x4881EC", 3)
   e4(r_out, r_globals, fr)
-  r15op(r_out, r_globals, "0xFF", 0, defs::RT_DEPTH)
-  r15op(r_out, r_globals, "0x81", 7, defs::RT_DEPTH)
-  e4(r_out, r_globals, 4096)
-  stack_guard(r_out, r_globals, r_12)
-  depth_guard(r_out, r_globals, r_12)
-  r15op(r_out, r_globals, "0x81", 0, defs::RT_UNITS)
-  e4(r_out, r_globals, units)
-  r15op(r_out, r_globals, "0x81", 7, defs::RT_UNITS)
-  e4(r_out, r_globals, 1048576)
-  stack_guard(r_out, r_globals, r_12)
+  if r_globals[ocom::G_CHECKS] == 1 {
+    count_checks(r_out, r_globals, r_12, units)
+  } else {
+    r15op(r_out, r_globals, "0xFF", 0, defs::RT_DEPTH)
+    r15op(r_out, r_globals, "0x81", 7, defs::RT_DEPTH)
+    e4(r_out, r_globals, 4096)
+    stack_guard(r_out, r_globals, r_12)
+    depth_guard(r_out, r_globals, r_12)
+    r15op(r_out, r_globals, "0x81", 0, defs::RT_UNITS)
+    e4(r_out, r_globals, units)
+    r15op(r_out, r_globals, "0x81", 7, defs::RT_UNITS)
+    e4(r_out, r_globals, 1048576)
+    stack_guard(r_out, r_globals, r_12)
+  }
   stl(r_out, r_globals, defs::RDI, 0)
   stl(r_out, r_globals, defs::RSI, 1)
   stl(r_out, r_globals, defs::RDX, 2)
@@ -983,8 +1060,12 @@ fn prologue(r_out: arena u8, r_globals: arena i64, r_12: arena i64, n: i64) -> i
 }
 
 fn epilogue(r_out: arena u8, r_globals: arena i64) -> i64 {
-  let units = r_globals[G_UNITS]
-  r15op(r_out, r_globals, "0xFF", 1, defs::RT_DEPTH)
+  var units = r_globals[G_UNITS]
+  if r_globals[ocom::G_CHECKS] == 1 {
+    units = frame_word(units)
+  } else {
+    r15op(r_out, r_globals, "0xFF", 1, defs::RT_DEPTH)
+  }
   r15op(r_out, r_globals, "0x81", 5, defs::RT_UNITS)
   e4(r_out, r_globals, units)
   if 0 < r_globals[defs::G_BOUND] {
