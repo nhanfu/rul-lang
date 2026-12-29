@@ -347,3 +347,17 @@ Hai thay đổi này bớt lệnh và làm mã ngắn hơn, nhưng **không nhan
 Vá thử ảnh để bỏ việc ghi bộ đếm ngăn xếp chỉ được khoảng 5%. `lvn` và `domtree` gần như không tốn gì cho lời gọi (dưới 2% số lệnh).
 
 Máy đo có hai loại nhân: cùng một chương trình chạy trên nhân tiết kiệm điện chậm gấp đôi. Khi so hai bản, phải ghim nhân.
+
+## 15. `interp`: chép hàm nằm trên vòng gọi
+
+Đo theo chu kỳ cho thấy `interp` không chậm vì cache (gần như mọi lần đọc trúng L1, không có lỗi chuyển tiếp store sang load, sai nhánh bằng bản C++) mà vì chuỗi phụ thuộc và số lời gọi: bản Rux gọi hàm 65 triệu lần, `ftlc` 37 triệu lần. Trong đó `operand` và `binary` nằm trên vòng gọi `eval` → `binary` → `operand` → `eval`, nên trước đây không bao giờ được chép vào nơi gọi, dù tăng ngưỡng inline.
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Hàm trên vòng gọi cũng được chép, miễn mỗi vòng còn giữ một hàm được gọi thật (bản chép không chứa lại chính nó) và mọi bản chép vẫn trong ngưỡng cũ. Số frame và đơn vị frame vẫn đếm như khi còn gọi, nên trap 78 và 70 xảy ra đúng chỗ cũ | `x6/oanal` |
+
+Trên cùng máy, ghim một nhân hiệu năng, nhỏ nhất của 20 đến 30 lần: từ 775 còn 728 triệu chu kỳ (`ftlc` 440 triệu), lệnh máy từ 2,89 còn 2,71 tỉ. Bản thử bỏ hết kiểm tra lúc chạy: từ 677 còn 602 triệu chu kỳ.
+
+Đã thử, không giữ: nâng ngưỡng inline lên 200 node và 4000 node cho mọi bản chép (khi còn kiểm tra: nhanh thêm khoảng 4%; khi bỏ kiểm tra: khoảng 1,5%; trình biên dịch to thêm 40%).
+
+Với kiểm tra còn bật, phần "chờ backend" gần như hoàn toàn do ô đếm ngăn xếp: mỗi lời gọi đọc rồi ghi cùng một ô nhớ lúc vào và lúc ra.
