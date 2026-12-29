@@ -3,21 +3,23 @@
 # binop_div_shift, addr, load, store, call, call_with, exec, env_slot, env_push) and int_op of src/front/intarith.h.
 # Expressions, statements, variables and functions are records of 8, 8, 2 and 4 words in flat arenas, as the structs of
 # cpp/main.cpp, which says what is left out. The programs to run are made here by the same generator.
+# Every computed arena index is masked to its arena (sizes rounded up to powers of two), so the proved build needs no
+# run-time check; an index outside its arena would wrap around inside it.
 cap STDIO|DIVERGE
 
 arena g: i64 slot 0 len 32
-arena ex: i64 slot 1 len 480000
-arena st: i64 slot 2 len 64000
-arena vars: i64 slot 3 len 5120
+arena ex: i64 slot 1 len 524288
+arena st: i64 slot 2 len 65536
+arena vars: i64 slot 3 len 8192
 arena fns: i64 slot 4 len 1024
-arena list: i64 slot 5 len 16000
+arena list: i64 slot 5 len 16384
 arena mem: i64 slot 6 len 1024
 arena blk: i64 slot 7 len 32
 arena env: i64 slot 8 len 8192
 arena args: i64 slot 9 len 4096
-arena types: i64 slot 10 len 40
+arena types: i64 slot 10 len 64
 arena items: i64 slot 11 len 1024
-arena outb: u8 slot 12 len 64
+arena outb: u8 slot 12 len 128
 
 # expression kinds, in the order of the C++ enum
 enum E {
@@ -79,11 +81,11 @@ const M63 = 9223372036854775807
 # ---------------------------------------------------------------- the interpreter
 
 fn wrap(v: i64, ty: i64) -> i64 {
-  let size = types[ty * 4 + TW_SIZE]
-  if 8 <= size || types[ty * 4 + TW_INTEGER] == 0 {
+  let size = types[(ty * 4 + TW_SIZE) & 63]
+  if 8 <= size || types[(ty * 4 + TW_INTEGER) & 63] == 0 {
     return v
   }
-  let uns = types[ty * 4 + TW_UNS]
+  let uns = types[(ty * 4 + TW_UNS) & 63]
   if size == 4 {
     if uns != 0 {
       return v & M32
@@ -112,9 +114,9 @@ fn fail() -> i64 {
 
 # the slot of v in the current frame, or -1
 fn env_slot(v: i64) -> i64 {
-  let h = vars[v * 2 + 1]
+  let h = vars[(v * 2 + 1) & 8191]
   if g[ENV_BASE] <= h && h < g[NENV] {
-    if env[h * 2] == v {
+    if env[(h * 2) & 8191] == v {
       return h
     }
   }
@@ -123,8 +125,8 @@ fn env_slot(v: i64) -> i64 {
   }
   var k = g[NENV] - 1
   while g[ENV_BASE] <= k {
-    if env[k * 2] == v {
-      vars[v * 2 + 1] = k
+    if env[(k * 2) & 8191] == v {
+      vars[(v * 2 + 1) & 8191] = k
       return k
     }
     k -= 1
@@ -134,18 +136,18 @@ fn env_slot(v: i64) -> i64 {
 
 fn env_push(v: i64, val: i64) -> i64 {
   let n = g[NENV]
-  vars[v * 2 + 1] = n
-  env[n * 2] = v
-  env[n * 2 + 1] = val
+  vars[(v * 2 + 1) & 8191] = n
+  env[(n * 2) & 8191] = v
+  env[(n * 2 + 1) & 8191] = val
   g[NENV] = n + 1
   return 0
 }
 
 fn reg_set(v: i64, x: i64) -> i64 {
-  let val = wrap(x, vars[v * 2])
+  let val = wrap(x, vars[(v * 2) & 8191])
   let s = env_slot(v)
   if 0 <= s {
-    env[s * 2 + 1] = val
+    env[(s * 2 + 1) & 8191] = val
   } else {
     env_push(v, val)
   }
@@ -160,11 +162,11 @@ fn cell(a: i64) -> i64 {
     fail()
     return -1
   }
-  if blk[b * 2 + 1] < off + 8 || (off & 7) != 0 {
+  if blk[(b * 2 + 1) & 31] < off + 8 || (off & 7) != 0 {
     fail()
     return -1
   }
-  return blk[b * 2] + (off >> 3)
+  return blk[(b * 2) & 31] + (off >> 3)
 }
 
 fn load(a: i64) -> i64 {
@@ -172,32 +174,32 @@ fn load(a: i64) -> i64 {
   if c < 0 {
     return 0
   }
-  return mem[c]
+  return mem[c & 1023]
 }
 
 fn store(a: i64, v: i64) -> i64 {
   let c = cell(a)
   if 0 <= c {
-    mem[c] = v
+    mem[c & 1023] = v
   }
   return 0
 }
 
 fn addr(e: i64) -> i64 {
-  let k = ex[e * 8 + KIND]
+  let k = ex[(e * 8 + KIND) & 524287]
   if k == E.Deref {
-    return eval(ex[e * 8 + A])
+    return eval(ex[(e * 8 + A) & 524287])
   }
   if k == E.Comma {
-    eval(ex[e * 8 + A])
-    return addr(ex[e * 8 + B])
+    eval(ex[(e * 8 + A) & 524287])
+    return addr(ex[(e * 8 + B) & 524287])
   }
   return fail()
 }
 
 fn incremented(e: i64, old: i64) -> i64 {
-  let ty = ex[e * 8 + TY]
-  let d = ex[e * 8 + IVAL]
+  let ty = ex[(e * 8 + TY) & 524287]
+  let d = ex[(e * 8 + IVAL) & 524287]
   let r = old + d
   if ty == T.Int || ty == T.Long {
     var o = i64(((old ^ r) & (d ^ r)) < 0)
@@ -214,71 +216,71 @@ fn eval(e: i64) -> i64 {
   if MAX_STEPS < g[STEPS] {
     return fail()
   }
-  let kind = ex[e * 8 + KIND]
+  let kind = ex[(e * 8 + KIND) & 524287]
   if E.Add <= kind && kind <= E.Ge {
     return binary(e)
   }
   switch kind {
-    E.Int => { return ex[e * 8 + IVAL] }
+    E.Int => { return ex[(e * 8 + IVAL) & 524287] }
     E.Var => {
-      let s = env_slot(ex[e * 8 + A])
+      let s = env_slot(ex[(e * 8 + A) & 524287])
       if 0 <= s {
-        return env[s * 2 + 1]
+        return env[(s * 2 + 1) & 8191]
       }
     }
     E.LogAnd => {
-      if eval(ex[e * 8 + A]) == 0 {
+      if eval(ex[(e * 8 + A) & 524287]) == 0 {
         return 0
       }
-      return i64(eval(ex[e * 8 + B]) != 0)
+      return i64(eval(ex[(e * 8 + B) & 524287]) != 0)
     }
     E.LogOr => {
-      if eval(ex[e * 8 + A]) != 0 {
+      if eval(ex[(e * 8 + A) & 524287]) != 0 {
         return 1
       }
-      return i64(eval(ex[e * 8 + B]) != 0)
+      return i64(eval(ex[(e * 8 + B) & 524287]) != 0)
     }
     E.Cond => {
-      if eval(ex[e * 8 + A]) != 0 {
-        return eval(ex[e * 8 + B])
+      if eval(ex[(e * 8 + A) & 524287]) != 0 {
+        return eval(ex[(e * 8 + B) & 524287])
       }
-      return eval(ex[e * 8 + C])
+      return eval(ex[(e * 8 + C) & 524287])
     }
     E.Call => { return call(e) }
-    E.Cast => { return wrap(eval(ex[e * 8 + A]), ex[e * 8 + TY]) }
+    E.Cast => { return wrap(eval(ex[(e * 8 + A) & 524287]), ex[(e * 8 + TY) & 524287]) }
     E.Assign => {
-      let l = ex[e * 8 + A]
-      if ex[l * 8 + KIND] == E.Var {
-        let x = ex[l * 8 + A]
+      let l = ex[(e * 8 + A) & 524287]
+      if ex[(l * 8 + KIND) & 524287] == E.Var {
+        let x = ex[(l * 8 + A) & 524287]
         let k = env_slot(x)
         if 0 <= k {
-          let v = eval(ex[e * 8 + B])
+          let v = eval(ex[(e * 8 + B) & 524287])
           if g[OK] == 0 {
             return 0
           }
-          env[k * 2 + 1] = wrap(v, vars[x * 2])
+          env[(k * 2 + 1) & 8191] = wrap(v, vars[(x * 2) & 8191])
           return v
         }
       }
     }
     E.PreInc => {
-      let l = ex[e * 8 + A]
-      if ex[l * 8 + KIND] == E.Var {
-        let k = env_slot(ex[l * 8 + A])
+      let l = ex[(e * 8 + A) & 524287]
+      if ex[(l * 8 + KIND) & 524287] == E.Var {
+        let k = env_slot(ex[(l * 8 + A) & 524287])
         if 0 <= k {
-          let nv = incremented(e, env[k * 2 + 1])
-          env[k * 2 + 1] = nv
+          let nv = incremented(e, env[(k * 2 + 1) & 8191])
+          env[(k * 2 + 1) & 8191] = nv
           return nv
         }
       }
     }
     E.PostInc => {
-      let l = ex[e * 8 + A]
-      if ex[l * 8 + KIND] == E.Var {
-        let k = env_slot(ex[l * 8 + A])
+      let l = ex[(e * 8 + A) & 524287]
+      if ex[(l * 8 + KIND) & 524287] == E.Var {
+        let k = env_slot(ex[(l * 8 + A) & 524287])
         if 0 <= k {
-          let old = env[k * 2 + 1]
-          env[k * 2 + 1] = incremented(e, old)
+          let old = env[(k * 2 + 1) & 8191]
+          env[(k * 2 + 1) & 8191] = incremented(e, old)
           return old
         }
       }
@@ -289,15 +291,15 @@ fn eval(e: i64) -> i64 {
 }
 
 fn eval_rest(e: i64) -> i64 {
-  let a = ex[e * 8 + A]
-  let ty = ex[e * 8 + TY]
-  switch ex[e * 8 + KIND] {
+  let a = ex[(e * 8 + A) & 524287]
+  let ty = ex[(e * 8 + TY) & 524287]
+  switch ex[(e * 8 + KIND) & 524287] {
     E.Neg => { return wrap(0 - eval(a), ty) }
     E.BitNot => { return wrap(eval(a) ^ -1, ty) }
     E.LogNot => { return i64(eval(a) == 0) }
     E.Comma => {
       eval(a)
-      return eval(ex[e * 8 + B])
+      return eval(ex[(e * 8 + B) & 524287])
     }
     E.Deref => {
       let p = addr(e)
@@ -307,7 +309,7 @@ fn eval_rest(e: i64) -> i64 {
       return load(p)
     }
     E.Assign => {
-      let v = eval(ex[e * 8 + B])
+      let v = eval(ex[(e * 8 + B) & 524287])
       let p = addr(a)
       if g[OK] != 0 {
         store(p, v)
@@ -329,7 +331,7 @@ fn increment_at(e: i64, a: i64) -> i64 {
   let old = load(p)
   let nv = incremented(e, old)
   store(p, nv)
-  if ex[e * 8 + KIND] == E.PreInc {
+  if ex[(e * 8 + KIND) & 524287] == E.PreInc {
     return nv
   }
   return old
@@ -339,24 +341,24 @@ fn operand(x: i64) -> i64 {
   if MAX_STEPS <= g[STEPS] {
     return eval(x)
   }
-  let kind = ex[x * 8 + KIND]
+  let kind = ex[(x * 8 + KIND) & 524287]
   if kind == E.Int {
     g[STEPS] += 1
-    return ex[x * 8 + IVAL]
+    return ex[(x * 8 + IVAL) & 524287]
   }
   if kind == E.Var {
-    let s = env_slot(ex[x * 8 + A])
+    let s = env_slot(ex[(x * 8 + A) & 524287])
     if 0 <= s {
       g[STEPS] += 1
-      return env[s * 2 + 1]
+      return env[(s * 2 + 1) & 8191]
     }
   }
   return eval(x)
 }
 
 fn binary(e: i64) -> i64 {
-  let a = operand(ex[e * 8 + A])
-  let b = operand(ex[e * 8 + B])
+  let a = operand(ex[(e * 8 + A) & 524287])
+  let b = operand(ex[(e * 8 + B) & 524287])
   if g[OK] == 0 {
     return 0
   }
@@ -365,13 +367,13 @@ fn binary(e: i64) -> i64 {
 
 # r = a op b on `size` bytes: the signed overflow test at the end of FTLC's int_op, and the count of wraps
 fn wrapped(r: i64, over: i64, ty: i64) -> i64 {
-  let size = types[ty * 4 + TW_SIZE]
+  let size = types[(ty * 4 + TW_SIZE) & 63]
   let sh = 64 - size * 8
   var o = over
   if size < 8 && r != ((r << sh) >>s sh) {
     o = 1
   }
-  if o != 0 && types[ty * 4 + TW_INTEGER] != 0 && 4 <= size && types[ty * 4 + TW_UNS] == 0 {
+  if o != 0 && types[(ty * 4 + TW_INTEGER) & 63] != 0 && 4 <= size && types[(ty * 4 + TW_UNS) & 63] == 0 {
     g[WRAPS] += 1
   }
   return wrap(r, ty)
@@ -383,8 +385,8 @@ fn mul_over(a: i64, b: i64) -> i64 {
 }
 
 fn binop_int(e: i64, a: i64, b: i64) -> i64 {
-  let ty = ex[e * 8 + TY]
-  let kind = ex[e * 8 + KIND]
+  let ty = ex[(e * 8 + TY) & 524287]
+  let kind = ex[(e * 8 + KIND) & 524287]
   switch kind {
     E.BitAnd => { return wrap(a & b, ty) }
     E.BitOr => { return wrap(a | b, ty) }
@@ -393,12 +395,12 @@ fn binop_int(e: i64, a: i64, b: i64) -> i64 {
     E.Ne => { return i64(a != b) }
     else => {}
   }
-  let ta = ex[ex[e * 8 + A] * 8 + TY]
-  let tb = ex[ex[e * 8 + B] * 8 + TY]
-  let u = types[ta * 4 + TW_UNS] | types[tb * 4 + TW_UNS]
+  let ta = ex[(ex[(e * 8 + A) & 524287] * 8 + TY) & 524287]
+  let tb = ex[(ex[(e * 8 + B) & 524287] * 8 + TY) & 524287]
+  let u = types[(ta * 4 + TW_UNS) & 63] | types[(tb * 4 + TW_UNS) & 63]
   var ua = a
   var ub = b
-  if types[ta * 4 + TW_SIZE] == 4 && u != 0 {
+  if types[(ta * 4 + TW_SIZE) & 63] == 4 && u != 0 {
     ua = a & M32
     ub = b & M32
   }
@@ -458,9 +460,9 @@ fn binop_int(e: i64, a: i64, b: i64) -> i64 {
 
 # binop_div_shift for unsigned operands; b is the count as it was
 fn div_shift_u(e: i64, ua: i64, ub: i64, b: i64) -> i64 {
-  let ty = ex[e * 8 + TY]
-  let kind = ex[e * 8 + KIND]
-  let bits = types[ty * 4 + TW_SIZE] * 8
+  let ty = ex[(e * 8 + TY) & 524287]
+  let kind = ex[(e * 8 + KIND) & 524287]
+  let bits = types[(ty * 4 + TW_SIZE) & 63] * 8
   if kind == E.Div || kind == E.Rem {
     if ub == 0 {
       return fail()
@@ -470,7 +472,7 @@ fn div_shift_u(e: i64, ua: i64, ub: i64, b: i64) -> i64 {
     }
     return wrap(rem_u(ua, ub), ty)
   }
-  let neg = b < 0 && types[ex[ex[e * 8 + B] * 8 + TY] * 4 + TW_UNS] == 0
+  let neg = b < 0 && types[(ex[(ex[(e * 8 + B) & 524287] * 8 + TY) & 524287] * 4 + TW_UNS) & 63] == 0
   if neg || !(b <u bits) {
     g[WRAPS] += 1
   }
@@ -485,9 +487,9 @@ fn div_shift_u(e: i64, ua: i64, ub: i64, b: i64) -> i64 {
 }
 
 fn div_shift_s(e: i64, a: i64, b: i64) -> i64 {
-  let ty = ex[e * 8 + TY]
-  let kind = ex[e * 8 + KIND]
-  let bits = types[ty * 4 + TW_SIZE] * 8
+  let ty = ex[(e * 8 + TY) & 524287]
+  let kind = ex[(e * 8 + KIND) & 524287]
+  let bits = types[(ty * 4 + TW_SIZE) & 63] * 8
   if kind == E.Div || kind == E.Rem {
     if b == 0 {
       return fail()
@@ -501,10 +503,20 @@ fn div_shift_s(e: i64, a: i64, b: i64) -> i64 {
       }
       return 0
     }
-    if kind == E.Div {
-      return wrap(a / b, ty)
+    # b is neither 0 nor -1 here; the two branches state it next to the division
+    if 0 < b {
+      if kind == E.Div {
+        return wrap(a / b, ty)
+      }
+      return wrap(a % b, ty)
     }
-    return wrap(a % b, ty)
+    if b < -1 {
+      if kind == E.Div {
+        return wrap(a / b, ty)
+      }
+      return wrap(a % b, ty)
+    }
+    return fail()
   }
   if !(b <u bits) {
     g[WRAPS] += 1
@@ -523,14 +535,14 @@ fn call(e: i64) -> i64 {
   if 512 <= g[DEPTH] {
     return fail()
   }
-  let f = ex[e * 8 + A]
-  let first = ex[e * 8 + B]
-  let na = fns[f * 4 + 3]
+  let f = ex[(e * 8 + A) & 524287]
+  let first = ex[(e * 8 + B) & 524287]
+  let na = fns[(f * 4 + 3) & 1023]
   let base = g[NARGS]
   var i = 0
   while i < na {
-    let v = eval(list[first + i])
-    args[g[NARGS]] = v
+    let v = eval(list[(first + i) & 16383])
+    args[g[NARGS] & 4095] = v
     g[NARGS] += 1
     i += 1
   }
@@ -546,15 +558,15 @@ fn call_with(f: i64, base: i64) -> i64 {
   let saved_base = g[ENV_BASE]
   let frame = g[NENV]
   g[ENV_BASE] = frame
-  let first = fns[f * 4 + 2]
-  let n = fns[f * 4 + 3]
+  let first = fns[(f * 4 + 2) & 1023]
+  let n = fns[(f * 4 + 3) & 1023]
   var i = 0
   while i < n {
-    env_push(first + i, wrap(args[base + i], vars[(first + i) * 2]))
+    env_push(first + i, wrap(args[(base + i) & 4095], vars[((first + i) * 2) & 8191]))
     i += 1
   }
   g[DEPTH] += 1
-  let fl = exec(fns[f * 4])
+  let fl = exec(fns[(f * 4) & 1023])
   g[DEPTH] -= 1
   let r = g[RET]
   g[NENV] = frame
@@ -565,7 +577,7 @@ fn call_with(f: i64, base: i64) -> i64 {
   if fl != Flow.Ret {
     return fail()
   }
-  return wrap(r, fns[f * 4 + 1])
+  return wrap(r, fns[(f * 4 + 1) & 1023])
 }
 
 fn exec(s: i64) -> i64 {
@@ -577,15 +589,15 @@ fn exec(s: i64) -> i64 {
     fail()
     return Flow.Next
   }
-  let x = st[s * 8 + W_EXPR]
-  let kind = st[s * 8 + KIND]
+  let x = st[(s * 8 + W_EXPR) & 65535]
+  let kind = st[(s * 8 + KIND) & 65535]
   switch kind {
     S.Block => {
-      let first = st[s * 8 + W_FIRST]
-      let n = st[s * 8 + W_COUNT]
+      let first = st[(s * 8 + W_FIRST) & 65535]
+      let n = st[(s * 8 + W_COUNT) & 65535]
       var i = 0
       while i < n {
-        let f = exec(list[first + i])
+        let f = exec(list[(first + i) & 16383])
         if g[OK] == 0 || f != Flow.Next {
           return f
         }
@@ -600,7 +612,7 @@ fn exec(s: i64) -> i64 {
     S.Decl => {
       let val = eval(x)
       if g[OK] != 0 {
-        reg_set(st[s * 8 + W_ELS], val)
+        reg_set(st[(s * 8 + W_ELS) & 65535], val)
       }
       return Flow.Next
     }
@@ -610,13 +622,13 @@ fn exec(s: i64) -> i64 {
     }
     S.If => {
       if eval(x) != 0 {
-        return exec(st[s * 8 + W_BODY])
+        return exec(st[(s * 8 + W_BODY) & 65535])
       }
-      return exec(st[s * 8 + W_ELS])
+      return exec(st[(s * 8 + W_ELS) & 65535])
     }
     S.While => { return run_loop(s) }
     S.For => {
-      exec(st[s * 8 + W_INIT])
+      exec(st[(s * 8 + W_INIT) & 65535])
       return run_loop(s)
     }
     S.Break => { return Flow.Brk }
@@ -629,9 +641,9 @@ fn exec(s: i64) -> i64 {
 
 # the loop shared by While and For
 fn run_loop(s: i64) -> i64 {
-  let x = st[s * 8 + W_EXPR]
-  let body = st[s * 8 + W_BODY]
-  let step = st[s * 8 + W_STEP]
+  let x = st[(s * 8 + W_EXPR) & 65535]
+  let body = st[(s * 8 + W_BODY) & 65535]
+  let step = st[(s * 8 + W_STEP) & 65535]
   while g[OK] != 0 {
     if eval(x) == 0 {
       return Flow.Next
@@ -663,56 +675,59 @@ fn rnd(n: i64) -> i64 {
   x = x ^ (x >> 7)
   x = x ^ (x << 17)
   g[SEED] = x
+  if n <= 0 {
+    return fail()
+  }
   return (x & M63) % n
 }
 
 fn expr(kind: i64, ty: i64, a: i64, b: i64) -> i64 {
   let e = g[NEX]
-  ex[e * 8 + KIND] = kind
-  ex[e * 8 + TY] = ty
-  ex[e * 8 + A] = a
-  ex[e * 8 + B] = b
-  ex[e * 8 + C] = -1
+  ex[(e * 8 + KIND) & 524287] = kind
+  ex[(e * 8 + TY) & 524287] = ty
+  ex[(e * 8 + A) & 524287] = a
+  ex[(e * 8 + B) & 524287] = b
+  ex[(e * 8 + C) & 524287] = -1
   g[NEX] = e + 1
   return e
 }
 
 fn lit(ty: i64, v: i64) -> i64 {
   let e = expr(E.Int, ty, -1, -1)
-  ex[e * 8 + IVAL] = v
+  ex[(e * 8 + IVAL) & 524287] = v
   return e
 }
 
 fn stmt(kind: i64, e: i64, body: i64, els: i64) -> i64 {
   let s = g[NST]
-  st[s * 8 + KIND] = kind
-  st[s * 8 + W_EXPR] = e
-  st[s * 8 + W_BODY] = body
-  st[s * 8 + W_ELS] = els
-  st[s * 8 + W_INIT] = -1
-  st[s * 8 + W_STEP] = -1
+  st[(s * 8 + KIND) & 65535] = kind
+  st[(s * 8 + W_EXPR) & 65535] = e
+  st[(s * 8 + W_BODY) & 65535] = body
+  st[(s * 8 + W_ELS) & 65535] = els
+  st[(s * 8 + W_INIT) & 65535] = -1
+  st[(s * 8 + W_STEP) & 65535] = -1
   g[NST] = s + 1
   return s
 }
 
 fn put_list(v: i64) -> i64 {
-  list[g[NLIST]] = v
+  list[g[NLIST] & 16383] = v
   g[NLIST] += 1
   return 0
 }
 
 fn put_item(v: i64) -> i64 {
-  items[g[NITEMS]] = v
+  items[g[NITEMS] & 1023] = v
   g[NITEMS] += 1
   return 0
 }
 
 fn name(v: i64) -> i64 {
-  return expr(E.Var, vars[v * 2], v, -1)
+  return expr(E.Var, vars[(v * 2) & 8191], v, -1)
 }
 
 fn cast(e: i64, ty: i64) -> i64 {
-  if ex[e * 8 + TY] == ty {
+  if ex[(e * 8 + TY) & 524287] == ty {
     return e
   }
   return expr(E.Cast, ty, e, -1)
@@ -781,7 +796,7 @@ fn value(d: i64) -> i64 {
     let a = cast(value(d - 1), ty)
     let b = cast(value(d - 1), ty)
     let e = expr(E.Cond, ty, c, a)
-    ex[e * 8 + C] = b
+    ex[(e * 8 + C) & 524287] = b
     return e
   }
   if r == 24 {
@@ -800,7 +815,7 @@ fn value(d: i64) -> i64 {
   let fi = g[NFN]
   if r == 29 && 0 < (fi & 7) {
     let f = fi - 1 - rnd(fi & 7)
-    let n = fns[f * 4 + 3]
+    let n = fns[(f * 4 + 3) & 1023]
     let mark = g[NITEMS]
     var i = 0
     while i < n {
@@ -810,19 +825,19 @@ fn value(d: i64) -> i64 {
     let at = g[NLIST]
     i = 0
     while i < n {
-      put_list(items[mark + i])
+      put_list(items[(mark + i) & 1023])
       i += 1
     }
     g[NITEMS] = mark
-    return expr(E.Call, fns[f * 4 + 1], f, at)
+    return expr(E.Call, fns[(f * 4 + 1) & 1023], f, at)
   }
   let v = g[FIRST] + rnd(6)
   var op = E.PostInc
   if (r & 1) == 1 {
     op = E.PreInc
   }
-  let e = expr(op, vars[v * 2], name(v), -1)
-  ex[e * 8 + IVAL] = rnd(2) * 2 - 1
+  let e = expr(op, vars[(v * 2) & 8191], name(v), -1)
+  ex[(e * 8 + IVAL) & 524287] = rnd(2) * 2 - 1
   return e
 }
 
@@ -851,7 +866,7 @@ fn statement(d: i64) -> i64 {
   let r = rnd(16)
   if r < 8 || d <= 0 {
     let v = g[FIRST] + rnd(6)
-    let ty = vars[v * 2]
+    let ty = vars[(v * 2) & 8191]
     let x = value(3)
     let l = name(v)
     return stmt(S.Expr, expr(E.Assign, ty, l, cast(x, ty)), -1, -1)
@@ -885,14 +900,14 @@ fn statement(d: i64) -> i64 {
   let x = name(v)
   let c = expr(E.Lt, T.Bool, x, lit(T.Int, 3 + rnd(12)))
   let step = expr(E.PreInc, T.Int, name(v), -1)
-  ex[step * 8 + IVAL] = 1
+  ex[(step * 8 + IVAL) & 524287] = 1
   g[LOOPS] += 1
   g[NEST] += 1
   let b = block(d - 1, 2 + rnd(3))
   g[NEST] -= 1
   let s = stmt(S.For, c, b, -1)
-  st[s * 8 + W_INIT] = init
-  st[s * 8 + W_STEP] = step
+  st[(s * 8 + W_INIT) & 65535] = init
+  st[(s * 8 + W_STEP) & 65535] = step
   g[LOOPS] -= 1
   return s
 }
@@ -910,11 +925,11 @@ fn block(d: i64, n: i64) -> i64 {
 # a Block of the items from mark on, which it takes
 fn finish(mark: i64) -> i64 {
   let s = stmt(S.Block, -1, -1, -1)
-  st[s * 8 + W_FIRST] = g[NLIST]
-  st[s * 8 + W_COUNT] = g[NITEMS] - mark
+  st[(s * 8 + W_FIRST) & 65535] = g[NLIST]
+  st[(s * 8 + W_COUNT) & 65535] = g[NITEMS] - mark
   var i = mark
   while i < g[NITEMS] {
-    put_list(items[i])
+    put_list(items[i & 1023])
     i += 1
   }
   g[NITEMS] = mark
@@ -927,11 +942,11 @@ fn func() -> i64 {
   let np = 1 + rnd(3)
   var i = 0
   while i < 10 {
-    vars[(first + i) * 2] = T.Int
+    vars[((first + i) * 2) & 8191] = T.Int
     if i < 6 {
-      vars[(first + i) * 2] = T.Int + rnd(4)
+      vars[((first + i) * 2) & 8191] = T.Int + rnd(4)
     }
-    vars[(first + i) * 2 + 1] = -1
+    vars[((first + i) * 2 + 1) & 8191] = -1
     i += 1
   }
   g[NVAR] = first + 10
@@ -948,19 +963,19 @@ fn func() -> i64 {
   let x = value(2)
   put_item(stmt(S.Return, cast(x, ty), -1, -1))
   let f = g[NFN]
-  fns[f * 4] = finish(0)
-  fns[f * 4 + 1] = ty
-  fns[f * 4 + 2] = first
-  fns[f * 4 + 3] = np
+  fns[(f * 4) & 1023] = finish(0)
+  fns[(f * 4 + 1) & 1023] = ty
+  fns[(f * 4 + 2) & 1023] = first
+  fns[(f * 4 + 3) & 1023] = np
   g[NFN] = f + 1
   return 0
 }
 
 fn set_type(ty: i64, size: i64, uns: i64, integer: i64) -> i64 {
-  types[ty * 4] = ty
-  types[ty * 4 + TW_SIZE] = size
-  types[ty * 4 + TW_UNS] = uns
-  types[ty * 4 + TW_INTEGER] = integer
+  types[(ty * 4) & 63] = ty
+  types[(ty * 4 + TW_SIZE) & 63] = size
+  types[(ty * 4 + TW_UNS) & 63] = uns
+  types[(ty * 4 + TW_INTEGER) & 63] = integer
   return 0
 }
 
@@ -969,7 +984,7 @@ fn print_u(x: i64) -> i64 {
   var m = x & M63
   var i = 0
   while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
-    outb[19 - i] = u8(m % 10 + 48)
+    outb[(19 - i) & 63] = u8(m % 10 + 48)
     m = m / 10
     i += 1
   }
@@ -997,13 +1012,13 @@ entry fn main() -> i64 {
   }
   i = 0
   while i < NBLK {
-    blk[i * 2] = i * CELLS
-    blk[i * 2 + 1] = CELLS * 8
+    blk[(i * 2) & 31] = i * CELLS
+    blk[(i * 2 + 1) & 31] = CELLS * 8
     i += 1
   }
   i = 0
   while i < NBLK * CELLS {
-    mem[i] = rnd(1000)
+    mem[i & 1023] = rnd(1000)
     i += 1
   }
   var acc = 0
@@ -1019,10 +1034,10 @@ entry fn main() -> i64 {
       g[NENV] = 0
       g[NARGS] = 0
       g[OK] = 1
-      let n = fns[f * 4 + 3]
+      let n = fns[(f * 4 + 3) & 1023]
       i = 0
       while i < n {
-        args[i] = rnd(100000)
+        args[i & 4095] = rnd(100000)
         i += 1
       }
       g[NARGS] = n
@@ -1035,7 +1050,7 @@ entry fn main() -> i64 {
   }
   i = 0
   while i < NBLK * CELLS {
-    acc = (acc ^ mem[i]) * 1099511628211
+    acc = (acc ^ mem[i & 1023]) * 1099511628211
     i += 1
   }
   acc = acc ^ g[WRAPS] ^ (done << 32)
