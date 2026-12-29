@@ -1,4 +1,6 @@
-# rux/x6/olayout.rux: cold paths out of line, after x6/obool and before x6/olocal.
+# rux/x6/olayout.rux: the order of the code. `layout` (cold paths out of line) runs after x6/obool and before
+# x6/olocal, `rotate` (loop rotation) after x6/olocal and before x6/ora.
+#
 # An early return that calls nothing, `if c { ...; return k }`, is predicted not to run: it is moved to the end of
 # the function and the branch before it is turned round, so the path that goes on falls through.
 use x6.ocom
@@ -120,5 +122,62 @@ fn layout(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
     }
     i = i + 1
   }
+  return 0
+}
+
+# Loop rotation: the jump back at the end of a loop whose head is one branch out becomes the opposite branch back
+# to the body
+fn rotate(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
+  ora::need(r_lab, r_globals[ocom::G_NLAB] + 1)
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_JMP {
+      oflow::label_at(r_globals, r_ir, r_lab)
+      let h = r_lab[r_ir[i * 8 + 4]]
+      if h < i {
+        let k = oflow::skip(r_globals, r_ir, h + 1)
+        var ok = 0
+        if k < i {
+          ok = branch(r_ir[k * 8])
+        }
+        if ok == 1 {
+          ok = oflow::falls(r_globals, r_ir, i, r_ir[k * 8 + 4])
+        }
+        if ok == 1 {
+          turn_back(r_globals, r_ir, i, k)
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the jump at i becomes the branch at k, turned round, to a new label after k
+fn turn_back(r_globals: arena i64, r_ir: arena i64, i: i64, k: i64) -> i64 {
+  let l = r_globals[ocom::G_NLAB]
+  r_globals[ocom::G_NLAB] = l + 1
+  var w = 0
+  while w < 8 {
+    r_ir[i * 8 + w] = r_ir[k * 8 + w]
+    w = w + 1
+  }
+  if r_ir[i * 8] == ocom::I_JCC {
+    r_ir[i * 8 + 5] = r_ir[i * 8 + 5] ^ 0x100
+  } else {
+    r_ir[i * 8] = ocom::I_BRZ + ocom::I_BRNZ - r_ir[i * 8]
+  }
+  r_ir[i * 8 + 4] = l
+  let n = r_globals[ocom::G_NIR]
+  ora::need(r_ir, n * 8 + 8)
+  var p = n * 8 - 1
+  while (k + 1) * 8 <= p {
+    r_ir[p + 8] = r_ir[p]
+    p = p - 1
+  }
+  oopt::drop(r_ir, k + 1)
+  r_ir[(k + 1) * 8] = ocom::I_LABEL
+  r_ir[(k + 1) * 8 + 4] = l
+  r_globals[ocom::G_NIR] = n + 1
   return 0
 }
