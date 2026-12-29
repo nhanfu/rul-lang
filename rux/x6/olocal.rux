@@ -1,0 +1,1201 @@
+# rux/x6/olocal.rux: local rewrites, after x6/oloop and before x6/ora: a value that a vreg still holds is not
+# computed or loaded again, an index known to be in range is not checked again, constants reach the branches,
+# and p + c as an index goes into the address.
+#
+# Value numbers. r_vn holds the number of the value in each vreg, 0 not known yet; equal numbers are equal
+# values. r_val holds 10 words per number: 0 the number it is a constant away from, 1 that constant, 2 an upper
+# bound when the value is known not to be below 0 (else -1), 3 1 for a constant, 4 the constant, 5 a vreg that got
+# it (it still has it while its number is this one), 6 to 8 the operation and operands, 9 the next in the bucket.
+# Word 0 of r_val is the count.
+#
+# Facts. What holds only here is on a stack: the last FACTS entries of a ring in r_fact, 5 words each:
+#   F_MEM   slot, number of the index, number of the element, 1
+#   F_LEN   slot, number of an index that is in range (arenas whose length is not fixed)
+#   F_TOP   number, upper bound (and not below 0)
+#   F_SIZE  slot, 0, number of its length
+#
+# The code is structured: a jump goes out of blocks or to the top of a loop around it. So all ways to a label pass
+# the first jump to it or, when a label between the two is reached from further up, that jump. What was known there
+# still holds, but for what the instructions between write: r_log lists the vregs written, in order, and a store or
+# call takes its facts off the stack for good. At the top of a loop the writes of the whole loop count.
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.ocom
+use x6.oopt
+use x6.oloop
+
+const FACTS = 256
+const F_MEM = 1
+const F_LEN = 2
+const F_TOP = 3
+const F_SIZE = 4
+# r_fact: the log's length, the ends of the stack, then the ring, then the buckets of the numbers
+const H_LOG = 0
+const H_TOP = 1
+const H_LOW = 2
+const RING = 16
+const HASH = 1296
+const BUCKETS = 1024
+# a function with more instructions is left as it is
+const MAX_CODE = 100000
+const BIG = 9223372036854775807
+
+fn fits(c: i64) -> i64 effects(none) {
+  return i64(-2147483648 <= c && c <= 2147483647)
+}
+
+fn need(r: arena i64, n: i64) -> i64 {
+  if len(r) < n {
+    grow(r, n - len(r))
+  }
+  return 0
+}
+
+# the length of the arena of `slot` when it never changes, or -1
+fn length(r_globals: arena i64, r_regdecl: arena i64, slot: i64) -> i64 {
+  if ((r_globals[ocom::G_VARLEN] >> slot) & 1) == 0 && base::rd(r_regdecl, slot, 2) == 0 && base::rd(r_regdecl, slot, 3) == base::rd(r_regdecl, slot, 4) {
+    return base::rd(r_regdecl, slot, 3)
+  }
+  return -1
+}
+
+# a new number with the key (op, x, y), op 0 for none
+fn number(r_val: arena i64, r_fact: arena i64, op: i64, x: i64, y: i64) -> i64 {
+  let n = r_val[0] + 1
+  r_val[0] = n
+  need(r_val, n * 10 + 10)
+  r_val[n * 10] = n
+  r_val[n * 10 + 1] = 0
+  r_val[n * 10 + 2] = -1
+  r_val[n * 10 + 3] = 0
+  r_val[n * 10 + 4] = 0
+  r_val[n * 10 + 5] = -1
+  r_val[n * 10 + 6] = op
+  r_val[n * 10 + 7] = x
+  r_val[n * 10 + 8] = y
+  if op != 0 {
+    let h = HASH + bucket(op, x, y)
+    r_val[n * 10 + 9] = r_fact[h]
+    r_fact[h] = n
+  }
+  return n
+}
+
+fn bucket(op: i64, x: i64, y: i64) -> i64 effects(none) {
+  let h = ((op * 31 + x) * 1000003 + y) * -7046029254386353131
+  return h >> 54
+}
+
+# the number of (op, x, y), new when there is none
+fn keyed(r_val: arena i64, r_fact: arena i64, op: i64, x: i64, y: i64) -> i64 {
+  var n = r_fact[HASH + bucket(op, x, y)]
+  while n != 0 {
+    if r_val[n * 10 + 6] == op && r_val[n * 10 + 7] == x && r_val[n * 10 + 8] == y {
+      return n
+    }
+    n = r_val[n * 10 + 9]
+  }
+  return number(r_val, r_fact, op, x, y)
+}
+
+# keys other than those of ocom's instructions: a constant, a number plus a constant
+const K_CONST = 1
+const K_PLUS = 2
+
+fn constant(r_val: arena i64, r_fact: arena i64, c: i64) -> i64 {
+  let n = keyed(r_val, r_fact, K_CONST, c, 0)
+  r_val[n * 10 + 3] = 1
+  r_val[n * 10 + 4] = c
+  if 0 <= c {
+    r_val[n * 10 + 2] = c
+  }
+  return n
+}
+
+# the number of value n + c
+fn plus(r_val: arena i64, r_fact: arena i64, n: i64, c: i64) -> i64 {
+  let root = r_val[n * 10]
+  let off = r_val[n * 10 + 1] + c
+  if off == 0 {
+    return root
+  }
+  let m = keyed(r_val, r_fact, K_PLUS, root, off)
+  r_val[m * 10] = root
+  r_val[m * 10 + 1] = off
+  return m
+}
+
+# the number of the value in v
+fn of(r_vn: arena i64, r_val: arena i64, r_fact: arena i64, v: i64) -> i64 {
+  if r_vn[v] == 0 {
+    let n = number(r_val, r_fact, 0, 0, 0)
+    r_val[n * 10 + 5] = v
+    r_vn[v] = n
+  }
+  return r_vn[v]
+}
+
+# a vreg that has value n now, or -1
+fn holder(r_vn: arena i64, r_val: arena i64, n: i64) -> i64 {
+  let v = r_val[n * 10 + 5]
+  if -1 < v {
+    if r_vn[v] == n {
+      return v
+    }
+  }
+  return -1
+}
+
+# v is written with value n
+fn write(r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, v: i64, n: i64) -> i64 {
+  let at = r_fact[H_LOG]
+  need(r_log, at + 1)
+  r_log[at] = v
+  r_fact[H_LOG] = at + 1
+  r_vn[v] = n
+  if 0 < n {
+    if holder(r_vn, r_val, n) < 0 {
+      r_val[n * 10 + 5] = v
+    }
+  }
+  return 0
+}
+
+fn at(p: i64) -> i64 effects(none) {
+  return RING + (p & (FACTS - 1)) * 5
+}
+
+fn learn(r_fact: arena i64, kind: i64, x: i64, y: i64, z: i64) -> i64 {
+  let p = r_fact[H_TOP]
+  let k = at(p)
+  r_fact[k] = kind
+  r_fact[k + 1] = x
+  r_fact[k + 2] = y
+  r_fact[k + 3] = z
+  r_fact[H_TOP] = p + 1
+  if r_fact[H_LOW] + FACTS < p + 1 {
+    r_fact[H_LOW] = p + 1 - FACTS
+  }
+  return 0
+}
+
+# forget the facts learned since the stack had `top` entries
+fn back(r_fact: arena i64, top: i64) -> i64 {
+  if top < r_fact[H_TOP] {
+    r_fact[H_TOP] = top
+    if top < r_fact[H_LOW] {
+      r_fact[H_LOW] = top
+    }
+  }
+  return 0
+}
+
+# the fact of this kind for (slot, n), or -1
+fn element(r_fact: arena i64, kind: i64, slot: i64, n: i64) -> i64 {
+  var p = r_fact[H_TOP] - 1
+  while r_fact[H_LOW] <= p {
+    let k = at(p)
+    if r_fact[k] == kind && r_fact[k + 1] == slot && r_fact[k + 2] == n {
+      return k
+    }
+    p = p - 1
+  }
+  return -1
+}
+
+# an upper bound of value n when it is not below 0, else -1
+fn top_of(r_val: arena i64, r_fact: arena i64, n: i64) -> i64 {
+  var hi = r_val[n * 10 + 2]
+  var p = r_fact[H_TOP] - 1
+  while r_fact[H_LOW] <= p {
+    let k = at(p)
+    if r_fact[k] == F_TOP && r_fact[k + 1] == n {
+      if hi < 0 || r_fact[k + 2] < hi {
+        hi = r_fact[k + 2]
+      }
+    }
+    p = p - 1
+  }
+  return hi
+}
+
+# 1 when a check of `slot` with index n, or with a constant not below it, was passed
+fn passed(r_val: arena i64, r_fact: arena i64, slot: i64, n: i64) -> i64 {
+  var p = r_fact[H_TOP] - 1
+  while r_fact[H_LOW] <= p {
+    let k = at(p)
+    if r_fact[k] == F_LEN && r_fact[k + 1] == slot {
+      let m = r_fact[k + 2]
+      if m == n {
+        return 1
+      }
+      if r_val[n * 10 + 3] == 1 && r_val[m * 10 + 3] == 1 {
+        if 0 <= r_val[n * 10 + 4] && r_val[n * 10 + 4] <= r_val[m * 10 + 4] {
+          return 1
+        }
+      }
+    }
+    p = p - 1
+  }
+  return 0
+}
+
+# a store to `slot` (all slots when -1): forget the elements it may write. n is the number of the index, 0 for any:
+# two constants, or two offsets from one value, that differ are two elements.
+fn stored(r_val: arena i64, r_fact: arena i64, slot: i64, n: i64) -> i64 {
+  var p = r_fact[H_LOW]
+  while p < r_fact[H_TOP] {
+    let k = at(p)
+    if r_fact[k] == F_MEM && (slot == -1 || r_fact[k + 1] == slot) {
+      var other = 0
+      if n != 0 {
+        let m = r_fact[k + 2]
+        let both = r_val[n * 10 + 3] == 1 && r_val[m * 10 + 3] == 1
+        other = i64(m != n && (both || r_val[m * 10] == r_val[n * 10]))
+      }
+      if other == 0 {
+        r_fact[k] = 0
+      }
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+# a call or a node of the old generator: it may write every arena and change the lengths
+fn unknown(r_globals: arena i64, r_val: arena i64, r_fact: arena i64) -> i64 {
+  stored(r_val, r_fact, -1, 0)
+  if r_globals[ocom::G_VARLEN] != 0 {
+    var p = r_fact[H_LOW]
+    while p < r_fact[H_TOP] {
+      if r_fact[at(p)] == F_LEN || r_fact[at(p)] == F_SIZE {
+        r_fact[at(p)] = 0
+      }
+      p = p + 1
+    }
+  }
+  return 0
+}
+
+fn jumps(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_JMP || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC || op == ocom::I_SWITCH || op == ocom::I_CASE)
+}
+
+# a node that may write any arena or change a length: a call, the old generator, a resize
+fn clobbers(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_CALL || op == ocom::I_OPAQUE || op == ocom::I_RNEW || op == ocom::I_RGROW || op == ocom::I_RZLEN || op == ocom::I_RMOVE)
+}
+
+# r_lb: 3 words per label: where it is, the first jump to it from above, the last from below (-1 none)
+fn labels(r_globals: arena i64, r_ir: arena i64, r_lb: arena i64) -> i64 {
+  let nl = r_globals[ocom::G_NLAB]
+  need(r_lb, nl * 3 + 3)
+  var i = 0
+  while i < nl * 3 {
+    r_lb[i] = -1
+    i = i + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_LABEL {
+      r_lb[r_ir[i * 8 + 4] * 3] = i
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if jumps(r_ir[i * 8]) == 1 {
+      let l = r_ir[i * 8 + 4]
+      if i < r_lb[l * 3] {
+        if r_lb[l * 3 + 1] == -1 {
+          r_lb[l * 3 + 1] = i
+        }
+      } else {
+        r_lb[l * 3 + 2] = i
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# nothing is known any more
+fn reset(r_globals: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64) -> i64 {
+  var v = 0
+  while v < r_globals[ocom::G_NVR] {
+    write(r_vn, r_val, r_fact, r_log, v, 0)
+    v = v + 1
+  }
+  r_fact[H_LOW] = r_fact[H_TOP]
+  return 0
+}
+
+# What is known at the label at i. r_mark: 2 words per jump: the lengths of the log and of the stack there.
+fn join(r_globals: arena i64, r_ir: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, r_lb: arena i64, r_mark: arena i64, i: i64, falls: i64) -> i64 {
+  let l = r_ir[i * 8 + 4]
+  var from = r_lb[l * 3 + 1]
+  let last = r_lb[l * 3 + 2]
+  if from < 0 && falls == 0 {
+    return reset(r_globals, r_vn, r_val, r_fact, r_log)
+  }
+  if -1 < from {
+    var k = i - 1
+    while from < k {
+      if r_ir[k * 8] == ocom::I_LABEL {
+        let m = r_ir[k * 8 + 4]
+        if i < r_lb[m * 3 + 2] {
+          return reset(r_globals, r_vn, r_val, r_fact, r_log)
+        }
+        if -1 < r_lb[m * 3 + 1] && r_lb[m * 3 + 1] < from {
+          from = r_lb[m * 3 + 1]
+        }
+      }
+      k = k - 1
+    }
+    let end = r_fact[H_LOG]
+    k = r_mark[from * 2]
+    while k < end {
+      if r_vn[r_log[k]] != 0 {
+        r_vn[r_log[k]] = 0
+      }
+      k = k + 1
+    }
+    back(r_fact, r_mark[from * 2 + 1])
+  }
+  if i < last {
+    var slots = 0
+    var any = 0
+    var k = i + 1
+    while k <= last {
+      let op = r_ir[k * 8]
+      if op == ocom::I_LABEL {
+        let m = r_ir[k * 8 + 4]
+        if last < r_lb[m * 3 + 2] || (-1 < r_lb[m * 3 + 1] && r_lb[m * 3 + 1] < i) {
+          return reset(r_globals, r_vn, r_val, r_fact, r_log)
+        }
+      }
+      if op == ocom::I_RSTORE {
+        slots = slots | (1 << r_ir[k * 8 + 4])
+      }
+      if op == ocom::I_BCOPY || op == ocom::I_BFILL {
+        slots = slots | (1 << (r_ir[k * 8 + 4] & 255))
+      }
+      if clobbers(op) == 1 {
+        any = 1
+      }
+      let d = r_ir[k * 8 + 1]
+      if -1 < d {
+        write(r_vn, r_val, r_fact, r_log, d, 0)
+      }
+      k = k + 1
+    }
+    if any == 1 {
+      unknown(r_globals, r_val, r_fact)
+    }
+    k = 0
+    while k < 64 {
+      if ((slots >> k) & 1) == 1 {
+        stored(r_val, r_fact, k, 0)
+      }
+      k = k + 1
+    }
+  }
+  return 0
+}
+
+# Instruction i gives value n: a constant or a copy when some vreg has it, else it stays; d has n after it. One that
+# takes no longer than a copy stays too: what reads d reads the other vreg when d is written once (operands).
+fn give(r_ir: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, i: i64, n: i64) -> i64 {
+  let h = holder(r_vn, r_val, n)
+  if r_val[n * 10 + 3] == 1 && (h < 0 || fits(r_val[n * 10 + 4]) == 1) {
+    oopt::set_const(r_ir, i, r_val[n * 10 + 4])
+  } else {
+    let op = r_ir[i * 8]
+    let short = op == ocom::I_CMP || op == ocom::I_NOT || op == ocom::I_CAST || (op == ocom::I_BIN && r_ir[i * 8 + 4] != ocom::B_MUL)
+    if -1 < h && !short {
+      copy(r_ir, i, h)
+    }
+  }
+  write(r_vn, r_val, r_fact, r_log, r_ir[i * 8 + 1], n)
+  return 0
+}
+
+# turn instruction i into d = v
+fn copy(r_ir: arena i64, i: i64, v: i64) -> i64 {
+  r_ir[i * 8] = ocom::I_MOV
+  r_ir[i * 8 + 2] = v
+  r_ir[i * 8 + 3] = -1
+  r_ir[i * 8 + 4] = 0
+  r_ir[i * 8 + 5] = 0
+  r_ir[i * 8 + 6] = -1
+  r_ir[i * 8 + 7] = -1
+  return 0
+}
+
+fn min(a: i64, b: i64) -> i64 effects(none) {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+# the bound of an I_BIN whose operands have the bounds x and y (-1 not known); k is the count of a shift by a
+# constant, else -1
+fn bound(kind: i64, x: i64, y: i64, k: i64) -> i64 effects(none) {
+  if kind == ocom::B_AND {
+    if x < 0 {
+      return y
+    }
+    if y < 0 {
+      return x
+    }
+    return min(x, y)
+  }
+  if kind == ocom::B_SHR && 0 < k {
+    if x < 0 {
+      return -1 >> k
+    }
+    return x >> k
+  }
+  if x < 0 || y < 0 {
+    return -1
+  }
+  if kind == ocom::B_ADD && x <= BIG - y {
+    return x + y
+  }
+  if kind == ocom::B_OR || kind == ocom::B_XOR {
+    var m = x | y
+    m = m | (m >> 1)
+    m = m | (m >> 2)
+    m = m | (m >> 4)
+    m = m | (m >> 8)
+    m = m | (m >> 16)
+    return m | (m >> 32)
+  }
+  if kind == ocom::B_SHL && 0 <= k {
+    if x <= (BIG >> k) {
+      return x << k
+    }
+  }
+  if kind == ocom::B_MUL && x < 0x40000000 && y < 0x40000000 {
+    return x * y
+  }
+  if (kind == ocom::B_SHR || kind == ocom::B_SAR) {
+    return x
+  }
+  return -1
+}
+
+fn commutes(kind: i64) -> i64 effects(none) {
+  return i64(kind == ocom::B_ADD || kind == ocom::B_AND || kind == ocom::B_OR || kind == ocom::B_XOR || kind == ocom::B_MUL)
+}
+
+fn binary(r_ir: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, i: i64) -> i64 {
+  let flags = r_ir[i * 8 + 5]
+  var kind = r_ir[i * 8 + 4]
+  var imm = i64((flags & ocom::F_IMM) != 0)
+  var c = r_ir[i * 8 + 3]
+  var x = of(r_vn, r_val, r_fact, r_ir[i * 8 + 2])
+  var y = 0
+  if imm == 0 {
+    y = of(r_vn, r_val, r_fact, c)
+  }
+  if (flags & ocom::F_U8) != 0 {
+    # wraps at 8 bits: only the same operation on the same values
+    if imm == 1 {
+      y = constant(r_val, r_fact, c)
+    }
+    let n = keyed(r_val, r_fact, 32 + kind, x, y)
+    r_val[n * 10 + 2] = 255
+    return give(r_ir, r_vn, r_val, r_fact, r_log, i, n)
+  }
+  if imm == 0 && r_val[x * 10 + 3] == 1 && r_val[y * 10 + 3] == 0 && commutes(kind) == 1 {
+    let a = r_ir[i * 8 + 2]
+    r_ir[i * 8 + 2] = c
+    r_ir[i * 8 + 3] = a
+    let t = x
+    x = y
+    y = t
+  }
+  if imm == 0 && r_val[y * 10 + 3] == 1 {
+    let v = r_val[y * 10 + 4]
+    if fits(v) == 1 || (kind == ocom::B_AND && v == 0xFFFFFFFF) {
+      imm = 1
+      c = v
+      if kind == ocom::B_MUL && 0 < v {
+        let k = oopt::log2(v)
+        if -1 < k {
+          kind = ocom::B_SHL
+          c = k
+        }
+      }
+      r_ir[i * 8 + 3] = c
+      r_ir[i * 8 + 4] = kind
+      r_ir[i * 8 + 5] = flags | ocom::F_IMM
+    }
+  }
+  if imm == 1 {
+    y = constant(r_val, r_fact, c)
+  }
+  if r_val[x * 10 + 3] == 1 && r_val[y * 10 + 3] == 1 {
+    let v = oopt::fold_bin(kind, r_val[x * 10 + 4], r_val[y * 10 + 4])
+    return give(r_ir, r_vn, r_val, r_fact, r_log, i, constant(r_val, r_fact, v))
+  }
+  var count = -1
+  if imm == 1 {
+    count = c & 63
+  }
+  let hi = bound(kind, top_of(r_val, r_fact, x), top_of(r_val, r_fact, y), count)
+  let always = bound(kind, r_val[x * 10 + 2], r_val[y * 10 + 2], count)
+  if imm == 1 {
+    # an operation that gives its left side
+    var same = i64(c == 0 && kind != ocom::B_AND && kind != ocom::B_MUL)
+    if kind == ocom::B_AND {
+      let all = r_val[x * 10 + 2]
+      same = i64(c == -1 || (0 <= all && all <= c && (c & (c + 1)) == 0))
+    }
+    if same == 1 {
+      copy(r_ir, i, r_ir[i * 8 + 2])
+      return give(r_ir, r_vn, r_val, r_fact, r_log, i, x)
+    }
+    if c == 0 {
+      return give(r_ir, r_vn, r_val, r_fact, r_log, i, constant(r_val, r_fact, 0))
+    }
+    if kind == ocom::B_ADD || kind == ocom::B_SUB {
+      if kind == ocom::B_SUB {
+        c = -c
+      }
+      let n = plus(r_val, r_fact, x, c)
+      # from the value the chain starts at, when only this reads the one before
+      let root = holder(r_vn, r_val, r_val[n * 10])
+      let off = r_val[n * 10 + 1]
+      let a = r_ir[i * 8 + 2]
+      if -1 < root && root != a && off != 0 && fits(off) == 1 && r_vi[a * 8 + ocom::V_USES] == 1 {
+        r_ir[i * 8 + 2] = root
+        r_ir[i * 8 + 3] = off
+        r_ir[i * 8 + 4] = ocom::B_ADD
+      }
+      always_top(r_val, n, always)
+      note(r_val, r_fact, n, hi)
+      return give(r_ir, r_vn, r_val, r_fact, r_log, i, n)
+    }
+  }
+  if commutes(kind) == 1 && y < x {
+    let t = x
+    x = y
+    y = t
+  }
+  let n = keyed(r_val, r_fact, 48 + kind, x, y)
+  always_top(r_val, n, always)
+  note(r_val, r_fact, n, hi)
+  return give(r_ir, r_vn, r_val, r_fact, r_log, i, n)
+}
+
+# the same as note, for a bound that follows from how n is computed
+fn always_top(r_val: arena i64, n: i64, hi: i64) -> i64 {
+  if 0 <= hi && (r_val[n * 10 + 2] < 0 || hi < r_val[n * 10 + 2]) {
+    r_val[n * 10 + 2] = hi
+  }
+  return 0
+}
+
+# value n is not below 0 and at most hi (-1 for not known), by facts that may hold only here
+fn note(r_val: arena i64, r_fact: arena i64, n: i64, hi: i64) -> i64 {
+  if 0 <= hi {
+    let old = top_of(r_val, r_fact, n)
+    if old < 0 || hi < old {
+      learn(r_fact, F_TOP, n, hi, 0)
+    }
+  }
+  return 0
+}
+
+fn compare(r_ir: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, i: i64) -> i64 {
+  sides(r_ir, r_vn, r_val, r_fact, i)
+  let flags = r_ir[i * 8 + 5]
+  let x = of(r_vn, r_val, r_fact, r_ir[i * 8 + 2])
+  let y = right(r_ir, r_vn, r_val, r_fact, i)
+  if x == y || (r_val[x * 10 + 3] == 1 && r_val[y * 10 + 3] == 1) {
+    let v = oloop::holds(flags >> 8, r_val[x * 10 + 4], r_val[y * 10 + 4])
+    return give(r_ir, r_vn, r_val, r_fact, r_log, i, constant(r_val, r_fact, v))
+  }
+  let n = keyed(r_val, r_fact, 64 + (flags >> 8), x, y)
+  r_val[n * 10 + 2] = 1
+  return give(r_ir, r_vn, r_val, r_fact, r_log, i, n)
+}
+
+# a constant on the right of a compare or a store becomes an immediate
+fn sides(r_ir: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, i: i64) -> i64 {
+  if (r_ir[i * 8 + 5] & ocom::F_IMM) == 0 {
+    let y = of(r_vn, r_val, r_fact, r_ir[i * 8 + 3])
+    if r_val[y * 10 + 3] == 1 && fits(r_val[y * 10 + 4]) == 1 {
+      r_ir[i * 8 + 3] = r_val[y * 10 + 4]
+      r_ir[i * 8 + 5] = r_ir[i * 8 + 5] | ocom::F_IMM
+    }
+  }
+  return 0
+}
+
+# the number of the right side of instruction i
+fn right(r_ir: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, i: i64) -> i64 {
+  if (r_ir[i * 8 + 5] & ocom::F_IMM) != 0 {
+    return constant(r_val, r_fact, r_ir[i * 8 + 3])
+  }
+  return of(r_vn, r_val, r_fact, r_ir[i * 8 + 3])
+}
+
+# a branch: taken always, never, or it stays, and then what its not being taken says
+fn branch(r_ir: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, i: i64) -> i64 {
+  let op = r_ir[i * 8]
+  var cc = 0
+  if op == ocom::I_JCC {
+    sides(r_ir, r_vn, r_val, r_fact, i)
+    cc = (r_ir[i * 8 + 5] >> 8) + 0x10
+  }
+  let x = of(r_vn, r_val, r_fact, r_ir[i * 8 + 2])
+  var y = 0
+  var known = r_val[x * 10 + 3]
+  var taken = 0
+  if op == ocom::I_JCC {
+    y = right(r_ir, r_vn, r_val, r_fact, i)
+    known = (known & r_val[y * 10 + 3]) | i64(x == y)
+    if known == 1 {
+      taken = oloop::holds(cc, r_val[x * 10 + 4], r_val[y * 10 + 4])
+    }
+  } else {
+    taken = i64(i64(r_val[x * 10 + 4] != 0) == i64(op == ocom::I_BRNZ))
+  }
+  if known == 1 {
+    let to = r_ir[i * 8 + 4]
+    oopt::drop(r_ir, i)
+    if taken == 1 {
+      r_ir[i * 8] = ocom::I_JMP
+      r_ir[i * 8 + 4] = to
+    }
+    return 0
+  }
+  if op == ocom::I_JCC {
+    let tx = top_of(r_val, r_fact, x)
+    let ty = top_of(r_val, r_fact, y)
+    # not x >= y, not x > y: x is at most y
+    if (cc == 0x9D || cc == 0x9F) && 0 <= tx && 0 <= ty {
+      if cc == 0x9F {
+        note(r_val, r_fact, x, ty)
+      } else {
+        if 0 < ty {
+          note(r_val, r_fact, x, ty - 1)
+        }
+      }
+    }
+    # not x < y, not x <= y with y not below 0: x is not below 0
+    if (cc == 0x9C || cc == 0x9E) && 0 <= ty {
+      note(r_val, r_fact, x, BIG)
+      if 0 <= tx {
+        note(r_val, r_fact, y, tx)
+      }
+    }
+  }
+  return 0
+}
+
+# the index of a load or store: a constant, no check, or an offset in the address; returns its number
+fn index(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_regdecl: arena i64, i: i64) -> i64 {
+  let slot = r_ir[i * 8 + 4]
+  let a = r_ir[i * 8 + 2]
+  let n_len = length(r_globals, r_regdecl, slot)
+  var n = 0
+  var flags = r_ir[i * 8 + 5]
+  if (flags & ocom::F_AIMM) != 0 {
+    n = constant(r_val, r_fact, a)
+  } else {
+    n = of(r_vn, r_val, r_fact, a)
+    if r_val[n * 10 + 3] == 1 {
+      let c = r_val[n * 10 + 4]
+      if 0 <= c && c < 0x1000000 {
+        r_ir[i * 8 + 2] = c
+        flags = flags | ocom::F_AIMM
+      }
+    }
+  }
+  let hi = top_of(r_val, r_fact, n)
+  if (flags & ocom::F_SAFE) == 0 {
+    if 0 <= n_len {
+      if 0 <= hi && hi < n_len {
+        flags = flags | ocom::F_SAFE
+      } else {
+        if 0 < n_len {
+          note(r_val, r_fact, n, n_len - 1)
+        }
+      }
+    } else {
+      if passed(r_val, r_fact, slot, n) == 1 {
+        flags = flags | ocom::F_SAFE
+      } else {
+        learn(r_fact, F_LEN, slot, n, 0)
+        note(r_val, r_fact, n, BIG)
+      }
+    }
+  }
+  let off = r_val[n * 10 + 1]
+  if (flags & ocom::F_AIMM) == 0 && off != 0 && -0x1000000 < off && off < 0x1000000 {
+    let root = holder(r_vn, r_val, r_val[n * 10])
+    if -1 < root && r_vi[a * 8 + ocom::V_USES] == 1 {
+      r_ir[i * 8 + 2] = root
+      flags = (flags & 255) | ocom::F_DISP | (off << 8)
+    }
+  }
+  r_ir[i * 8 + 5] = flags
+  return n
+}
+
+fn memory(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, r_regdecl: arena i64, i: i64) -> i64 {
+  let slot = r_ir[i * 8 + 4]
+  if r_ir[i * 8] == ocom::I_RLOAD {
+    let n = index(r_globals, r_ir, r_vi, r_vn, r_val, r_fact, r_regdecl, i)
+    let k = element(r_fact, F_MEM, slot, n)
+    if -1 < k {
+      return give(r_ir, r_vn, r_val, r_fact, r_log, i, r_fact[k + 3])
+    }
+    let m = number(r_val, r_fact, 0, 0, 0)
+    if base::res(r_regdecl, slot) == 1 {
+      r_val[m * 10 + 2] = 255
+    }
+    learn(r_fact, F_MEM, slot, n, m)
+    return write(r_vn, r_val, r_fact, r_log, r_ir[i * 8 + 1], m)
+  }
+  sides(r_ir, r_vn, r_val, r_fact, i)
+  let m = right(r_ir, r_vn, r_val, r_fact, i)
+  let n = index(r_globals, r_ir, r_vi, r_vn, r_val, r_fact, r_regdecl, i)
+  let k = element(r_fact, F_MEM, slot, n)
+  if -1 < k {
+    if r_fact[k + 3] == m {
+      # the element has this value
+      return oopt::drop(r_ir, i)
+    }
+  }
+  stored(r_val, r_fact, slot, n)
+  # a byte is what was stored when the value fits it
+  let hi = top_of(r_val, r_fact, m)
+  if base::res(r_regdecl, slot) == 8 || (0 <= hi && hi <= 255) {
+    learn(r_fact, F_MEM, slot, n, m)
+  }
+  return 0
+}
+
+# use the first vreg that got the value in place of a value written once, so that the copy goes
+fn operands(r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, i: i64) -> i64 {
+  var k = 0
+  while k < 4 {
+    let v = ocom::use_at(r_ir, r_use, i, k)
+    if -1 < v {
+      if r_vi[v * 8 + ocom::V_DEFS] == 1 {
+        let h = holder(r_vn, r_val, of(r_vn, r_val, r_fact, v))
+        if -1 < h && h != v {
+          ocom::set_use(r_ir, i, k, h)
+        }
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# a constant divisor of 2 or more becomes an immediate; a power of two is a shift or a mask when the dividend is
+# not below 0 (its bound hi is not -1)
+fn divisor(r_ir: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, i: i64, hi: i64) -> i64 {
+  let flags = r_ir[i * 8 + 5]
+  if (flags & ocom::F_U8) != 0 {
+    return 0
+  }
+  let y = right(r_ir, r_vn, r_val, r_fact, i)
+  let c = r_val[y * 10 + 4]
+  if r_val[y * 10 + 3] == 0 || c < 2 || 0x7FFFFFFF < c {
+    return 0
+  }
+  r_ir[i * 8 + 3] = c
+  r_ir[i * 8 + 5] = flags | ocom::F_IMM
+  let k = oopt::log2(c)
+  if 0 <= hi && 0 < k {
+    r_ir[i * 8] = ocom::I_BIN
+    if r_ir[i * 8 + 4] == 1 {
+      r_ir[i * 8 + 3] = c - 1
+      r_ir[i * 8 + 4] = ocom::B_AND
+    } else {
+      r_ir[i * 8 + 3] = k
+      r_ir[i * 8 + 4] = ocom::B_SHR
+    }
+  }
+  return 0
+}
+
+# one instruction that gives a value and does nothing else, or traps
+fn value(r_ir: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, i: i64) -> i64 {
+  let op = r_ir[i * 8]
+  let d = r_ir[i * 8 + 1]
+  let c = r_ir[i * 8 + 4]
+  let flags = r_ir[i * 8 + 5]
+  if op == ocom::I_CONST {
+    return give(r_ir, r_vn, r_val, r_fact, r_log, i, constant(r_val, r_fact, c))
+  }
+  if op == ocom::I_BIN {
+    return binary(r_ir, r_vi, r_vn, r_val, r_fact, r_log, i)
+  }
+  if op == ocom::I_CMP {
+    return compare(r_ir, r_vn, r_val, r_fact, r_log, i)
+  }
+  let x = of(r_vn, r_val, r_fact, r_ir[i * 8 + 2])
+  let hi = r_val[x * 10 + 2]
+  if op == ocom::I_MOV || (op == ocom::I_CAST && (c == ocom::C_COPY || (c == ocom::C_ZEXT8 && 0 <= hi && hi <= 255))) {
+    copy(r_ir, i, r_ir[i * 8 + 2])
+    return give(r_ir, r_vn, r_val, r_fact, r_log, i, x)
+  }
+  if op == ocom::I_NOT || op == ocom::I_CAST {
+    if r_val[x * 10 + 3] == 1 {
+      let v = r_val[x * 10 + 4]
+      var r = v ^ 1
+      if op == ocom::I_CAST {
+        r = v & 255
+        if c == ocom::C_BOOL {
+          r = i64(v != 0)
+        }
+      }
+      return give(r_ir, r_vn, r_val, r_fact, r_log, i, constant(r_val, r_fact, r))
+    }
+    let n = keyed(r_val, r_fact, 16 + op, x, c)
+    if op == ocom::I_CAST {
+      r_val[n * 10 + 2] = 255
+      if c == ocom::C_BOOL {
+        r_val[n * 10 + 2] = 1
+      }
+    } else {
+      if hi == 0 || hi == 1 {
+        r_val[n * 10 + 2] = 1
+      }
+    }
+    return give(r_ir, r_vn, r_val, r_fact, r_log, i, n)
+  }
+  if op == ocom::I_DIV {
+    divisor(r_ir, r_vn, r_val, r_fact, i, top_of(r_val, r_fact, x))
+    if r_ir[i * 8] == ocom::I_BIN {
+      return binary(r_ir, r_vi, r_vn, r_val, r_fact, r_log, i)
+    }
+  }
+  if op == ocom::I_DIV || op == ocom::I_UNS {
+    let y = right(r_ir, r_vn, r_val, r_fact, i)
+    var key = 256 + c * 2 + (flags & ocom::F_U8)
+    if op == ocom::I_UNS {
+      key = 512 + c
+    }
+    let n = keyed(r_val, r_fact, key, x, y)
+    if (r_ir[i * 8 + 5] & ocom::F_IMM) != 0 && op == ocom::I_DIV {
+      let tx = top_of(r_val, r_fact, x)
+      if 0 <= tx {
+        if c == 1 {
+          note(r_val, r_fact, n, min(tx, r_ir[i * 8 + 3] - 1))
+        } else {
+          note(r_val, r_fact, n, tx / r_ir[i * 8 + 3])
+        }
+      }
+    }
+    if op == ocom::I_UNS && c == opcode::ROTR32 {
+      r_val[n * 10 + 2] = 0xFFFFFFFF
+    }
+    return give(r_ir, r_vn, r_val, r_fact, r_log, i, n)
+  }
+  # CDLOAD: the data never changes
+  let n = keyed(r_val, r_fact, 1024 + c, x, flags)
+  if (flags >> 8) == 1 {
+    r_val[n * 10 + 2] = 255
+  }
+  return give(r_ir, r_vn, r_val, r_fact, r_log, i, n)
+}
+
+# the first instruction from k on that is not a label or a NOP
+fn next(r_globals: arena i64, r_ir: arena i64, k: i64) -> i64 {
+  var j = k
+  while j < r_globals[ocom::G_NIR] {
+    if r_ir[j * 8] != ocom::I_LABEL && r_ir[j * 8] != ocom::I_NOP {
+      return j
+    }
+    j = j + 1
+  }
+  return j
+}
+
+# the jump at i: to where the jump at its label goes, or no jump when it goes to the next instruction; 1 when it
+# changed
+fn thread(r_globals: arena i64, r_ir: arena i64, r_lb: arena i64, i: i64) -> i64 {
+  let l = r_ir[i * 8 + 4]
+  let to = r_lb[l * 3]
+  if i < to && to < next(r_globals, r_ir, i + 1) {
+    oopt::drop(r_ir, i)
+    return 1
+  }
+  let k = next(r_globals, r_ir, to)
+  if k == i || k == r_globals[ocom::G_NIR] {
+    return 0
+  }
+  let m = r_ir[k * 8 + 4]
+  if r_ir[k * 8] != ocom::I_JMP || m == l {
+    return 0
+  }
+  r_ir[i * 8 + 4] = m
+  if i < r_lb[m * 3] && (r_lb[m * 3 + 1] < 0 || i < r_lb[m * 3 + 1]) {
+    r_lb[m * 3 + 1] = i
+  }
+  return 1
+}
+
+# Drop what is not reached: the instructions after a jump, labels nothing jumps to, a jump to the next instruction.
+fn tidy(r_globals: arena i64, r_ir: arena i64, r_lb: arena i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  var changed = 1
+  var rounds = 0
+  while changed == 1 && rounds < 10 {
+    changed = 0
+    rounds = rounds + 1
+    labels(r_globals, r_ir, r_lb)
+    var live = 1
+    # up to here is a loop that is not entered
+    var gone = -1
+    var i = 0
+    while i < n {
+      let op = r_ir[i * 8]
+      if op == ocom::I_LABEL && gone < i {
+        let l = r_ir[i * 8 + 4]
+        if live == 0 && r_lb[l * 3 + 1] < 0 {
+          gone = r_lb[l * 3 + 2]
+          oopt::drop(r_ir, i)
+          changed = 1
+        } else {
+          live = 1
+          if r_lb[l * 3 + 1] < 0 && r_lb[l * 3 + 2] < 0 {
+            oopt::drop(r_ir, i)
+          }
+        }
+      } else if op != ocom::I_NOP {
+        if live == 0 || i <= gone {
+          oopt::drop(r_ir, i)
+          changed = 1
+        } else {
+          if jumps(op) == 1 && op != ocom::I_SWITCH && op != ocom::I_CASE {
+            changed = changed | thread(r_globals, r_ir, r_lb, i)
+          }
+          if op == ocom::I_RET || r_ir[i * 8] == ocom::I_JMP {
+            live = 0
+          }
+        }
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+fn numbers(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_regdecl: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, r_lb: arena i64, r_mark: arena i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  oopt::count(r_globals, r_ir, r_use, r_vi)
+  labels(r_globals, r_ir, r_lb)
+  need(r_vn, r_globals[ocom::G_NVR])
+  need(r_mark, n * 2)
+  need(r_val, 10)
+  need(r_fact, HASH + BUCKETS)
+  var i = 0
+  while i < r_globals[ocom::G_NVR] {
+    r_vn[i] = 0
+    i = i + 1
+  }
+  i = 0
+  while i < HASH + BUCKETS {
+    r_fact[i] = 0
+    i = i + 1
+  }
+  r_val[0] = 0
+  var falls = 1
+  i = 0
+  while i < n {
+    let op = r_ir[i * 8]
+    let d = r_ir[i * 8 + 1]
+    if op == ocom::I_NOP {
+      i = i + 1
+      continue
+    }
+    if jumps(op) == 1 {
+      r_mark[i * 2] = r_fact[H_LOG]
+      r_mark[i * 2 + 1] = r_fact[H_TOP]
+    }
+    if op == ocom::I_LABEL {
+      join(r_globals, r_ir, r_vn, r_val, r_fact, r_log, r_lb, r_mark, i, falls)
+      falls = 1
+    } else {
+      if falls == 0 {
+        oopt::drop(r_ir, i)
+        i = i + 1
+        continue
+      }
+    }
+    if op != ocom::I_OPAQUE && op != ocom::I_FUEL {
+      operands(r_ir, r_use, r_vi, r_vn, r_val, r_fact, i)
+    }
+    if op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC {
+      branch(r_ir, r_vn, r_val, r_fact, i)
+    }
+    if op == ocom::I_RLOAD || op == ocom::I_RSTORE {
+      memory(r_globals, r_ir, r_vi, r_vn, r_val, r_fact, r_log, r_regdecl, i)
+    } else if op == ocom::I_RLEN {
+      let l = length(r_globals, r_regdecl, r_ir[i * 8 + 4])
+      if 0 <= l {
+        give(r_ir, r_vn, r_val, r_fact, r_log, i, constant(r_val, r_fact, l))
+      } else {
+        let k = element(r_fact, F_SIZE, r_ir[i * 8 + 4], 0)
+        if -1 < k {
+          give(r_ir, r_vn, r_val, r_fact, r_log, i, r_fact[k + 3])
+        } else {
+          let m = number(r_val, r_fact, 0, 0, 0)
+          r_val[m * 10 + 2] = BIG
+          learn(r_fact, F_SIZE, r_ir[i * 8 + 4], 0, m)
+          write(r_vn, r_val, r_fact, r_log, d, m)
+        }
+      }
+    } else if ocom::pure(op) == 1 || op == ocom::I_DIV || op == ocom::I_UNS || op == ocom::I_CDLOAD {
+      value(r_ir, r_vi, r_vn, r_val, r_fact, r_log, i)
+    } else {
+      if clobbers(op) == 1 {
+        unknown(r_globals, r_val, r_fact)
+      }
+      if op == ocom::I_BCOPY || op == ocom::I_BFILL {
+        stored(r_val, r_fact, r_ir[i * 8 + 4] & 255, 0)
+      }
+      if -1 < d {
+        let m = number(r_val, r_fact, 0, 0, 0)
+        if op == ocom::I_WIDE && (r_ir[i * 8 + 5] >> 8) != opcode::LOADLE64 {
+          r_val[m * 10 + 2] = 0xFFFFFFFF
+        }
+        write(r_vn, r_val, r_fact, r_log, d, m)
+      }
+    }
+    if op == ocom::I_RET || r_ir[i * 8] == ocom::I_JMP {
+      falls = 0
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn local(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_regdecl: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, r_lb: arena i64, r_mark: arena i64) -> i64 {
+  if MAX_CODE < r_globals[ocom::G_NIR] {
+    return 0
+  }
+  tidy(r_globals, r_ir, r_lb)
+  numbers(r_globals, r_ir, r_use, r_vi, r_regdecl, r_vn, r_val, r_fact, r_log, r_lb, r_mark)
+  tidy(r_globals, r_ir, r_lb)
+  oopt::cleanup(r_globals, r_ir, r_use, r_vi)
+  return 0
+}
+
+# what holds on two ways that meet: slot a and slot b (-1 no slot, -2 not reached yet)
+fn meet(a: i64, b: i64) -> i64 effects(none) {
+  if a == -2 {
+    return b
+  }
+  if b == -2 || a == b {
+    return a
+  }
+  return -1
+}
+
+# After x6/ora: rcx and rdx keep the addresses of the last two arenas used. Marks the loads and stores that find the
+# address of their arena in one of them, put there by one before them on every way that leads there (F_HELD), and
+# says which of the two it is or goes to (F_RDX). Words 2 l and 2 l + 1 of r_lb: the slots at label l.
+fn held(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_lb: arena i64) -> i64 {
+  need(r_lb, r_globals[ocom::G_NLAB] * 2)
+  var i = 0
+  while i < r_globals[ocom::G_NLAB] * 2 {
+    r_lb[i] = -2
+    i = i + 1
+  }
+  var changed = 1
+  while changed == 1 {
+    changed = 0
+    var rcx = -1
+    var rdx = -1
+    # the one used last
+    var last = 0
+    i = 0
+    while i < r_globals[ocom::G_NIR] {
+      let op = r_ir[i * 8]
+      let c = r_ir[i * 8 + 4]
+      let flags = r_ir[i * 8 + 5]
+      # a jump table is written with rcx and rdx
+      if op == ocom::I_SWITCH || op == ocom::I_CASE {
+        rcx = -1
+        rdx = -1
+      }
+      if op == ocom::I_LABEL || jumps(op) == 1 {
+        let m = meet(rcx, r_lb[c * 2])
+        let n = meet(rdx, r_lb[c * 2 + 1])
+        if m != r_lb[c * 2] || n != r_lb[c * 2 + 1] {
+          r_lb[c * 2] = m
+          r_lb[c * 2 + 1] = n
+          changed = 1
+        }
+        if op == ocom::I_LABEL {
+          rcx = m
+          rdx = n
+        }
+      } else if (op == ocom::I_RLOAD || op == ocom::I_RSTORE) && 0 <= r_ir[i * 8 + 6] {
+        # x6/oguard keeps the address of this arena in a vreg; from its home it comes through rcx
+        if r_vi[r_ir[i * 8 + 6] * 8 + ocom::V_REG] < 0 {
+          rcx = -1
+        }
+        # && does not stop early, and a load has no vreg at word 3
+        if op == ocom::I_RSTORE && (flags & ocom::F_IMM) == 0 {
+          if r_vi[r_ir[i * 8 + 3] * 8 + ocom::V_REG] < 0 {
+            rdx = -1
+          }
+        }
+      } else if op == ocom::I_RLOAD || op == ocom::I_RSTORE {
+        # a value at home is stored through rdx
+        var busy = i64(op == ocom::I_RSTORE && (flags & ocom::F_IMM) == 0)
+        if busy == 1 {
+          busy = i64(r_vi[r_ir[i * 8 + 3] * 8 + ocom::V_REG] < 0)
+        }
+        if busy == 1 {
+          rdx = -1
+        }
+        var mark = 0
+        if c == rcx {
+          mark = ocom::F_HELD
+        } else if c == rdx {
+          mark = ocom::F_HELD | ocom::F_RDX
+        } else if busy == 0 && (last == 0 || rdx < 0) && 0 <= rcx {
+          mark = ocom::F_RDX
+        }
+        r_ir[i * 8 + 5] = (flags & (-1 ^ (ocom::F_HELD | ocom::F_RDX))) | mark
+        last = i64((mark & ocom::F_RDX) != 0)
+        if last == 1 {
+          rdx = c
+        } else {
+          rcx = c
+        }
+      } else {
+        # the instructions whose code leaves the two alone
+        let imm = (flags & ocom::F_IMM) != 0
+        if op != ocom::I_NOP && ocom::pure(op) == 0 && op != ocom::I_FUEL {
+          rcx = -1
+          rdx = -1
+        }
+        if op == ocom::I_BIN && ocom::B_SHL <= c && !imm {
+          rcx = -1
+        }
+      }
+      if op == ocom::I_JMP || op == ocom::I_RET {
+        rcx = -2
+        rdx = -2
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
