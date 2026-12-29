@@ -311,7 +311,114 @@ fn bin(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, 
   return 0
 }
 
+# a < b as unsigned words
+fn below(a: i64, b: i64) -> i64 effects(none) {
+  let low = -9223372036854775807 - 1
+  return i64((a ^ low) < (b ^ low))
+}
+
+# The multiplier and shift of a signed division by d, 2 <= d < 2^31 (Hacker's Delight 10-1): the quotient of x
+# is the high word of x * m, plus x when m is negative, shifted right by s, plus 1 when that is negative. The
+# shift goes to r_globals[G_NOUT]; the multiplier is returned.
+fn magic(r_globals: arena i64, d: i64) -> i64 {
+  let max = 9223372036854775807
+  # 2^63 mod d
+  let m = (max % d + 1) % d
+  let anc = max - m
+  var p = 63
+  var q1 = 1
+  var r1 = m + 1
+  var q2 = max / d
+  if max % d + 1 == d {
+    q2 = q2 + 1
+  }
+  var r2 = m
+  var go = 1
+  while go == 1 {
+    p = p + 1
+    q1 = q1 << 1
+    r1 = r1 << 1
+    if below(r1, anc) == 0 {
+      q1 = q1 + 1
+      r1 = r1 - anc
+    }
+    q2 = q2 << 1
+    r2 = r2 << 1
+    if below(r2, d) == 0 {
+      q2 = q2 + 1
+      r2 = r2 - d
+    }
+    let delta = d - r2
+    go = i64(below(q1, delta) == 1 || (q1 == delta && r1 == 0))
+  }
+  r_globals[ocom::G_NOUT] = p - 64
+  return q2 + 1
+}
+
+# x / d or x % d for a constant d of 2 or more: a shift for a power of two, else a multiply
+fn divide_by(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let x = r_ir[i * 8 + 2]
+  let d = r_ir[i * 8 + 3]
+  let rem = r_ir[i * 8 + 4]
+  if (d & (d - 1)) == 0 {
+    var k = 0
+    while (1 << k) < d {
+      k = k + 1
+    }
+    # rdx = d - 1 when x is negative, else 0
+    load(r_out, r_globals, r_vi, RAX, x)
+    base::eh(r_out, r_globals, 0x4889C2, 3)
+    base::eh(r_out, r_globals, 0x48C1FA3F, 4)
+    base::eh(r_out, r_globals, 0x48C1EA, 3)
+    base::e1(r_out, r_globals, 64 - k)
+    base::eh(r_out, r_globals, 0x4801D0, 3)
+    if rem == 1 {
+      alui(r_out, r_globals, 4, RAX, d - 1)
+      base::eh(r_out, r_globals, 0x4829D0, 3)
+    } else {
+      base::eh(r_out, r_globals, 0x48C1F8, 3)
+      base::e1(r_out, r_globals, k)
+    }
+  } else {
+    let m = magic(r_globals, d)
+    let s = r_globals[ocom::G_NOUT]
+    loadi(r_out, r_globals, RAX, m)
+    # imul x: rdx:rax
+    let h = reg(r_vi, x)
+    if -1 < h {
+      rr(r_out, r_globals, 0xF7, 5, h)
+    } else {
+      rm_rbp(r_out, r_globals, 0xF7, 5, home(x))
+    }
+    if m < 0 {
+      with(r_out, r_globals, r_vi, 0x03, RDX, x)
+    }
+    if 0 < s {
+      base::eh(r_out, r_globals, 0x48C1FA, 3)
+      base::e1(r_out, r_globals, s)
+    }
+    base::eh(r_out, r_globals, 0x4889D0, 3)
+    base::eh(r_out, r_globals, 0x48C1E83F, 4)
+    base::eh(r_out, r_globals, 0x4801C2, 3)
+    if rem == 1 {
+      # rax = q * d, then x - that
+      base::eh(r_out, r_globals, 0x4869C2, 3)
+      base::e4(r_out, r_globals, d)
+      load(r_out, r_globals, r_vi, RCX, x)
+      base::eh(r_out, r_globals, 0x4829C1, 3)
+      base::eh(r_out, r_globals, 0x4889C8, 3)
+    } else {
+      base::eh(r_out, r_globals, 0x4889D0, 3)
+    }
+  }
+  store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], RAX)
+  return 0
+}
+
 fn divide(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_bb: arena i64, i: i64) -> i64 {
+  if (r_ir[i * 8 + 5] & ocom::F_IMM) != 0 {
+    return divide_by(r_out, r_globals, r_ir, r_vi, i)
+  }
   load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
   load(r_out, r_globals, r_vi, RCX, r_ir[i * 8 + 3])
   base::eh(r_out, r_globals, 0x4885C9, 3)
@@ -1115,6 +1222,50 @@ fn rotate(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
   return 0
 }
 
+# rax = the address of element (v + off) of `slot`, `size` bytes an element
+fn address(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, v: i64, off: i64, slot: i64, size: i64) -> i64 {
+  load(r_out, r_globals, r_vi, RAX, v)
+  if -1 < off {
+    with(r_out, r_globals, r_vi, 0x03, RAX, off)
+  }
+  if size == 8 {
+    base::eh(r_out, r_globals, 0x48C1E003, 4)
+  }
+  rm_r15(r_out, r_globals, 0x03, RAX, base::rdisp(slot, 0))
+  return 0
+}
+
+# I_BCOPY and I_BFILL: rsi and rdi hold vregs, so they are saved around the operation
+fn bulk(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let fill = i64(r_ir[i * 8] == ocom::I_BFILL)
+  let from = r_ir[i * 8 + 2]
+  let to = r_ir[i * 8 + 3]
+  let c = r_ir[i * 8 + 4]
+  let size = r_ir[i * 8 + 5] >> 8
+  base::e1(r_out, r_globals, 0x56)
+  base::e1(r_out, r_globals, 0x57)
+  # the destination, then the source, on the stack
+  address(r_out, r_globals, r_vi, from, r_ir[i * 8 + 7], c & 255, size)
+  base::e1(r_out, r_globals, 0x50)
+  if fill == 0 {
+    address(r_out, r_globals, r_vi, from, r_ir[i * 8 + 6], c >> 8, size)
+    base::e1(r_out, r_globals, 0x50)
+  }
+  load(r_out, r_globals, r_vi, RCX, to)
+  load(r_out, r_globals, r_vi, RAX, from)
+  base::eh(r_out, r_globals, 0x4829C1, 3)
+  if fill == 1 {
+    load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 6])
+  } else {
+    base::e1(r_out, r_globals, 0x5E)
+  }
+  base::e1(r_out, r_globals, 0x5F)
+  intrin::bulk(r_out, r_globals, fill, size)
+  base::e1(r_out, r_globals, 0x5F)
+  base::e1(r_out, r_globals, 0x5E)
+  return 0
+}
+
 # the opcodes of v1.2 through x6/intrin
 fn new_op(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_12: arena i64, i: i64) -> i64 {
   let c = r_ir[i * 8 + 4]
@@ -1287,6 +1438,9 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
     }
     if op == ocom::I_UNS || op == ocom::I_WIDE || op == ocom::I_SCAN {
       new_op(r_out, r_globals, r_ir, r_vi, r_12, i)
+    }
+    if op == ocom::I_BCOPY || op == ocom::I_BFILL {
+      bulk(r_out, r_globals, r_ir, r_vi, i)
     }
     if op == ocom::I_CDLOAD {
       cdata(r_image, r_out, r_globals, r_ir, r_vi, r_bb, i)
