@@ -4,6 +4,7 @@
 use rul.opcode
 use x6.defs
 use x6.base
+use x6.ocom
 
 # the byte scans: rax = the first address, rcx = past the last, rdx = the byte (FindByte3: three bytes,
 # a | b << 8 | c << 16). FindByte and FindByte3 leave in rax the address of the first match, or rcx; CountByte
@@ -131,6 +132,66 @@ fn bulk(r_out: arena u8, r_globals: arena i64, fill: i64, size: i64) -> i64 {
       blob(r_out, r_globals, "K_COPY.off", "K_COPY.len")
     }
   }
+  return 0
+}
+
+# [rdi + 8 k] = [rdi + 8 k] op [rsi + 8 k] for k < rcx, the ranges not overlapping; op is a B_* kind of x6/ocom
+# (add, sub, and, or, xor). SSE2, four elements a step, then one at a time. It writes rax, rcx, rsi, rdi, xmm0
+# to xmm3.
+fn vector(r_out: arena u8, r_globals: arena i64, kind: i64) -> i64 {
+  # the second byte of padd, psub, pand, por, pxor xmm, xmm and the opcode of op [rdi], rax
+  var v = 0xD4
+  var one = 0x01
+  if kind == ocom::B_SUB {
+    v = 0xFB
+    one = 0x29
+  } else if kind == ocom::B_AND {
+    v = 0xDB
+    one = 0x21
+  } else if kind == ocom::B_OR {
+    v = 0xEB
+    one = 0x09
+  } else if kind == ocom::B_XOR {
+    v = 0xEF
+    one = 0x31
+  }
+  # sub rcx, 4; jl past the loop
+  base::eh(r_out, r_globals, 0x4883E904, 4)
+  base::eh(r_out, r_globals, 0x7C31, 2)
+  # movdqu xmm0, [rdi]; movdqu xmm1, [rdi + 16]; movdqu xmm2, [rsi]; movdqu xmm3, [rsi + 16]
+  base::eh(r_out, r_globals, 0xF30F6F07, 4)
+  base::eh(r_out, r_globals, 0xF30F6F4F, 4)
+  base::e1(r_out, r_globals, 16)
+  base::eh(r_out, r_globals, 0xF30F6F16, 4)
+  base::eh(r_out, r_globals, 0xF30F6F5E, 4)
+  base::e1(r_out, r_globals, 16)
+  # op xmm0, xmm2; op xmm1, xmm3
+  base::eh(r_out, r_globals, 0x660F, 2)
+  base::e1(r_out, r_globals, v)
+  base::e1(r_out, r_globals, 0xC2)
+  base::eh(r_out, r_globals, 0x660F, 2)
+  base::e1(r_out, r_globals, v)
+  base::e1(r_out, r_globals, 0xCB)
+  # movdqu [rdi], xmm0; movdqu [rdi + 16], xmm1
+  base::eh(r_out, r_globals, 0xF30F7F07, 4)
+  base::eh(r_out, r_globals, 0xF30F7F4F, 4)
+  base::e1(r_out, r_globals, 16)
+  # add rsi, 32; add rdi, 32; sub rcx, 4; jge the loop
+  base::eh(r_out, r_globals, 0x4883C620, 4)
+  base::eh(r_out, r_globals, 0x4883C720, 4)
+  base::eh(r_out, r_globals, 0x4883E904, 4)
+  base::eh(r_out, r_globals, 0x7DCF, 2)
+  # add rcx, 4; jz the end; then mov rax, [rsi]; op [rdi], rax; add rsi, 8; add rdi, 8; dec rcx; jnz
+  base::eh(r_out, r_globals, 0x4883C104, 4)
+  base::eh(r_out, r_globals, 0x7413, 2)
+  base::eh(r_out, r_globals, 0x488B06, 3)
+  base::e1(r_out, r_globals, 0x48)
+  base::e1(r_out, r_globals, one)
+  base::e1(r_out, r_globals, 0x07)
+  base::eh(r_out, r_globals, 0x4883C608, 4)
+  base::eh(r_out, r_globals, 0x4883C708, 4)
+  base::eh(r_out, r_globals, 0x48FFC9, 3)
+  base::eh(r_out, r_globals, 0x75ED, 2)
   return 0
 }
 
