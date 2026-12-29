@@ -5,14 +5,20 @@ use rul.opcode
 use x6.defs
 use x6.base
 use x6.ocom
+use x6.gen
 
 const FI_CAP = 0
 const FI_INL = 1
 const FI_DEPTH = 2
 const FI_UNITS = 3
 const FI_NODES = 4
+# 1 when no function of the program needs the count of frame units (and there is no @depth)
+const FI_LIGHT = 5
 const FI = 8
 const INLINE_NODES = 80
+# a frame of n nodes counts n + 72 units; with at most this many nodes the units cannot pass 1048576 before the
+# depth passes 4096
+const LIGHT_NODES = 184
 
 # 1 when the program can be optimized: functions only, no channel, task, FFI or vector node
 fn usable(r_image: arena u8, r_globals: arena i64) -> i64 {
@@ -60,13 +66,32 @@ fn opaque(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
   }
   let value = op == opcode::CONSTI64 || op == opcode::CONSTF64 || op == opcode::LOCALGET || op == opcode::LOCALSET
   let mem = op == opcode::RLOAD || op == opcode::RSTORE || op == opcode::RLEN || op == opcode::RLEASE || op == opcode::RENDLEASE
-  let flow = (0x4F < op && op < 0x57) || op == opcode::RETURN || op == opcode::CALL
+  let flow = (0x4F < op && op < 0x57) || op == opcode::RETURN || op == opcode::CALL || op == opcode::BRTABLE || op == opcode::CALLIND
   if op == opcode::CALLARG {
-    return i64(base::nop(r_image, r_globals, i + 1) != opcode::CALL)
+    let next = base::nop(r_image, r_globals, i + 1)
+    return i64(next != opcode::CALL && next != opcode::CALLIND)
   }
   let uns = opcode::MULHIU <= op && op <= opcode::LOADLE64
   let scan = opcode::LOADBE32 <= op && op <= opcode::ROTR32
   return i64(!(value || mem || flow || uns || scan))
+}
+
+# 1 when a depth of br_table `id` reaches `out`, the level of the function
+fn leaves(r_image: arena u8, r_globals: arena i64, id: i64, out: i64) -> i64 {
+  let k = gen::brt_proof(r_image, r_globals, id)
+  let cnt = base::pf(r_image, r_globals, k, 3)
+  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+  if out <= base::pf(r_image, r_globals, k, 1) {
+    return 1
+  }
+  var j = 0
+  while j < cnt {
+    if out <= base::in32(r_image, at + j * 4) {
+      return 1
+    }
+    j = j + 1
+  }
+  return 0
 }
 
 # fill r_match and the capable flag of every function
@@ -101,7 +126,10 @@ fn scan(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: ar
         r_fi[fid * 8 + 4] = i - open + 1
       }
     }
-    var bad = op == opcode::BRTABLE || op == opcode::CALLIND || op == opcode::RCOL || op == opcode::RCOLST
+    var bad = op == opcode::RCOL || op == opcode::RCOLST
+    if op == opcode::BRTABLE {
+      bad = leaves(r_image, r_globals, base::nb(r_image, r_globals, i), sp - 1) == 1
+    }
     # a task-isolated call, a jump to the level of the function, a local out of range: left to the old generator
     if op == opcode::CALL {
       bad = (base::in8(r_image, base::nbase(r_globals, i) + 2) >> 4) == 15
@@ -180,13 +208,35 @@ fn depth(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: aren
   return need
 }
 
-# mark the functions small and simple enough to be copied into their callers
+# set FI_LIGHT for every function
+fn light(r_globals: arena i64, r_fi: arena i64) -> i64 {
+  let nf = len(r_fi) / 8
+  var ok = i64(r_globals[defs::G_HASDEPTH] == 0)
+  var fid = 0
+  while fid < nf {
+    if LIGHT_NODES < r_fi[fid * 8 + FI_NODES] {
+      ok = 0
+    }
+    fid = fid + 1
+  }
+  fid = 0
+  while fid < nf {
+    r_fi[fid * 8 + FI_LIGHT] = ok
+    fid = fid + 1
+  }
+  return 0
+}
+
+# mark the functions small and simple enough to be copied into their callers. When the call stack is checked
+# at run time, only a function that calls nothing and holds no loop is copied, and only when the frame units need
+# no count: the copy keeps the check of the depth (I_DEPTHCHK).
 fn inlinable(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64) -> i64 {
   let nf = len(r_fi) / 8
   var fid = 0
   while fid < nf {
     var ok = 0
-    if r_fi[fid * 8 + 0] == 1 && r_globals[ocom::G_CHECKS] == 0 && r_fi[fid * 8 + 4] <= INLINE_NODES {
+    let checks = r_globals[ocom::G_CHECKS]
+    if r_fi[fid * 8 + 0] == 1 && (checks == 0 || r_fi[fid * 8 + FI_LIGHT] == 1) && r_fi[fid * 8 + 4] <= INLINE_NODES {
       ok = 1
       let f = base::ft(r_funcs, fid, 0)
       let end = base::ft(r_funcs, fid, 1)
@@ -194,6 +244,11 @@ fn inlinable(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: 
       var i = f + 1
       while i <= end {
         if opaque(r_image, r_globals, i) == 1 {
+          ok = 0
+        }
+        let op = base::nop(r_image, r_globals, i)
+        # a loop of a copy could be unrolled into the frame of a recursion
+        if checks != 0 && (op == opcode::CALL || op == opcode::CALLIND || op == opcode::LOOP) {
           ok = 0
         }
         i = i + 1
@@ -208,6 +263,7 @@ fn inlinable(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: 
 fn program(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: arena i64, r_fi: arena i64) -> i64 {
   scan(r_image, r_globals, r_funcs, r_match, r_fi)
   r_globals[ocom::G_CHECKS] = depth(r_image, r_globals, r_funcs, r_fi)
+  light(r_globals, r_fi)
   inlinable(r_image, r_globals, r_funcs, r_fi)
   return 0
 }

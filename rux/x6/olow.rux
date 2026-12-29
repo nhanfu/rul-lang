@@ -7,9 +7,14 @@ use x6.defs
 use x6.base
 use x6.ocom
 use x6.oanal
+use x6.gen
+use x6.rt
 
 # a copy of a callee stops growing past this many vregs
 const MAX_VREGS = 40000
+# when the depth is checked at run time, a recursion holds up to 4096 frames on the 64 MiB stack: a caller
+# takes copies only up to this many vregs
+const MAX_VREGS_CHECKED = 512
 
 fn label(r_globals: arena i64) -> i64 {
   let l = r_globals[ocom::G_NLAB]
@@ -242,6 +247,79 @@ fn memory(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base
   return 0
 }
 
+# the BrTable at node i: one case per entry, then the jump of the default. A target that costs loop fuel gets a
+# label of its own, after the default.
+fn brtable(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_frames: arena i64, i: i64, base_v: i64) -> i64 {
+  let f = r_globals[defs::G_FSTART]
+  let sel = base_v + 64 + base::na(r_image, r_globals, i)
+  let k = gen::brt_proof(r_image, r_globals, base::nb(r_image, r_globals, i))
+  let cnt = base::pf(r_image, r_globals, k, 3)
+  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+  let first = r_globals[ocom::G_NIR]
+  var j = 0
+  while j < cnt {
+    var to = direct(r_image, r_globals, r_frames, base::in32(r_image, at + j * 4))
+    if to < 0 {
+      to = label(r_globals)
+    }
+    let c = ocom::put_l(r_globals, r_ir, ocom::I_CASE, to)
+    ocom::set(r_ir, c, 2, sel)
+    ocom::set(r_ir, c, 3, j)
+    ocom::set(r_ir, c, 5, ocom::F_IMM)
+    j = j + 1
+  }
+  branch(r_image, r_globals, r_ir, r_frames, f, base_v, base::pf(r_image, r_globals, k, 1))
+  j = 0
+  while j < cnt {
+    let d = base::in32(r_image, at + j * 4)
+    if direct(r_image, r_globals, r_frames, d) < 0 {
+      ocom::put_l(r_globals, r_ir, ocom::I_LABEL, r_ir[(first + j) * 8 + 4])
+      branch(r_image, r_globals, r_ir, r_frames, f, base_v, d)
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# the CallIndirect at node i
+fn call_table(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_fi: arena i64, i: i64, base_v: i64) -> i64 {
+  let d = base_v + 64 + (i - r_globals[defs::G_FSTART])
+  let ta = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let k = rt::ct_proof(r_image, r_globals, ta & 0xFFFF)
+  let cnt = base::pf(r_image, r_globals, k, 3)
+  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+  var capable = 1
+  var j = 0
+  while j < cnt {
+    if r_fi[base::in32(r_image, at + j * 4) * 8] != 1 {
+      capable = 0
+    }
+    j = j + 1
+  }
+  let t = ocom::put(r_globals, r_ir, ocom::I_TABIDX, -1)
+  ocom::set(r_ir, t, 2, base_v + 64 + (ta >> 16))
+  ocom::set(r_ir, t, 3, cnt)
+  ocom::set(r_ir, t, 4, at)
+  ocom::set(r_ir, t, 5, ocom::F_IMM)
+  let c = ocom::put(r_globals, r_ir, ocom::I_CALLI, d)
+  if (b & 0xFFFF) < 0xFFFF {
+    ocom::set(r_ir, c, 2, base_v + 64 + (b & 0xFFFF))
+  }
+  if (b >> 16) < 0xFFFF {
+    ocom::set(r_ir, c, 3, base_v + 64 + (b >> 16))
+  }
+  if base::nop(r_image, r_globals, i - 1) == opcode::CALLARG {
+    ocom::set(r_ir, c, 6, base_v + 64 + base::na(r_image, r_globals, i - 1))
+    let cb = base::nb(r_image, r_globals, i - 1)
+    if cb < 0xFFFF {
+      ocom::set(r_ir, c, 7, base_v + 64 + cb)
+    }
+  }
+  ocom::set(r_ir, c, 4, capable)
+  return 0
+}
+
 # the Call at node i: copy the callee in when it may be, else a call instruction
 fn call(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena i64, r_use: arena i64, r_frames: arena i64, r_match: arena i64, r_fi: arena i64, i: i64, base_v: i64) -> i64 {
   let f = r_globals[defs::G_FSTART]
@@ -265,7 +343,11 @@ fn call(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
       a3 = base_v + 64 + cb
     }
   }
-  if r_fi[fid * 8 + 1] == 1 && r_globals[ocom::G_NVR] < MAX_VREGS {
+  var room = i64(r_globals[ocom::G_NVR] < MAX_VREGS)
+  if r_globals[ocom::G_CHECKS] != 0 {
+    room = i64(r_globals[ocom::G_NVR] + 64 + r_fi[fid * 8 + 4] <= MAX_VREGS_CHECKED)
+  }
+  if r_fi[fid * 8 + 1] == 1 && room == 1 {
     let inner = r_globals[ocom::G_NVR]
     r_globals[ocom::G_NVR] = inner + 64 + r_fi[fid * 8 + 4]
     if -1 < a0 {
@@ -279,6 +361,9 @@ fn call(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
     }
     if -1 < a3 {
       ocom::mov(r_globals, r_ir, inner + 3, a3)
+    }
+    if r_globals[ocom::G_CHECKS] != 0 {
+      ocom::put(r_globals, r_ir, ocom::I_DEPTHCHK, -1)
     }
     let done = label(r_globals)
     let pbase = r_globals[defs::G_PBASE]
@@ -377,6 +462,12 @@ fn body(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena
     }
     if op == opcode::CALL {
       call(r_image, r_globals, r_funcs, r_ir, r_use, r_frames, r_match, r_fi, i, base_v)
+    }
+    if op == opcode::BRTABLE {
+      brtable(r_image, r_globals, r_ir, r_frames, i, base_v)
+    }
+    if op == opcode::CALLIND {
+      call_table(r_image, r_globals, r_ir, r_fi, i, base_v)
     }
     if op == opcode::BLOCK {
       let sp = push_frame(r_globals, r_frames, 0, i)

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Differential test of two Rux x86_64 toolchains on random programs.
 
-usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]] [--v12]
+usage: fuzz_x64.py OLD_BUILD_DIR NEW_BUILD_DIR [first_seed [count]] [--v12] [--flow]
 
 --v12 adds the builtins of .rl v1.2 (mul_high_u, div_u, load_le64, find_byte, ...); both builds need them.
+--flow adds control flow: switch (BrTable), calls through function tables (CallIndirect), if as a value,
+short If arms that a backend may turn into selects, recursion with calls of small functions, and depths at
+the limit of the call stack (trap 78).
 
 Each program is compiled with `rulc --dev` of both rux/build directories and run; standard output and the
 exit code must be the same (a trap is an exit code, so traps must match too). A failing program is kept as
@@ -17,6 +20,7 @@ BIG = [0, 1, 2, 3, 5, 7, 8, 63, 64, 127, 128, 255, 256, 1000, 65535, 2147483647,
 
 
 V12 = False
+FLOW = False
 
 
 class Gen:
@@ -123,6 +127,8 @@ class Gen:
         calls = st["calls"] if st["loop_depth"] == 0 else st["cheap"]
         k = r.randrange(14)
         e = lambda d=3: self.expr(env, d, calls)
+        if FLOW and r.random() < 0.3:
+            return self.flow(st, depth, indent, in_loop, calls)
         if k >= 12:
             return self.loop(st, pad, e)
         if k < 4 and st["vars"]:
@@ -246,6 +252,102 @@ class Gen:
             out += [f"{pad}  bytes[{i}] = u8(({value} + {i}) & 255)"]
         return out + [f"{pad}  {i} += {step}", f"{pad}}}"]
 
+    def arm(self, st, pad, calls):
+        """A few assignments of cheap values: an If arm that may become a select."""
+        r = self.r
+        env = st["env"]
+        out = []
+        for _ in range(r.randrange(1, 4)):
+            a = r.choice(env) if env else self.const()
+            b = r.choice(env) if env and r.random() < 0.6 else self.const()
+            value = r.choice([a, b, f"{a} + {b}", f"{a} - {b}", f"{a} ^ {b}", f"{a} * {b}", f"{a} >> 3",
+                              f"i64({a} < {b})", f"{a} + 1"])
+            if r.random() < 0.05:
+                value = self.expr(env, 2, calls)
+            if st["vars"] and r.random() < 0.85:
+                out.append(f"{pad}{r.choice(st['vars'])} = {value}")
+            else:
+                out.append(f"{pad}{self.cell()} = {value}")
+        return out
+
+    def flow(self, st, depth, indent, in_loop, calls):
+        r = self.r
+        pad = "  " * indent
+        env = st["env"]
+        k = r.randrange(5)
+        if k < 2:
+            out = [f"{pad}if {self.cond(env, 2, [])} {{"] + self.arm(st, pad + "  ", calls)
+            if r.random() < 0.5:
+                out += [f"{pad}}} else {{"] + self.arm(st, pad + "  ", calls)
+            elif r.random() < 0.3 and depth > 0:
+                out += [f"{pad}  if {self.cond(env, 1, [])} {{"] + self.arm(st, pad + "    ", calls) + [f"{pad}  }}"]
+            return out + [f"{pad}}}"]
+        if k == 2 and st["vars"]:
+            a, b = self.expr(env, 2, calls), self.expr(env, 2, calls)
+            return [f"{pad}{r.choice(st['vars'])} = if {self.cond(env, 2, [])} @sig(i64) {{ {a} }} else {{ {b} }}"]
+        if k == 3 and depth > 0:
+            low = r.choice([0, 0, 1, 10])
+            span = r.randrange(2, 10)
+            sel = self.expr(env, 2, calls)
+            if r.random() < 0.9:
+                sel = f"(({sel}) & {r.choice([3, 7, 15])})"
+            labels = [v for v in range(low, low + span) if r.random() < 0.8] or [low]
+            r.shuffle(labels)
+            out = [f"{pad}switch {sel} {{"]
+            for v in labels:
+                out.append(f"{pad}  {v} => {{")
+                if r.random() < 0.6:
+                    out += self.arm(st, pad + "    ", calls)
+                else:
+                    out += self.block(st, depth - 1, indent + 2, in_loop)
+                out.append(f"{pad}  }}")
+            out.append(f"{pad}  else => {{")
+            out += self.arm(st, pad + "    ", calls)
+            return out + [f"{pad}  }}", f"{pad}}}"]
+        if st["vars"] and st["table"]:
+            ix = self.expr(env, 2, [])
+            if r.random() < 0.97:
+                ix = f"(({ix}) & 3)"
+            args = [self.expr(env, 1, []) for _ in range(st["table"])]
+            if st["table"] == 4:
+                # a variable among the first two of 4 arguments: rux puts its LocalGet between CallArg and
+                # CallIndirect, which vfy refuses
+                args[:2] = [f"({a} + 1)" for a in args[:2]]
+            args = ", ".join(args)
+            return [f"{pad}{r.choice(st['vars'])} = call ops{st['table']}[{ix}]({args})"]
+        return [f"{pad}arr[0] = arr[0] + 1"]
+
+    def tables(self):
+        """Two tables of four functions, of 2 and of 4 parameters."""
+        r = self.r
+        text = []
+        for n in (2, 4):
+            params = [f"p{j}" for j in range(n)]
+            names = []
+            for k in range(4):
+                name = f"t{n}_{k}"
+                names.append(name)
+                body = [f"fn {name}({', '.join(p + ': i64' for p in params)}) -> i64 {{"]
+                if r.random() < 0.3:
+                    body += ["  var i = 0", "  var s = p0", f"  while i < (p1 & 7) @bound(8) {{",
+                             f"    s = s * 31 + {self.expr(params, 2, [])}", "    i += 1", "  }", "  return s"]
+                else:
+                    body += [f"  return {self.expr(params, 3, [])}"]
+                text += body + ["}", ""]
+            text += [f"fntable ops{n} = [{', '.join(names)}]", ""]
+        return text
+
+    def recursion(self):
+        """A recursion that calls a small function on the way, so that the depth limit is met inside it."""
+        r = self.r
+        inner = self.expr(["a", "b"], 2, [])
+        small = [f"fn leaf(a: i64, b: i64) -> i64 {{", f"  return {inner}", "}", ""]
+        step = r.choice(["rec(n - 1, leaf(acc, n))", "leaf(rec(n - 1, acc), n)", "rec(n - 1, acc) + leaf(n, acc)"])
+        stop = r.choice(["acc", "leaf(acc, 1)"])
+        rec = ["fn rec(n: i64, acc: i64) -> i64 {", "  if n <= 0 {", f"    return {stop}", "  }",
+               f"  return {step}", "}", ""]
+        return small + rec
+
     def func(self, index):
         r = self.r
         n = r.randrange(1, 5)
@@ -257,7 +359,8 @@ class Gen:
         lines = []
         calls = list(self.funcs)
         cheap = [f for f in calls if f[2] == 0]
-        st = {"env": env, "vars": [], "decls": [], "counters": 0, "loop_depth": 0, "calls": calls, "cheap": cheap}
+        st = {"env": env, "vars": [], "decls": [], "counters": 0, "loop_depth": 0, "calls": calls, "cheap": cheap,
+              "table": r.choice([0, 2, 4]) if FLOW else 0}
         for j in range(nvars):
             lines.append(f"  var v{j} = {self.expr(env, 2, cheap)}")
             env.append(f"v{j}")
@@ -279,6 +382,11 @@ class Gen:
                 "arena bytes: u8 slot 2 len 32", "arena cel: i64 slot 4 len 8", ""]
         if V12:
             text.insert(-1, "arena text: u8 slot 3 len 128")
+        recursive = FLOW and r.random() < 0.5
+        if FLOW:
+            text += self.tables()
+            if recursive:
+                text += self.recursion()
         for i in range(r.randrange(2, 7)):
             text += self.func(i)
         text += ["fn show(x: i64) -> i64 {", "  var i = 0", "  while i < 16 @bound(16) {",
@@ -291,6 +399,12 @@ class Gen:
         for name, n, _ in self.funcs:
             for _ in range(2):
                 text.append(f"  h = h * 1000003 + {name}({', '.join(self.const() for _ in range(n))})")
+                text.append("  show(h)")
+        if recursive:
+            # main is depth 1, so rec(4094, ..) is the last that fits with its call of leaf
+            depths = [r.randrange(0, 50), r.choice([4090, 4092, 4093]), r.choice([4093, 4094, 4094, 4095, 4096, 5000])]
+            for n in depths if r.random() < 0.3 else depths[:1]:
+                text.append(f"  h = h * 31 + rec({n}, h)")
                 text.append("  show(h)")
         text += ["  var k = 0", "  while k < 16 @bound(16) {", "    h = h * 31 + arr[k] + i64(bytes[k]) + i64(bytes[k + 16])",
                  "    k += 1", "  }", "  show(h)", "  k = 0", "  while k < 8 @bound(8) {", "    show(cel[k])",
@@ -328,7 +442,10 @@ def one(args):
 
 
 def main():
-    global V12
+    global V12, FLOW
+    if "--flow" in sys.argv:
+        FLOW = True
+        sys.argv.remove("--flow")
     if "--v12" in sys.argv:
         V12 = True
         sys.argv.remove("--v12")
