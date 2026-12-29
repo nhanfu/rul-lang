@@ -1,0 +1,124 @@
+# rux/x6/olayout.rux: cold paths out of line, after x6/obool and before x6/olocal.
+# An early return that calls nothing, `if c { ...; return k }`, is predicted not to run: it is moved to the end of
+# the function and the branch before it is turned round, so the path that goes on falls through.
+use x6.ocom
+use x6.oflow
+use x6.oopt
+use x6.ora
+
+# instructions of one arm that is moved
+const MAX_COLD = 24
+
+fn branch(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC)
+}
+
+fn filler(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_NOP || op == ocom::I_LABEL)
+}
+
+# the end of the arm [from, ?) that the branch before it skips when it jumps to the label at p: the labels and
+# holes before p are not part of it
+fn arm_end(r_ir: arena i64, from: i64, p: i64) -> i64 {
+  var e = p
+  while from < e {
+    if filler(r_ir[(e - 1) * 8]) == 0 {
+      break
+    }
+    e = e - 1
+  }
+  return e
+}
+
+# 1 when the arm [from, e) calls nothing, ends in a return and leaves no other way
+fn cold(r_ir: arena i64, r_lab: arena i64, from: i64, e: i64) -> i64 {
+  if e <= from || MAX_COLD < e - from {
+    return 0
+  }
+  let end = r_ir[(e - 1) * 8]
+  if end != ocom::I_RET {
+    return 0
+  }
+  var k = from
+  while k < e {
+    let op = r_ir[k * 8]
+    if op == ocom::I_CALL || op == ocom::I_CALLI || op == ocom::I_OPAQUE || op == ocom::I_TABIDX || op == ocom::I_SWITCH || op == ocom::I_CASE || op == ocom::I_STACK || op == ocom::I_FUEL {
+      return 0
+    }
+    if branch(op) == 1 || op == ocom::I_JMP {
+      if r_lab[r_ir[k * 8 + 4]] <= from || e <= r_lab[r_ir[k * 8 + 4]] {
+        return 0
+      }
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# move the arm [from, e) to the end, under a new label; the branch at i goes there on the opposite condition
+fn move_out(r_globals: arena i64, r_ir: arena i64, i: i64, e: i64) -> i64 {
+  let l = r_globals[ocom::G_NLAB]
+  r_globals[ocom::G_NLAB] = l + 1
+  if r_ir[i * 8] == ocom::I_JCC {
+    r_ir[i * 8 + 5] = r_ir[i * 8 + 5] ^ 0x100
+  } else {
+    r_ir[i * 8] = ocom::I_BRZ + ocom::I_BRNZ - r_ir[i * 8]
+  }
+  r_ir[i * 8 + 4] = l
+  var n = r_globals[ocom::G_NIR]
+  ora::need(r_ir, (n + e - i) * 8)
+  oopt::drop(r_ir, n)
+  r_ir[n * 8] = ocom::I_LABEL
+  r_ir[n * 8 + 4] = l
+  n = n + 1
+  var k = i + 1
+  while k < e {
+    var w = 0
+    while w < 8 {
+      r_ir[n * 8 + w] = r_ir[k * 8 + w]
+      w = w + 1
+    }
+    oopt::drop(r_ir, k)
+    n = n + 1
+    k = k + 1
+  }
+  r_globals[ocom::G_NIR] = n
+  return 0
+}
+
+fn layout(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  # the code appended must not be reached from the last instruction
+  var last = n - 1
+  while 0 < last {
+    if r_ir[last * 8] != ocom::I_NOP {
+      break
+    }
+    last = last - 1
+  }
+  if last <= 0 {
+    return 0
+  }
+  if r_ir[last * 8] != ocom::I_RET && r_ir[last * 8] != ocom::I_JMP {
+    return 0
+  }
+  ora::need(r_lab, r_globals[ocom::G_NLAB] + 1)
+  oflow::label_at(r_globals, r_ir, r_lab)
+  var i = 0
+  while i < n {
+    if branch(r_ir[i * 8]) == 1 {
+      let to = r_ir[i * 8 + 4]
+      let p = r_lab[to]
+      # a label that was moved out is not where it was
+      if i < p && p < n && r_ir[p * 8] == ocom::I_LABEL && r_ir[p * 8 + 4] == to {
+        let e = arm_end(r_ir, i + 1, p)
+        if cold(r_ir, r_lab, i + 1, e) == 1 {
+          move_out(r_globals, r_ir, i, e)
+          i = e - 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
