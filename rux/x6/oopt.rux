@@ -651,6 +651,30 @@ fn join_add(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   return 0
 }
 
+# `t = a op b; d = t op2 c` with t read nowhere else and c a number: compute in d, so that no move is needed.
+# Two cases keep the move, which the processor renames away: a shift by a register, which is slower on its
+# own register, and `& 0xFFFFFFFF`, a 32 bit move that costs a cycle from a register to itself
+fn in_place(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let t = r_ir[i * 8 + 2]
+  let d = r_ir[i * 8 + 1]
+  let p = before(r_ir, i)
+  if p < 0 || t == d || single(r_vi, t) != 1 {
+    return 0
+  }
+  let shift = r_ir[p * 8] == ocom::I_BIN && ocom::B_SHL <= r_ir[p * 8 + 4] && (r_ir[p * 8 + 5] & ocom::F_IMM) == 0
+  let low = r_ir[i * 8 + 4] == ocom::B_AND && r_ir[i * 8 + 3] == 0xFFFFFFFF
+  if shift || low {
+    return 0
+  }
+  if r_ir[p * 8 + 1] == t && (r_ir[p * 8] == ocom::I_BIN || r_ir[p * 8] == ocom::I_LEA) {
+    r_ir[p * 8 + 1] = d
+    r_ir[i * 8 + 2] = d
+    r_vi[t * 8 + ocom::V_DEFS] = 0
+    r_vi[t * 8 + ocom::V_USES] = 0
+  }
+  return 0
+}
+
 # after the loop rewrites, which look for plain adds and shifts
 fn peephole(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   var i = 0
@@ -662,6 +686,9 @@ fn peephole(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
         lea(r_ir, i, r_ir[i * 8 + 2], scaled(r_ir[i * 8 + 3]) | 256, 0)
       } else if r_ir[i * 8 + 4] == ocom::B_ADD {
         join_add(r_ir, r_vi, i)
+      }
+      if r_ir[i * 8] == ocom::I_BIN {
+        in_place(r_ir, r_vi, i)
       }
     }
     i = i + 1
