@@ -14,6 +14,9 @@ fail=0
 # blocks, op_/nd_/st_/un_ calls, helpers replaced by the std library, the old --shared runtime, cooperative tasks) or
 # changed, and its comment was rewritten with it. They are not lost. Add a line here only in one of these two cases.
 cat > "$T/removed" <<'REMOVED'
+# c_vnode(i): AVX2 code of loop column node `i` (4 elements at rcx)
+# rdx = (r11 & 1) * 32 picks accumulator lanes 0..3 or 4..7 for sums; r11 += 1
+# vzeroupper; r11 counts elements from here on (shl r11, 2)
 # and the closing brace token; returns the position after the `}`. The block ends at a line holding only `}`
 # emit_raw(tok, mode): the lines of a raw `asm` text; mode 0 writes only the header directives to the header,
 # is_header_word(start, len): 1 when the word is a header directive of .rul text
