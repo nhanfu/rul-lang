@@ -1,0 +1,233 @@
+# A kernel over enough elements for the AVX2 steps of the columnar loop: arithmetic, select, sums, max
+# and min with their lanes, scalar math after a reduction, and a mask column stored as bytes. The exit
+# code is 0 when every value is the one computed by hand.
+cap STDIO
+
+arena x: f64 slot 0 min 0 max 64
+arena y: f64 slot 1 min 0 max 64
+arena src: bool slot 2 min 0 max 64
+arena dst: bool slot 3 min 0 max 64
+
+kernel fn stats(n: i64) -> f64 {
+  let v = col(x, n)
+  let w = v * 2.0 + 1.0
+  store_col(y, n, w)
+  let m = col(src, n)
+  store_col(dst, n, m)
+  let z = select(m, w)
+  let s = sum(z)
+  let hi = max_of(w)
+  let lo = min_of(w)
+  return s * 1000.0 + hi * 10.0 + lo
+}
+
+entry fn main() -> i64 {
+  new(x, 29)
+  new(y, 29)
+  new(src, 29)
+  new(dst, 29)
+  var i = 0
+  var want = 0.0
+  while i < 29 @bound(29) {
+    x[i] = f64(i)
+    src[i] = i % 3 == 0
+    if i % 3 == 0 {
+      want = want + f64(2 * i + 1)
+    }
+    i = i + 1
+  }
+  let r = stats(29)
+  var bad = 0
+  if !(r == want * 1000.0 + 570.0 + 1.0) {
+    bad = 1
+  }
+  i = 0
+  while i < 29 @bound(29) {
+    if !(y[i] == f64(2 * i + 1)) {
+      bad = bad | 2
+    }
+    var got = 0
+    if dst[i] {
+      got = 1
+    }
+    var exp = 0
+    if i % 3 == 0 {
+      exp = 1
+    }
+    if !(got == exp) {
+      bad = bad | 4
+    }
+    i = i + 1
+  }
+  sys_exit(bad)
+  return 0
+}
+
+# case
+# exit: 0
+# rl-sha256: 99e6065392b81244c9dd4c855e140115da92e4e4929f309293600cd6ddb1fc17
+# --- rul
+# cap STDIO
+# proof 1 rule=region_decl target=0 lo=0 hi=64 witness=f64:plain
+# proof 2 rule=region_decl target=1 lo=0 hi=64 witness=f64:plain
+# proof 3 rule=region_decl target=2 lo=0 hi=64 witness=mask:plain
+# proof 4 rule=region_decl target=3 lo=0 hi=64 witness=mask:plain
+# proof 5 rule=loop_bound target=0 lo=0 hi=29 witness=0
+# proof 6 rule=loop_bound target=0 lo=0 hi=29 witness=0
+# export func stats 0
+# proof auto rule=func_sig target=stats lo=1 hi=i64 witness=f64
+# func_region_effect func=stats slots=0,1,2,3 pre=owned post=owned
+# export func main 1
+# proof auto rule=func_sig target=main lo=0 hi=0 witness=i64
+# func_region_effect func=main slots=0,1,2,3 pre=owned post=owned
+# # kernel_vec.rux:11
+# Func f64x1 stats
+# # kernel_vec.rux:12
+# $t1 = Add %0 0
+# $v = RegionColumn f64x8 fg=1 pol=simd proof=0 tok=pure a=0 b=$t1
+# # kernel_vec.rux:13
+# $t2 = ConstF64 2.0
+# $t3 = Mul f64x8 fg=1 pol=simd a=$v b=$t2
+# $t4 = ConstF64 1.0
+# $w = Add f64x8 fg=1 pol=simd a=$t3 b=$t4
+# # kernel_vec.rux:14
+# $t5 = RegionColumnStore f64x8 fg=1 pol=simd proof=0 tok=pure a=1 b=$t1 c=$w
+# # kernel_vec.rux:15
+# $m = RegionColumn maskx8 fg=1 pol=simd proof=0 tok=pure a=2 b=$t1
+# # kernel_vec.rux:16
+# $t6 = RegionColumnStore maskx8 fg=1 pol=simd proof=0 tok=pure a=3 b=$t1 c=$m
+# # kernel_vec.rux:17
+# $z = SelectZero f64x8 fg=1 pol=simd a=$m b=$w
+# # kernel_vec.rux:18
+# $s = ReduceSum f64x1 fg=1 pol=simd a=$z b=0
+# # kernel_vec.rux:19
+# $hi = ReduceMax f64x1 fg=1 pol=simd a=$w b=0
+# # kernel_vec.rux:20
+# $lo = ReduceMin f64x1 fg=1 pol=simd a=$w b=0
+# # kernel_vec.rux:21
+# $t7 = ConstF64 1000.0
+# $t8 = Mul f64x1 fg=1 pol=simd a=$s b=$t7
+# $t9 = ConstF64 10.0
+# $t10 = Mul f64x1 fg=1 pol=simd a=$hi b=$t9
+# $t11 = Add f64x1 fg=1 pol=simd a=$t8 b=$t10
+# $t12 = Add f64x1 fg=1 pol=simd a=$t11 b=$lo
+# End f64x1 $t12
+#
+# # kernel_vec.rux:24
+# $entry__ = Func main
+# # kernel_vec.rux:25
+# RegionNew f64x1 0 29
+# # kernel_vec.rux:26
+# RegionNew f64x1 1 29
+# # kernel_vec.rux:27
+# RegionNew maskx1 2 29
+# # kernel_vec.rux:28
+# RegionNew maskx1 3 29
+# # kernel_vec.rux:29
+# local %i = 0
+# %i = 0
+# # kernel_vec.rux:30
+# local %want = 1
+# %want = ConstF64 0.0
+# # kernel_vec.rux:31
+# Block
+# Loop proof=5
+# $t1 = CmpLt %i 29
+# $t2 = MaskNot $t1
+# BrIf $t2 1
+# # kernel_vec.rux:32
+# $t3 = Cast f64x1 %i
+# RegionStore f64x1 0 %i $t3
+# # kernel_vec.rux:33
+# $t4 = Rem %i 3
+# $t5 = CmpEq $t4 0
+# RegionStore maskx1 2 %i $t5
+# # kernel_vec.rux:34
+# $t6 = Rem %i 3
+# $t7 = CmpEq $t6 0
+# If $t7
+# # kernel_vec.rux:35
+# $t8 = Mul 2 %i
+# $t9 = Add $t8 1
+# $t10 = Cast f64x1 $t9
+# %want = Add f64x1 %want $t10
+# End
+# # kernel_vec.rux:37
+# %i = Add %i 1
+# Br 0
+# End
+# End
+# # kernel_vec.rux:39
+# $r = Call f64x1 stats(29)
+# # kernel_vec.rux:40
+# local %bad = 2
+# %bad = 0
+# # kernel_vec.rux:41
+# $t11 = ConstF64 1000.0
+# $t12 = Mul f64x1 %want $t11
+# $t13 = ConstF64 570.0
+# $t14 = Add f64x1 $t12 $t13
+# $t15 = ConstF64 1.0
+# $t16 = Add f64x1 $t14 $t15
+# $t17 = CmpEq $r $t16
+# $t18 = MaskNot $t17
+# If $t18
+# # kernel_vec.rux:42
+# %bad = 1
+# End
+# # kernel_vec.rux:44
+# %i = 0
+# # kernel_vec.rux:45
+# Block
+# Loop proof=6
+# $t19 = CmpLt %i 29
+# $t20 = MaskNot $t19
+# BrIf $t20 1
+# # kernel_vec.rux:46
+# $t21 = RegionLoad f64x1 1 %i
+# $t22 = Mul 2 %i
+# $t23 = Add $t22 1
+# $t24 = Cast f64x1 $t23
+# $t25 = CmpEq $t21 $t24
+# $t26 = MaskNot $t25
+# If $t26
+# # kernel_vec.rux:47
+# %bad = BitOr %bad 2
+# End
+# # kernel_vec.rux:49
+# local %got = 3
+# %got = 0
+# # kernel_vec.rux:50
+# $t27 = RegionLoad maskx1 3 %i
+# If $t27
+# # kernel_vec.rux:51
+# %got = 1
+# End
+# # kernel_vec.rux:53
+# local %exp = 4
+# %exp = 0
+# # kernel_vec.rux:54
+# $t28 = Rem %i 3
+# $t29 = CmpEq $t28 0
+# If $t29
+# # kernel_vec.rux:55
+# %exp = 1
+# End
+# # kernel_vec.rux:57
+# $t30 = CmpEq %got %exp
+# $t31 = MaskNot $t30
+# If $t31
+# # kernel_vec.rux:58
+# %bad = BitOr %bad 4
+# End
+# # kernel_vec.rux:60
+# %i = Add %i 1
+# Br 0
+# End
+# End
+# # kernel_vec.rux:62
+# _ = SysExit %bad
+# # kernel_vec.rux:63
+# End 0
+#
+# output $entry__
