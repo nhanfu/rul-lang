@@ -19,7 +19,7 @@ take more time would first need their data turned into arrays.
 back. `patch.py` puts the call into a copy of the FTLC sources, under `-DFTL_RUX_LIVENESS`. `build.sh FTLC_DIR OUT`
 builds both compilers with the released FTLC and the release flags; its `ftlc-base` is byte for byte the released
 binary. If the sizes are above what the library takes (8 MiB of sets per call), or the call fails, the C++ loop runs.
-No call of the measured programs fell back.
+None of the 7,287 calls of FTLC compiling itself fell back.
 
 ## Output is the same
 
