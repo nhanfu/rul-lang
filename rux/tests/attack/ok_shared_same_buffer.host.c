@@ -1,5 +1,6 @@
 /* Two host threads pass the same writable buffer (buf_mut) to one export at once: the export holds the slot as owned
- * for the call, so the two calls must not both hold it. Expected: refused when the library is built (rux or vfy).
+ * for the call. Each call works on its own copy (rux/x6/dyn.rux sh_copy_in), so both run; the shared cells end as one
+ * of the two values.
  * The value is the number of calls that returned status 0. */
 #include <dlfcn.h>
 #include <pthread.h>

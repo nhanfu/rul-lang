@@ -228,7 +228,7 @@ fn sh_fail(r_out: arena u8, r_globals: arena i64, code: i64) -> i64 {
 }
 
 # sh_checks(rec, ca): the C-ABI checks of the buffer parameters, before any node runs (RFC 5d):
-# -1 a null pointer with a non-zero length; -2 a pointer or length that is not a multiple of the
+# -1 a null pointer with a non-zero length (and -3 a buf_mut of more than 8 MiB, whose copy is on the Rul stack); -2 a pointer or length that is not a multiple of the
 # element size; -3 an element count outside the declared min..max of the region; -4 two buffers
 # whose address ranges overlap (or whose end wraps around). Also refuses (shape 55) an export whose
 # integer arguments do not fit the six integer registers.
@@ -305,6 +305,14 @@ fn sh_checks(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl
       let cle = base::jcc(r_out, r_globals, "0x86")
       sh_fail(r_out, r_globals, -3)
       base::patch_here(r_out, r_globals, cle)
+      if kj == 3 {
+        # -3: the copy of a buf_mut is on the Rul stack (sh_copy_in): at most 8 MiB, rax = the element count
+        base::eh(r_out, r_globals, "0x483D", 2)
+        base::e4(r_out, r_globals, 8388608 / es)
+        let csz = base::jcc(r_out, r_globals, "0x86")
+        sh_fail(r_out, r_globals, -3)
+        base::patch_here(r_out, r_globals, csz)
+      }
       # -4: no overlap with an earlier buffer parameter (a + la <= b or b + lb <= a, no wrap)
       k2 = 0
       loop {
@@ -361,7 +369,45 @@ fn sh_save(r_out: arena u8, r_globals: arena i64, slot: i64, n: i64) -> i64 {
   return 0
 }
 
-# sh_bind(rec, ca): each buffer parameter becomes its region: base = the pointer, len and capacity = the
+# sh_copy_in(pd): the private copy of a buf_mut buffer (pointer at [rbp+pd], byte length at [rbp+pd+8]) on the Rul
+# stack, rounded to 16; rax = its address. The exported function never holds writable memory of the caller: it works
+# on the copy, which sh_copy_out gives back only when the call returns without a trap. rsp = the Rul stack.
+fn sh_copy_in(r_out: arena u8, r_globals: arena i64, pd: i64) -> i64 {
+  sh_mrbp(r_out, r_globals, "0x8B", defs::RCX, pd + 8)
+  base::eh(r_out, r_globals, "0x4889C8", 3)
+  base::eh(r_out, r_globals, "0x4883C00F", 4)
+  base::eh(r_out, r_globals, "0x4883E0F0", 4)
+  base::eh(r_out, r_globals, "0x4829C4", 3)
+  base::eh(r_out, r_globals, "0x4889E7", 3)
+  sh_mrbp(r_out, r_globals, "0x8B", defs::RSI, pd)
+  base::eh(r_out, r_globals, "0xF3A4", 2)
+  base::eh(r_out, r_globals, "0x4889E0", 3)
+  return 0
+}
+
+# sh_copy_out(rec, ca): each buf_mut copy back to the caller, after the function returned. rax (the result) is kept.
+fn sh_copy_out(r_image: arena u8, r_out: arena u8, r_globals: arena i64, rec: i64, ca: i64) -> i64 {
+  var j = 0
+  var n = 0
+  loop {
+    break if j == ca
+    let kj = base::in8(r_image, rec + (4 + j))
+    if 1 < kj {
+      if kj == 3 {
+        let pd = sh_cdisp(r_image, rec, j)
+        base::ldg(r_out, r_globals, defs::RSI, ("RT_UNB" + 8) + (n * 32))
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RDI, pd)
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RCX, pd + 8)
+        base::eh(r_out, r_globals, "0xF3A4", 2)
+      }
+      n = n + 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# sh_bind(rec, ca): each buffer parameter becomes its region: base = the pointer (buf_ro) or the copy (buf_mut), len and capacity = the
 # element count, so a new or grow past the caller's buffer traps (r15 = the calling thread's runtime block, so the bind
 # and its record in RT_UNB are the thread's own; the checks of sh_checks have passed).
 # The buffer the slot had is kept (sh_save) and given back when the export returns or traps (rt_unbind).
@@ -379,7 +425,11 @@ fn sh_bind(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: 
       slot = base::in8(r_image, rec + (10 + j))
       es = base::res(r_regdecl, slot)
       sh_save(r_out, r_globals, slot, n)
-      sh_mrbp(r_out, r_globals, "0x8B", defs::RAX, pd)
+      if kj == 3 {
+        sh_copy_in(r_out, r_globals, pd)
+      } else {
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RAX, pd)
+      }
       base::stg(r_out, r_globals, defs::RAX, ("RT_UNB" + 8) + (n * 32))
       base::stg(r_out, r_globals, defs::RAX, base::rdisp(slot, 0))
       n = n + 1
@@ -490,13 +540,14 @@ fn sh_wrap(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_patches: 
     base::movi(r_out, r_globals, defs::RAX, defs::W_START)
   }
   base::stg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
-  sh_bind(r_image, r_out, r_globals, r_regdecl, rec, ca)
   base::ldg(r_out, r_globals, 4, "RT_SHSTK")
+  sh_bind(r_image, r_out, r_globals, r_regdecl, rec, ca)
   sh_args(r_image, r_out, r_globals, rec, ca)
   base::e1(r_out, r_globals, "0xE8")
   let p = base::pos(r_globals)
   base::e4(r_out, r_globals, 0)
   base::call_add(r_globals, r_patches, p, fid)
+  sh_copy_out(r_image, r_out, r_globals, rec, ca)
   if sh_bufs(r_image, rec, ca) == 1 {
     sh_unbind(r_out, r_globals)
   }
