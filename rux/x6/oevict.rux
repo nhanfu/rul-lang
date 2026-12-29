@@ -2,7 +2,9 @@
 # lives through a whole function gets a register only when no shorter one was put there first. Here a vreg that
 # is left at home takes the register whose vregs, where both are live, save less than half the loads and stores it
 # does; those look for another register, and may in turn push out vregs that save less than they do.
+use x6.base
 use x6.ocom
+use x6.oenc
 use x6.ora
 
 # registers of one kind (ora::NREG, ora::NXMM)
@@ -216,5 +218,88 @@ fn improve(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_log: arena 
     v = v + 1
   }
   r_globals[ocom::G_MASK] = mask
+  return 0
+}
+
+# A constant with no register is written to its home once, on entry, when it has no other definition and is made
+# inside a loop: the loop reads it from there and does not build and store it each time round. After ora::pack:
+# V_CONST becomes the instruction that makes such a constant, and -2 for every other vreg. r_lab is scratch.
+fn constants(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_lab: arena i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  var v = 0
+  while v < r_globals[ocom::G_NVR] {
+    r_vi[v * 8 + ocom::V_CONST] = -1
+    v = v + 1
+  }
+  ora::need(r_lab, r_globals[ocom::G_NLAB] * 2)
+  var i = 0
+  while i < n {
+    let d = r_ir[i * 8 + 1]
+    if -1 < d {
+      # -1: no definition seen yet; a second one, or one that is no constant, gives -2
+      var at = -2
+      if r_vi[d * 8 + ocom::V_CONST] == -1 && r_ir[i * 8] == ocom::I_CONST {
+        at = i
+      }
+      r_vi[d * 8 + ocom::V_CONST] = at
+    }
+    if r_ir[i * 8] == ocom::I_LABEL {
+      r_lab[r_ir[i * 8 + 4] * 2] = i
+    }
+    i = i + 1
+  }
+  v = 0
+  while v < r_globals[ocom::G_NVR] {
+    let at = v * 8
+    # live at position 0: a parameter, whose home is written on entry
+    if r_vi[at + ocom::V_REG] != -1 || r_vi[at + ocom::V_START] == 0 || r_vi[at + ocom::V_CONST] < 0 {
+      r_vi[at + ocom::V_CONST] = -2
+    }
+    v = v + 1
+  }
+  # from the end: `low` is the first instruction that a jump from here on goes back to
+  var low = n
+  i = n - 1
+  while 0 <= i {
+    let op = r_ir[i * 8]
+    if op == ocom::I_JMP || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC || op == ocom::I_SWITCH || op == ocom::I_CASE {
+      let to = r_lab[r_ir[i * 8 + 4] * 2]
+      if to < low {
+        low = to
+      }
+    }
+    let d = r_ir[i * 8 + 1]
+    if -1 < d && r_ir[i * 8] == ocom::I_CONST {
+      if r_vi[d * 8 + ocom::V_CONST] == i && i < low {
+        r_vi[d * 8 + ocom::V_CONST] = -2
+      }
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# mov qword [home of v], c
+fn put_const(r_out: arena u8, r_globals: arena i64, v: i64, c: i64) -> i64 {
+  if oenc::fits32(c) == 1 {
+    oenc::rm_rbp(r_out, r_globals, 0xC7, 0, oenc::home(v))
+    base::e4(r_out, r_globals, c)
+  } else {
+    base::movi(r_out, r_globals, oenc::RAX, c)
+    oenc::rm_rbp(r_out, r_globals, 0x89, oenc::RAX, oenc::home(v))
+  }
+  return 0
+}
+
+# on entry, after the parameters: the constants that `constants` chose
+fn preload(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
+  var v = 0
+  while v < r_globals[ocom::G_NVR] {
+    let at = r_vi[v * 8 + ocom::V_CONST]
+    if -1 < at {
+      put_const(r_out, r_globals, v, r_ir[at * 8 + 4])
+    }
+    v = v + 1
+  }
   return 0
 }
