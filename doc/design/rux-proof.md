@@ -2808,3 +2808,12 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   (2) `KEY.len` of a data key was unknown to the prover. When the value is one string the lowering counts its bytes as the assembler does (`size::key_len`) and the generator takes that constant, in a loop
   test, a contract or an index. `KEY.off` and `KEY = hex "..."` stay unknown. The count is a fact that the generator states, like the value of a `const` or the length of a region: the kernel does not see the source.
   Tests: `rux/tests/crash/s70_bound_step`, `c70_bound_step`, `s70_bound_key`, `c70_bound_key`; `rux/tests/traps/t74_memory.rux` has its exact bound now.
+
+## D-P116: a proved build leaves out the checks of `ensures` and `invariant` too (2026-12-29)
+
+D-P77 left out only the check of `requires`. The other contract checks stayed, and in a hot loop they cost as much as the work: the proved build of the
+FTLC hasher port ran 1039M instructions against 540M without the clauses. The x86-64 code has no other run-time safety check now, so `--proved` skips
+the check of each `ensures` (at a return) and of each loop `invariant` (at the loop head) as well: each has its obligations (on entry, at the back edges,
+at each return), which the kernel accepted. `--dev`, `--allow-unverified` and `--shared` builds keep every check.
+What is lost: `requires` has a generator self-check that each clause has its obligation (D-M26); `ensures` and `invariant` have none, so a
+generator that leaves one out is no longer stopped at run time (D-P98).

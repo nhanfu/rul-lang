@@ -207,14 +207,19 @@ that it builds, named by the hash of the four tools, the copy and the library fi
 
 A `.rux` program is proved or `rulc` fails. When the obligations of the program cannot be written (a statement the proof slice
 does not support, for example), or for a `--shared` library, which gets no obligations, `rulc` prints `NOT VERIFIED` and writes
-nothing. `--allow-unverified` builds it anyway, with the run-time checks and a warning; it does not override a refusal by the
+nothing. `--allow-unverified` builds it anyway, with a warning and without run-time checks; it does not override a refusal by the
 proof kernel (except in the second try below) or a byte narrowing that must be proved. A program that reads a `data` block, or that has a
-`loop`, `switch`, `break` or `continue`, is tried a second time with `rux --oblig-data`; a `data` read keeps its run-time index check. A program
+`loop`, `switch`, `break` or `continue`, is tried a second time with `rux --oblig-data`; a `data` read keeps its index check. A program
 with a `# proof_index` line gets `rux --oblig-jumps` instead: the same jumps, no `data` reads. `check_unverified.sh` and `check_jumps.sh` test this.
 
 `rulc` checks the modules side by side, one job per core, and reports them in the order of `rux --units`. For quick edit loops,
 `rulc --dev prog.rux out` writes no obligations and does not run the proof kernel. It prints a warning that the program is not
-proved; the run-time index checks stay. Never use it for a release or a test that asks for a proof (`rux/check_dev.sh`).
+proved. Never use it for a release or a test that asks for a proof (`rux/check_dev.sh`).
+
+The x86-64 code has no run-time safety checks, with or without a proof: no index, region length, call depth, call stack,
+loop bound or function table check. A mistake that the proof did not catch reads or writes the wrong memory. `x64 --checks`
+keeps the checks (trap 70, 71, 74, 76, 78), for comparing builds. Still checked: a failure of the system to give memory,
+channel errors, `data` reads and the C-ABI arguments of a `--shared` export.
 
 ## Rux sources and the second seed
 

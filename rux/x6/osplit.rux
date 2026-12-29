@@ -1,0 +1,343 @@
+# rux/x6/osplit.rux: split live ranges at loops. A vreg that x6/ora left at home for its whole life, and that a
+# loop with no call reads or writes, gets a second vreg for the time of the loop: copied from it before the loop,
+# used in its place inside, and copied back after each definition when it is read after the loop. The registers are
+# then given out again: the new vreg is short and used often, so it comes before the long values that only pass
+# through the loop. A pair in which neither got a register is put back together.
+use x6.base
+use x6.ocom
+use x6.ora
+
+# 1 when a loop with this instruction is left alone: it stores and loads the registers, or uses them itself
+fn heavy(op: i64) -> i64 effects(none) {
+  if op == ocom::I_CALL || op == ocom::I_CALLI || op == ocom::I_OPAQUE || op == ocom::I_TABIDX {
+    return 1
+  }
+  return i64(op == ocom::I_RNEW || op == ocom::I_RGROW || op == ocom::I_RZLEN || op == ocom::I_RMOVE)
+}
+
+fn jumps(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_JMP || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC || op == ocom::I_SWITCH || op == ocom::I_CASE)
+}
+
+# the instruction of label l: the first of its block
+fn target(r_globals: arena i64, r_lab: arena i64, r_bb: arena i64, l: i64) -> i64 {
+  return r_bb[r_globals[ocom::G_NIR] + r_lab[l * 2] * 2]
+}
+
+# r_end[h]: the last jump back to h, -1 when h heads no loop that can be split
+fn loops(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64, r_bb: arena i64, r_end: arena i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  var i = 0
+  while i < n {
+    r_end[i] = -1
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    if jumps(r_ir[i * 8]) == 1 {
+      let h = target(r_globals, r_lab, r_bb, r_ir[i * 8 + 4])
+      if h <= i {
+        r_end[h] = i
+      }
+    }
+    i = i + 1
+  }
+  # a loop is entered at its head, from the instruction before it, and nowhere else
+  var h = 0
+  while h < n {
+    let e = r_end[h]
+    if -1 < e {
+      var ok = i64(0 < h)
+      if ok == 1 {
+        let before = r_ir[(h - 1) * 8]
+        if before == ocom::I_JMP || before == ocom::I_RET {
+          ok = 0
+        }
+      }
+      var k = h
+      while k <= e && ok == 1 {
+        if heavy(r_ir[k * 8]) == 1 {
+          ok = 0
+        }
+        k = k + 1
+      }
+      k = 0
+      while k < n && ok == 1 {
+        if jumps(r_ir[k * 8]) == 1 && (k < h || e < k) {
+          let t = target(r_globals, r_lab, r_bb, r_ir[k * 8 + 4])
+          if h <= t && t <= e {
+            ok = 0
+          }
+        }
+        k = k + 1
+      }
+      if ok == 0 {
+        r_end[h] = -1
+      }
+    }
+    h = h + 1
+  }
+  return 0
+}
+
+# the global id of v (x6/ora), or -1
+fn global(r_globals: arena i64, r_vi: arena i64, v: i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  var lo = 0
+  var hi = r_globals[ocom::G_SAVE]
+  while lo < hi {
+    let m = (lo + hi) / 2
+    if r_vi[nv * 8 + m] < v {
+      lo = m + 1
+    } else {
+      hi = m
+    }
+  }
+  if lo < r_globals[ocom::G_SAVE] {
+    if r_vi[nv * 8 + lo] == v {
+      return lo
+    }
+  }
+  return -1
+}
+
+# 1 when the vreg of global id g is live at the top of the block of instruction i
+fn live_at(r_globals: arena i64, r_bb: arena i64, g: i64, i: i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let w = (r_globals[ocom::G_SAVE] + 63) / 64
+  let at = n + r_globals[ocom::G_NBB] * 2 + r_bb[i] * 4 * w + 2 * w
+  return (r_bb[at + (g >> 6)] >> (g & 63)) & 1
+}
+
+# 1 when the vreg of global id g is read after the loop [h, e] before it is written
+fn live_out(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64, r_bb: arena i64, g: i64, h: i64, e: i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  var i = h
+  while i <= e {
+    if jumps(r_ir[i * 8]) == 1 {
+      let t = target(r_globals, r_lab, r_bb, r_ir[i * 8 + 4])
+      if t < h || e < t {
+        if live_at(r_globals, r_bb, g, t) == 1 {
+          return 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  if e + 1 < n && r_ir[e * 8] != ocom::I_JMP {
+    return live_at(r_globals, r_bb, g, e + 1)
+  }
+  return 0
+}
+
+fn emit(r_new: arena i64, at: i64, r_ir: arena i64, i: i64) -> i64 {
+  ora::need(r_new, at * 8 + 8)
+  var k = 0
+  while k < 8 {
+    r_new[at * 8 + k] = r_ir[i * 8 + k]
+    k = k + 1
+  }
+  return at + 1
+}
+
+fn emit_mov(r_new: arena i64, at: i64, d: i64, a: i64) -> i64 {
+  ora::need(r_new, at * 8 + 8)
+  r_new[at * 8] = ocom::I_MOV
+  r_new[at * 8 + 1] = d
+  r_new[at * 8 + 2] = a
+  r_new[at * 8 + 3] = -1
+  r_new[at * 8 + 4] = 0
+  r_new[at * 8 + 5] = 0
+  r_new[at * 8 + 6] = -1
+  r_new[at * 8 + 7] = -1
+  return at + 1
+}
+
+# The vregs to split for the loop [h, e]: r_map[v] becomes the new vreg, and r_pair gets 3 words each: v, the new
+# vreg, 1 when v is read after the loop. Returns the number of pairs.
+fn choose(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i64, r_vi: arena i64, r_bb: arena i64, r_map: arena i64, r_pair: arena i64, h: i64, e: i64, have: i64) -> i64 {
+  var c = have
+  let nv = r_globals[ocom::G_NVR]
+  var i = h
+  while i <= e {
+    var k = 0
+    while k < 5 {
+      var v = r_ir[i * 8 + 1]
+      if k < 4 {
+        v = ocom::use_at(r_ir, r_use, i, k)
+      }
+      if -1 < v && v < nv {
+        if r_map[v] == -1 && r_vi[v * 8 + ocom::V_REG] < 0 {
+          let g = global(r_globals, r_vi, v)
+          if -1 < g {
+            if live_at(r_globals, r_bb, g, h) == 1 {
+              ora::need(r_pair, c * 3 + 3)
+              r_map[v] = c
+              r_pair[c * 3] = v
+              r_pair[c * 3 + 2] = live_out(r_globals, r_ir, r_lab, r_bb, g, h, e)
+              c = c + 1
+            }
+          }
+        }
+      }
+      k = k + 1
+    }
+    i = i + 1
+  }
+  return c
+}
+
+# Split the loops; returns the number of pairs in r_pair, 0 when the instructions are as before. After
+# ora::allocate and oevict::improve: their blocks and live sets in r_bb and registers in r_vi.
+fn split(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i64, r_vi: arena i64, r_bb: arena i64, r_new: arena i64, r_map: arena i64, r_pair: arena i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let nv = r_globals[ocom::G_NVR]
+  # r_map: the pair of each vreg, then the end of the loop at each instruction
+  ora::need(r_map, nv + n)
+  var i = 0
+  while i < nv + n {
+    r_map[i] = -1
+    i = i + 1
+  }
+  var nl = 0
+  i = 0
+  while i < n {
+    if jumps(r_ir[i * 8]) == 1 {
+      if target(r_globals, r_lab, r_bb, r_ir[i * 8 + 4]) <= i {
+        nl = nl + 1
+      }
+    }
+    i = i + 1
+  }
+  if nl == 0 || 4000000 < nl * n {
+    return 0
+  }
+  ora::need(r_new, n)
+  loops(r_globals, r_ir, r_lab, r_bb, r_new)
+  i = 0
+  while i < n {
+    r_map[nv + i] = r_new[i]
+    i = i + 1
+  }
+  var pairs = 0
+  var out = 0
+  var fresh = nv
+  i = 0
+  while i < n {
+    let e = r_map[nv + i]
+    if e < 0 {
+      out = emit(r_new, out, r_ir, i)
+      i = i + 1
+      continue
+    }
+    # the outermost such loop: those inside it are copied with it
+    let first = pairs
+    pairs = choose(r_globals, r_ir, r_use, r_lab, r_vi, r_bb, r_map, r_pair, i, e, pairs)
+    var p = first
+    while p < pairs {
+      r_pair[p * 3 + 1] = fresh
+      out = emit_mov(r_new, out, fresh, r_pair[p * 3])
+      fresh = fresh + 1
+      p = p + 1
+    }
+    while i <= e {
+      let at = out
+      out = emit(r_new, out, r_ir, i)
+      var k = 0
+      while k < 4 {
+        let v = ocom::use_at(r_ir, r_use, i, k)
+        if -1 < v && v < nv {
+          if -1 < r_map[v] {
+            ocom::set_use(r_new, at, k, r_pair[r_map[v] * 3 + 1])
+          }
+        }
+        k = k + 1
+      }
+      let d = r_ir[i * 8 + 1]
+      if -1 < d && d < nv {
+        if -1 < r_map[d] {
+          let q = r_map[d]
+          r_new[at * 8 + 1] = r_pair[q * 3 + 1]
+          if r_pair[q * 3 + 2] == 1 {
+            out = emit_mov(r_new, out, d, r_pair[q * 3 + 1])
+          }
+        }
+      }
+      i = i + 1
+    }
+    var p2 = first
+    while p2 < pairs {
+      r_map[r_pair[p2 * 3]] = -1
+      p2 = p2 + 1
+    }
+  }
+  if pairs == 0 {
+    return 0
+  }
+  ora::need(r_ir, out * 8)
+  i = 0
+  while i < out * 8 {
+    r_ir[i] = r_new[i]
+    i = i + 1
+  }
+  r_globals[ocom::G_NIR] = out
+  # the new vregs, as oloop::fresh makes them
+  ora::need(r_vi, fresh * 8)
+  i = nv * 8
+  while i < fresh * 8 {
+    r_vi[i] = 0
+    i = i + 1
+  }
+  r_globals[ocom::G_NVR] = fresh
+  return pairs
+}
+
+# after the second allocation: the pairs of which neither vreg got a register go back to one
+fn join(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_map: arena i64, r_pair: arena i64, pairs: i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  ora::need(r_map, nv)
+  var i = 0
+  while i < nv {
+    r_map[i] = i
+    i = i + 1
+  }
+  i = 0
+  while i < pairs {
+    let v = r_pair[i * 3]
+    let u = r_pair[i * 3 + 1]
+    if r_vi[v * 8 + ocom::V_REG] < 0 && r_vi[u * 8 + ocom::V_REG] < 0 {
+      r_map[u] = v
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    # a node of the old generator keeps its operands in r_use, and reads no new vreg
+    var k = 0
+    if r_ir[i * 8] == ocom::I_OPAQUE {
+      k = 4
+    }
+    while k < 4 {
+      let v = ocom::use_at(r_ir, r_use, i, k)
+      if -1 < v {
+        if r_map[v] != v {
+          ocom::set_use(r_ir, i, k, r_map[v])
+        }
+      }
+      k = k + 1
+    }
+    let d = r_ir[i * 8 + 1]
+    if -1 < d {
+      if r_map[d] != d {
+        r_ir[i * 8 + 1] = r_map[d]
+      }
+    }
+    if r_ir[i * 8] == ocom::I_MOV && r_ir[i * 8 + 1] == r_ir[i * 8 + 2] {
+      r_ir[i * 8] = ocom::I_NOP
+      r_ir[i * 8 + 1] = -1
+      r_ir[i * 8 + 2] = -1
+    }
+    i = i + 1
+  }
+  return 0
+}

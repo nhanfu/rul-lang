@@ -90,6 +90,12 @@ fn fold_bin(kind: i64, x: i64, y: i64, narrow: i64) -> i64 effects(none) {
   if kind == ocom::B_SHL {
     return x << n
   }
+  if kind == ocom::B_ROL {
+    if n == 0 {
+      return x
+    }
+    return (x << n) | (x >> (64 - n))
+  }
   # `>>` is the logical shift
   if kind == ocom::B_SAR && x < 0 {
     return ((x ^ -1) >> n) ^ -1
@@ -698,12 +704,68 @@ fn in_place(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   return 0
 }
 
+# the left count of `t = s << k` (kind B_SHL) or `t = s >> k` (kind B_SHR) with t read once, else 0
+fn shifted(r_ir: arena i64, r_vi: arena i64, p: i64, kind: i64) -> i64 {
+  if r_ir[p * 8] != ocom::I_BIN || r_ir[p * 8 + 4] != kind || r_ir[p * 8 + 5] != ocom::F_IMM {
+    return 0
+  }
+  let k = r_ir[p * 8 + 3]
+  if k <= 0 || 63 < k || single(r_vi, r_ir[p * 8 + 1]) != 1 || r_ir[p * 8 + 1] == r_ir[p * 8 + 2] {
+    return 0
+  }
+  return k
+}
+
+# `t = s << k; u = s >> (64 - k); d = t | u` becomes one rotate, d = s rol k
+fn rotation(r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let p = before(r_ir, i)
+  if p < 0 {
+    return 0
+  }
+  let q = before(r_ir, p)
+  if q < 0 {
+    return 0
+  }
+  let a = r_ir[i * 8 + 2]
+  let b = r_ir[i * 8 + 3]
+  let x = r_ir[p * 8 + 1]
+  let y = r_ir[q * 8 + 1]
+  if !((a == x && b == y) || (a == y && b == x)) || a == b {
+    return 0
+  }
+  var left = p
+  var k = shifted(r_ir, r_vi, p, ocom::B_SHL)
+  var other = shifted(r_ir, r_vi, q, ocom::B_SHR)
+  if k == 0 || other == 0 {
+    left = q
+    k = shifted(r_ir, r_vi, q, ocom::B_SHL)
+    other = shifted(r_ir, r_vi, p, ocom::B_SHR)
+  }
+  if k == 0 || other != 64 - k || r_ir[p * 8 + 2] != r_ir[q * 8 + 2] {
+    return 0
+  }
+  r_ir[i * 8 + 2] = r_ir[left * 8 + 2]
+  r_ir[i * 8 + 3] = k
+  r_ir[i * 8 + 4] = ocom::B_ROL
+  r_ir[i * 8 + 5] = ocom::F_IMM
+  r_vi[x * 8 + ocom::V_DEFS] = 0
+  r_vi[x * 8 + ocom::V_USES] = 0
+  r_vi[y * 8 + ocom::V_DEFS] = 0
+  r_vi[y * 8 + ocom::V_USES] = 0
+  drop(r_ir, p)
+  drop(r_ir, q)
+  return 0
+}
+
 # after the loop rewrites, which look for plain adds and shifts
 fn peephole(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   var i = 0
   while i < r_globals[ocom::G_NIR] {
     let op = r_ir[i * 8]
     let flags = r_ir[i * 8 + 5]
+    if op == ocom::I_BIN && flags == 0 && r_ir[i * 8 + 4] == ocom::B_OR {
+      rotation(r_ir, r_vi, i)
+    }
     if op == ocom::I_BIN && flags == ocom::F_IMM {
       if r_ir[i * 8 + 4] == ocom::B_MUL && 0 < scaled(r_ir[i * 8 + 3]) {
         lea(r_ir, i, r_ir[i * 8 + 2], scaled(r_ir[i * 8 + 3]) | 256, 0)

@@ -25,7 +25,9 @@ fn mum(x: i64, y: i64) -> i64 effects(none) {
   return (x * y) ^ mul_high_u(x, y)
 }
 
-fn block(src: arena u8, at: i64) -> i64 {
+fn block(src: arena u8, at: i64) -> i64
+  requires 0 <= at && at <= N - 16
+{
   let x = load_le64(src, at)
   let y = load_le64(src, at + 8)
   let s = st[S_A] ^ x
@@ -35,30 +37,36 @@ fn block(src: arena u8, at: i64) -> i64 {
   return 0
 }
 
-fn add(at: i64, n: i64) -> i64 {
+fn add(at: i64, n: i64) -> i64
+  requires 0 <= at && 0 <= n && at <= N && n <= N - at
+  ensures 0 <= result && result <= 16
+{
   if n == 0 {
+    st[S_FILL] = 0
     return 0
   }
   var p = at
   var left = n
   st[S_LEN] = st[S_LEN] + n
-  while 16 <= left {
+  while 16 <= left invariant 0 <= p && 0 <= left && left <= N && p <= N - left {
     block(txt, p)
     p += 16
     left -= 16
   }
   var i = 0
-  while i < left @bound(16) {
+  while i < left @bound(16) invariant 0 <= i && i <= left && left < 16 {
     buf[i] = txt[p + i]
     i += 1
   }
   st[S_FILL] = left
-  return 0
+  return left
 }
 
-fn finish() -> i64 {
-  var i = st[S_FILL]
-  while i < 16 @bound(16) {
+fn finish(fill: i64) -> i64
+  requires 0 <= fill && fill <= 16
+{
+  var i = fill
+  while i < 16 @bound(16) invariant 0 <= i {
     buf[i] = u8(0)
     i += 1
   }
@@ -72,13 +80,26 @@ fn finish() -> i64 {
   return lo ^ ((hi << 1) | (hi >> 63))
 }
 
-fn hash128(at: i64, n: i64) -> i64 {
+fn hash128(at: i64, n: i64) -> i64
+  requires 0 <= at && 0 <= n && at <= N && n <= N - at
+{
   st[S_A] = 2611923443488327891
   st[S_B] = 1376283091369227076
   st[S_LEN] = 0
   st[S_FILL] = 0
-  add(at, n)
-  return finish()
+  let fill = add(at, n)
+  return finish(fill)
+}
+
+# The smaller of two sizes (both at least 1).
+fn min_size(n: i64, m: i64) -> i64
+  requires 1 <= n && 1 <= m
+  ensures 1 <= result && result <= m
+{
+  if m < n {
+    return m
+  }
+  return n
 }
 
 # xorshift64, the same generator as the C++ side.
@@ -114,14 +135,11 @@ entry fn main() -> i64 {
   }
   var acc = 0
   var r = 0
-  while r < ROUNDS {
+  while r < ROUNDS invariant 0 <= r && r <= ROUNDS {
     var at = 0
     var k = r
-    while at < N {
-      var n = 1 + (i64(txt[at]) + k) % 48
-      if N - at < n {
-        n = N - at
-      }
+    while at < N invariant 0 <= at && at <= N && 0 <= k && k <= at + ROUNDS {
+      let n = min_size(1 + (i64(txt[at]) + k) % 48, N - at)
       acc = (acc ^ hash128(at, n)) * 1099511628211
       at += n
       k += 1

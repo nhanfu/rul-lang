@@ -31,7 +31,7 @@ Cả app: `analyze --whole-app`, `app record`, `app front-door` (Rust giữ đi�
 - Lỗi từ bên ngoài là `SysResult` (`error-handling.md`), không phải exception: wrapper phải đổi `Err` thành cách báo lỗi của ngôn ngữ gốc.
 - Ranh giới có sẵn hôm nay:
   - Gọi C từ Rux: `extern` và FFI (`cap FFI`, `FfiBuf`), như `packages/sqlite`.
-  - Gọi Rux từ C: thư viện chia sẻ `--shared` với `@c_export` và header C (`rux/tests/shared`, M7). Hôm nay tham số của hàm export là `i64`; **chưa có** cách nhận một buffer (con trỏ cộng độ dài) của C như một region đã biết giới hạn. Phần lớn hàm nóng của một thư viện C nhận buffer, nên đây là việc ngôn ngữ phải làm trước (B2 dưới đây).
+  - Gọi Rux từ C: thư viện chia sẻ `--shared` với `@c_export` và header C (`rux/tests/shared`, M7). Hàm export nhận `i64` và buffer: `buf_ro(slot)` chỉ đọc, `buf_mut(slot)` chạy trên bản sao riêng và chép trả khi hàm về không trap (xem `memsafe-complete.md`).
   - Qua process: chương trình Rux đọc stdin, ghi stdout. Chạy được hôm nay, cô lập hoàn toàn, nhưng mỗi lời gọi tốn một lần đi qua pipe.
 
 ## 3. Thiết kế skill

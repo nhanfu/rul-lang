@@ -43,19 +43,22 @@ use x6.ocall
 use x6.ocom
 use x6.oemit
 use x6.oevict
+use x6.osplit
 use x6.oflow
 use x6.oguard
 use x6.olocal
+use x6.olayout
 use x6.olow
 use x6.oopt
 use x6.oloop
 use x6.ora
+use x6.ostatic
 use x6.pe
 use x6.rt
 
 arena r_image: u8 slot 0 min 0 max 268435456 input
 arena r_out: u8 slot 1 min 0 max 67108864
-arena r_globals: i64 slot 2 min 96 max 96
+arena r_globals: i64 slot 2 min 100 max 100
 arena r_funcs: i64 slot 3 min 0 max 196608
 arena r_patches: i64 slot 4 min 0 max 4194304
 arena r_ctl: i64 slot 5 min 0 max 393216
@@ -439,12 +442,26 @@ entry fn cg::main() -> i64 {
     dyn::sh_init(r_image, r_out, r_globals, r_regdecl, r_12)
   }
   let shnot = !shp
-  # the optimizing generator takes each function it can; the rest stays with the node by node one
+  # the optimizing generator takes each function it can, in a program and in a library; the rest stays with the node by
+  # node one
   var opt = 0
-  if is_fm && shnot && !pe_m {
+  if is_fm && !pe_m {
     opt = oanal::usable(r_image, r_globals)
+    if shp {
+      # in a library an export may bind a caller's buffer to a slot (sh_bind): no arena has its declared length
+      r_globals[ocom::G_VARLEN] = -1
+      # a worker of a library starts with a zero counting word, which this generator's checks read as full
+      if oanal::spawns(r_image, r_globals) == 1 {
+        opt = 0
+      }
+    }
   }
   r_globals[ocom::G_CHECKS] = opt
+  if opt == 1 {
+    ostatic::place_statics(r_globals, r_regdecl)
+  } else {
+    r_globals[ocom::G_STATIC] = 0
+  }
   if shnot {
     if pe_m {
       pe::start_win(r_image, r_out, r_globals, r_regdecl, r_err, r_12)
@@ -486,11 +503,20 @@ entry fn cg::main() -> i64 {
             oguard::tighten(r_globals, r_ir, r_use, r_vi, r_regdecl, r_loop)
             oflow::branches(r_globals, r_ir, r_lab)
             obool::branches(r_globals, r_ir, r_use, r_vi)
+            olayout::layout(r_globals, r_ir, r_lab)
             olocal::local(r_globals, r_ir, r_use, r_vi, r_regdecl, r_vn, r_val, r_fact, r_log, r_lb, r_mark)
+            olayout::rotate(r_globals, r_ir, r_lab)
             ocall::compact(r_globals, r_ir, r_use, r_vi, r_fi[fid * 8 + ocall::FI_NODES])
             ora::allocate(r_globals, r_ir, r_use, r_lab, r_vi, r_bb, r_log)
             oevict::improve(r_globals, r_ir, r_vi, r_log)
+            let pairs = osplit::split(r_globals, r_ir, r_use, r_lab, r_vi, r_bb, r_val, r_lb, r_mark)
+            if 0 < pairs {
+              ora::allocate(r_globals, r_ir, r_use, r_lab, r_vi, r_bb, r_log)
+              oevict::improve(r_globals, r_ir, r_vi, r_log)
+              osplit::join(r_globals, r_ir, r_use, r_vi, r_lb, r_mark, pairs)
+            }
             ora::pack(r_globals, r_vi, r_log)
+            oevict::constants(r_globals, r_ir, r_vi, r_lab)
             ocall::saves(r_globals, r_ir, r_use, r_lab, r_vi, r_fi, fid)
             olocal::held(r_globals, r_ir, r_vi, r_lb)
             oemit::func(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, r_ir, r_vi, r_lab, r_fix, r_fi, r_bb, fid)

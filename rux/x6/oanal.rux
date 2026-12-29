@@ -17,6 +17,8 @@ const ONCE_ALL = 400
 # all copies of a function together have at most COPIES nodes, unless one copy has at most TINY
 const COPIES = 600
 const TINY = 20
+# the copies of one walk of `expanded` not yet read
+const MOST_STACK = 512
 
 # 1 when the channel `slot` carries regions (the kind byte of its ChanDecl, proof rule 13)
 fn region_chan(r_image: arena u8, r_globals: arena i64, slot: i64) -> i64 {
@@ -37,6 +39,7 @@ fn usable(r_image: arena u8, r_globals: arena i64) -> i64 {
   var i = 0
   var ok = 1
   r_globals[ocom::G_VARLEN] = 0
+  r_globals[ocom::G_STATIC] = 0
   while i < r_globals[defs::G_NN] {
     let op = base::nop(r_image, r_globals, i)
     # these write arena lengths
@@ -46,6 +49,10 @@ fn usable(r_image: arena u8, r_globals: arena i64) -> i64 {
       if op == opcode::RMOVE {
         r_globals[ocom::G_VARLEN] = r_globals[ocom::G_VARLEN] | (1 << (base::nb(r_image, r_globals, i) & 63))
       }
+    }
+    # tasks, channels and foreign code: keep every arena address in r15 only
+    if (opcode::CHANSEND <= op && op <= opcode::TASKSELF) || op == opcode::FFICALL || op == opcode::CHANRECVRES || op == opcode::CHANTRYRECVRES {
+      r_globals[ocom::G_STATIC] = -1
     }
     # the columnar nodes name arenas in other ways
     if op == 0x01 || op == 0x03 || op == 0x04 || op == 0x20 || op == 0x23 {
@@ -201,23 +208,92 @@ fn scan(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: ar
   return 0
 }
 
+# the nodes of a copy of fid with the copies made inside it, or MANY when that is more than `most` or when those
+# copies would reach fid again. The walk goes through the calls of each copy; its stack is r_t past nf * 8.
+fn expanded(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, r_t: arena i64, fid: i64, most: i64) -> i64 {
+  let base_at = len(r_fi)
+  r_t[base_at] = fid
+  var sp = 1
+  var all = r_fi[fid * 8 + ocall::FI_NODES]
+  while 0 < sp && all <= most {
+    sp = sp - 1
+    let f = r_t[base_at + sp]
+    let end = base::ft(r_funcs, f, 1)
+    var k = base::ft(r_funcs, f, 0)
+    while k <= end && all <= most {
+      if base::nop(r_image, r_globals, k) == opcode::CALL {
+        let g = base::na(r_image, r_globals, k)
+        if g == fid {
+          all = ocall::MANY
+        } else {
+          if r_fi[g * 8 + ocall::FI_INL] == 1 {
+            all = all + r_fi[g * 8 + ocall::FI_NODES]
+            if sp < MOST_STACK {
+              r_t[base_at + sp] = g
+              sp = sp + 1
+            } else {
+              all = ocall::MANY
+            }
+          }
+        }
+      }
+      k = k + 1
+    }
+  }
+  if most < all {
+    return ocall::MANY
+  }
+  return all
+}
+
+# 1 when a copy of fid with `all` nodes is small enough
+fn fits(r_fi: arena i64, fid: i64, all: i64) -> i64 {
+  var most = INLINE_ALL
+  if r_fi[fid * 8 + ocall::FI_SITES] == 1 {
+    most = ONCE_ALL
+  }
+  return i64(!(most < all || (TINY < all && COPIES < all * r_fi[fid * 8 + ocall::FI_SITES])))
+}
+
+# A function on a call cycle may be copied too, as long as every cycle keeps a function that is called: the
+# copies made inside a copy must not reach it again. It joins the functions copied so far when its own copy is
+# small and theirs, which may now hold it, still are. Its callers' copies of it count the frames of the calls
+# they no longer make (x6/olow, I_STACK and G_INNER), so the call stack traps at the same call as before.
+fn cycle_fits(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, r_t: arena i64, fid: i64) -> i64 {
+  let nf = len(r_fi) / 8
+  r_fi[fid * 8 + ocall::FI_INL] = 1
+  var ok = 1
+  var f = 0
+  while f < nf && ok == 1 {
+    if r_fi[f * 8 + ocall::FI_INL] == 1 && ocall::flag(r_fi, f, ocall::F_CYCLE) == 1 {
+      let all = expanded(r_image, r_globals, r_funcs, r_fi, r_t, f, ONCE_ALL)
+      ok = fits(r_fi, f, all)
+      r_t[nf * 7 + f] = all
+    }
+    f = f + 1
+  }
+  r_fi[fid * 8 + ocall::FI_INL] = 0
+  return ok
+}
+
 # mark the functions simple and small enough to be copied into their callers, callees first (the order that
-# ocall::limits leaves in r_t). A function on a call cycle or with a @depth(N) keeps its calls.
+# ocall::limits leaves in r_t). A function with a @depth(N) keeps its calls.
 fn inlinable(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, r_t: arena i64) -> i64 {
   let nf = len(r_fi) / 8
+  if len(r_t) < nf * 8 + MOST_STACK + 1 {
+    grow(r_t, nf * 8 + MOST_STACK + 1 - len(r_t))
+  }
   var k = 0
   while k < nf {
     let fid = r_t[nf * 6 + k]
     let nodes = r_fi[fid * 8 + ocall::FI_NODES]
     var most = INLINE_NODES
-    var most_all = INLINE_ALL
     if r_fi[fid * 8 + ocall::FI_SITES] == 1 {
       most = ONCE_NODES
-      most_all = ONCE_ALL
     }
     var ok = 0
     var all = nodes
-    if r_fi[fid * 8 + ocall::FI_CAP] == 1 && ocall::flag(r_fi, fid, ocall::F_CYCLE | ocall::F_BOUND) == 0 && nodes <= most {
+    if r_fi[fid * 8 + ocall::FI_CAP] == 1 && ocall::flag(r_fi, fid, ocall::F_BOUND) == 0 && nodes <= most {
       ok = 1
       let end = base::ft(r_funcs, fid, 1)
       r_globals[defs::G_FSTART] = base::ft(r_funcs, fid, 0)
@@ -234,8 +310,13 @@ fn inlinable(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: 
         }
         i = i + 1
       }
-      if most_all < all || (TINY < all && COPIES < all * r_fi[fid * 8 + ocall::FI_SITES]) {
-        ok = 0
+      if ok == 1 && ocall::flag(r_fi, fid, ocall::F_CYCLE) == 1 {
+        ok = cycle_fits(r_image, r_globals, r_funcs, r_fi, r_t, fid)
+        all = r_t[nf * 7 + fid]
+      } else {
+        if fits(r_fi, fid, all) == 0 {
+          ok = 0
+        }
       }
     }
     r_t[nf * 7 + fid] = all

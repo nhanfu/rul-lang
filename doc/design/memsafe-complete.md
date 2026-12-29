@@ -279,6 +279,15 @@ Fixed or decided:
   while it is leased") and `ok_sharedstale_05_replaced` (a receive into a leased region is refused: "a region is in the wrong owned or leased state"), and
   `tests/shared/param_grow` (its capacity check is for a writable caller buffer, which no longer exists).
 
+- Decision (project owner, 2026-12-29): the rule above is relaxed, for callers in C. A `--shared` export takes
+  `buf_mut` again, and runs on a private copy: `x6/dyn` (`sh_copy_in`) copies the caller's buffer to the calling
+  thread's Rul stack and binds the region to the copy; `sh_copy_out` copies it back only when the function returns, so a
+  trap leaves the caller's buffer as it was. The body never holds writable memory of the caller. Limits: at most 8 MiB
+  per `buf_mut` (status -3); `vfy --shared` refuses the export when the program drops, moves, sends or receives the
+  region, or starts a task, because the copy must stay mapped. Not covered, as with any C function: a caller that states
+  a length above the real one, and two threads that give one output buffer (the buffer holds what one of them left).
+  Tests: `tests/shared/buf_mut`, `tests/attack/ok_shared_same_buffer`.
+
 Fixed: `cap auto` now sees a call through a function table. `rx::ft_edges` (called from the `call ops[i](...)`
 lowering) adds a call edge from the current function to every member of the table, so a cycle through a table
 needs `DIVERGE`; a member that is the current function needs it at once. The union of the capabilities of the
