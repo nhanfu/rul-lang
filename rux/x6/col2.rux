@@ -5,6 +5,7 @@
 use x6.defs
 use x6.base
 use x6.col1
+use x6.colvec
 
 const RBX = 3
 
@@ -240,7 +241,8 @@ fn c_main(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_err: arena
   var sop_v = 14
   var fop_v = 15
   nn_v = r_globals[defs::G_NN]
-  let cells = (nn_v << 3)
+  # the column table and, after it, the per-node words of colvec
+  let cells = (nn_v * 12) + 1
   grow(r_9, cells)
   col1::c_live(r_image, r_globals, r_9)
   col1::c_phase(r_image, r_globals, r_err, r_9)
@@ -248,16 +250,7 @@ fn c_main(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_err: arena
   nred_v = r_globals[defs::G_NRED]
   flt_v = r_globals[defs::G_FILT]
   let dend = r_globals[defs::G_DEND]
-  let gth = r_globals[defs::G_GATH]
-  avx_v = 0
-  let nog = (gth == 0)
-  let nof = (flt_v < 0)
-  let long = (3 < dend)
-  let v1 = (nog && nof)
-  let v2 = (v1 && long)
-  if v2 {
-    avx_v = 1
-  }
+  avx_v = colvec::usable(r_image, r_globals, r_9)
   r_globals[defs::G_AVXREP] = avx_v
   # vector ln / exp in the loop need the math constant slots
   vm_v = 0
@@ -302,6 +295,9 @@ fn c_main(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_err: arena
   let vmo = (vm_v == 1)
   if vmo {
     frame_v = (frame_v + 1216)
+  }
+  if -1 < flt_v {
+    frame_v = frame_v + 160
   }
   let f31 = (frame_v + 31)
   frame_v = (f31 & -32)
@@ -427,73 +423,8 @@ fn c_main(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_err: arena
   # rcx = 0, rbx = loop length
   base::movi(r_out, r_globals, defs::RCX, 0)
   base::movi(r_out, r_globals, RBX, dend)
-  let isavx = (avx_v == 1)
-  if isavx {
-    top_v = base::pos(r_globals)
-    base::eh(r_out, r_globals, 0x488D4104, 4)
-    base::eh(r_out, r_globals, 0x4839D8, 3)
-    jx_v = base::jcc(r_out, r_globals, 0x87)
-    i_v = 0
-      loop {
-        let d4 = (i_v == nn_v)
-        if d4 { break }
-        let ev4 = col1::c_get(r_globals, r_9, i_v, 5)
-        let ph4 = col1::c_ph(r_globals, r_9, i_v)
-        let e4 = (ev4 == 1)
-        let c4 = (ph4 == 2)
-        let in4 = (e4 && c4)
-        if in4 {
-          col1::c_vnode(r_image, r_out, r_globals, r_9, i_v)
-        }
-        i_v = (i_v + 1)
-        continue
-      }
-    # rdx = (r11 & 1) * 32 picks accumulator lanes 0..3 or 4..7 for sums; r11 += 1
-    base::eh(r_out, r_globals, 0x4C89DA, 3)
-    base::eh(r_out, r_globals, 0x83E201, 3)
-    base::eh(r_out, r_globals, 0x48C1E205, 4)
-    base::eh(r_out, r_globals, 0x49FFC3, 3)
-    i_v = 0
-      loop {
-        let d5 = (i_v == nn_v)
-        if d5 { break }
-        let ph5 = col1::c_ph(r_globals, r_9, i_v)
-        let isr5 = (ph5 == 3)
-        if isr5 {
-          let rk5 = col1::c_get(r_globals, r_9, i_v, 6)
-          let rop5 = base::nop(r_image, r_globals, i_v)
-          let rin = base::na(r_image, r_globals, i_v)
-          let din = col1::c_nd(rin)
-          let acc0 = col1::c_rd(r_globals, rk5, 0)
-          let sum5 = (rop5 == 0x21)
-          if sum5 {
-            base::eh(r_out, r_globals, 0xC5FD108415, 5)
-            base::e4(r_out, r_globals, acc0)
-            base::eh(r_out, r_globals, 0xC5FD5885, 4)
-            base::e4(r_out, r_globals, din)
-            base::eh(r_out, r_globals, 0xC5FD118415, 5)
-            base::e4(r_out, r_globals, acc0)
-          } else {
-            mop_v = 0x5F
-            let min5 = (rop5 == 0x24)
-            if min5 {
-              mop_v = 0x5D
-            }
-            col1::yld(r_out, r_globals, 0, din)
-            col1::vrm(r_out, r_globals, mop_v, 0, 0, acc0)
-            col1::yst(r_out, r_globals, 0, acc0)
-          }
-        }
-        i_v = (i_v + 1)
-        continue
-      }
-    base::eh(r_out, r_globals, 0x4883C104, 4)
-    let jb = base::jmp(r_out, r_globals)
-    base::patch(r_out, jb, top_v)
-    base::patch_here(r_out, r_globals, jx_v)
-    # vzeroupper; r11 counts elements from here on (shl r11, 2)
-    base::eh(r_out, r_globals, 0xC5F877, 3)
-    base::eh(r_out, r_globals, 0x49C1E302, 4)
+  if avx_v == 1 {
+    colvec::vloop(r_image, r_out, r_globals, r_9, r_12, 0 - frame_v)
   }
   # scalar loop over the remaining elements
   top_v = base::pos(r_globals)
