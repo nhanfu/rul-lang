@@ -20,8 +20,8 @@ BIG = [0, 1, 2, 3, 5, 7, 8, 63, 64, 127, 128, 255, 256, 1000, 65535, 2147483647,
 
 
 V12 = False
-RESIZE = False
 IO = False
+RESIZE = False
 
 
 class Gen:
@@ -176,10 +176,10 @@ class Gen:
         pad = "  " * indent
         env = st["env"]
         calls = st["calls"] if st["loop_depth"] == 0 else st["cheap"]
-        if RESIZE and r.random() < 0.3:
-            return self.resize(pad, lambda: self.expr(env, 2, calls))
         if IO and st["vars"] and r.random() < 0.12:
             return self.io(st, pad)
+        if RESIZE and r.random() < 0.3:
+            return self.resize(pad, lambda: self.expr(env, 2, calls))
         k = r.randrange(14)
         e = lambda d=3: self.expr(env, d, calls)
         if k >= 12:
@@ -414,20 +414,20 @@ class Gen:
                 "arena arr2: i64 slot 5 len 16", "arena bytes2: u8 slot 6 len 32", ""]
         if V12:
             text.insert(-1, "arena text: u8 slot 3 len 128")
-        if RESIZE:
-            text[-1:-1] = ["arena grw: i64 slot 20 min 0 max 40", "arena txt: u8 slot 21 min 0 max 600",
-                           "arena alt: i64 slot 22 min 0 max 40", "arena alt2: i64 slot 23 min 0 max 40"]
         if IO:
             text[0] = "cap STDIO | DIVERGE | TASK | CLOCK | FFI"
             text += ["chan q: cap 3 kind i64", "chan frames: cap 1 kind arena i64 max 16",
-                     "arena box: i64 slot 7 min 0 max 16", 'extern "libc.so.6" fn labs(i64) -> i64', "",
+                     "arena box: i64 slot 11 min 0 max 16", 'extern "libc.so.6" fn labs(i64) -> i64', "",
                      "worker fn twice(x: i64) -> i64 {", "  return x * 2 + 1", "}", "",
-                     "fn pass_box(n: i64) -> i64 effects(slot 7 owned->owned) {", "  drop(box)", "  new(box, n)",
+                     "fn pass_box(n: i64) -> i64 effects(slot 11 owned->owned) {", "  drop(box)", "  new(box, n)",
                      "  var k = 0", "  while k < n @bound(16) {", "    if 0 <= k {", "      if k < len(box) {",
                      "        box[k] = n * 100 + k", "      }", "    }", "    k += 1", "  }",
                      "  let a = send(frames, box)", "  let b = recv(frames, box)", "  var s = a + b", "  k = 0",
                      "  while k < len(box) @bound(16) {", "    if 0 <= k {", "      if k < len(box) {",
                      "        s = s * 31 + box[k]", "      }", "    }", "    k += 1", "  }", "  return s", "}", ""]
+        if RESIZE:
+            text[-1:-1] = ["arena grw: i64 slot 20 min 0 max 40", "arena txt: u8 slot 21 min 0 max 600",
+                           "arena alt: i64 slot 22 min 0 max 40", "arena alt2: i64 slot 23 min 0 max 40"]
         for i in range(r.randrange(2, 7)):
             text += self.func(i)
         text += ["fn show(x: i64) -> i64 {", "  var i = 0", "  while i < 16 @bound(16) {",
