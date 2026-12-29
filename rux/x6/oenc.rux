@@ -1,0 +1,138 @@
+# rux/x6/oenc.rux: the registers, homes and instruction bytes that the emitter of the optimized functions (x6/oemit)
+# is built on.
+use x6.base
+use x6.ocom
+use x6.osse
+
+const RAX = 0
+const NGPR = 10
+const IN_RAX = -2
+
+# the x86 number of allocatable register k
+fn phys(k: i64) -> i64 effects(none) {
+  if k == 0 {
+    return 3
+  }
+  if k < 3 {
+    return 5 + k
+  }
+  return 5 + k
+}
+
+fn home(v: i64) -> i64 effects(none) {
+  return (v + 1) * (-8)
+}
+
+# the general register of vreg v, or -1
+fn reg(r_vi: arena i64, v: i64) -> i64 {
+  let k = r_vi[v * 8 + ocom::V_REG]
+  if k == IN_RAX {
+    return RAX
+  }
+  if k < 0 || NGPR <= k {
+    return -1
+  }
+  return phys(k)
+}
+
+# the xmm register of vreg v, or -1
+fn xr(r_vi: arena i64, v: i64) -> i64 {
+  let k = r_vi[v * 8 + ocom::V_REG]
+  if k < NGPR {
+    return -1
+  }
+  return k - NGPR + 6
+}
+
+fn rex(r_out: arena u8, r_globals: arena i64, w: i64, r: i64, x: i64, b: i64) -> i64 {
+  base::e1(r_out, r_globals, 0x40 | (w << 3) | ((r >> 3) << 2) | ((x >> 3) << 1) | (b >> 3))
+  return 0
+}
+
+fn opbytes(r_out: arena u8, r_globals: arena i64, op: i64) -> i64 {
+  if 255 < op {
+    base::e1(r_out, r_globals, op >> 8)
+  }
+  base::e1(r_out, r_globals, op & 255)
+  return 0
+}
+
+# REX.W op /r with two registers
+fn rr(r_out: arena u8, r_globals: arena i64, op: i64, r: i64, rm: i64) -> i64 {
+  rex(r_out, r_globals, 1, r, 0, rm)
+  opbytes(r_out, r_globals, op)
+  base::e1(r_out, r_globals, 0xC0 | ((r & 7) << 3) | (rm & 7))
+  return 0
+}
+
+# the modrm byte of [reg + disp] with the register r (reg is rbp or r15), then disp in 1 or 4 bytes
+fn near(r_out: arena u8, r_globals: arena i64, r: i64, reg: i64, disp: i64) -> i64 {
+  if -128 <= disp && disp <= 127 {
+    base::e1(r_out, r_globals, 0x40 | ((r & 7) << 3) | (reg & 7))
+    base::e1(r_out, r_globals, disp & 255)
+  } else {
+    base::e1(r_out, r_globals, 0x80 | ((r & 7) << 3) | (reg & 7))
+    base::e4(r_out, r_globals, disp)
+  }
+  return 0
+}
+
+# REX.W op /r with [rbp + disp]
+fn rm_rbp(r_out: arena u8, r_globals: arena i64, op: i64, r: i64, disp: i64) -> i64 {
+  rex(r_out, r_globals, 1, r, 0, 5)
+  opbytes(r_out, r_globals, op)
+  near(r_out, r_globals, r, 5, disp)
+  return 0
+}
+
+# REX.W op /r with [r15 + disp]
+fn rm_r15(r_out: arena u8, r_globals: arena i64, op: i64, r: i64, disp: i64) -> i64 {
+  rex(r_out, r_globals, 1, r, 0, 15)
+  opbytes(r_out, r_globals, op)
+  near(r_out, r_globals, r, 15, disp)
+  return 0
+}
+
+# op r, v: v from its register or its home
+fn with(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, op: i64, r: i64, v: i64) -> i64 {
+  let h = reg(r_vi, v)
+  if -1 < h {
+    rr(r_out, r_globals, op, r, h)
+  } else {
+    rm_rbp(r_out, r_globals, op, r, home(v))
+  }
+  return 0
+}
+
+# mov r, v
+fn load(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, r: i64, v: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    osse::to_gpr(r_out, r_globals, r, xr(r_vi, v))
+    return 0
+  }
+  if reg(r_vi, v) != r {
+    with(r_out, r_globals, r_vi, 0x8B, r, v)
+  }
+  return 0
+}
+
+# mov v, r
+fn store(r_out: arena u8, r_globals: arena i64, r_vi: arena i64, v: i64, r: i64) -> i64 {
+  if -1 < xr(r_vi, v) {
+    osse::from_gpr(r_out, r_globals, xr(r_vi, v), r)
+    return 0
+  }
+  let h = reg(r_vi, v)
+  if -1 < h {
+    if h != r {
+      rr(r_out, r_globals, 0x8B, h, r)
+    }
+  } else {
+    rm_rbp(r_out, r_globals, 0x89, r, home(v))
+  }
+  return 0
+}
+
+fn fits32(c: i64) -> i64 effects(none) {
+  return i64(-2147483648 <= c && c <= 2147483647)
+}
