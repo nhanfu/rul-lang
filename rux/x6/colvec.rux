@@ -1,0 +1,818 @@
+# rux/x6/colvec.rux: the AVX2 element loop of the columnar (arena) programs, with the values in registers.
+# c_main (col2.rux) writes the prologue, the constants and accumulator start values, calls vloop for the
+# whole steps of 4 elements and then writes the scalar tail, the folds and the post-reduce nodes.
+#
+# The loop body is straight-line code, so one pass allocates the registers: a value gets one of
+# ymm2..ymm15 at its node and gives it back at its last use; with no free register it goes to its frame
+# slot. A column that is read once is the memory operand of its reader. Results are those of the scalar
+# tail bit for bit: every instruction keeps the operand order, and element k of a sum goes to lane k & 7.
+#
+# Three shapes. Plain: 8 elements a step, a sum keeps lanes 0..3 and 4..7 in two registers, max and min
+# keep one register of 4 lanes. Gather: the same, the 4 indexes of a step are checked together and max
+# and min fold one element at a time, in order. Filter: 4 elements a step, the passing values are packed
+# into a buffer at their place among all passing values, and the buffer is added 8 at a time.
+#
+# Per-node words (region r_9 after the column table, 4 per node): 0 register (-1 frame slot, -2 memory
+# operand of the data file; of a reduction: its first accumulator, -1 none), 1 uses, 2 uses left,
+# 3 second accumulator of a sum. The word after them is the mask of free registers.
+
+use x6.defs
+use x6.base
+use x6.col1
+
+# an operand: a register number, a frame slot [rbp+d], [base + index*8 + d] or [base + index + d]
+const O_FRAME = 1
+const O_INDEX = 2
+# [base + index + d]: an index of bytes
+const O_BYTE = 3
+
+fn mbp(d: i64) -> i64 effects(none) {
+  return (1 << 48) | (d & 0xFFFFFFFF)
+}
+
+fn mix(bs: i64, ix: i64, d: i64) -> i64 effects(none) {
+  return (2 << 48) | (bs << 40) | (ix << 32) | (d & 0xFFFFFFFF)
+}
+
+fn mib(bs: i64, ix: i64, d: i64) -> i64 effects(none) {
+  return (3 << 48) | (bs << 40) | (ix << 32) | (d & 0xFFFFFFFF)
+}
+
+# vex(form, reg, v, rm): a VEX3 instruction; form = map | W << 8 | L << 9 | pp << 10 | opcode << 16
+fn vex(r_out: arena u8, r_globals: arena i64, form: i64, reg: i64, v: i64, rm: i64) -> i64 {
+  let k = rm >> 48
+  let bs = (rm >> 40) & 15
+  let ix = (rm >> 32) & 15
+  var b = 0
+  var x = 0
+  if k == 0 {
+    b = (rm >> 3) & 1
+  }
+  if k == O_INDEX || k == O_BYTE {
+    b = bs >> 3
+    x = ix >> 3
+  }
+  base::e1(r_out, r_globals, 0xC4)
+  base::e1(r_out, r_globals, (((1 - (reg >> 3)) << 7) | ((1 - x) << 6)) | (((1 - b) << 5) | (form & 31)))
+  let l = (form >> 9) & 1
+  let w = (form >> 8) & 1
+  let pp = (form >> 10) & 3
+  base::e1(r_out, r_globals, ((w << 7) | ((15 ^ v) << 3)) | ((l << 2) | pp))
+  base::e1(r_out, r_globals, form >> 16)
+  let r3 = (reg & 7) << 3
+  if k == 0 {
+    base::e1(r_out, r_globals, (0xC0 | r3) | (rm & 7))
+  }
+  if k == O_FRAME {
+    base::e1(r_out, r_globals, 0x85 | r3)
+    base::e4(r_out, r_globals, rm)
+  }
+  if k == O_INDEX || k == O_BYTE {
+    var scale = 0xC0
+    if k == O_BYTE {
+      scale = 0
+    }
+    base::e1(r_out, r_globals, 0x84 | r3)
+    base::e1(r_out, r_globals, (scale | ((ix & 7) << 3)) | (bs & 7))
+    base::e4(r_out, r_globals, rm)
+  }
+  return 0
+}
+
+# forms: 256-bit 66 0F, 0F38, 0F38 W1, 0F3A; 128-bit 66 0F, 0F38, 0F3A, F2 0F
+const Y1 = 0x601
+const Y2 = 0x602
+const Y2W = 0x702
+const Y3 = 0x603
+const X1 = 0x401
+const X2 = 0x402
+const X3 = 0x403
+const XD = 0xC01
+
+fn yop(r_out: arena u8, r_globals: arena i64, op: i64, reg: i64, v: i64, rm: i64) -> i64 {
+  vex(r_out, r_globals, Y1 | (op << 16), reg, v, rm)
+  return 0
+}
+
+fn load(r_out: arena u8, r_globals: arena i64, reg: i64, rm: i64) -> i64 {
+  if rm >> 48 == 0 {
+    yop(r_out, r_globals, 0x28, reg, 0, rm)
+  } else {
+    yop(r_out, r_globals, 0x10, reg, 0, rm)
+  }
+  return 0
+}
+
+fn store(r_out: arena u8, r_globals: arena i64, rm: i64, reg: i64) -> i64 {
+  yop(r_out, r_globals, 0x11, reg, 0, rm)
+  return 0
+}
+
+fn get(r_9: arena i64, nn: i64, i: i64, f: i64) -> i64 {
+  return r_9[(nn << 3) + (i << 2) + f]
+}
+
+fn set(r_9: arena i64, nn: i64, i: i64, f: i64, v: i64) -> i64 {
+  r_9[(nn << 3) + (i << 2) + f] = v
+  return 0
+}
+
+# the node that holds the value of `x`: ArenaMutate and FilterCompact pass their value operand on
+fn root(r_image: arena u8, r_globals: arena i64, x: i64) -> i64 {
+  var r = x
+  loop {
+    let op = base::nop(r_image, r_globals, r)
+    break if !(op == 0x04 || op == 0x20)
+    r = base::nb(r_image, r_globals, r)
+  }
+  return r
+}
+
+# 1 when node i is a column the loop computes
+fn inloop(r_globals: arena i64, r_9: arena i64, i: i64) -> i64 {
+  var r = 0
+  if col1::c_get(r_globals, r_9, i, 5) == 1 {
+    if col1::c_ph(r_globals, r_9, i) == 2 {
+      r = 1
+    }
+  }
+  return r
+}
+
+# 1 when node i has an instruction of its own in the loop
+fn computes(r_image: arena u8, r_globals: arena i64, r_9: arena i64, i: i64) -> i64 {
+  var r = inloop(r_globals, r_9, i)
+  let op = base::nop(r_image, r_globals, i)
+  if op == 0x04 || op == 0x20 {
+    r = 0
+  }
+  return r
+}
+
+# byte offset in the data file of column node i
+fn coloff(r_image: arena u8, r_globals: arena i64, r_9: arena i64, i: i64) -> i64 {
+  var org = col1::c_get(r_globals, r_9, i, 2)
+  if org == 0 {
+    org = base::na(r_image, r_globals, i) + 1
+  }
+  return col1::c_aoff(r_image, org - 1) + (col1::c_get(r_globals, r_9, i, 3) << 3)
+}
+
+# the exclusive index bound of Gather node i: the proof's, at most the target length
+fn gather_hi(r_image: arena u8, r_globals: arena i64, r_9: arena i64, i: i64) -> i64 {
+  var t = base::nproof(r_image, r_globals, i) - 1
+  if t < 0 {
+    t = 0
+  }
+  var hi = base::pf(r_image, r_globals, t, 3)
+  let tl = col1::c_get(r_globals, r_9, base::na(r_image, r_globals, i), 4)
+  if tl < hi {
+    hi = tl
+  }
+  return hi
+}
+
+# 1 when the loop can be vectorized: at least 4 elements; with a filter or a gather no Ln and no Exp
+# (the scalar code computes those on the x87 unit, with other last bits); Gather bounds in 1 .. 2^31
+fn usable(r_image: arena u8, r_globals: arena i64, r_9: arena i64) -> i64 {
+  var ok = 1
+  if r_globals[defs::G_DEND] < 4 {
+    ok = 0
+  }
+  let odd = (-1 < r_globals[defs::G_FILT]) || (r_globals[defs::G_GATH] == 1)
+  let nn = r_globals[defs::G_NN]
+  var i = 0
+  while i < nn {
+    if inloop(r_globals, r_9, i) == 1 {
+      let op = base::nop(r_image, r_globals, i)
+      if odd && (op == 0x1E || op == 0x1F) {
+        ok = 0
+      }
+      if op == 0x23 {
+        let hi = gather_hi(r_image, r_globals, r_9, i)
+        if hi < 1 || 0x7FFFFFFF < hi {
+          ok = 0
+        }
+      }
+    }
+    i = i + 1
+  }
+  return ok
+}
+
+fn count(r_image: arena u8, r_globals: arena i64, r_9: arena i64, x: i64) -> i64 {
+  let r = root(r_image, r_globals, x)
+  if inloop(r_globals, r_9, r) == 1 {
+    let nn = r_globals[defs::G_NN]
+    set(r_9, nn, r, 1, get(r_9, nn, r, 1) + 1)
+  }
+  return 0
+}
+
+# uses of every column value, and the accumulator registers; returns the lowest accumulator register
+fn plan(r_image: arena u8, r_globals: arena i64, r_9: arena i64, seq: i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  var i = 0
+  while i < nn {
+    set(r_9, nn, i, 0, -1)
+    set(r_9, nn, i, 1, 0)
+    set(r_9, nn, i, 2, 0)
+    set(r_9, nn, i, 3, -1)
+    i = i + 1
+  }
+  var low = 16
+  i = 0
+  while i < nn {
+    let op = base::nop(r_image, r_globals, i)
+    let a = base::na(r_image, r_globals, i)
+    let b = base::nb(r_image, r_globals, i)
+    if computes(r_image, r_globals, r_9, i) == 1 {
+      if op == 0x23 {
+        count(r_image, r_globals, r_9, b)
+      }
+      if op == 0x27 {
+        count(r_image, r_globals, r_9, a)
+        count(r_image, r_globals, r_9, b & 0xFFFF)
+        count(r_image, r_globals, r_9, b >> 16)
+      }
+      if 0x19 < op && op < 0x20 {
+        count(r_image, r_globals, r_9, a)
+      }
+      if (0x0F < op && op < 0x1A) || op == 0x25 || op == 0x26 {
+        count(r_image, r_globals, r_9, a)
+        count(r_image, r_globals, r_9, b)
+      }
+    }
+    if col1::c_ph(r_globals, r_9, i) == 3 {
+      count(r_image, r_globals, r_9, a)
+      var need = 1
+      if op == 0x21 {
+        need = 2
+      }
+      if 9 < low - need || low - need == 9 {
+        low = low - 1
+        set(r_9, nn, i, 0, low)
+        if need == 2 {
+          low = low - 1
+          set(r_9, nn, i, 3, low)
+        }
+      }
+    }
+    i = i + 1
+  }
+  if -1 < r_globals[defs::G_FILT] {
+    count(r_image, r_globals, r_9, r_globals[defs::G_FILT])
+  }
+  return low
+}
+
+# the operand that reads the value of node x in the step half `part`
+fn src(r_image: arena u8, r_globals: arena i64, r_9: arena i64, x: i64, part: i64) -> i64 {
+  let r = root(r_image, r_globals, x)
+  var o = mbp(col1::c_nd(r))
+  if col1::c_ph(r_globals, r_9, r) == 2 {
+    let w = get(r_9, r_globals[defs::G_NN], r, 0)
+    if -1 < w {
+      o = w
+    }
+    if w == -2 {
+      o = mix(12, 1, coloff(r_image, r_globals, r_9, r) + (part << 5))
+    }
+  }
+  return o
+}
+
+# the value of node x in a register: its own, or `scratch` after a load
+fn inreg(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, x: i64, part: i64, scratch: i64) -> i64 {
+  var o = src(r_image, r_globals, r_9, x, part)
+  if 0 < (o >> 48) {
+    load(r_out, r_globals, scratch, o)
+    o = scratch
+  }
+  return o
+}
+
+# one use of node x is done: its register is free after the last one
+fn release(r_image: arena u8, r_globals: arena i64, r_9: arena i64, x: i64) -> i64 {
+  let r = root(r_image, r_globals, x)
+  if inloop(r_globals, r_9, r) == 1 {
+    let nn = r_globals[defs::G_NN]
+    let left = get(r_9, nn, r, 2) - 1
+    set(r_9, nn, r, 2, left)
+    let w = get(r_9, nn, r, 0)
+    if left == 0 && -1 < w {
+      r_9[nn * 12] = r_9[nn * 12] | (1 << w)
+    }
+  }
+  return 0
+}
+
+# the register of node i's result: a free one, or scratch 0 (dead value, or no register free)
+fn take(r_globals: arena i64, r_9: arena i64, i: i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  let free = r_9[nn * 12]
+  var t = 0
+  if 0 < get(r_9, nn, i, 1) {
+    var k = 2
+    while k < 16 && t == 0 {
+      if ((free >> k) & 1) == 1 {
+        t = k
+        r_9[nn * 12] = free ^ (1 << k)
+      }
+      k = k + 1
+    }
+  }
+  return t
+}
+
+# node i's result is in `t`: remember the register, or write the frame slot
+fn keep(r_out: arena u8, r_globals: arena i64, r_9: arena i64, i: i64, t: i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  if 0 < t {
+    set(r_9, nn, i, 0, t)
+  } else {
+    set(r_9, nn, i, 0, -1)
+    if 0 < get(r_9, nn, i, 1) {
+      store(r_out, r_globals, mbp(col1::c_nd(i)), 0)
+    }
+  }
+  return 0
+}
+
+# Gather: check the 4 indexes (integral, 0 .. hi-1, else exit 71), then load the 4 elements into ymm0
+fn gather(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, r_12: arena i64, i: i64, part: i64) -> i64 {
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  load(r_out, r_globals, 0, src(r_image, r_globals, r_9, b, part))
+  # vroundpd ymm1, ymm0, trunc; vcmppd ymm1, ymm1, ymm0, eq (false for NaN)
+  vex(r_out, r_globals, Y3 | 0x090000, 1, 0, 0)
+  base::e1(r_out, r_globals, 11)
+  yop(r_out, r_globals, 0xC2, 1, 1, 0)
+  base::e1(r_out, r_globals, 0)
+  yop(r_out, r_globals, 0x50, 0, 0, 1)
+  base::eh(r_out, r_globals, 0x83F80F, 3)
+  base::trap_if(r_out, r_globals, r_12, 0x85, 71)
+  # vcvttpd2dq xmm1, ymm0; min(index, hi-1) == index as unsigned (negative and huge ones fail)
+  yop(r_out, r_globals, 0xE6, 1, 0, 0)
+  base::e1(r_out, r_globals, 0xB8)
+  base::e4(r_out, r_globals, gather_hi(r_image, r_globals, r_9, i) - 1)
+  vex(r_out, r_globals, X1 | 0x6E0000, 0, 0, 0)
+  vex(r_out, r_globals, X1 | 0x700000, 0, 0, 0)
+  base::e1(r_out, r_globals, 0)
+  vex(r_out, r_globals, X2 | 0x3B0000, 0, 1, 0)
+  vex(r_out, r_globals, X1 | 0x760000, 0, 0, 1)
+  vex(r_out, r_globals, X1 | 0xD70000, 0, 0, 0)
+  base::e1(r_out, r_globals, 0x3D)
+  base::e4(r_out, r_globals, 0xFFFF)
+  base::trap_if(r_out, r_globals, r_12, 0x85, 71)
+  # indexes into r8, r9, r10, rdi
+  vex(r_out, r_globals, X1 | 0x7E0000, 1, 0, 8)
+  vex(r_out, r_globals, X3 | 0x160000, 1, 0, 9)
+  base::e1(r_out, r_globals, 1)
+  vex(r_out, r_globals, X3 | 0x160000, 1, 0, 10)
+  base::e1(r_out, r_globals, 2)
+  vex(r_out, r_globals, X3 | 0x160000, 1, 0, 7)
+  base::e1(r_out, r_globals, 3)
+  var bs = 12
+  var off = coloff(r_image, r_globals, r_9, a)
+  if 0x7FFF0000 < off {
+    base::movi(r_out, r_globals, defs::RAX, off)
+    base::eh(r_out, r_globals, 0x4C01E0, 3)
+    bs = 0
+    off = 0
+  }
+  vex(r_out, r_globals, XD | 0x100000, 0, 0, mix(bs, 8, off))
+  vex(r_out, r_globals, X1 | 0x160000, 0, 0, mix(bs, 9, off))
+  vex(r_out, r_globals, XD | 0x100000, 1, 0, mix(bs, 10, off))
+  vex(r_out, r_globals, X1 | 0x160000, 1, 1, mix(bs, 7, off))
+  vex(r_out, r_globals, Y3 | 0x180000, 0, 0, 1)
+  base::e1(r_out, r_globals, 1)
+  return 0
+}
+
+# the code of column node i for the step half `part`
+fn node(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, r_12: arena i64, i: i64, part: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let nn = r_globals[defs::G_NN]
+  if op == 0x01 || op == 0x03 {
+    let off = coloff(r_image, r_globals, r_9, i) + (part << 5)
+    let far = 0x7FFF0000 < off
+    if get(r_9, nn, i, 1) == 1 && !far {
+      set(r_9, nn, i, 0, -2)
+    } else {
+      let t = take(r_globals, r_9, i)
+      if far {
+        base::movi(r_out, r_globals, defs::RAX, off)
+        base::eh(r_out, r_globals, 0x4C01E0, 3)
+        load(r_out, r_globals, t, mix(0, 1, 0))
+      } else {
+        load(r_out, r_globals, t, mix(12, 1, off))
+      }
+      keep(r_out, r_globals, r_9, i, t)
+    }
+  }
+  var vop = 0
+  if op == 0x10 {
+    vop = 0x58
+  }
+  if op == 0x11 {
+    vop = 0x5C
+  }
+  if op == 0x12 {
+    vop = 0x59
+  }
+  if op == 0x13 {
+    vop = 0x5E
+  }
+  if op == 0x16 {
+    vop = 0x5D
+  }
+  if op == 0x17 {
+    vop = 0x5F
+  }
+  if op == 0x15 || op == 0x25 {
+    vop = 0x54
+  }
+  if op == 0x26 {
+    vop = 0x56
+  }
+  if op == 0x14 || op == 0x18 || op == 0x19 {
+    vop = 0xC2
+  }
+  if 0 < vop {
+    # CmpGt a b is b < a
+    var x = a
+    var y = b
+    if op == 0x14 {
+      x = b
+      y = a
+    }
+    let s1 = inreg(r_image, r_out, r_globals, r_9, x, part, 0)
+    let s2 = src(r_image, r_globals, r_9, y, part)
+    release(r_image, r_globals, r_9, a)
+    release(r_image, r_globals, r_9, b)
+    let t = take(r_globals, r_9, i)
+    yop(r_out, r_globals, vop, t, s1, s2)
+    if op == 0x19 {
+      base::e1(r_out, r_globals, 0)
+    } else {
+      if vop == 0xC2 {
+        base::e1(r_out, r_globals, 1)
+      }
+    }
+    keep(r_out, r_globals, r_9, i, t)
+  }
+  if op == 0x1A {
+    let s1 = inreg(r_image, r_out, r_globals, r_9, a, part, 0)
+    release(r_image, r_globals, r_9, a)
+    let t = take(r_globals, r_9, i)
+    yop(r_out, r_globals, 0x54, t, s1, mbp(-64))
+    keep(r_out, r_globals, r_9, i, t)
+  }
+  if op == 0x1B || op == 0x1C || op == 0x1D {
+    let s = src(r_image, r_globals, r_9, a, part)
+    release(r_image, r_globals, r_9, a)
+    let t = take(r_globals, r_9, i)
+    if op == 0x1B {
+      yop(r_out, r_globals, 0x51, t, 0, s)
+    } else {
+      vex(r_out, r_globals, Y3 | 0x090000, t, 0, s)
+      if op == 0x1C {
+        base::e1(r_out, r_globals, 9)
+      } else {
+        base::e1(r_out, r_globals, 10)
+      }
+    }
+    keep(r_out, r_globals, r_9, i, t)
+  }
+  var done = 0
+  if op == 0x1E || op == 0x1F {
+    load(r_out, r_globals, 0, src(r_image, r_globals, r_9, a, part))
+    if op == 0x1E {
+      col1::vln(r_out, r_globals, col1::c_nd(i))
+    } else {
+      col1::vexp(r_out, r_globals, col1::c_nd(i))
+    }
+    release(r_image, r_globals, r_9, a)
+    done = 1
+  }
+  if op == 0x27 {
+    let fb = b & 0xFFFF
+    let fc = b >> 16
+    load(r_out, r_globals, 0, src(r_image, r_globals, r_9, a, part))
+    let rb = inreg(r_image, r_out, r_globals, r_9, fb, part, 1)
+    vex(r_out, r_globals, Y2W | 0xA80000, 0, rb, src(r_image, r_globals, r_9, fc, part))
+    release(r_image, r_globals, r_9, a)
+    release(r_image, r_globals, r_9, fb)
+    release(r_image, r_globals, r_9, fc)
+    done = 1
+  }
+  if op == 0x23 {
+    gather(r_image, r_out, r_globals, r_9, r_12, i, part)
+    release(r_image, r_globals, r_9, b)
+    done = 1
+  }
+  if done == 1 {
+    let t = take(r_globals, r_9, i)
+    if 0 < t {
+      load(r_out, r_globals, t, 0)
+    }
+    keep(r_out, r_globals, r_9, i, t)
+  }
+  return 0
+}
+
+# the lanes of max and min one element at a time, in order: acc = max(element, acc). With `mask` 1
+# only the elements whose bit of eax is set. `tmp` is a free 32 byte frame slot.
+fn inorder(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, i: i64, part: i64, mask: i64, tmp: i64) -> i64 {
+  let a = base::na(r_image, r_globals, i)
+  var sop = 0x5F
+  if base::nop(r_image, r_globals, i) == 0x24 {
+    sop = 0x5D
+  }
+  let acc = get(r_9, r_globals[defs::G_NN], i, 0)
+  store(r_out, r_globals, mbp(tmp), inreg(r_image, r_out, r_globals, r_9, a, part, 0))
+  var j = 0
+  while j < 4 {
+    var skip = 0
+    if mask == 1 {
+      base::eh(r_out, r_globals, 0x0FBAE0, 3)
+      base::e1(r_out, r_globals, j)
+      skip = base::jcc(r_out, r_globals, 0x83)
+    }
+    vex(r_out, r_globals, XD | 0x100000, 0, 0, mbp(tmp + (j << 3)))
+    vex(r_out, r_globals, XD | (sop << 16), acc, 0, acc)
+    if mask == 1 {
+      base::patch_here(r_out, r_globals, skip)
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# one step of reduction node i (not for a filtered one)
+fn reduce(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, i: i64, part: i64, seq: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let a = base::na(r_image, r_globals, i)
+  let nn = r_globals[defs::G_NN]
+  let rk = col1::c_get(r_globals, r_9, i, 6)
+  if op == 0x21 {
+    var s = get(r_9, nn, i, 0)
+    if part == 1 {
+      s = get(r_9, nn, i, 3)
+    }
+    if -1 < get(r_9, nn, i, 0) {
+      yop(r_out, r_globals, 0x58, s, s, src(r_image, r_globals, r_9, a, part))
+    } else {
+      let slot = mbp(col1::c_rd(r_globals, rk, part << 2))
+      load(r_out, r_globals, 0, slot)
+      yop(r_out, r_globals, 0x58, 0, 0, src(r_image, r_globals, r_9, a, part))
+      store(r_out, r_globals, slot, 0)
+    }
+  } else {
+    var mop = 0x5F
+    if op == 0x24 {
+      mop = 0x5D
+    }
+    let s = get(r_9, nn, i, 0)
+    if seq == 1 {
+      inorder(r_image, r_out, r_globals, r_9, i, part, 0, col1::c_nd(i))
+    } else {
+      let din = inreg(r_image, r_out, r_globals, r_9, a, part, 0)
+      if -1 < s {
+        yop(r_out, r_globals, mop, s, din, s)
+      } else {
+        let slot = mbp(col1::c_rd(r_globals, rk, 0))
+        yop(r_out, r_globals, mop, 0, din, slot)
+        store(r_out, r_globals, slot, 0)
+      }
+    }
+  }
+  release(r_image, r_globals, r_9, a)
+  return 0
+}
+
+# add the 8 buffered values to the two accumulators of a filtered sum
+fn flush(r_out: arena u8, r_globals: arena i64, s0: i64, s1: i64, buf: i64) -> i64 {
+  yop(r_out, r_globals, 0x58, s0, s0, mbp(buf))
+  yop(r_out, r_globals, 0x58, s1, s1, mbp(buf + 32))
+  return 0
+}
+
+# the filtered reduction node i after the values of a step: mask bits in eax, r11 = values passed
+fn filtered(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, i: i64, buf: i64) -> i64 {
+  let a = base::na(r_image, r_globals, i)
+  let nn = r_globals[defs::G_NN]
+  let m = inreg(r_image, r_out, r_globals, r_9, r_globals[defs::G_FILT], 0, 0)
+  # vpxor ymm1; vpcmpeqq ymm1, mask, ymm1; vmovmskpd eax; xor eax, 15
+  yop(r_out, r_globals, 0xEF, 1, 1, 1)
+  vex(r_out, r_globals, Y2 | 0x290000, 1, m, 1)
+  yop(r_out, r_globals, 0x50, 0, 0, 1)
+  base::eh(r_out, r_globals, 0x83F00F, 3)
+  if base::nop(r_image, r_globals, i) == 0x21 {
+    # shl eax, 2; vmovdqu ymm1, [r13 + rax*8]; vpermd ymm0, ymm1, value
+    base::eh(r_out, r_globals, 0xC1E002, 3)
+    vex(r_out, r_globals, 0xA01 | 0x6F0000, 1, 0, mix(13, 0, 0))
+    vex(r_out, r_globals, Y2 | 0x360000, 0, 1, src(r_image, r_globals, r_9, a, 0))
+    # mov edx, r11d; and edx, 7; store at buf + rdx*8; shr eax, 2; popcnt eax, eax
+    base::eh(r_out, r_globals, 0x4489DA, 3)
+    base::eh(r_out, r_globals, 0x83E207, 3)
+    store(r_out, r_globals, mix(5, 2, buf), 0)
+    base::eh(r_out, r_globals, 0xC1E802, 3)
+    base::eh(r_out, r_globals, 0xF30FB8C0, 4)
+    # add edx, eax; add r11, rax; cmp edx, 8; jb
+    base::eh(r_out, r_globals, 0x01C2, 2)
+    base::eh(r_out, r_globals, 0x4901C3, 3)
+    base::eh(r_out, r_globals, 0x83FA08, 3)
+    let skip = base::jcc(r_out, r_globals, 0x82)
+    flush(r_out, r_globals, get(r_9, nn, i, 0), get(r_9, nn, i, 3), buf)
+    load(r_out, r_globals, 0, mbp(buf + 64))
+    store(r_out, r_globals, mbp(buf), 0)
+    base::patch_here(r_out, r_globals, skip)
+  } else {
+    inorder(r_image, r_out, r_globals, r_9, i, 0, 1, buf + 128)
+    # popcnt eax, eax; add r11, rax
+    base::eh(r_out, r_globals, 0xF30FB8C0, 4)
+    base::eh(r_out, r_globals, 0x4901C3, 3)
+  }
+  release(r_image, r_globals, r_9, a)
+  release(r_image, r_globals, r_9, r_globals[defs::G_FILT])
+  return 0
+}
+
+# the loop body for 4 elements at rcx + 4*part
+fn body(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, r_12: arena i64, low: i64, part: i64, buf: i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  let filt = -1 < r_globals[defs::G_FILT]
+  var seq = 0
+  if r_globals[defs::G_GATH] == 1 {
+    seq = 1
+  }
+  var i = 0
+  while i < nn {
+    set(r_9, nn, i, 2, get(r_9, nn, i, 1))
+    i = i + 1
+  }
+  r_9[nn * 12] = (1 << low) - 4
+  i = 0
+  while i < nn {
+    if computes(r_image, r_globals, r_9, i) == 1 {
+      node(r_image, r_out, r_globals, r_9, r_12, i, part)
+    }
+    if col1::c_ph(r_globals, r_9, i) == 3 && !filt {
+      reduce(r_image, r_out, r_globals, r_9, i, part, seq)
+    }
+    i = i + 1
+  }
+  if filt {
+    i = 0
+    while i < nn {
+      if col1::c_ph(r_globals, r_9, i) == 3 {
+        filtered(r_image, r_out, r_globals, r_9, i, buf)
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# the accumulators: from their frame slots into registers (dir 0), or back (dir 1). A sum has 4 lanes
+# in each register; max and min have 4 lanes, or in order (seq) one value in lane 4.
+fn accs(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, seq: i64, dir: i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  var i = 0
+  while i < nn {
+    if col1::c_ph(r_globals, r_9, i) == 3 && -1 < get(r_9, nn, i, 0) {
+      let rk = col1::c_get(r_globals, r_9, i, 6)
+      let sum = base::nop(r_image, r_globals, i) == 0x21
+      var op = 0x10
+      if dir == 1 {
+        op = 0x11
+      }
+      if sum {
+        yop(r_out, r_globals, op, get(r_9, nn, i, 0), 0, mbp(col1::c_rd(r_globals, rk, 0)))
+        yop(r_out, r_globals, op, get(r_9, nn, i, 3), 0, mbp(col1::c_rd(r_globals, rk, 4)))
+      } else {
+        if seq == 1 {
+          vex(r_out, r_globals, XD | (op << 16), get(r_9, nn, i, 0), 0, mbp(col1::c_rd(r_globals, rk, 4)))
+        } else {
+          yop(r_out, r_globals, op, get(r_9, nn, i, 0), 0, mbp(col1::c_rd(r_globals, rk, 0)))
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the permutations of the filter: for each 4 bit mask, the dword indexes that pack its lanes first
+fn table(r_out: arena u8, r_globals: arena i64) -> i64 {
+  var m = 0
+  while m < 16 {
+    var j = 0
+    var n = 0
+    while j < 4 {
+      if ((m >> j) & 1) == 1 {
+        base::e4(r_out, r_globals, j << 1)
+        base::e4(r_out, r_globals, (j << 1) + 1)
+        n = n + 1
+      }
+      j = j + 1
+    }
+    while n < 4 {
+      base::e4(r_out, r_globals, 0)
+      base::e4(r_out, r_globals, 1)
+      n = n + 1
+    }
+    m = m + 1
+  }
+  return 0
+}
+
+# loop head: lea rax, [rcx+step]; cmp rax, rbx; ja (returns the patch position)
+fn head(r_out: arena u8, r_globals: arena i64, step: i64) -> i64 {
+  base::eh(r_out, r_globals, 0x488D41, 3)
+  base::e1(r_out, r_globals, step)
+  base::eh(r_out, r_globals, 0x4839D8, 3)
+  return base::jcc(r_out, r_globals, 0x87)
+}
+
+# add rcx, step
+fn advance(r_out: arena u8, r_globals: arena i64, step: i64) -> i64 {
+  base::eh(r_out, r_globals, 0x4883C1, 3)
+  base::e1(r_out, r_globals, step)
+  return 0
+}
+
+fn align(r_out: arena u8, r_globals: arena i64) -> i64 {
+  while (base::pos(r_globals) & 31) != 0 {
+    base::e1(r_out, r_globals, 0x90)
+  }
+  return 0
+}
+
+# The loop over the whole steps of the columns. In: rcx = 0, rbx = length, r12 = data file, r11 = 0.
+# Out: rcx = elements done (a multiple of 4), r11 = their number, or with a filter the number that
+# passed; the accumulators in their frame slots. `buf`: 160 free frame bytes (used with a filter).
+fn vloop(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, r_12: arena i64, buf: i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  let filt = -1 < r_globals[defs::G_FILT]
+  var seq = 0
+  if filt || r_globals[defs::G_GATH] == 1 {
+    seq = 1
+  }
+  let low = plan(r_image, r_globals, r_9, seq)
+  if filt {
+    let over = base::jmp(r_out, r_globals)
+    let tab = base::pos(r_globals)
+    table(r_out, r_globals)
+    base::patch_here(r_out, r_globals, over)
+    # lea r13, [rip + table]
+    base::eh(r_out, r_globals, 0x4C8D2D, 3)
+    base::e4(r_out, r_globals, tab - (base::pos(r_globals) + 4))
+  }
+  accs(r_image, r_out, r_globals, r_9, seq, 0)
+  if filt {
+    align(r_out, r_globals)
+    let top = base::pos(r_globals)
+    let out = head(r_out, r_globals, 4)
+    body(r_image, r_out, r_globals, r_9, r_12, low, 0, buf)
+    advance(r_out, r_globals, 4)
+    base::patch(r_out, base::jmp(r_out, r_globals), top)
+    base::patch_here(r_out, r_globals, out)
+    # the values left in the buffer, with zeros after them: adding +0.0 to a lane changes no bit
+    var i = 0
+    while i < nn {
+      if col1::c_ph(r_globals, r_9, i) == 3 && base::nop(r_image, r_globals, i) == 0x21 {
+        yop(r_out, r_globals, 0x57, 0, 0, 0)
+        base::eh(r_out, r_globals, 0x4489DA, 3)
+        base::eh(r_out, r_globals, 0x83E207, 3)
+        store(r_out, r_globals, mix(5, 2, buf), 0)
+        store(r_out, r_globals, mix(5, 2, buf + 32), 0)
+        flush(r_out, r_globals, get(r_9, nn, i, 0), get(r_9, nn, i, 3), buf)
+      }
+      i = i + 1
+    }
+  } else {
+    align(r_out, r_globals)
+    let top = base::pos(r_globals)
+    let out = head(r_out, r_globals, 8)
+    body(r_image, r_out, r_globals, r_9, r_12, low, 0, buf)
+    body(r_image, r_out, r_globals, r_9, r_12, low, 1, buf)
+    advance(r_out, r_globals, 8)
+    base::patch(r_out, base::jmp(r_out, r_globals), top)
+    base::patch_here(r_out, r_globals, out)
+    let last = head(r_out, r_globals, 4)
+    body(r_image, r_out, r_globals, r_9, r_12, low, 0, buf)
+    advance(r_out, r_globals, 4)
+    base::patch_here(r_out, r_globals, last)
+    # mov r11, rcx
+    base::eh(r_out, r_globals, 0x4989CB, 3)
+  }
+  accs(r_image, r_out, r_globals, r_9, seq, 1)
+  # vzeroupper
+  base::eh(r_out, r_globals, 0xC5F877, 3)
+  return 0
+}

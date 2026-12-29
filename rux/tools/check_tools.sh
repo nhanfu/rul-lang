@@ -13,7 +13,8 @@ G=$S/golden/tools
 W=${KEEP_LOG:-$(mktemp -d)}; mkdir -p "$W"
 [ -n "${KEEP_LOG:-}" ] || trap 'rm -rf "$W"' EXIT
 [ -x "$RULC" ] || { echo "check_tools: no $RULC (run rux/bootstrap.sh first)"; exit 2; }
-[ $# -gt 0 ] || set -- inspect graph trace autotune
+# inspect, graph, trace and autotune were removed (f2ee4b36); decompile is the one tool left.
+[ $# -gt 0 ] || set -- decompile
 
 # corpus: one relative name per image. "wp-tools/x.rl" is rux/tests/wp-tools/x.rl; any other
 # name is the image golden/asm/<name> (a Rust-built .rl, same name in the golden tree).
@@ -36,25 +37,6 @@ build_tool() { # tool -> $W/tool-<tool>, from rux/tools/<tool>/<tool>.rux (or .r
   "$RULC" --allow-unverified "$src" "$W/tool-$1" || { echo "check_tools: $1: does not compile"; return 1; }
 }
 
-# proj FILE: the fields that every run of the oracle agrees on for a trace (NODE OPCODE LIVE KIND LEN)
-proj() {
-  awk '/^#/ { print $1, $2, $3, $4, $5; next } { print }' "$1"
-}
-
-# trace: `rul trace <image>` of the Rul driver (rux/build/rul: the trace tool for a structured
-# program, `tier2 --trace` and the driver's table for a columnar one), each image in an empty
-# directory (no data/ files), as the goldens were made.
-# golden/tools/trace/<name>.unstable: the oracle's runs disagreed (clock values); only proj fields compare.
-
-# autotune: `rul autotune <image>` of the Rul driver (rux/build/rul: the autotune tool for a
-# structured program, the driver's Tier 2 search for a columnar one, cli/8_sauto.rul), each image in an
-# empty directory, as the goldens were made. An error (structured program, Tier 0 error, SysExit) is
-# compared whole with golden/tools/autotune. A successful oracle run is timed (golden <name>.timed):
-# stderr, the exit code and the candidate policies (<name>.candidates) compare; the candidate lines must
-# have the oracle's layout and the best line must name a candidate with the best printed reward. The same image is then run
-# under the test cost model (RUL_TEST_COST_MODEL=AutoL1Tile=400,SimdStream=100,MultiCore=900), which
-# fixes every ExecNs and the winner (SimdStream, group 1: one intermediate size for all candidates).
-
 fail=0
 for tool in "$@"; do
   case $tool in
@@ -62,13 +44,10 @@ for tool in "$@"; do
     *) echo "check_tools: unknown tool $tool"; exit 2 ;;
   esac
   build_tool "$tool" || { fail=1; continue; }
-  for v in ${variants:-x}; do
+  for v in $variants; do
     case $tool in
-      graph) args="--format $v"; gdir=$G/graph/$v ;;
       decompile) if [ "$v" = compact ]; then args="--compact"; else args=""; fi; gdir=$G/decompile/$v ;;
-      *) args=""; gdir=$G/$tool ;;
     esac
-    [ "$v" = x ] && gdir=$G/$tool
     log=$W/$tool-$v.log
     corpus | while read -r name; do
       img=$(image "$name")

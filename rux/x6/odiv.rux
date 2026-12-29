@@ -1,0 +1,244 @@
+# rux/x6/odiv.rux: division and remainder by a constant without idiv or div (Hacker's Delight, chapter 10).
+# The dividend comes in rax; the result is left in rax; rcx and rdx are used. Nothing here can trap, so x6/oopt
+# gives these forms only to divisors that cannot: not 0, and for the signed ones not -1.
+use x6.base
+
+# a / b and a % b of unsigned words, by long division: for the constants worked out here
+fn udiv(a: i64, b: i64) -> i64 effects(none) {
+  var q = 0
+  var r = 0
+  var i = 63
+  while 0 <= i {
+    let top = (r >> 63) & 1
+    r = (r << 1) | ((a >> i) & 1)
+    # nested: both sides of || are evaluated, which is harmless here
+    if top == 1 || !(r <u b) {
+      r = r - b
+      q = q | (1 << i)
+    }
+    i = i - 1
+  }
+  return q
+}
+
+fn urem(a: i64, b: i64) -> i64 effects(none) {
+  return a - udiv(a, b) * b
+}
+
+# the power of two c is, or -1
+fn power(c: i64) -> i64 effects(none) {
+  var k = 0
+  while k < 63 {
+    if c == (1 << k) {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# signed magic of d >= 2: the multiplier (want = 0) or the shift (want = 1)
+fn magic_s(d: i64, want: i64) -> i64 effects(none) {
+  let two63 = -9223372036854775807 - 1
+  let anc = two63 - 1 - urem(two63, d)
+  var p = 63
+  var q1 = udiv(two63, anc)
+  var r1 = two63 - q1 * anc
+  var q2 = udiv(two63, d)
+  var r2 = two63 - q2 * d
+  var go = 1
+  while go == 1 {
+    p = p + 1
+    q1 = q1 * 2
+    r1 = r1 * 2
+    if !(r1 <u anc) {
+      q1 = q1 + 1
+      r1 = r1 - anc
+    }
+    q2 = q2 * 2
+    r2 = r2 * 2
+    if !(r2 <u d) {
+      q2 = q2 + 1
+      r2 = r2 - d
+    }
+    let delta = d - r2
+    go = i64(q1 <u delta || (q1 == delta && r1 == 0))
+  }
+  if want == 0 {
+    return q2 + 1
+  }
+  return p - 64
+}
+
+# unsigned magic of d >= 2 that is no power of two: multiplier (want = 0), shift (1), the add form (2)
+fn magic_u(d: i64, want: i64) -> i64 effects(none) {
+  let high = -9223372036854775807 - 1
+  let low = 9223372036854775807
+  var add = 0
+  var p = 63
+  let nc = -1 - urem(-d, d)
+  var q1 = udiv(high, nc)
+  var r1 = high - q1 * nc
+  var q2 = udiv(low, d)
+  var r2 = low - q2 * d
+  var go = 1
+  while go == 1 {
+    p = p + 1
+    if !(r1 <u nc - r1) {
+      q1 = q1 * 2 + 1
+      r1 = r1 * 2 - nc
+    } else {
+      q1 = q1 * 2
+      r1 = r1 * 2
+    }
+    if !(r2 + 1 <u d - r2) {
+      if !(q2 <u low) {
+        add = 1
+      }
+      q2 = q2 * 2 + 1
+      r2 = r2 * 2 + 1 - d
+    } else {
+      if !(q2 <u high) {
+        add = 1
+      }
+      q2 = q2 * 2
+      r2 = r2 * 2 + 1
+    }
+    let delta = d - 1 - r2
+    go = i64(p < 128 && (q1 <u delta || (q1 == delta && r1 == 0)))
+  }
+  if want == 0 {
+    return q2 + 1
+  }
+  if want == 1 {
+    return p - 64
+  }
+  return add
+}
+
+# shr (ext 5), sar (ext 7) or shl (ext 4) of rax or rdx (r = 0 or 2) by k
+fn shift(r_out: arena u8, r_globals: arena i64, ext: i64, r: i64, k: i64) -> i64 {
+  if k == 0 {
+    return 0
+  }
+  base::e1(r_out, r_globals, 0x48)
+  base::e1(r_out, r_globals, 0xC1)
+  base::e1(r_out, r_globals, 0xC0 | (ext << 3) | r)
+  base::e1(r_out, r_globals, k)
+  return 0
+}
+
+# rax = rcx - rax * d (the remainder from the quotient)
+fn back(r_out: arena u8, r_globals: arena i64, d: i64) -> i64 {
+  base::movi(r_out, r_globals, 2, d)
+  # imul rax, rdx; sub rcx, rax; mov rax, rcx
+  base::eh(r_out, r_globals, 0x480FAFC2, 4)
+  base::eh(r_out, r_globals, 0x4829C1, 3)
+  base::eh(r_out, r_globals, 0x4889C8, 3)
+  return 0
+}
+
+# rax = rax / d or rax % d, signed, for d not 0, -1 or the smallest i64
+fn signed(r_out: arena u8, r_globals: arena i64, d: i64, rem: i64) -> i64 {
+  var m = d
+  if d < 0 {
+    m = -d
+  }
+  let k = power(m)
+  if k == 0 {
+    # d is 1
+    if rem == 1 {
+      base::eh(r_out, r_globals, 0x31C0, 2)
+    }
+    return 0
+  }
+  if 0 < k {
+    # rdx = m - 1 when rax is negative, else 0: added so that the shift rounds toward zero
+    base::eh(r_out, r_globals, 0x4889C2, 3)
+    if 1 < k {
+      shift(r_out, r_globals, 7, 2, 63)
+    }
+    shift(r_out, r_globals, 5, 2, 64 - k)
+    base::eh(r_out, r_globals, 0x4801D0, 3)
+    if rem == 1 {
+      # keep the low k bits, then take the added part away again
+      if k < 32 {
+        # and rax, imm32
+        base::eh(r_out, r_globals, 0x4825, 2)
+        base::e4(r_out, r_globals, m - 1)
+      } else {
+        shift(r_out, r_globals, 4, 0, 64 - k)
+        shift(r_out, r_globals, 5, 0, 64 - k)
+      }
+      base::eh(r_out, r_globals, 0x4829D0, 3)
+      return 0
+    }
+    shift(r_out, r_globals, 7, 0, k)
+  } else {
+    let mul = magic_s(m, 0)
+    let s = magic_s(m, 1)
+    base::eh(r_out, r_globals, 0x4889C1, 3)
+    base::movi(r_out, r_globals, 0, mul)
+    # imul rcx: rdx:rax = rax * rcx, signed
+    base::eh(r_out, r_globals, 0x48F7E9, 3)
+    if mul < 0 {
+      base::eh(r_out, r_globals, 0x4801CA, 3)
+    }
+    shift(r_out, r_globals, 7, 2, s)
+    if d < 0 && rem == 0 {
+      # -(rdx + (rcx >>> 63)) = (rcx >> 63) - rdx
+      base::eh(r_out, r_globals, 0x4889C8, 3)
+      shift(r_out, r_globals, 7, 0, 63)
+      base::eh(r_out, r_globals, 0x4829D0, 3)
+      return 0
+    }
+    # rax = rdx + (rcx >>> 63)
+    base::eh(r_out, r_globals, 0x4889C8, 3)
+    shift(r_out, r_globals, 5, 0, 63)
+    base::eh(r_out, r_globals, 0x4801D0, 3)
+    if rem == 1 {
+      # the remainder by -m is the remainder by m
+      back(r_out, r_globals, m)
+      return 0
+    }
+  }
+  if d < 0 {
+    base::eh(r_out, r_globals, 0x48F7D8, 3)
+  }
+  return 0
+}
+
+# rax = rax / d or rax % d, unsigned, for 0 < d
+fn unsigned(r_out: arena u8, r_globals: arena i64, d: i64, rem: i64) -> i64 {
+  let k = power(d)
+  if -1 < k {
+    if rem == 1 {
+      base::movi(r_out, r_globals, 2, d - 1)
+      base::eh(r_out, r_globals, 0x4821D0, 3)
+    } else {
+      shift(r_out, r_globals, 5, 0, k)
+    }
+    return 0
+  }
+  let mul = magic_u(d, 0)
+  let s = magic_u(d, 1)
+  base::eh(r_out, r_globals, 0x4889C1, 3)
+  base::movi(r_out, r_globals, 0, mul)
+  # mul rcx: rdx = the high half
+  base::eh(r_out, r_globals, 0x48F7E1, 3)
+  if magic_u(d, 2) == 1 {
+    # rax = (((rcx - rdx) >> 1) + rdx) >> (s - 1)
+    base::eh(r_out, r_globals, 0x4889C8, 3)
+    base::eh(r_out, r_globals, 0x4829D0, 3)
+    shift(r_out, r_globals, 5, 0, 1)
+    base::eh(r_out, r_globals, 0x4801D0, 3)
+    shift(r_out, r_globals, 5, 0, s - 1)
+  } else {
+    base::eh(r_out, r_globals, 0x4889D0, 3)
+    shift(r_out, r_globals, 5, 0, s)
+  }
+  if rem == 1 {
+    back(r_out, r_globals, d)
+  }
+  return 0
+}

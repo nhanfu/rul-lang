@@ -54,6 +54,8 @@ pub const Kind = enum(u8) {
     shr_eq = 50,
     dot_dot = 51,
     colon_colon = 52,
+    /// `?` begins a typed hole `?NAME: T`
+    question = 53,
 };
 
 pub const Token = struct {
@@ -191,6 +193,7 @@ pub fn lex(alloc: std.mem.Allocator, src: []const u8, diag: *Diag) Error![]Token
                 ',' => .{ .kind = .comma, .len = 1 },
                 ';' => .{ .kind = .semi, .len = 1 },
                 '@' => .{ .kind = .at, .len = 1 },
+                '?' => .{ .kind = .question, .len = 1 },
                 ':' => if (c1 == ':') .{ .kind = .colon_colon, .len = 2 } else .{ .kind = .colon, .len = 1 },
                 '.' => if (c1 == '.') .{ .kind = .dot_dot, .len = 2 } else .{ .kind = .dot, .len = 1 },
                 '-' => if (c1 == '>') .{ .kind = .arrow, .len = 2 } else if (c1 == '=') .{ .kind = .minus_eq, .len = 2 } else .{ .kind = .minus, .len = 1 },

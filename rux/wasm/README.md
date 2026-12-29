@@ -46,7 +46,8 @@ traps with 72. Loop bounds: a Loop whose `proof_idx > 0` (`loop_bound`, the proo
 sets its fuel to `bound_hi` on entry; every Br or BrIf that targets it spends one unit, and the back-edge
 with no fuel left calls `proc_exit(70)`. The fuel lives in the Loop node's own wasm local (`64 + rel`),
 which no value uses. The control stack stores `rel * 4 + kind` (kind 1 = bounded loop), so a branch can
-tell a bounded loop from a block. U8 Add, Sub, Mul and Shl are masked to 8 bits (the reference wraps); U8
+tell a bounded loop from a block. A program with `func_proof_base` (rule 14) is refused: this backend does not read proof
+windows, so `proof=K` would name another line than the one vfy checked. U8 Add, Sub, Mul and Shl are masked to 8 bits (the reference wraps); U8
 Shl and ShrU use the count `& 7` (I64 uses `& 63` through wasm).
 
 W4 (WP-wasm2 group 2, done): SysArgc (0x70) and SysArgv (0x71) through `args_sizes_get` and `args_get`;
@@ -62,7 +63,9 @@ signatures and Rul function `f` has type `f + 6`.
 
 Memory: `[0, 16)` WASI scratch (iovec, nread, out pointers); `TBL = 16` is the VFD table, 8 bytes per VFD
 number `v` (`16 + 8 * v`, `3 <= v < 1024`), holding the WASI fd (0 when free); `TMP = 8208` holds 10 i64
-temporaries; `ERRTAB = 8336` the errno table; regions start at 8592. The argv pointers and strings are
+temporaries; `ERRTAB = 8336` the errno table; `TRAPIOV = 8592` eight iovecs and then the texts of the lines `trap NN: ...`; the
+regions start after them. The last function of the module is `trap(code)`: every trap calls it, it writes the line of
+the code to stderr with `fd_write` and then calls `proc_exit(code)`. The argv pointers and strings are
 placed past the end of memory with `memory.grow` at each SysArgv call.
 
 Known deviations: `path_open` has no mode argument, so files created by the program get the harness
@@ -87,7 +90,8 @@ uses table 0, a funcref table and an active element segment holding the call_tab
 the callee type is the first entry's type. An index outside the table exits 76, as the native binary does.
 Only table 0 and at most two call arguments are supported. ConstDataLen (0x08) and ConstDataLoad (0x09) read
 a `data seg` copied into target memory by the data section; the element size is 8 bytes for an I64 lane,
-otherwise 1 byte. ConstDataLoad trusts the ConstDataInBounds proof (no runtime check).
+otherwise 1 byte. ConstDataLoad checks its index at run time and exits 71 outside the segment, with or without a
+`const_data_in_bounds` line, as the native binary does.
 
 W7 (WP-wasm2 group 5, done): RegionFree (0x65) and RegionDrop (0x69) set the length to 0 (a fixed region
 with `lo == hi == 0` is already empty, so nothing is emitted for it). RegionLease (0x66) and RegionEndLease

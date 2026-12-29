@@ -7,9 +7,9 @@ Làm được: cú pháp `gpu kernel`, luật kernel (bản 1, chỉ "map"), ph�
 ## Cách viết
 
 ```
-region xs: f32 on gpu slot 0 min 0 max 1048576
-region ys: f32 on gpu readonly slot 1 min 0 max 1048576
-region host: f32 slot 2 min 0 max 1048576
+arena xs: f32 on gpu slot 0 min 0 max 1048576
+arena ys: f32 on gpu readonly slot 1 min 0 max 1048576
+arena host: f32 slot 2 min 0 max 1048576
 
 gpu kernel fn scale(n: i64) {
   let i = gpu_id()
@@ -99,7 +99,7 @@ Chưa làm: `f64`, `i64`, phép nhóm con, khối ma trận và `bf16` (cột "M
 
 ```
 gpu kernel fn blur(w: f32) {
-  region t: f32 on workgroup max 256          # một bản cho mỗi nhóm 256 lần chạy, bắt đầu bằng 0
+  arena t: f32 on workgroup max 256          # một bản cho mỗi nhóm 256 lần chạy, bắt đầu bằng 0
   let i = gpu_local_id()                      # 0..255
   if gpu_id() < len(xs) { t[i] = xs[gpu_id()] }
   gpu_barrier()                               # cả nhóm tới đây rồi mới đi tiếp
@@ -130,9 +130,9 @@ gpu struct Vec2 { x: f32, y: f32 }
 gpu struct Particle { pos: Vec2, vel: [f32; 2], kind: i32 }
 gpu struct Config { dt: f32, gravity: [f32; 2] }
 
-region ps: Particle on gpu slot 0 len 1000
-region cfg: Config on gpu uniform slot 1 len 1
-region host: Particle slot 2 len 1000
+arena ps: Particle on gpu slot 0 len 1000
+arena cfg: Config on gpu uniform slot 1 len 1
+arena host: Particle slot 2 len 1000
 
 # trong kernel và code CPU
 ps[i].pos.x += ps[i].vel[0] * cfg[0].dt
@@ -150,7 +150,7 @@ Layout tính bằng từ 4 byte (`rux/rx/gstruct.rux`):
 - `storage`: field nối liền nhau.
 - `uniform`: field đầu, array và struct lồng bắt đầu ở bội của 16 byte; mỗi phần tử array chiếm 16 byte (`vec4` trong WGSL); cỡ struct làm tròn lên 16 byte.
 
-Hai layout khác nhau được, nên `gpu_upload` và `gpu_download` chép từng giá trị theo field. CPU giữ array struct thành các từ: `f32` trong một region, `i32` trong một region `i64` (tốn thêm một slot). Ghi một `i64` không vừa 32 bit vào field `i32` trên CPU được phép, nhưng `gpu_upload` trả `-34` và không chép gì; `-12` khi đích ngắn hơn nguồn.
+Hai layout khác nhau được, nên `gpu_upload` và `gpu_download` chép từng giá trị theo field. CPU giữ array struct thành các từ: `f32` trong một arena, `i32` trong một arena `i64` (tốn thêm một slot). Ghi một `i64` không vừa 32 bit vào field `i32` trên CPU được phép, nhưng `gpu_upload` trả `-34` và không chép gì; `-12` khi đích ngắn hơn nguồn.
 
 Kiểm chứng: chỉ số phần tử chứng minh trên vị trí từ, nên `ps[len]` bị từ chối; chỉ số field array viết bằng số được gộp vào vị trí, chỉ số là biến phải chứng minh `< N`. Field `i32` trong kernel phải chứng minh vừa 32 bit, và không nhận `+=` (viết `x = x + 1`). Bộ chứng minh chỉ giữ được vài chục kết quả lời gọi trong một hàm, nên một hàm có rất nhiều chỉ số field array bằng biến có thể bị từ chối dù đúng.
 
@@ -212,8 +212,7 @@ cd C:\Temp\rux-gpu-bundle
 
 | Kế hoạch | Hiện tại | Lý do |
 |---|---|---|
-| `arena` | `region` | đổi tên N7 chưa merge vào `develop` |
-| lane `f32` thật (N7 V1) | phần tử `region` kiểu `f32` nằm trong ô `f64` 8 byte, làm tròn trước mỗi lần ghi | V1 chưa làm; giá trị giống hệt `f32`, chỉ tốn bộ nhớ hơn; không cho `input`/`output` và `col`/`store_col` |
+| lane `f32` thật (N7 V1) | phần tử `arena` kiểu `f32` nằm trong ô `f64` 8 byte, làm tròn trước mỗi lần ghi | V1 chưa làm; giá trị giống hệt `f32`, chỉ tốn bộ nhớ hơn; không cho `input`/`output` và `col`/`store_col` |
 | một khai báo `struct` của Rux (G0) | khai báo riêng `gpu struct` | `struct` của Rux chưa có field `f32`; đổi ngầm `f64` sang `f32` thì mất số |
 | `try` (N5 Q9a) | `switch` trên `SysResult` | `try` chưa làm |
 | handle `linear struct` | handle `i64` | `SysResult` chỉ mang `i64` |
@@ -221,7 +220,7 @@ cd C:\Temp\rux-gpu-bundle
 
 Quyết định D-G1, D-G2, D-G7 lấy theo đề xuất trong `gpu.md`: `on gpu` ở khai báo, chép tường minh, tên từ khoá như cũ.
 
-Zig oracle (`rux/oracle/zig`) nhận `region` kiểu `f32` nhưng chưa biết cú pháp GPU.
+Zig oracle (`rux/oracle/zig`) nhận `arena` kiểu `f32` nhưng chưa biết cú pháp GPU.
 
 ## Test
 

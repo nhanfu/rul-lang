@@ -71,9 +71,10 @@ done
 for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--spirv=FILE] [--gpu=wgpu|vulkan] [--gpu-order=..] [--gpu-fail=..] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--spirv=FILE] [--gpu=wgpu|vulkan] [--gpu-order=..] [--gpu-fail=..] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
+# --ir writes the verified image to out instead, for another backend (rux/wasm).
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
 # --wgsl=FILE also writes the WGSL of the gpu kernels of a .rux program, only when the program is proved;
 # --spirv=FILE writes their SPIR-V module for Vulkan the same way.
@@ -99,6 +100,7 @@ WG=
 SPV=
 GPU=
 SIM=
+IR=
 L=
 NL='
 '
@@ -167,6 +169,12 @@ unit() {
   I=$((I + 1)); MK=--module; W=module
   case $m in package) MK=--package; W=package; m=${f%% *}; f=${f#* } ;; esac
 }
+# after a refusal by the kernel: a program with a typed hole `?NAME: T` also names the hole, since the refusal is
+# about what the hole must satisfy
+holes() {
+  grep -q '?' "$1" || return 0
+  rux "$1" < "$1" > /dev/null 2> "$E" || grep 'this hole is not filled' "$E" >&2 || :
+}
 merged() {
   [ -z "$MF" ] || return 0
   U=$(sed -n 's/^use \([A-Za-z_][A-Za-z0-9_]*\)$/\1/p' "$1")
@@ -185,6 +193,7 @@ while :; do
     --gpu=wgpu|--gpu=vulkan) GPU=$1; shift ;;
     --gpu-order=reverse|--gpu-order=interleave|--gpu-fail=noadapter|--gpu-fail=lost@[1-9]*|--gpu-fail=oom@[1-9]*) SIM="$SIM${SIM:+$NL}$1"; shift ;;
     --gpu-order=*|--gpu-fail=*) echo "rulc: unknown $1 (--gpu-order=reverse|interleave, --gpu-fail=noadapter|lost@N|oom@N)" >&2; exit 1 ;;
+    --ir) IR=1; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
@@ -230,7 +239,7 @@ case $1 in
       wait
       if [ "$(cat "$O.s")" = proved ]; then
         if ! merged "$1"; then cat "$E" >&2; exit 1; fi
-        if ! kernel "$O" "$E"; then cat "$E" >&2; exit 1; fi
+        if ! kernel "$O" "$E"; then cat "$E" >&2; holes "$1"; exit 1; fi
         PR=--proved
       elif [ "$(head -n 1 "$1")" = "# proof_index" ]; then
         if ! generate --oblig-jumps "$1" "$O" "$O.g"; then cat "$O.g" >&2; exit 1; fi
@@ -280,7 +289,7 @@ if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
       # kinds below are written in Rux terms; any other kind is printed as the verifier writes it
       sed -E 's/verify error at node #[0-9]+: /verify error: /' "$E" > "$E.m"
       for s in $(sed -n 's/.*slot: \([0-9][0-9]*\).*/\1/p' "$E.m" | sort -u); do
-        r=$(sed -n "s/^region \([A-Za-z_][A-Za-z0-9_]*\): [a-z0-9]* slot $s\\b.*/\1/p" "$1" | head -n 1)
+        r=$(sed -n "s/^arena \([A-Za-z_][A-Za-z0-9_]*\): [a-z0-9]* slot $s\\b.*/\1/p" "$1" | head -n 1)
         [ -n "$r" ] && sed -i "s/slot: $s\\b/region $r/g" "$E.m"
       done
       sed -E -i 's/verify error: InvalidRefinementProof \{ proof_idx: [0-9]+, bound_hi: ([0-9]+), arena_len: ([0-9]+) \}$/verify error: the index bound proof is refused (bound \1 for a region of \2 elements); the index must stay below the region length/' "$E.m"
@@ -306,6 +315,7 @@ if [ -n "$NV" ]; then
   fi
   echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
 fi
+if [ -n "$IR" ]; then cat "$V" > "$2"; exit 0; fi
 if [ -n "$GPU" ] && [ -n "$SIM" ]; then
   echo "rulc: --gpu-order and --gpu-fail are for the CPU simulator, not $GPU" >&2
   exit 1
@@ -330,7 +340,7 @@ cat "$S"/issue/parts/*.rux > "$O/report_issue.rux"
 for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "opt $S/opt/opt.rux" \
     "tier0 $S/tier0/tier0.rux" "tier2 $S/tier2/tier2.rux" "decompile $S/tools/decompile/decompile.rux" \
     "report_issue $O/report_issue.rux" \
-    "link $S/tools/link/link.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
+    "link $S/tools/link/link.rux" "diag $S/tools/diag/diag.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
   quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
 done

@@ -1,0 +1,166 @@
+# Driver of packages/pg for check.py. It reads server messages on stdin and prints what the package read from each
+# one; then it writes, after a line `OUT`, a startup, a query and a terminate message built by the package.
+cap STDIO|DIVERGE
+
+use pg
+
+arena input: u8 slot 1 min 4194304 max 4194304
+arena out: u8 slot 2 min 4194304 max 4194304
+arena st: i64 slot 3 len 8
+
+fn put(c: i64) -> i64 {
+  let n = st[0]
+  if n >= 0 && n < 4194304 {
+    out[n] = u8(c & 255)
+    st[0] = n + 1
+  }
+  return 0
+}
+
+fn put_number(v: i64) -> i64 {
+  var m = v
+  if v < 0 {
+    put(45)
+    m = 0 - v
+  }
+  var d = 1000000000000
+  var seen = 0
+  # d has 13 digits, so the count never ends the loop
+  var k = 0
+  while d > 0 && k < 16 @bound(16) {
+    k += 1
+    let q = m / d % 10 & 15
+    if q != 0 || d == 1 || seen == 1 {
+      put(48 + q)
+      seen = 1
+    }
+    d = d / 10
+  }
+  put(32)
+  return 0
+}
+
+fn put_body(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n && i < 100 @bound(100) {
+    put(pg::body_at(off + i))
+    i += 1
+  }
+  put(32)
+  return 0
+}
+
+fn report(t: i64) -> i64 {
+  put_number(t)
+  put_number(pg::body_len())
+  if t == 82 {
+    put_number(pg::auth_code())
+  }
+  if t == 90 {
+    put_number(pg::ready_status())
+  }
+  if t == 84 {
+    let n = pg::columns()
+    put_number(n)
+    var i = 0
+    while i < n && i < 1664 @bound(1664) {
+      put_body(pg::name_off(i), pg::str_len(pg::name_off(i)))
+      put_number(pg::type_oid(i))
+      put_number(pg::type_size(i))
+      put_number(pg::format_code(i))
+      i += 1
+    }
+  }
+  if t == 68 {
+    let n = pg::cells()
+    put_number(n)
+    var i = 0
+    while i < n && i < 1664 @bound(1664) {
+      put_number(pg::cell_len(i))
+      put_body(pg::cell_off(i), pg::cell_len(i))
+      i += 1
+    }
+  }
+  if t == 69 {
+    let m = pg::error_off(77)
+    let c = pg::error_off(67)
+    put_number(m)
+    put_number(c)
+    if m >= 0 {
+      put_body(m, pg::str_len(m))
+    }
+    if c >= 0 {
+      put_body(c, pg::str_len(c))
+    }
+  }
+  put(10)
+  return 0
+}
+
+data words {
+  W_USER = "user"
+  W_NAME = "postgres"
+  W_SQL = "select 1"
+}
+
+fn text(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n && i < 64 @bound(64) {
+    pg::out_byte(i64(words["W_USER.off" + off + i]))
+    i += 1
+  }
+  pg::out_byte(0)
+  return 0
+}
+
+entry fn main() -> i64 {
+  var total = 0
+  loop {
+    break if total < 0 || total >= 4194304
+    let got = sys_read(0, input, total, 4194304 - total)
+    break if got <= 0
+    total += got
+  }
+  pg::in_reset()
+  var i = 0
+  loop {
+    break if i >= total || i >= 4194304 || i < 0
+    let t = pg::in_byte(i64(input[i]))
+    if t > 0 {
+      report(t)
+    }
+    if t < 0 {
+      put(33)
+      put(10)
+      break
+    }
+    i += 1
+  }
+  put(79)
+  put(85)
+  put(84)
+  put(10)
+  pg::out_clear()
+  pg::out_start(0)
+  pg::out_i32(196608)
+  text(0, 4)
+  text(4, 8)
+  pg::out_byte(0)
+  pg::out_end()
+  pg::out_start(81)
+  text(12, 8)
+  pg::out_end()
+  pg::out_start(88)
+  pg::out_end()
+  let n = pg::out_len()
+  var k = 0
+  while k < n && k < 65536 @bound(65536) {
+    put(pg::out_at(k))
+    k += 1
+  }
+  let m = st[0]
+  if m > 0 && m <= 4194304 {
+    sys_write(1, out, 0, m)
+  }
+  sys_exit(0)
+}

@@ -24,7 +24,7 @@ gen() { # gen N with|without > file.rux
   cat <<SRC
 cap STDIO
 
-region acct: [i64; $n] slot 0
+arena acct: [i64; $n] slot 0
 
 fn debit(i: i64, amt: i64) -> i64
 $rq1

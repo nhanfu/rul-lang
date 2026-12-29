@@ -304,7 +304,7 @@ the shared tests. A new gate is added only when a step needs one, and it is writ
 - D-D26 (P3-W4). An operation is called through a branch on the number of the type in the descriptor, or directly with one impl. Other choice:
   an indirect call. Consequence example: a call table needs one signature, and `lt(i64, i64)` and `lt(u8, u8)` have two.
   Operators are never mapped to a trait: `a < b` on a bounded T is refused too, and the message says to call the operation.
-- D-D27 (P3-W5). `struct Pool<T> { used: i64, items: [T; 16] }` has fields `i64`, `[i64; N]` and `[T; N]`. `region a: Pool<u8>` takes no slot: the
+- D-D27 (P3-W5). `struct Pool<T> { used: i64, items: [T; 16] }` has fields `i64`, `[i64; N]` and `[T; N]`. `arena a: Pool<u8>` takes no slot: the
   compiler places all these regions in one i64 region, and passing one passes its first word. Reason: a region number is fixed in the code,
   so one copy of code can reach two pools only inside one region. The `i64` fields come first, then the arrays of T packed by size.
   Consequence example: an index past `items` of one pool could reach the next pool and not trap by itself, so each index has its own
@@ -386,7 +386,7 @@ only what it uses, and `ord_asc`, `ord_desc` or `auto_key` when it needs that or
   the producer of R16 looks at the last facts only, and copies of one fact filled its list. Consequence example: the second `byte_at` in one
   function was refused although it was correct. The facts are the same as before, so nothing new is trusted.
 - D-D30. Storage. Zig passes an allocator; Rux has none. A container that grows takes a window of one region, `store_mem`: it starts empty, grows
-  with `grow`, up to 4194304 words (32 MB), and `store::deinit` frees it with `free`. `deinit` of a container gives its window back to a list
+  with `grow`, up to 4194304 words (32 MB), and `store::deinit` frees it with `free` (it panics while a container still has a window). `deinit` of a container gives its window back to a list
   of free windows of that size. A container of fixed size is wholly inside its own region. Reason: a region number is fixed in the code, so
   one copy of generic code can serve many containers only inside one region (D-D27). Other choice: one region for each container.
   Consequence example: two `ArrayList<i64>` would need two copies of the code. The cost: the 32 MB are shared; a hash map, a list and a
@@ -448,8 +448,8 @@ only what it uses, and `ord_asc`, `ord_desc` or `auto_key` when it needs that or
 ### Gaps
 
 - No milestone needed a new kernel rule, and the kernel file is unchanged.
-- Windows. `store::get` checks its index against the length of `store_mem`, not against the window. A fault in a container could change another
-  container, inside the region. To prove it, the kernel would need a rule about a table of disjoint ranges: from `lo_i <= x < hi_i`, `lo_j <= y < hi_j`
+- Windows. Since B4 (`chore-plan.md`) a window belongs to an `opaque` `Block`, and `store::get` checks its index against the window and against the
+  length of `store_mem`, at run time: a container cannot reach the window of another one. That windows do not overlap is not proved. To prove it, the kernel would need a rule about a table of disjoint ranges: from `lo_i <= x < hi_i`, `lo_j <= y < hi_j`
   and `i != j` in a table with `hi_k <= lo_(k+1)`, conclude `x != y`. The table changes at run time, so an invariant over a region is needed first.
 - An enum member as an index (`p.items[Color.red]`) is refused by the generator, which does not know its value. `earr::key(p, Color.red)` works.
 - When the scope of an `i64` `var` ends, the compiler may give its place to an `f64` local, and the verifier refuses the program
@@ -515,7 +515,7 @@ as `files[i].name[j]` (a region of records) or `f.name[j]` (a record value).
   3 bytes unused, `mode` cell 3. A write of `name[12]` reads and writes cell 2 only, so it cannot change `mode`.
 - D-D50. `[f64; N]` is in a second region of type `f64` that the compiler declares: one for each region of records, one for each record value, moved together
   with the first. Reason: a load must have the type of its region, and there is no instruction that turns the bits of an `i64` into an `f64`; a new opcode is
-  excluded (D-T4). Other choice: refuse `f64`. Consequence example: `region ps: P slot 0 len 2` with `w: [f64; 4]` uses slot 0 and one free slot, so such a region has a fixed
+  excluded (D-T4). Other choice: refuse `f64`. Consequence example: `arena ps: P slot 0 len 2` with `w: [f64; 4]` uses slot 0 and one free slot, so such a region has a fixed
   `len`, and `new`, `grow`, `move`, `send` and the others are refused for it: `new(ps, 2)` would clear the integers and keep the old numbers of `w`. A function
   with an `effects` clause cannot use the `f64` field, because the clause cannot name the second slot. The other fields have none of these limits.
 - D-D51. Element access and the guard on j. The kernel gets four goals: `0 <= j`, `j <= N - 1`, and for the first cell c of the field `0 <= c`, `c + w <= length`,
@@ -584,14 +584,14 @@ where they differ from this section, this section holds. In this section a struc
   nested struct exists, the arrays of T are counted as a multiple of 8 elements. Reason: the function that takes the struct is compiled once for all T, so an offset must be a constant plus a constant
   multiple of the size of T; rounding up bytes is not of this form. Other choice: compile the function for each T. Consequence example: in `Outer<T> { xs: [T; 5], in: Inner<T> }` with T = `u8`
   `in` starts 8 bytes after `xs`, not 5, and with T = `i64` 64 bytes after, not 40.
-- D-D64. Access. `region[i].inner.field`, `region[i].inner.items[j]` and, when T is a struct, `region[i].inner.items[j].f`; on a value `f.inner.field` and `f.inner.items[j]`. The depth is free.
+- D-D64. Access. `arena[i].inner.field`, `arena[i].inner.items[j]` and, when T is a struct, `arena[i].inner.items[j].f`; on a value `f.inner.field` and `f.inner.items[j]`. The depth is free.
   Reason: it is the form of the nested records and of the array fields. Consequence example: `files[1].name.items[0] = u8(65)` writes one byte of one name.
 - D-D65. A nested struct with a type argument is passed whole to a function that takes that type, by reference: `str::push(files[i].name, u8(65))`. Nothing is moved. Reason: this is how a region
   `s: Str<u8>` is passed (D-D21), so a library works on a field without a change. It is not a value by itself: `let g = f.name` and `files[0].name = files[1].name` are refused. Other choice: a partial move, which
   leaves a struct with a hole. Consequence example: `str::push(f.name, c)` twice adds two bytes to the same `f`; after `let g = f` it is refused, `f` was moved.
-- D-D66. Storage. Bound structs, both regions and values, are in the memory region the compiler already keeps for generic structs; `region files: File len N` has no `slot`. Structs that are not bound keep their own
+- D-D66. Storage. Bound structs, both regions and values, are in the memory region the compiler already keeps for generic structs; `arena files: File len N` has no `slot`. Structs that are not bound keep their own
   region and their exact output. Reason: a function that takes `Str<u8>` gets an address in that one region (D-D21), so the field must be there. Other choice: put every struct there, which changes every existing
-  expected output. Consequence example: `region files: File slot 0 len 4` stops with a message that says to leave out `slot`; the assembler text of a program with only `struct Pt` is the same byte for byte as before.
+  expected output. Consequence example: `arena files: File slot 0 len 4` stops with a message that says to leave out `slot`; the assembler text of a program with only `struct Pt` is the same byte for byte as before.
 - D-D67. Moves. A bound value is move-only as the others (D-D4). The move copies its cells: up to 32 one by one, above that in a loop; a new literal clears the place first. Reason: the values share a
   region, so the region cannot be handed over. Other choice: one region for each value, which a function that takes `Str<u8>` could not address. Consequence example: moving a struct with `big: [i64; 1000]`
   and a `Str<u8>` costs about 1000 loads and stores; the same struct without the `Str<u8>` moves in one instruction.

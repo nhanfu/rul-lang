@@ -141,6 +141,7 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
                 try w.writeAll("\n");
             },
             .default => try w.writeAll("fn default()\n"),
+            .mem => {},
             .const_ => |c| {
                 try w.print("const {s} ", .{c.name});
                 try expr(w, c.value);
@@ -150,7 +151,7 @@ pub fn dump(w: *W, file: ast.File) W.Error!void {
             .enum_ => |r| try w.print("enum {s}\n", .{r.name}),
             .data => |r| try w.print("data {s}\n", .{r.name}),
             .region => |r| {
-                try w.print("region {s} {s} slot ", .{ r.name, tyName(r.ty) });
+                try w.print("arena {s} {s} slot ", .{ r.name, tyName(r.ty) });
                 if (r.slot) |sl| try expr(w, sl) else try w.writeAll("-1");
                 try w.writeAll(" lo ");
                 try expr(w, r.lo);

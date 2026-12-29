@@ -1,6 +1,6 @@
 # Kế hoạch: chứng minh không crash với các lỗi kiểm soát được
 
-Trạng thái: đang làm. Đã xong P0 (bộ thử `rux/tests/crash`), phần P1 cho mã 72, guard `!=` và mã 74 (mục 5; chi tiết D-P103 đến D-P105 trong `rux-proof.md`), P3 cho file chạy Linux x86_64, và P3b giai đoạn Q1, Q2 (`error-handling.md` mục 11). Ngày 2026-12-28 xong P1 cho 73 (`i64_sat`, D-P106). Còn lại: 78 và `@bound` (mục 6), P2, P3 cho các backend khác, P3b từ Q3, P4. Sửa ngày 2026-12-27 tại `db7227f5`: ghi quyết định về `requires` (mục 4.1), chia lỗi thành ba lớp (mục 1.1), đóng nghi vấn `mmap` lúc khởi động (mục 3), lỗi I/O chuyển sang `doc/design/error-handling.md`. Chỉ mục các việc đang mở: `doc/design/master-plan.md`. Rà lại ngày 2026-12-28 tại `1397150a`: các mục còn mở, chỗ đã cũ và cách chia việc ở `doc/design/chore-plan.md` mục 3. Đường dẫn theo bố cục hiện tại của `develop` (`rux/`, `doc/`). Tài liệu này tổng hợp các loại crash, cái Rux đã chặn lúc biên dịch, khoảng trống đã kiểm chứng, và các bước để thu hẹp khoảng trống đó.
+Trạng thái: đang làm. Đã xong P0 (bộ thử `rux/tests/crash`), phần P1 cho mã 72, guard `!=` và mã 74 (mục 5; chi tiết D-P103 đến D-P105 trong `rux-proof.md`), P3 cho file chạy Linux x86_64, và P3b giai đoạn Q1 đến Q6 (`error-handling.md` mục 11). Ngày 2026-12-28 xong P1 cho 73 (`i64_sat`, D-P106). Cùng ngày xong 70 và 78 (D-P109, D-P110) và P2 (`mem N`), P3 cho các backend khác, và bảng mã của P4 (mục 5). Còn lại: `try` cho lỗi cấp phát (P3b Q9), và các mã mà bảng P4 ghi là chưa chặn (70, 71, 75, 77, 78). Sửa ngày 2026-12-27 tại `db7227f5`: ghi quyết định về `requires` (mục 4.1), chia lỗi thành ba lớp (mục 1.1), đóng nghi vấn `mmap` lúc khởi động (mục 3), lỗi I/O chuyển sang `doc/design/error-handling.md`. Chỉ mục các việc đang mở: `doc/design/master-plan.md`. Rà lại ngày 2026-12-28 tại `1397150a`: các mục còn mở, chỗ đã cũ và cách chia việc ở `doc/design/chore-plan.md` mục 3. Đường dẫn theo bố cục hiện tại của `develop` (`rux/`, `doc/`). Tài liệu này tổng hợp các loại crash, cái Rux đã chặn lúc biên dịch, khoảng trống đã kiểm chứng, và các bước để thu hẹp khoảng trống đó.
 
 ## 1. Các loại crash
 
@@ -9,13 +9,16 @@ Trap do runtime (mã đóng băng trong `doc/rul_spec_v1.md`, mục "ISA trap ex
 | Mã | Nguyên nhân | Chặn lúc biên dịch hiện nay? |
 |---|---|---|
 | 70 | Vòng lặp vượt `@bound`; `AssertContract` (`requires`/assert) sai lúc chạy; vượt `DepthBound` | Có: vòng lặp không có `@bound` bị từ chối. `requires` không chứng minh được lúc gọi bị từ chối (mục 4.1); chỉ `--dev` mới để nó thành kiểm tra lúc chạy |
-| 71 | Chỉ số ngoài `region`, `ConstData`, `Gather`, `FfiBuf` | Có một phần: chỉ số không chứng minh được là trong khoảng bị từ chối |
+| 71 | Chỉ số ngoài `arena`, `ConstData`, `Gather`, `FfiBuf` | Có một phần: chỉ số của `arena` và khoảng của lời gọi hệ thống phải chứng minh được; `data`, `gather`, byte 0 của `nul` thì không (bảng P4, mục 5) |
 | 72 | Chia hoặc lấy dư cho 0; số nhỏ nhất của i64 chia cho -1 | **Có** (D-P103): số chia phải được chứng minh >= 1 hoặc <= -1; phía âm còn cần số chia <= -2 hoặc số bị chia >= -16777216. Trước đó `ratio(10, 0)` biên dịch và trả 72 lúc chạy |
 | 73 | Ép float sang int khi NaN hoặc ngoài khoảng | Chặn lúc biên dịch: `i64(x)` từ `f64` là lỗi compile, dùng `i64_sat(x)` (D-P106) |
 | 74 | Cấp phát hoặc tăng region vượt giới hạn; `mmap` của OS bị từ chối | **Có** cho phần của chương trình (D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max; `max` > 256 MiB bị từ chối. `mmap` của region chỉ xảy ra lúc khởi động (mục 3, lớp C) |
-| 75 | Chương trình bị chặn, không luồng nào tiến được | Chưa kiểm chứng |
-| 76 | Chỉ số `CallIndirect` ngoài bảng | Chưa kiểm chứng |
-| 78 | Vượt độ sâu gọi hoặc ngân sách stack | Không. Chỉ kiểm tra lúc chạy |
+| 75 | Chương trình bị chặn, không luồng nào tiến được | **Chưa kiểm chứng**: không có nghĩa vụ |
+| 76 | Chỉ số `CallIndirect` ngoài bảng | **Chưa kiểm chứng**: không có nghĩa vụ; `rulc` mặc định từ chối mọi chương trình có `call bảng[i]` |
+| 77 | `recv_val` khi chưa nhận được giá trị | **Chưa kiểm chứng**: không có nghĩa vụ |
+| 78 | Vượt độ sâu gọi hoặc ngân sách stack | Một phần: `@depth(N)` được chứng minh, nhưng tổng độ sâu và ngân sách stack của cả chương trình thì không |
+
+Bảng đầy đủ, có chương trình thử cho từng dòng: mục 5, P4.
 
 Lỗi do ứng dụng (không phải trap của runtime): lỗi I/O (`sys_read`, `sys_write`, `sys_open_at` trả giá trị âm), dữ liệu đầu vào sai, hết bộ nhớ hệ thống, process bị kill từ bên ngoài, mất điện.
 
@@ -25,7 +28,7 @@ Chủ dự án: tránh để app crash vì những lỗi không thuộc chương
 
 | Lớp | Gồm | Cách xử lý | Mục tiêu |
 |---|---|---|---|
-| A. Do chương trình | 70 (vượt `@bound`, `requires`/assert sai), 71, 72, 73, 74 khi `new`/`grow` vượt `max` của chính region, 75 (bị chặn), 76, 77 (`recv_val` không có giá trị), 78 | chứng minh lúc biên dịch là không xảy ra; không chứng minh được thì là lỗi compile | không còn mã nào của lớp này trong chương trình đã build không có `--dev`/`--allow-unverified` (bảng ở mục 5, P4) |
+| A. Do chương trình | 70 (vượt `@bound`, `requires`/assert sai), 71, 72, 73, 74 khi `new`/`grow` vượt `max` của chính region, 75 (bị chặn), 76, 77 (`recv_val` không có giá trị), 78 | chứng minh lúc biên dịch là không xảy ra; không chứng minh được thì là lỗi compile | không còn mã nào của lớp này trong chương trình đã build không có `--dev`/`--allow-unverified`. **Chưa đạt**: bảng ở mục 5, P4 ghi mã nào còn tới được |
 | B. Từ bên ngoài, báo được | lỗi của mọi lời gọi hệ thống: file, mạng, OS từ chối (`ENOENT`, `EINTR`, `EAGAIN`, `ENOSPC`, `ECONNREFUSED`, ...); dữ liệu vào sai | trả về như giá trị `SysResult`, chương trình bắt buộc xem và **được phép phục hồi** (tạo file, thử lại, báo lỗi rồi chạy tiếp). Dữ liệu vào sai không gây trap vì mọi chỉ số, phép chia, `requires` dùng giá trị đó đều phải được chứng minh, tức là chương trình phải kiểm tra dữ liệu trước | không trap; quy tắc R7' và các giai đoạn Q1 đến Q8 trong `error-handling.md` |
 | C. Không phục hồi được | `SIGKILL` (OOM killer của kernel, `kill -9`), mất điện, OS dừng process, lỗi phần cứng, `mmap` lúc khởi động bị từ chối (trước khi `main` chạy) | không chương trình nào xử lý được. Ghi rõ mã thoát và giới hạn (mục 1.2) | tài liệu nói thật cái gì không bảo đảm được |
 
@@ -50,8 +53,8 @@ Chạy `rux/build/rulc` trên các chương trình thử (thư mục `scratchpad
 - `tab[k]` với `tab` dài 8 và `k` không chứng minh được trong khoảng: **bị từ chối**, có gợi ý `if k < 8` hoặc `requires`.
 - Gọi `ratio(10, 0)` khi `ratio` có `requires b != 0`: **bị từ chối**, không chứng minh được đối số.
 - `a / b` với `b` không ràng buộc, gọi `ratio(10, 0)` không có `requires`: **biên dịch được**, trả 72 lúc chạy.
-- `region big: u8 ... max 2000000000` (2 GB): **bị từ chối**, `region max_len bytes exceeds MAX_REGION_BYTES (256 MiB)`.
-- `region small: u8 ... max 1024` và `new(small, 2048)`: **biên dịch được**, trả 74 lúc chạy. Đây là khoảng trống rõ nhất.
+- `arena big: u8 ... max 2000000000` (2 GB): **bị từ chối**, `arena max_len bytes exceeds MAX_REGION_BYTES (256 MiB)`.
+- `arena small: u8 ... max 1024` và `new(small, 2048)`: **biên dịch được**, trả 74 lúc chạy. Đây là khoảng trống rõ nhất.
 
 Chạy lại ngày 2026-12-27 với `rux/build` dựng từ seed tại `db7227f5` (`rux/bootstrap.sh`, stage 2 bằng stage 3). Đối số lấy từ `sys_argc()`, tức là không biết lúc biên dịch:
 
@@ -70,8 +73,8 @@ Hai điều rút ra: (1) `requires` không chứng minh được đã là lỗi 
 - Giới hạn cứng: `MAX_REGION_BYTES = 256 MiB` cho mỗi region, kiểm tra lúc biên dịch trong verifier. Mọi yêu cầu cấp phát lớn hơn giới hạn này bị từ chối trước khi chạy.
 - Giới hạn của máy và OS **không** được biết lúc biên dịch. Chỉ có thể kiểm tra lúc chạy.
 - Đường `mmap` lúc chạy có kiểm tra kết quả: `cg::mmap` trong `rux/x64.rux` (khoảng dòng 5321) gọi `trap_if(..., 74)` khi mmap thất bại. Đường tăng region (`cg::g_rgrow`) cũng dùng `trap_if(..., 74)`.
-- **Chưa kiểm chứng** việc OS từ chối `mmap` thật sự. Thử `ulimit -v 16384` (16 MiB) trên WSL: chương trình có region 128 MiB vẫn chạy và trả đúng kết quả. Python cũng mmap 64 MiB thành công dưới cùng giới hạn, nên môi trường WSL này không áp giới hạn địa chỉ. Chưa có cách nào tạo áp lực bộ nhớ thật trên máy này (cần cgroup hoặc quyền root).
-- ~~Nghi vấn cần xác minh: `cg::mmap(0x4000000, ...)` lúc khởi động (`rux/x64.rux`, khoảng dòng 5388) không có `trap_if` sau lệnh gọi.~~ Đã đọc lại ngày 2026-12-27: `cg::mmap` (khoảng dòng 5321 đến 5333) tự sinh lệnh so sánh kết quả với `-4096` và `trap_if("0x87", 74)` ngay sau `syscall`, nên mọi lời gọi `cg::mmap`, kể cả lời gọi lúc khởi động, đều có kiểm tra. Đóng nghi vấn bằng đọc code; chưa chạy thử trường hợp OS từ chối.
+- Đã kiểm chứng ngày 2026-12-28 (C3 của `chore-plan.md`) việc OS từ chối `mmap`, trên Linux x86_64 với `ulimit -v`: `rux/tests/traps/t74_memory.rux` (stack 64 MiB, hai region 8 MiB) thoát 74 và in dòng `trap 74` khi giới hạn không đủ cho stack, cho region thứ nhất hoặc thứ hai; nằm trong gate `rux/check_traps.sh`. Cũng thử bằng `strace -e inject=mmap:error=ENOMEM`: từng lời gọi `mmap` của `io_threaded` và `chan_region` (cả khối và stack của worker) bị từ chối đều cho 74. Trên WSL trước đây `ulimit -v` không có tác dụng. **Chưa kiểm chứng**: máy hết RAM thật và kernel gửi `SIGKILL` (cần cgroup hoặc máy ảo nhỏ), và Windows, macOS, AArch64.
+- ~~Nghi vấn cần xác minh: `cg::mmap(0x4000000, ...)` lúc khởi động (`rux/x64.rux`, khoảng dòng 5388) không có `trap_if` sau lệnh gọi.~~ Đã đọc lại ngày 2026-12-27: `cg::mmap` (khoảng dòng 5321 đến 5333) tự sinh lệnh so sánh kết quả với `-4096` và `trap_if("0x87", 74)` ngay sau `syscall`, nên mọi lời gọi `cg::mmap`, kể cả lời gọi lúc khởi động, đều có kiểm tra. Đóng nghi vấn bằng đọc code, và đã chạy thử (dòng trên).
 - Mỗi region được `mmap` một lần lúc khởi động, đủ cho cả `max` của nó, với cờ `0x4022` (private, anonymous, `MAP_NORESERVE`) (vòng lặp khoảng dòng 5400 đến 5417). `new` và `grow` không gọi OS, chỉ so với `max` và dung lượng đã map. Vậy trap 74 sau khi `main` đã chạy chỉ có hai nguồn: chương trình vượt `max` của chính nó (lớp A), hoặc lần `mmap` khi nhận một region qua channel (khoảng dòng 2790, lớp B, xem `error-handling.md` giai đoạn Q5).
 - Với overcommit mặc định của Linux và `MAP_NORESERVE`, `mmap` gần như không bao giờ thất bại. Khi máy thật sự hết RAM, kernel giết process bằng `SIGKILL` lúc nó chạm vào trang nhớ: lớp C, không chương trình nào bắt được. Vì vậy ngân sách bộ nhớ khai báo lúc biên dịch (P2) có ích hơn việc biến lỗi `mmap` thành giá trị.
 
@@ -104,39 +107,84 @@ Hệ quả:
 
 **P1. Chặn lúc biên dịch các lỗi đã biết**
 - 72 (xong, D-P103): số chia của `/` và `%` nguyên phải được chứng minh khác 0, theo cùng cơ chế với `requires b != 0` (D-P81). MIN / -1 cũng trap 72 nên phía số chia âm cần thêm số chia <= -2 hoặc số bị chia >= -16777216. Phép chia float và vector của pipeline không kiểm tra vì không trap.
-- Guard `!=` (xong, D-P104): guard hoặc `requires` `d != 0` không biết dấu giờ cho sự kiện d * d >= 1; số chia và `requires x != 0` ở nơi gọi dùng nó bằng cách chứng minh từng phía (x >= 1, rồi x <= -1). Việc tách hai phía do bộ sinh nghĩa vụ làm, kernel kiểm từng phía. `!=` trong invariant chưa cho sự kiện này vì phần đó của invariant chưa được chứng minh (sau D-P99).
+- Guard `!=` (xong, D-P104): guard hoặc `requires` `d != 0` không biết dấu giờ cho sự kiện d * d >= 1; số chia và `requires x != 0` ở nơi gọi dùng nó bằng cách chứng minh từng phía (x >= 1, rồi x <= -1). Việc tách hai phía do bộ sinh nghĩa vụ làm, kernel kiểm từng phía. `!=` trong `ensures` và `invariant` cũng có nghĩa vụ và cho sự kiện này (D-P107).
 - 74 (xong, D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max, đúng như mã máy của RegionNew và RegionGrow kiểm tra. Đầu hàm entry mọi region có đúng min phần tử nên `grow` ở đầu `main` chứng minh được.
 - Đã đo ảnh hưởng (mục 6): trên 2623 file `.rux`, 42 chương trình kernel từng nhận giờ bị từ chối; tất cả là ca thử trap/refuse hoặc ca mới của `rux/tests/crash`, trừ `tests/rux/task_block_read` (worker `grow` region của nó; không phải ca bắt buộc chứng minh). Vài chỗ trong `stdlib/zig` và test được thêm guard mà code vốn ngụ ý (danh sách trong D-P105).
-- 78: yêu cầu độ sâu đệ quy có `@bound`, tương tự vòng lặp. Đây là thay đổi lớn nhất, cần kiểm tra lại với `DepthBound` và `StaticCostSummary` đã có.
+- 70 và 78 (xong, D-P109, D-P110): `@bound(N)` và `@depth(N)` phải được chứng minh, không chứng minh được là lỗi compile. Vòng lặp không có `@bound` và đệ quy không có `@depth` cần `cap DIVERGE`. Chỉ chương trình có `DIVERGE` còn có thể gặp 78: `@depth` gần 4096 hoặc khung hàm lớn mà không có `DIVERGE` là lỗi compile từ D-P113 (trước đó vẫn tới 78).
 - 73 (xong, D-P106, Nhân chọn cách (b) ngày 2026-12-28): `i64(x)` từ `f64` thành lỗi compile, vì bộ sinh nghĩa vụ không có sự kiện nào về số float; thông báo chỉ sang builtin mới `i64_sat(x)`, không bao giờ trap: NaN cho 0, nhỏ hơn -2^63 cho i64 nhỏ nhất, từ 2^63 trở lên cho i64 lớn nhất, còn lại cắt phần lẻ về phía 0. `i64_sat` hạ xuống các phép so sánh và `If` quanh cùng phép `Cast`, nên ISA và các backend không đổi. `--dev` vẫn giữ `i64(x)` với kiểm tra lúc chạy. 8 chương trình đổi sang `i64_sat` (danh sách trong D-P106), kết quả không đổi. Chưa chặn: `op_Cast` trong code `op_` thô.
 
 **P2. Ngân sách bộ nhớ**
-- Thêm khai báo ngân sách cho chương trình, ví dụ `mem <N>`, và kiểm tra lúc biên dịch: tổng `max` của mọi region không vượt ngân sách.
+- **Xong ngày 2026-12-28** (D-CH2). `mem N` là một dòng của chương trình, `N` là số byte (số hoặc hằng). `rux` cộng độ dài lớn nhất (tính byte) của mọi region: của chương trình, của mọi module nó dùng (kể cả vùng nhớ của `zig.store`, 32 MiB) và region do compiler tự khai (bản ghi coroutine, ô nháp). Tổng lớn hơn `N` là lỗi compile, thông báo ghi tổng số byte. Không có dòng `mem` thì không kiểm tra gì. `mem` vẫn dùng được làm tên bình thường. Module không được có `mem`.
+- Ngân sách **không** tính: stack (64 MiB), ô nhớ runtime, `arena NAME: len N` của mã cột, region đang nằm trong channel, và bản region riêng của mỗi thread worker (thread bắt đầu với region rỗng, tự `new` được tới `max`). Ví dụ hậu quả: `mem 1024` với một region 1024 byte vẫn build được khi 4 worker cùng `new` region đó, tức là tới 5 KiB.
+- Test: `mem_exact`, `mem_name`, `err_mem_{over,const,coro,list,module,twice,unknown,word}`.
 - Giữ `MAX_REGION_BYTES` như giới hạn cứng.
 - Ngân sách không bảo đảm máy có đủ RAM. Nó chỉ giúp chương trình tự khai báo và kiểm tra được mức bộ nhớ tối đa của nó.
 
 **P3. Kiểm chứng đường lỗi lúc chạy** (xong cho file chạy Linux x86_64, 2026-12-27)
-- Mọi trap của một file chạy Linux x86_64 nhảy tới một đoạn mã chung (`trap_stub` trong `rux/x6/base.rux`), in một dòng `trap NN: ...` ra stderr rồi thoát với đúng mã đó. Mã 78 giữ nguyên câu cũ. Thư viện `--shared`, Windows và các backend khác (aarch64, wasm, tier0) chưa đổi. 55 golden stderr của `rux/golden/x64` được cập nhật (`X64_UPDATE_STDERR=1 sh rux/check_x64.sh` chỉ nhận stderr mới khi mã thoát và stdout giống golden). Bộ thử `rux/tests/crash` kiểm câu này ở dòng 3 của `.expect`.
-- ~~Xác minh `mmap` khởi động có kiểm tra kết quả.~~ Đã có (mục 3). Còn lại: in một dòng ra stderr cho trap 74 lúc khởi động để người dùng biết đó là lỗi bộ nhớ của máy, không phải lỗi chương trình.
-- Trap 72 hiện không in thông báo ra stderr, còn trap 78 có. Đề xuất in thông báo cho mọi trap, nhất quán với các mã khác.
-- Tìm cách tạo áp lực bộ nhớ thật để kiểm chứng đường 74 do OS: cgroup hoặc máy ảo có RAM nhỏ. Nếu không làm được, ghi rõ là chưa kiểm chứng.
+- Mọi trap của một file chạy Linux x86_64 nhảy tới một đoạn mã chung (`trap_stub` trong `rux/x6/base.rux`), in một dòng `trap NN: ...` ra stderr rồi thoát với đúng mã đó. Mã 78 giữ nguyên câu cũ. Các đích khác (C2 của `chore-plan.md`, xong ngày 2026-12-28): Windows, aarch64 và wasm in cùng dòng; tier0 in thêm dòng đó sau thông báo của nó và vẫn thoát 1; các trap nằm trong runtime (`rux/rt/sys.S`: 71, 74, 75) trước đây im lặng, nay cũng in. Thư viện `--shared`: trap trong hàm export trả mã làm status và không in gì (stderr là của chương trình chủ); trap trong worker của thư viện in dòng rồi kết thúc process. Gate `rux/check_traps.sh`, chạy ảnh Windows và aarch64 trên Linux x86_64 bằng một bộ nạp và một bộ giả lập nhỏ; chưa chạy trên Windows, macOS, AArch64 thật. 55 golden stderr của `rux/golden/x64` được cập nhật (`X64_UPDATE_STDERR=1 sh rux/check_x64.sh` chỉ nhận stderr mới khi mã thoát và stdout giống golden). Bộ thử `rux/tests/crash` kiểm câu này ở dòng 3 của `.expect`.
+- ~~Xác minh `mmap` khởi động có kiểm tra kết quả.~~ Đã có (mục 3). Dòng của trap 74 cũng đã nói cả hai nguyên nhân: "a region would pass its max, or the system refused memory" (`K_TRAP74`, `rux/x6/base.rux`).
+- ~~Trap 72 không in thông báo ra stderr.~~ Đã có (`K_TRAP72`): "trap 72: integer division by zero, or the least i64 divided by -1".
+- ~~Tìm cách tạo áp lực bộ nhớ thật để kiểm chứng đường 74 do OS.~~ Xong với `ulimit -v` (mục 3).
 
 **P3b. Lỗi lớp B thành giá trị**
 - Theo `error-handling.md`: R7' (nhánh `Err` được phục hồi, nhưng phải đọc `e`), rồi chuyển các lời gọi hệ thống sang `SysResult` theo giai đoạn Q1 (R7', đã chọn ngày 2026-12-27, và hằng errno), Q2 (file), Q3 và Q4 (mạng), Q5 (channel và `mmap` khi nhận region).
 - Tiêu chí: chương trình thử mở file không tồn tại rồi tạo nó, kết nối bị từ chối rồi thử lại, `EAGAIN` rồi chờ `epoll_wait`, đều chạy tiếp và không có trap.
 
-**P4. Chứng minh**
-- Mục tiêu: `rulc` chỉ cho ra file chạy khi mọi nghĩa vụ chứng minh (`oblig`) được chứng minh. Hiện `rulc` có cơ chế này cho `--proved`, nhưng phạm vi nó bao phủ chưa được liệt kê đầy đủ. Cần lập bảng: mã trap nào có nghĩa vụ chứng minh, mã nào chỉ kiểm tra lúc chạy.
-- Ghi rõ trong tài liệu những gì được chứng minh là không xảy ra, và những gì không thể chứng minh tĩnh (I/O, OS, mất điện, kill).
+**P4. Chứng minh** (bảng: xong ngày 2026-12-28, C7 của `chore-plan.md`)
+
+Mỗi dòng đã đối chiếu với code và chạy bằng một chương trình nhỏ trên Linux x86_64. "Đã chứng minh": `rulc` mặc định chỉ ghi file chạy khi nghĩa vụ đó được proof kernel nhận. "Chỉ lúc chạy": chương trình được nhận là đã chứng minh mà vẫn có thể thoát với mã đó. Ca thử ở `rux/tests/crash`: `c*` bị từ chối, `s*` được nhận và chạy đúng, `o*` được nhận mà vẫn dừng với mã đó (lỗ hổng còn mở hoặc chủ ý).
+
+<!-- trap-codes -->
+| Mã | Nguồn | Trạng thái với `rulc` mặc định | Ca thử |
+|---|---|---|---|
+| 63 | `requires`, `ensures`, `invariant` sai lúc chạy | **Đã chứng minh**, gồm cả `requires` của `worker fn` ở nơi khởi động nó (D-P112). Dạng không mô hình được (ví dụ so sánh `f64`) thì chương trình bị từ chối. Bản đã chứng minh không còn kiểm tra này lúc chạy | `c63_ens_ne`, `c63_inv_ne`, `c63_worker_spawn`, `c63_worker_async`, `c63_worker_conc`, `c63_worker_group`, `s63_worker_start` |
+| 63 | `sys_exit(n)` với n > 63 | Không phải lỗi: mã của chương trình bị kẹp vào 0..63 nên không trùng mã trap, nhưng không phân biệt được với dòng trên | `o63_exit_clamp` |
+| 70 | Vòng lặp vượt `@bound(N)` | **Đã chứng minh** (D-P109, D-P115) | `c70_bound_small`, `c70_bound_free`, `s70_bound_forms`, `s70_bound_step`, `s70_bound_key` |
+| 70 | Đệ quy vượt `@depth(N)` | **Đã chứng minh** (D-P110) | `c70_depth_small`, `c70_depth_free`, `s70_depth_forms` |
+| 70 | Dừng do chương trình tự viết: `std::panic()`, `loop @bound(N) { }` rỗng | Chỉ lúc chạy, **chủ ý** (D-P108): không có nghĩa vụ rằng không tới được | `o70_panic` |
+| 70 | `assert_finite` của pipeline gặp NaN hoặc vô cực | Chỉ lúc chạy: giá trị đến từ dữ liệu vào | `o70_finite` |
+| 71 | Đọc, ghi `region[i]` | **Đã chứng minh** | `c71_index_dev` |
+| 71 | Khoảng (vị trí, độ dài) của `sys_*`, `res_*`, `ro`/`mut`/`nul` của `extern`, `col`/`store_col` của `kernel fn` | **Đã chứng minh** | `c71_res_read_range`, `c71_res_write_range` |
+| 71 | Đọc khối `data`: `msg[i]` | Chỉ lúc chạy: `rulc` nhận chương trình qua `rux --oblig-data`, chế độ này không ghi nghĩa vụ cho chỉ số `data`. Module cũng vậy | `o71_data` |
+| 71 | `nul(r, off, n)` không có byte 0 trong khoảng | Chỉ lúc chạy: khoảng được chứng minh, byte 0 thì không | `o71_nul` |
+| 71 | Chỉ số của `gather` trong pipeline | Chỉ lúc chạy: chỉ số đến từ dữ liệu vào | `o71_gather` |
+| 72 | `/`, `%` nguyên với số chia 0, hoặc i64 nhỏ nhất chia -1 | **Đã chứng minh** (D-P103) | `c72_div_param`, `c72_rem_param`, `c72_min_by_minus1`, `s72_div_guard_ne` |
+| 73 | `i64(x)` từ `f64` | **Bị cấm**: luôn là lỗi compile (D-P106); `i64_sat(x)` không trap | `c73_cast_param`, `s73_sat` |
+| 74 | `new`, `grow` vượt min..max của region | **Đã chứng minh** (D-P105, D-P111) | `c74_new_param`, `c74_grow_param`, `s74_new_guard`, `s74_worker_spawned` |
+| 74 | Hệ thống từ chối bộ nhớ: lúc khởi động, region của một worker, nhận region qua channel | Chỉ lúc chạy: không chứng minh được (lớp C). Nhận region bằng `res_recv`, `res_try_recv` không trap mà trả `Err(ENOMEM)` (C5); `recv`, `try_recv` vẫn trap | `rux/tests/traps/t74_memory.rux` (lúc khởi động), `enomem_recv.rux` (`check_traps.sh`) |
+| 75 | Mọi luồng đều chờ (`recv`, `send`, `join`) | **Chưa kiểm chứng**: không có nghĩa vụ, chỉ lúc chạy. `rux` chỉ từ chối `recv` trên channel mà cả chương trình không `send` | `o75_recv_empty`, `o75_send_full` |
+| 76 | `call bảng[i]` với `i` ngoài bảng | **Đã chứng minh** (D-P114): `0 <= i < số hàm của bảng`, như chỉ số region; đối số phải thỏa `requires` của mọi hàm trong bảng | `c76_index`, `c76_below`, `s76_guarded`, `c63_table_requires` |
+| 77 | `recv_val` khi chưa nhận được giá trị | **Chưa kiểm chứng**: không có nghĩa vụ, chỉ lúc chạy | `o77_no_recv` |
+| 78 | Đệ quy không có `@depth` | Chỉ lúc chạy, cần `DIVERGE` (`cap auto` tự thêm, không cảnh báo) | `o78_diverge` |
+| 78 | Tổng độ sâu > 4096 khung dù mỗi `@depth` đều đúng | **Đã chứng minh** (D-P113): không có `DIVERGE` thì `vfy` từ chối chương trình có thể mở quá 4096 khung | `c78_depth_chain`, `s78_depth_full` |
+| 78 | Tổng khung > 1048576 đơn vị (mỗi khung = số nút của hàm + 72) | **Đã chứng minh** (D-P113): `vfy` tính cả kích thước khung, vòng đệ quy tính theo `@depth(N)` | `c78_frame_units`, `c78_wide_ring`, `s78_wide_leaf` |
+<!-- end trap-codes -->
+
+`rux/tests/crash/run.sh` (chạy không có đối số) kiểm bảng này: mỗi mã trap trong `rux/x6/base.rux` phải có dòng, mỗi ca được nêu phải tồn tại, mỗi ca `o*` phải có trong bảng. Khi một lỗ hổng được vá, ca `o*` của nó thành đỏ: đổi nó thành `c*` và sửa dòng.
+
+Bảng chỉ đúng cho `rulc` mặc định. Các cách build khác:
+
+| Cách build | Khác gì |
+|---|---|
+| `--allow-unverified` | Như mặc định khi chứng minh được. Khi nghĩa vụ không viết được thì vẫn build, mọi mã kiểm lúc chạy. Với chương trình đọc `data` hoặc có `loop`, `switch`, `break`, nó cũng bỏ qua cả lời từ chối của proof kernel (ví dụ chỉ số region sai) |
+| `--dev`, `--no-kernel` | Không nghĩa vụ nào; mọi mã kiểm lúc chạy, gồm 63 |
+| `--shared` | Thư viện không có nghĩa vụ nên cần `--allow-unverified` |
+| File `.rul` | Không có nghĩa vụ, chỉ có `vfy` |
+
+Không thể chứng minh tĩnh: OS từ chối bộ nhớ, bị kill, mất điện (mục 1.2); lỗi I/O là giá trị, không phải trap (P3b). Chưa thử bảng này trên Windows, macOS, AArch64, wasm.
+
+Việc còn mở theo bảng, xếp theo ích lợi:
+- 71 của `data`: ghi nghĩa vụ `0 <= i < len(data)`; độ dài là hằng.
+- 77: sự kiện "`recv` vừa trả 1" còn đúng tại `recv_val`. 75 cần mô hình cả chương trình (`packages/verify`), chưa thiết kế.
 
 ## 6. Rủi ro và câu hỏi mở
 
-- ~~Thay đổi P1 có thể làm nhiều chương trình hiện có bị từ chối.~~ Đã đo cho 72, `!=` và 74 (mục 5, P1). Còn một hạn chế: `std::panic()` của `stdlib/zig` được bộ sinh nghĩa vụ coi là lời gọi có trở về, nên `if x == 0 { panic() }` không cho sự kiện `x != 0` sau nó; chỗ đó phải viết thêm `return`. Một worker bắt đầu với region mới nhưng cũng có thể được gọi như hàm thường, nên chưa có sự kiện độ dài lúc bắt đầu.
+- ~~Thay đổi P1 có thể làm nhiều chương trình hiện có bị từ chối.~~ Đã đo cho 72, `!=` và 74 (mục 5, P1). ~~Còn một hạn chế: `std::panic()` của `stdlib/zig` được bộ sinh nghĩa vụ coi là lời gọi có trở về~~ (xong, D-P108: `panic` là `noreturn`, thân là vòng lặp rỗng `loop @bound(1) { }`). Một worker bắt đầu với region mới nhưng cũng có thể được gọi như hàm thường: chỉ worker mà cả chương trình chỉ dùng qua `spawn` mới có sự kiện độ dài 0 lúc bắt đầu (D-P111); ở chỗ khác dùng `new` thay cho `grow`.
 - ~~Chữ ký `requires` cho phép chuyển trách nhiệm sang nơi gọi. Cần quyết định: có cho phép `requires` không chứng minh được lúc gọi hay không.~~ Đã quyết định ngày 2026-12-27: không cho phép, đó là lỗi compile (mục 4.1).
 - Còn mở: `--dev` có nên từ chối `requires` không chứng minh được không. Đề xuất: không, giữ kiểm tra lúc chạy và cảnh báo như hiện nay.
 - Còn mở: bắt `SIGTERM` để dừng sạch (lớp C, mục 1.2), và ghi bền bằng `fsync`. Chưa thiết kế.
-- Cú pháp `mem <N>` (P2) là thay đổi ngôn ngữ, cần người phụ trách thiết kế đồng ý.
-- Còn mở (70, thấy ngày 2026-12-27): vòng lặp có `@bound(N)` sai vẫn build được và trap 70 lúc chạy (`while i < n @bound(3)` với `n` không biết). Chứng minh `@bound` cùng loại việc với 78 (giới hạn đệ quy), nên nên quyết cùng nhau.
+- ~~Cú pháp `mem <N>` (P2) là thay đổi ngôn ngữ, cần người phụ trách thiết kế đồng ý.~~ Đã đồng ý (D-CH2) và đã làm.
+- (Đã đóng, D-P109) 70, thấy ngày 2026-12-27: vòng lặp có `@bound(N)` sai vẫn build được và trap 70 lúc chạy (`while i < n @bound(3)` với `n` không biết). Chứng minh `@bound` cùng loại việc với 78 (giới hạn đệ quy), nên nên quyết cùng nhau.
 - Chưa biết cách kiểm chứng đường OS-refusal (P3) trên máy phát triển. Có thể phải dùng máy ảo hoặc CI.
 
 ## 7. Thứ tự đề xuất

@@ -1,7 +1,8 @@
-# Rux value types: records, tagged unions, fixed arrays (design, status: proposal)
+# Rux value types: records, tagged unions, fixed arrays (design, status: implemented)
 
-Status: proposal. No code changes in this document. Implementation starts after the user approves the
-decisions in section 5. This is a change to the core language, so it is gated like the I/O work.
+Status (2026-12-28): implemented. Phase 1 (tagged unions, fixed arrays) is recorded in section 11 of this document; records as
+values, and the generics that came after them, in `rux-data-types-plan.md` (phases 2 and 3). Sections 1 to 10 are the text from
+before the work, so section 1 does not describe the compiler of today.
 
 ## 1. Current state (verified on develop)
 
@@ -109,7 +110,7 @@ Each entry says what the code does and why. Syntax first; the messages are in th
   union region. Store: `R[i] = NAME.m(e, ..)` (or `R[i] = NAME.m` for arity 0). Read: `switch R[i] { NAME.m(x, ..) => {..}
   NAME.m => {..} else => {..} }`. The payload names are read-only locals of their arm. Reason: values in regions are the
   only storage the verifier checks (typestate, bounds); a value local would need records as values (phase 2).
-- U3. A union region is `region R: NAME slot S len N`. Element `i` occupies the words `i*W .. i*W+W-1` of the region,
+- U3. A union region is `arena R: NAME slot S len N`. Element `i` occupies the words `i*W .. i*W+W-1` of the region,
   where `W = 1 + (the largest payload arity of NAME)`. The region is fixed: `min`/`max`, grow, new, free, move, drop,
   lease and `len(R)` are refused for it. Reason: the element count is what the program declares; growing a union
   region would change the stride of every element.
@@ -117,7 +118,7 @@ Each entry says what the code does and why. Syntax first; the messages are in th
   there is no `else`), because `BrTable` sends an index outside its table to its default. It never traps. Reason:
   the tag is read from memory, so the lowering must be total over i64. A vfy mutant checks that the table bounds
   are not weakened (section 9).
-- A1. An array is `region R: [ty; N] slot S`, `ty` one of `i64 u8 f64 bool` (the region element types), `N` an integer
+- A1. An array is `arena R: [ty; N] slot S`, `ty` one of `i64 u8 f64 bool` (the region element types), `N` an integer
   literal, `N >= 1`. (A constant name is not accepted in phase 1: it would need const evaluation in the declaration.) It lowers to a region with `len N`. The type is fixed: no `min`/`max`, and
   grow, new, free, move, drop and lease are refused. `len(R)` is `N`.
 - A2. No array values: no local arrays, array parameters, return values or fields in phase 1. An array is always a

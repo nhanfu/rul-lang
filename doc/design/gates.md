@@ -26,6 +26,9 @@ Gates for the files of section 2.2. They are needed for every phase of the split
 | check_rux_comments | the comment lines of the ported sources | passed, `errors2.out` and `tooling.out` |
 | check_vfy | vfy.rux | C.3 |
 | check_x64 | x64.rux | C.3 |
+| check_traps | the line `trap NN: ...` in the runtime, a library, the Windows and the AArch64 images; needs cc, as, python3 | 32 |
+| tests/crash/run.sh (run with bash) | the crash corpus through `rulc`, and the table of trap codes in `crash-proof-plan.md` (P4) against `x6/base.rux` and the corpus | 78 |
+| check_slots (also run by check_x64) | no two globals `G_*` of a program share a slot; two mutants | 13 |
 | check_cli | cli.rux | C.3 |
 | check_m7 | shared libraries | C.3 |
 | tests/shared/run.sh | shared libraries | C.3 |
@@ -35,7 +38,7 @@ Gates for the files of section 2.2. They are needed for every phase of the split
 | tier0/check_tier0 | tier0.rux | C.3 |
 | tier2/check_tier2 | tier2.rux | no count found |
 | opt/check_opt | opt.rux | no count found |
-| `tools/check_tools.sh decompile` | decompile.rux; without the argument the script leaves it out | no count found |
+| `tools/check_tools.sh` | decompile.rux, its only tool since the others were removed; the argument `decompile` is optional since 2026-12-28 | 220 same plain, 220 same compact |
 | check_rulc_src | the compiler sources through rulc, link.rux and decompile.rux too | C.3 |
 | check_depth, and the `.link` tests of check_rux | link.rux, by `rul link` on a few programs. No gate made only for link.rux was found; phase 6 needs one | no count found for check_depth |
 | check_arena, check_arena_grow | the arena | C.3 |

@@ -1,0 +1,101 @@
+# x64 control flow that the optimizing generator writes itself: a switch in a bounded loop (BrTable with loop fuel
+# on the targets that go back), calls through tables of 2 and 4 parameters (CallIndirect), If arms that become
+# selects, and jumps back to a loop test
+cap STDIO
+
+fn f_add(a: i64, b: i64) -> i64 { return a + b }
+fn f_xor(a: i64, b: i64) -> i64 { return a ^ (b << 3) }
+fn f_mul(a: i64, b: i64) -> i64 { return a * 31 + b }
+fn f_sub(a: i64, b: i64) -> i64 { return a - (b >> 2) }
+fntable ops = [f_add, f_xor, f_mul, f_sub]
+
+fn g_sum(a: i64, b: i64, c: i64, d: i64) -> i64 { return a + b + c + d }
+fn g_mix(a: i64, b: i64, c: i64, d: i64) -> i64 { return (a - b) * (c - d) }
+fntable ops4 = [g_sum, g_mix]
+
+# a switch whose arms leave the loop, go on with it and fall to its end
+fn machine(n: i64) -> i64 {
+  var i = 0
+  var s = 0
+  while i < n @bound(100) {
+    i += 1
+    switch i & 7 {
+      0 => { s += 1 }
+      1 => { continue }
+      2 => { s = s * 3 }
+      3 => { s = s ^ i }
+      5 => { if 60 < s { break } }
+      else => { s += i }
+    }
+    s += 1
+  }
+  return s * 100 + i
+}
+
+# values picked by a condition: with and without Else, one that reads what it writes, and nested
+fn picks(x: i64, y: i64) -> i64 {
+  var a = x
+  var b = y
+  var m = 0
+  if a < b {
+    a = b
+    b = a + 1
+  }
+  if 3 < a {
+    m = m + 7
+  } else {
+    m = m - 7
+  }
+  if m < 0 {
+    if b < 5 {
+      m = b
+    }
+    a = a ^ m
+  }
+  let v = if a == b @sig(i64) { a } else { a * 1000 + b }
+  return v * 100 + m
+}
+
+fn tables(n: i64) -> i64 {
+  var i = 0
+  var s = 1
+  while i < n @bound(64) {
+    s = call ops[i & 3](s, i)
+    let c = call ops4[i & 1]((s + 1), (i + 1), 3, 4)
+    s = (s + c) & 1048575
+    i += 1
+  }
+  return s
+}
+
+fn all() -> i64 {
+  var h = machine(0)
+  h = h * 31 + machine(7)
+  h = h * 31 + machine(100)
+  var x = 0
+  while x < 9 @bound(9) {
+    var y = 0
+    while y < 9 @bound(9) {
+      h = h * 31 + picks(x, y)
+      y += 1
+    }
+    x += 1
+  }
+  h = h * 31 + tables(50)
+  return h & 1048575
+}
+
+entry fn main() -> i64 {
+  sys_exit(all() % 251)
+  return 0
+}
+
+test "switch arms that leave, continue and end the loop" {
+  expect_eq(machine(0), 0)
+  expect_eq(machine(2), 102)
+}
+
+# the value of machine, picks and tables together, as the node by node generator computes it
+test "control flow" {
+  expect_eq(all(), 622554)
+}

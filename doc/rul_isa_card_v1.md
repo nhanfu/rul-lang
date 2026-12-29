@@ -28,11 +28,11 @@ Place all header directives before the first `node` line.
 ### 1.2 Container & Sidecar Directives
 
 - `arena <id> len=<N> lane=f64x8 [mut=true|false] [align=64] [ver=1]` — Columnar `f64` input/mutable arena (`id` dense `0..A-1`, `v0.4` dataflow programs).
-- `export <func|region|chan> <symbol_name> <local_id>` / `import <func|region|chan> <symbol_name> <local_id>` — Section 5b (`RLMK` v1) linkable module symbol table (`verify_module` + `rul link` / `rul_link_modules`).
+- `export <func|arena|chan> <symbol_name> <local_id>` / `import <func|arena|chan> <symbol_name> <local_id>` — Section 5b (`RLMK` v1) linkable module symbol table (`verify_module` + `rul link` / `rul_link_modules`).
 - `data seg <id> "ascii"` or `data seg <id> hex "0011..."` — Section 5a read-only `const_data` segment (`id` dense `0..S-1`). Appends a `ConstDataSeg` proof entry automatically.
 - `br_table <id> default=<depth> targets=<d0>,<d1>,...` — Dense switch target table (`id` dense `0..B-1`). Appends a `BrTableSpec` proof entry automatically.
 - `call_table <id> funcs=<f0>,<f1>,...` — Typed indirect call table (`id` dense `0..T-1`); all listed `func_id`s must share identical `FuncSig` and `FuncRegionEffect`. Appends a `CallTable` proof entry automatically.
-- `chan <slot> cap=<C> kind=i64` or `chan <slot> cap=<C> kind=region:<u8|i64|f64|mask> max=<M>` — Bounded MPMC channel (`slot` in `0..63`, `C` in `1..=65536`). Appends a `ChanDecl` proof entry automatically.
+- `chan <slot> cap=<C> kind=i64` or `chan <slot> cap=<C> kind=arena:<u8|i64|f64|mask> max=<M>` — Bounded MPMC channel (`slot` in `0..63`, `C` in `1..=65536`). Appends a `ChanDecl` proof entry automatically.
 - `ffi <id> lib="<soname>" sym="<c_name>" params=<p0,p1,...|none> ret=<i64|f64|void> [worker_safe=true|false]` — Section 5c (`RLFF` v1 / v2) C ABI import (`id` dense `0..F-1`, `0..=6` params; kinds: `i64`, `f64`, `ptr_ro`, `ptr_nul`, `ptr_mut`, and `bytes(k)` (an `i64` count that must lie in `0..=L`, where `L` is the length of the buffer parameter `k`, 0-based; `k` names another `ptr_ro` or `ptr_mut` parameter; `asm` encodes it as kind `8+k`; requires `cap FFI`; setting `worker_safe=true` emits `RLFF` v2 + `.rl` `minor = 1` and permits `TaskSpawn` workers to call this import under `pthread` TLS).
 - `const <NAME> = <expr>` — Single-pass symbolic `i64` constant declaration (supports decimal/hex literals, unary `-`, binary `+`/`-`/`*`, parentheses `(...)`, and previously declared `const`/`record` symbols via checked `i64` arithmetic; folds into standard `.rl` `ConstI64`, `proof` `lo`/`hi`, and `chan` `cap`/`max` immediates with zero `.rl` binary change).
 - `record <Name> { <field>: <type> ... }` — Single-pass canonical natural-alignment struct byte-offset layout (`u8`/`mask`/`bool` = 1B/align 1; `i64`/`f64` = 8B/align 8), binding `<Name>.<field>`, `<Name>.ALIGN`, and `<Name>.SIZE` (padded to `<Name>.ALIGN`) as symbolic `const` values (e.g., `Lead.id`, `Lead.amount_cents`, `Lead.SIZE`).
@@ -212,6 +212,7 @@ All kernel FDs `>= 3` are isolated inside a program-owned 1,024-entry atomic Vir
 - `ChanTrySend` (`0x86`): `ChanTrySend i64x1 a=<chan_slot> b=<$val_i64|src_region_slot>` (`0=ok`, `-11=EAGAIN`, `-32=EPIPE`; non-blocking).
 - `ChanRecv` (`0x87`): `ChanRecv i64x1 a=<chan_slot> b=<0|dst_region_slot>` (`1=got`, `0=closed`; scalar reads value via `ChanRecvVal`; region requires `dst_region_slot` in `Moved` state via `RegionDrop`, transitioning `Moved -> Owned`).
 - `ChanTryRecv` (`0x88`): `ChanTryRecv i64x1 a=<chan_slot> b=<0|dst_region_slot>` (`1=got`, `0=closed`, `-11=EAGAIN`).
+- `ChanRecvRes` (`0x94`), `ChanTryRecvRes` (`0x95`, both post-`v1.0`): `ChanRecvRes i64x1 a=<chan_slot> b=<dst_region_slot>`, only for a region channel: as `ChanRecv` and `ChanTryRecv`, but when the system refuses the memory for the region the result is `-12` (`ENOMEM`) and not trap 74. The item then stays in the channel; the region is `Owned` and empty.
 - `ChanRecvVal` (`0x89`): `ChanRecvVal i64x1 a=0 b=0` — Reads thread-private last received `I64` scalar payload.
 - `ChanClose` (`0x8A`): `ChanClose i64x1 a=<chan_slot> b=0` — Idempotently closes channel and wakes waiters.
 - `ChanBindEventfd` (`0x8C`): `ChanBindEventfd i64x1 a=<chan_slot> b=$evfd` (requires `cap TASK|NET`; binds `SysEventfd` VFD so `ChanSend`/`ChanTrySend`/`ChanClose` wakes `SysEpollWait`; `-1` unbinds).
@@ -226,7 +227,7 @@ Worker `Func`s MUST have `func_region_effect` touching NO `Input`/`Output` regio
 ### 6.3 Foreign Function Interface (`cap FFI`)
 - `FfiBuf` (`0x91`): `FfiBuf i64x1 a=<slot> b=<ptr_ro|ptr_nul|ptr_mut> c=$off_i64 d=$len_i64`
   - `ptr_ro` / `ptr_nul` REQUIRE `RegionLease` on `<slot>` (`U8`) BEFORE `FfiBuf` and `RegionEndLease` AFTER `FfiCall`.
-  - `ptr_nul` REQUIRES `len >= 1`, `region[off + len - 1] == 0`, and no interior NUL bytes.
+  - `ptr_nul` REQUIRES `len >= 1`, `arena[off + len - 1] == 0`, and no interior NUL bytes.
   - `ptr_mut` REQUIRES `<slot>` (`U8` or `I64`, `Plain`/`Output`) to be `Owned` and NOT leased; never alias two `ptr_mut` or `ptr_ro`+`ptr_mut` on the same slot in one `FfiCall`.
   - C `NULL` sentinel (allowed for `ptr_ro`/`ptr_mut`, NOT `ptr_nul`): `off = -1`, `len = 0`.
 - `FfiCall` (`0x92`): `FfiCall <i64x1|f64x1> a=<ffi_id> b=<$a0|none> c=<$a1|none> d=<$a2|none>` (use `i64x1` for `void` return, yielding `0`).
@@ -248,7 +249,7 @@ Multi-module programs split reusable functions, regions, and channels into separ
 
 - **Directives** (in header section):
   - `export func <name> <local_fid>` / `import func <name> <local_fid>`
-  - `export region <name> <local_slot>` / `import region <name> <local_slot>`
+  - `export arena <name> <local_slot>` / `import arena <name> <local_slot>`
   - `export chan <name> <local_chan_slot>` / `import chan <name> <local_chan_slot>`
 - **Imported stubs**: Imported functions still declare `proof <k> rule=func_sig` (and `func_region_effect` matching the exporter) in the importing module, but have NO `Func`..`End` body in the importer.
 - **Ordering & Entry**: Order modules **library-first, entry-last**. When `entry` is omitted, the last module's final local `Func` is the 0-arity entry function; pass `entry: "<export_name>"` to select any exported 0-arity function.

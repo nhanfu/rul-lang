@@ -1,0 +1,489 @@
+# rux/x6/oflow.rux: the control flow rewrites of the optimizing x86_64 code generator.
+#
+# ifconvert (after x6/oopt, before x6/oloop): an If whose arms are a few instructions that cannot trap and
+# write nothing but vregs runs both arms and picks each result with a cmov (I_SEL), so an unpredictable
+# condition costs no branch.
+# branches (after x6/oloop, before x6/ora): a branch over a jump becomes one branch, a jump to a jump goes
+# to the end of the chain, a jump to the next instruction and code that nothing reaches are removed.
+use x6.defs
+use x6.base
+use x6.ocom
+use x6.oopt
+use x6.oloop
+
+# instructions of one arm, constants not counted
+const MAX_ARM = 5
+# vregs the two arms may write
+const MAX_DEFS = 12
+
+fn jumps(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_JMP || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC || op == ocom::I_SWITCH || op == ocom::I_CASE)
+}
+
+# r_lab[l] = the number of jumps and branches to label l
+fn label_refs(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
+  let nl = r_globals[ocom::G_NLAB]
+  if len(r_lab) < nl + 1 {
+    grow(r_lab, nl + 1 - len(r_lab))
+  }
+  var l = 0
+  while l < nl {
+    r_lab[l] = 0
+    l = l + 1
+  }
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if jumps(r_ir[i * 8]) == 1 {
+      let to = r_ir[i * 8 + 4]
+      r_lab[to] = r_lab[to] + 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# remove the labels nothing jumps to; r_lab from label_refs
+fn unused(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
+  var i = 0
+  var n = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_LABEL {
+      if r_lab[r_ir[i * 8 + 4]] == 0 {
+        oopt::drop(r_ir, i)
+        n = n + 1
+      }
+    }
+    i = i + 1
+  }
+  return n
+}
+
+# the first instruction from i on that is not a NOP, or G_NIR
+fn skip(r_globals: arena i64, r_ir: arena i64, i: i64) -> i64 {
+  var j = i
+  while j < r_globals[ocom::G_NIR] {
+    if r_ir[j * 8] != ocom::I_NOP {
+      break
+    }
+    j = j + 1
+  }
+  return j
+}
+
+# 1 when instruction i may run although its arm is not taken
+fn safe(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_NOP || op == ocom::I_CONST || op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_CMP || op == ocom::I_NOT || op == ocom::I_CAST || op == ocom::I_RLEN || op == ocom::I_SEL)
+}
+
+# the end of the arm that starts at `from`: its first instruction that is not safe, or -1 when it is too long
+fn arm_end(r_globals: arena i64, r_ir: arena i64, from: i64) -> i64 {
+  var i = from
+  var cost = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    if safe(op) == 0 {
+      return i
+    }
+    if op != ocom::I_NOP && op != ocom::I_CONST {
+      cost = cost + 1
+      if MAX_ARM < cost {
+        return -1
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# r_list: 4 words per vreg an arm writes: the vreg, its name in the then arm, in the else arm (-1 none),
+# and 1 when its value is read outside the arm that writes it
+fn listed(r_list: arena i64, n: i64, v: i64) -> i64 {
+  var k = 0
+  while k < n {
+    if r_list[k * 4] == v {
+      return k
+    }
+    k = k + 1
+  }
+  return n
+}
+
+# add the vregs written in [from, to); returns the new count, above MAX_DEFS when there are too many
+fn writes(r_ir: arena i64, r_list: arena i64, n: i64, from: i64, to: i64) -> i64 {
+  var i = from
+  var c = n
+  while i < to {
+    let d = r_ir[i * 8 + 1]
+    if -1 < d {
+      if listed(r_list, c, d) == c {
+        if c <= MAX_DEFS {
+          if len(r_list) < c * 4 + 4 {
+            grow(r_list, c * 4 + 4 - len(r_list))
+          }
+          r_list[c * 4] = d
+          r_list[c * 4 + 1] = -1
+          r_list[c * 4 + 2] = -1
+          r_list[c * 4 + 3] = 0
+          c = c + 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  return c
+}
+
+# the reads of v in [from, to); -1 when one comes before the arm has written v
+fn reads(r_ir: arena i64, r_use: arena i64, v: i64, from: i64, to: i64) -> i64 {
+  var i = from
+  var c = 0
+  var written = 0
+  while i < to {
+    var k = 0
+    while k < 4 {
+      if ocom::use_at(r_ir, r_use, i, k) == v {
+        if written == 0 {
+          return -1
+        }
+        c = c + 1
+      }
+      k = k + 1
+    }
+    if r_ir[i * 8 + 1] == v {
+      written = 1
+    }
+    i = i + 1
+  }
+  return c
+}
+
+# copy the arm [from, to) to r_out under names of its own; `side` is the word of r_list that holds them
+fn arm(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_out: arena i64, r_list: arena i64, n: i64, from: i64, to: i64, side: i64) -> i64 {
+  var i = from
+  while i < to {
+    if r_ir[i * 8] != ocom::I_NOP {
+      let at = oloop::copy(r_globals, r_ir, r_out, i)
+      var k = 0
+      while k < 4 {
+        let u = ocom::use_at(r_ir, r_use, i, k)
+        if -1 < u {
+          let e = listed(r_list, n, u)
+          if e < n {
+            if -1 < r_list[e * 4 + side] {
+              ocom::set_use(r_out, at, k, r_list[e * 4 + side])
+            }
+          }
+        }
+        k = k + 1
+      }
+      let d = r_ir[i * 8 + 1]
+      if -1 < d {
+        let e = listed(r_list, n, d)
+        if r_list[e * 4 + side] < 0 {
+          r_list[e * 4 + side] = oloop::fresh(r_globals, r_vi)
+        }
+        r_out[at * 8 + 1] = r_list[e * 4 + side]
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn emit(r_globals: arena i64, r_ir: arena i64, r_out: arena i64, i: i64, op: i64, d: i64) -> i64 {
+  let at = oloop::copy(r_globals, r_ir, r_out, i)
+  r_out[at * 8] = op
+  r_out[at * 8 + 1] = d
+  r_out[at * 8 + 2] = -1
+  r_out[at * 8 + 3] = -1
+  r_out[at * 8 + 4] = 0
+  r_out[at * 8 + 5] = 0
+  r_out[at * 8 + 6] = -1
+  r_out[at * 8 + 7] = -1
+  return at
+}
+
+# convert the If whose branch is at i; returns 1 when it did. r_vi holds the counts of x6/oopt, r_lab the
+# references of the labels.
+fn convert(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_lab: arena i64, r_out: arena i64, r_list: arena i64, i: i64) -> i64 {
+  let op = r_ir[i * 8]
+  let other = r_ir[i * 8 + 4]
+  let a0 = i + 1
+  let a1 = arm_end(r_globals, r_ir, a0)
+  if a1 < 0 {
+    return 0
+  }
+  # without an Else: the label of the branch follows the arm
+  var b0 = a1
+  var b1 = a1
+  var last = a1
+  var join = -1
+  if r_ir[a1 * 8] == ocom::I_LABEL {
+    if r_ir[a1 * 8 + 4] != other || r_lab[other] != 1 {
+      return 0
+    }
+  } else {
+    if r_ir[a1 * 8] != ocom::I_JMP {
+      return 0
+    }
+    join = r_ir[a1 * 8 + 4]
+    let p = skip(r_globals, r_ir, a1 + 1)
+    if p == r_globals[ocom::G_NIR] {
+      return 0
+    }
+    if r_ir[p * 8] != ocom::I_LABEL || r_ir[p * 8 + 4] != other || r_lab[other] != 1 {
+      return 0
+    }
+    b0 = p + 1
+    b1 = arm_end(r_globals, r_ir, b0)
+    if b1 < 0 {
+      return 0
+    }
+    if r_ir[b1 * 8] != ocom::I_LABEL || r_ir[b1 * 8 + 4] != join {
+      return 0
+    }
+    last = b1
+  }
+  var n = writes(r_ir, r_list, 0, a0, a1)
+  n = writes(r_ir, r_list, n, b0, b1)
+  if MAX_DEFS < n {
+    return 0
+  }
+  # which of the values leave their arm
+  var picks = 0
+  var e = 0
+  while e < n {
+    let v = r_list[e * 4]
+    let in_a = reads(r_ir, r_use, v, a0, a1)
+    let in_b = reads(r_ir, r_use, v, b0, b1)
+    if in_a < 0 || in_b < 0 || in_a + in_b != r_vi[v * 8 + ocom::V_USES] {
+      r_list[e * 4 + 3] = 1
+      picks = picks + 1
+    }
+    e = e + 1
+  }
+  if MAX_ARM < picks {
+    return 0
+  }
+  # the condition under which the else arm is taken: x, y, and the cmov byte
+  var x = r_ir[i * 8 + 2]
+  var y = 0
+  var flags = ocom::F_IMM
+  var cc = 0x44
+  if op == ocom::I_BRNZ {
+    cc = 0x45
+  }
+  if op == ocom::I_JCC {
+    # a compare of two f64 has no cmov form here
+    if (r_ir[i * 8 + 5] & ocom::F_FLOAT) != 0 {
+      return 0
+    }
+    y = r_ir[i * 8 + 3]
+    flags = r_ir[i * 8 + 5] & ocom::F_IMM
+    cc = 0x40 | ((r_ir[i * 8 + 5] >> 8) & 15)
+  }
+  r_globals[ocom::G_NOUT] = 0
+  # a pick may write what the condition reads
+  if 1 < picks {
+    let ex = listed(r_list, n, x)
+    if ex < n {
+      let tx = oloop::fresh(r_globals, r_vi)
+      let at = emit(r_globals, r_ir, r_out, i, ocom::I_MOV, tx)
+      r_out[at * 8 + 2] = x
+      x = tx
+    }
+    if flags == 0 {
+      let ey = listed(r_list, n, y)
+      if ey < n {
+        let ty = oloop::fresh(r_globals, r_vi)
+        let at = emit(r_globals, r_ir, r_out, i, ocom::I_MOV, ty)
+        r_out[at * 8 + 2] = y
+        y = ty
+      }
+    }
+  }
+  arm(r_globals, r_ir, r_use, r_vi, r_out, r_list, n, a0, a1, 1)
+  arm(r_globals, r_ir, r_use, r_vi, r_out, r_list, n, b0, b1, 2)
+  e = 0
+  while e < n {
+    if r_list[e * 4 + 3] == 1 {
+      let v = r_list[e * 4]
+      let at = emit(r_globals, r_ir, r_out, i, ocom::I_SEL, v)
+      r_out[at * 8 + 2] = x
+      r_out[at * 8 + 3] = y
+      r_out[at * 8 + 5] = flags | (cc << 8)
+      r_out[at * 8 + 6] = v
+      if -1 < r_list[e * 4 + 2] {
+        r_out[at * 8 + 6] = r_list[e * 4 + 2]
+      }
+      r_out[at * 8 + 7] = v
+      if -1 < r_list[e * 4 + 1] {
+        r_out[at * 8 + 7] = r_list[e * 4 + 1]
+      }
+    }
+    e = e + 1
+  }
+  if -1 < join {
+    if 1 < r_lab[join] {
+      oloop::copy(r_globals, r_ir, r_out, last)
+    }
+  }
+  oloop::splice(r_globals, r_ir, r_out, i, last)
+  return 1
+}
+
+fn ifconvert(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_lab: arena i64, r_out: arena i64, r_list: arena i64) -> i64 {
+  var done = 0
+  var more = 1
+  while more == 1 {
+    more = 0
+    label_refs(r_globals, r_ir, r_lab)
+    unused(r_globals, r_ir, r_lab)
+    oopt::count(r_globals, r_ir, r_use, r_vi)
+    var i = 0
+    while i < r_globals[ocom::G_NIR] {
+      let op = r_ir[i * 8]
+      if op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC {
+        if convert(r_globals, r_ir, r_use, r_vi, r_lab, r_out, r_list, i) == 1 {
+          more = 1
+          done = 1
+          label_refs(r_globals, r_ir, r_lab)
+          oopt::count(r_globals, r_ir, r_use, r_vi)
+        }
+      }
+      i = i + 1
+    }
+  }
+  if done == 1 {
+    oopt::cleanup(r_globals, r_ir, r_use, r_vi)
+  }
+  return 0
+}
+
+# r_lab[l] = the instruction of label l
+fn label_at(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_LABEL {
+      r_lab[r_ir[i * 8 + 4]] = i
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the label a jump to `to` ends at
+fn final(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64, to: i64) -> i64 {
+  var l = to
+  var hops = 0
+  while hops < 8 {
+    var p = r_lab[l]
+    while p < r_globals[ocom::G_NIR] {
+      if r_ir[p * 8] != ocom::I_NOP && r_ir[p * 8] != ocom::I_LABEL {
+        break
+      }
+      p = p + 1
+    }
+    if p == r_globals[ocom::G_NIR] {
+      return l
+    }
+    if r_ir[p * 8] != ocom::I_JMP {
+      return l
+    }
+    if r_ir[p * 8 + 4] == l {
+      return l
+    }
+    l = r_ir[p * 8 + 4]
+    hops = hops + 1
+  }
+  return l
+}
+
+# 1 when label `to` is among the labels right before the next instruction after i
+fn falls(r_globals: arena i64, r_ir: arena i64, i: i64, to: i64) -> i64 {
+  var p = i + 1
+  while p < r_globals[ocom::G_NIR] {
+    let op = r_ir[p * 8]
+    if op == ocom::I_LABEL {
+      if r_ir[p * 8 + 4] == to {
+        return 1
+      }
+    } else {
+      if op != ocom::I_NOP {
+        return 0
+      }
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+fn branches(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
+  var changed = 1
+  var rounds = 0
+  while changed == 1 && rounds < 4 {
+    changed = 0
+    rounds = rounds + 1
+    label_refs(r_globals, r_ir, r_lab)
+    if 0 < unused(r_globals, r_ir, r_lab) {
+      changed = 1
+    }
+    # what follows a jump or a return up to the next label is not reached
+    var i = 0
+    var dead = 0
+    while i < r_globals[ocom::G_NIR] {
+      let op = r_ir[i * 8]
+      if op == ocom::I_LABEL {
+        dead = 0
+      }
+      if dead == 1 && op != ocom::I_NOP {
+        oopt::drop(r_ir, i)
+        changed = 1
+      }
+      if op == ocom::I_JMP || op == ocom::I_RET {
+        dead = 1
+      }
+      i = i + 1
+    }
+    label_at(r_globals, r_ir, r_lab)
+    i = 0
+    while i < r_globals[ocom::G_NIR] {
+      let op = r_ir[i * 8]
+      if jumps(op) == 1 {
+        let to = final(r_globals, r_ir, r_lab, r_ir[i * 8 + 4])
+        if to != r_ir[i * 8 + 4] {
+          r_ir[i * 8 + 4] = to
+          changed = 1
+        }
+      }
+      if op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC {
+        let k = skip(r_globals, r_ir, i + 1)
+        if k < r_globals[ocom::G_NIR] {
+          if r_ir[k * 8] == ocom::I_JMP {
+            if falls(r_globals, r_ir, k, r_ir[i * 8 + 4]) == 1 {
+              if op == ocom::I_JCC {
+                r_ir[i * 8 + 5] = r_ir[i * 8 + 5] ^ 0x100
+              } else {
+                r_ir[i * 8] = ocom::I_BRZ
+                if op == ocom::I_BRZ {
+                  r_ir[i * 8] = ocom::I_BRNZ
+                }
+              }
+              r_ir[i * 8 + 4] = r_ir[k * 8 + 4]
+              oopt::drop(r_ir, k)
+              changed = 1
+            }
+          }
+        }
+      }
+      if op == ocom::I_JMP {
+        if falls(r_globals, r_ir, i, r_ir[i * 8 + 4]) == 1 {
+          oopt::drop(r_ir, i)
+          changed = 1
+        }
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}

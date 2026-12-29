@@ -6,6 +6,7 @@
 # every program: stdout and exit code of the native binary from `rul build` (<name>.stdout, <name>.exit).
 # A program with a <name>.refused golden must be refused by vfy with that line; the backend then gets
 # the unverified image, so that its own run-time check is still compared.
+# A program with a <name>.backend golden passes vfy, and the backend must refuse it with exactly that line (exit 2).
 # A program the backend does not cover (`ERR unsupported opcode`, exit 2) is "not ported", not "different".
 # Needs rux/build (rux/bootstrap.sh) and node. Usage: rux/wasm/check_wasm.sh
 set -u
@@ -20,7 +21,7 @@ trap 'rm -rf "$T"' EXIT
 (cd "$S" && "$B/rux" wasm.rux "--lib=$R/stdlib" < "$S/wasm.rux" > "$T/be.rul") && "$B/asm" < "$T/be.rul" > "$T/be.rl" && \
   "$B/vfy" < "$T/be.rl" > "$T/be.vrl" && "$B/x64" < "$T/be.vrl" > "$T/wasmbe" && chmod +x "$T/wasmbe" \
   || { echo "backend build failed"; exit 1; }
-same=0; diff=0; np=0
+same=0; diff=0; np=0; traps=0
 for t in "$S"/tests/*.rul; do
   name=$(basename "$t" .rul)
   A=$S/tests/$name.args; I=$S/tests/$name.stdin
@@ -40,6 +41,11 @@ for t in "$S"/tests/*.rul; do
     diff=$((diff+1)); echo "DIFF $name: front end: $(head -n 1 "$d/err")"; continue
   fi
   "$T/wasmbe" < "$d/p.vrl" > "$d/p.wasm" 2> "$d/werr"; bc=$?
+  if [ -f "$G/$name.backend" ]; then
+    if [ "$bc" = 2 ] && [ ! -s "$d/p.wasm" ] && cmp -s "$d/werr" "$G/$name.backend"; then same=$((same+1))
+    else diff=$((diff+1)); echo "DIFF $name: the backend must refuse it, exit $bc: $(head -n 1 "$d/werr")"; fi
+    continue
+  fi
   if [ "$bc" = 2 ] && grep -q '^ERR unsupported' "$d/werr"; then
     np=$((np+1)); echo "NOTPORTED $name: $(head -n 1 "$d/werr")"; continue
   fi
@@ -53,9 +59,17 @@ for t in "$S"/tests/*.rul; do
     *)
       "$NODE" "$S/run.js" "$d/p.wasm" -- $args < "$stdin" > "$d/node.out" 2> "$d/nerr"; got=$?
       want=$(cat "$G/$name.exit")
+      # a trap (70 to 77) says on stderr which one it is, with the line that the native binary writes
+      case $got in 7[0-7])
+        "$B/x64" < "$d/p.vrl" > "$d/native" && chmod +x "$d/native" && "$d/native" $args < "$stdin" > /dev/null 2> "$d/nat.err"
+        if ! grep -q "^trap $got: " "$d/nerr" || ! cmp -s "$d/nat.err" "$d/nerr"; then
+          diff=$((diff+1)); echo "DIFF $name: no line of trap $got: $(head -n 1 "$d/nerr")"; continue
+        fi
+        traps=$((traps+1)) ;;
+      esac
       if [ "$want" = "$got" ] && cmp -s "$G/$name.stdout" "$d/node.out"; then same=$((same+1))
       else diff=$((diff+1)); echo "DIFF $name: oracle exit=$want node exit=$got"; fi ;;
   esac
 done
-echo "programs: $same same, $diff different, $np not ported"
+echo "programs: $same same, $diff different, $np not ported; $traps traps with their line"
 [ $diff -eq 0 ]

@@ -7,7 +7,7 @@ Produced by `sh rux/check_rux_zig.sh` (full run). The raw list of accepted wrong
 Mutations of every tests/rux program: drop, raise, zero or set to 1000001 each `@bound(N)`; move the first region declaration to the end; change an `effects(...)` group; `cap NONE`; `cap auto`; delete a drop/move/new/free/grow line. Each mutant is run with checks and with `--no-check`, and compared on stdout, stderr and exit status.
 
 - mutants: 347, runs: 694, same: 692 (accepted 533, rejected 159), different: 0.
-- 2 runs where rux exits 71 with no message on a `--no-check` mutant of err_ffi_form (the extern call with a malformed argument); rux-zig reports the form error. This is a rux defect; it is counted as `rux_crashes`, not hidden.
+- 2 runs where rux exits 71 with no message on a `--no-check` mutant of err_ffi_form (the extern call with a malformed argument); rux-zig reports the form error. This was a rux defect, counted as `rux_crashes`; it is fixed since (2026-12-28, test `err_ffi_form_nocheck`), so the count is 0 now.
 - Divergences found by this step and fixed in rux-zig (each is now also a unit test or a gate case): loop and index bound above 1000000 (position at the number, `--no-check` skips it), `move` error position and detail, break/continue outside a loop and unknown labels under `--no-check` (nothing is emitted), conditional break inside a lease, duplicate and far-apart switch cases under `--no-check`, `let` assignment, no-`entry` and x64 float errors under `--no-check`, the `cap` warning, FFI under an explicit cap (rux does not check it), the order of the index proof label in a store.
 
 ## B. Proof-line mutants (the verifier must reject wrong proofs)

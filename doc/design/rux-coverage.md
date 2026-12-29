@@ -75,20 +75,20 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | RegionEndLease | end of a `lease` block | ffi_sha |
 | RegionMove | `move(src, dst)` | regmove |
 | RegionDrop | `drop(r)` | chan_region |
-| RegionColumn | kernel fn: `col(region[, len])` on an f64 region; on a `bool` region `col` (maskx8), `col4` (maskx4), `col1` (maskx1, vfy rejects it) | kernel_region |
-| RegionColumnStore | kernel fn: `store_col(region[, len], v)`; on a `bool` region the lane of the last `col`, `col4` or `col1` (8 when none) | kernel_region |
+| RegionColumn | kernel fn: `col(arena[, len])` on an f64 region; on a `bool` region `col` (maskx8), `col4` (maskx4), `col1` (maskx1, vfy rejects it) | kernel_region |
+| RegionColumnStore | kernel fn: `store_col(arena[, len], v)`; on a `bool` region the lane of the last `col`, `col4` or `col1` (8 when none) | kernel_region |
 | SysArgc | `sys_argc()` | x64_io |
-| SysArgv | `sys_argv(i, region, off, max)` | x64_io |
-| SysOpenAt | `sys_open_at(dirfd, region, off, len, flags, mode)` | sys_auto |
-| SysRead | `sys_read(fd, region, off, len)` | x64_io |
-| SysWrite | `sys_write(fd, region, off, len)` | x64_io |
+| SysArgv | `sys_argv(i, arena, off, max)` | x64_io |
+| SysOpenAt | `sys_open_at(dirfd, arena, off, len, flags, mode)` | sys_auto |
+| SysRead | `sys_read(fd, arena, off, len)` | x64_io |
+| SysWrite | `sys_write(fd, arena, off, len)` | x64_io |
 | SysClose | `sys_close(fd)` | chan_eventfd |
 | SysStat | `sys_stat`, `sys_fstat` | sys_auto |
 | SysClockGettime | `sys_clock(id)` | sys_auto |
 | SysExit | `sys_exit(code)` | c_export_exit |
 | SysSocket | `sys_socket(d, t, p)` | net_epoll |
 | SysSetsockopt | `sys_setsockopt(...)` | net_epoll |
-| SysBind | `sys_bind(fd, region, off, len)` | net_epoll |
+| SysBind | `sys_bind(fd, arena, off, len)` | net_epoll |
 | SysListen | `sys_listen(fd, backlog)` | net_epoll |
 | SysAccept | `sys_accept(...)` | net_epoll |
 | SysConnect | `sys_connect(...)` | net_epoll |
@@ -103,6 +103,8 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | ChanRecv | `recv(ch)` | chan_region |
 | ChanTryRecv | `try_recv(ch)` | chan_try |
 | ChanRecvVal | `recv_val(ch)` | chan_try |
+| ChanRecvRes | `res_recv(ch, region)` | res_chan_region |
+| ChanTryRecvRes | `res_try_recv(ch, region)` | res_chan_region |
 | ChanClose | `close(ch)` | chan_try |
 | SysEventfd | `sys_eventfd(init, flags)` | chan_eventfd |
 | ChanBindEventfd | `bind_eventfd(ch, fd)` | chan_eventfd |
@@ -113,6 +115,16 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | FfiBuf | `ro(r, off, len)`, `mut(r, off, len)` in an extern call | ffi_sha |
 | FfiCall | `extern "lib" fn NAME(...)` call | ffi_worker_safe |
 | FailExit | a failed `requires`, `ensures` or `invariant` (no source form of its own) | contract_nocap_fail |
+| MulHiU | `mul_high_u(a, b)` | v12_wide |
+| DivU | `div_u(a, b)` | v12_wide |
+| RemU | `rem_u(a, b)` | v12_wide |
+| LoadLE32 | `load_le32(r, i)` | v12_wide |
+| LoadLE64 | `load_le64(r, i)` | v12_wide |
+| LoadBE32 | `load_be32(r, i)` | v12_wide |
+| RotR32 | `rotr32(x, n)` | v12_wide |
+| FindByte | `find_byte(r, from, to, byte)` | v12_scan |
+| CountByte | `count_byte(r, from, to, byte)` | v12_scan |
+| FindByte3 | `find_byte3(r, from, to, set)`, the three bytes in the low 24 bits of `set` | v12_scan |
 
 ## Directives
 
@@ -146,7 +158,7 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | block_sig | `rule=block_sig` | `if c @sig(i64) { a } else { b }` as an expression (`If proof=k`, `Else a`, `$x = End b`); `f64` too | value_if |
 | loop_bound | `rule=loop_bound` | `while c @bound(N)` | showcase |
 | func_sig | `rule=func_sig` | every `fn` | showcase |
-| region_decl | `rule=region_decl` | `region` declaration | showcase |
+| region_decl | `rule=region_decl` | `arena` declaration | showcase |
 | region_index_in_bounds | `rule=region_index_in_bounds` | `r[i] @bound(N)` on a load or a store (`i` a constant or `x & MASK`, `N` at most the declared `min`; vfy decides) | index_bound |
 | func_region_effect | `^func_region_effect` | `effects(...)`, footprint | showcase |
 | const_data_seg | `^data ` | `data` group | showcase |

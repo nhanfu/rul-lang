@@ -6,6 +6,7 @@ use rul.opcode
 use x6.defs
 use x6.base
 use x6.colf
+use x6.colkern
 use x6.gen
 use x6.pe
 use x6.rt
@@ -22,10 +23,9 @@ const RT_UNB = 2456
 const RT_SHLAND = 3840
 const RT_SHSTK = 3848
 const RT_SHCHSZ = 3880
-const RT_COLN = 16400
-const RTE_UNBIND = 6619
-const RTE_SH_LINK = 7144
-const RTE_SH_RECLAIM = 6821
+const RTE_UNBIND = 7527
+const RTE_SH_LINK = 8052
+const RTE_SH_RECLAIM = 7729
 # shared object: data slots at file offsets, code starts at SH_HDRSZ. SH_LOCK: the lock word of the list of
 # per-thread blocks (rt_sh_reclaim, rt_sh_link), SH_LOCK + 8 its head. SH_TPOFF: the offset from the thread pointer of
 # the TLS word that holds this thread's runtime block, written by the loader (R_X86_64_TPOFF64). SH_TLS: the PT_TLS
@@ -41,7 +41,7 @@ K_ARG_USE = "ERR unsupported argument (usage: x64 [--shared] [--report])"
 }
 
 # sh_unbind(): rt_unbind, with rax kept (the result or the trap code)
-fn sh_unbind(r_out: region u8, r_globals: region i64) -> i64 {
+fn sh_unbind(r_out: arena u8, r_globals: arena i64) -> i64 {
   base::e1(r_out, r_globals, "0x50")
   gen::rtcall(r_out, r_globals, "RTE_UNBIND")
   base::e1(r_out, r_globals, "0x58")
@@ -51,9 +51,10 @@ fn sh_unbind(r_out: region u8, r_globals: region i64) -> i64 {
 # sh_trap(): the target of every trap of a library, eax = trap code. In the thread that called the export: the export
 # gives back the buffers of the library and returns the code as its status (falls into the shared epilogue, which must
 # follow). In a task: the process ends with
-# the code, as in an executable; the export's frame belongs to another thread. r15 = 0 while sh_init has no block yet:
+# the line `trap NN: ...` on stderr and the code, as in an executable; the export's frame belongs to another thread. A
+# trap that becomes a status writes nothing: stderr belongs to the host. r15 = 0 while sh_init has no block yet:
 # the trap is then in sh_init itself, and rbp is still the wrapper's frame.
-fn sh_trap(r_out: region u8, r_globals: region i64) -> i64 {
+fn sh_trap(r_out: arena u8, r_globals: arena i64) -> i64 {
   r_globals[defs::G_SHTRAP] = base::pos(r_globals)
   base::eh(r_out, r_globals, "0x4D85FF", 3)
   let j0 = base::jcc(r_out, r_globals, "0x84")
@@ -62,8 +63,7 @@ fn sh_trap(r_out: region u8, r_globals: region i64) -> i64 {
   base::e1(r_out, r_globals, 0)
   let j1 = base::jcc(r_out, r_globals, "0x84")
   base::eh(r_out, r_globals, "0x89C7", 2)
-  base::eh(r_out, r_globals, "0xB8E7000000", 5)
-  base::eh(r_out, r_globals, "0x0F05", 2)
+  base::trap_stub(r_out, r_globals)
   base::patch_here(r_out, r_globals, j1)
   base::ldg(r_out, r_globals, 5, "RT_SHLAND")
   base::eh(r_out, r_globals, "0x488D65D8", 4)
@@ -75,7 +75,7 @@ fn sh_trap(r_out: region u8, r_globals: region i64) -> i64 {
 }
 
 # shared epilogue: pop r15, r14, r13, r12, rbx, rbp; ret (rsp must be rbp-40 on entry)
-fn sh_epi(r_out: region u8, r_globals: region i64) -> i64 {
+fn sh_epi(r_out: arena u8, r_globals: arena i64) -> i64 {
   r_globals[G_SHEPI] = base::pos(r_globals)
   base::eh(r_out, r_globals, "0x415F415E415D415C", 8)
   base::eh(r_out, r_globals, "0x5B5DC3", 3)
@@ -84,13 +84,13 @@ fn sh_epi(r_out: region u8, r_globals: region i64) -> i64 {
 
 # sh_rip(slot, extra): rel32 to the data slot at file offset `slot`; the instruction ends `extra`
 # bytes after the rel32
-fn sh_rip(r_out: region u8, r_globals: region i64, slot: i64, extra: i64) -> i64 {
+fn sh_rip(r_out: arena u8, r_globals: arena i64, slot: i64, extra: i64) -> i64 {
   base::e4(r_out, r_globals, slot - ((base::pos(r_globals) + 4) + extra))
   return 0
 }
 
 # sh_mrbp(op, reg, disp): <rex> op modrm(10 reg 101) disp32, i.e. a 64-bit access to [rbp+disp]
-fn sh_mrbp(r_out: region u8, r_globals: region i64, op: i64, reg: i64, disp: i64) -> i64 {
+fn sh_mrbp(r_out: arena u8, r_globals: arena i64, op: i64, reg: i64, disp: i64) -> i64 {
   base::e1(r_out, r_globals, ((reg >> 3) * 4) + "0x48")
   base::e1(r_out, r_globals, op)
   base::e1(r_out, r_globals, ((reg & 7) << 3) | "0x85")
@@ -99,7 +99,7 @@ fn sh_mrbp(r_out: region u8, r_globals: region i64, op: i64, reg: i64, disp: i64
 }
 
 # sh_xmm(j, disp): movsd [rbp+disp], xmm<j>
-fn sh_xmm(r_out: region u8, r_globals: region i64, j: i64, disp: i64) -> i64 {
+fn sh_xmm(r_out: arena u8, r_globals: arena i64, j: i64, disp: i64) -> i64 {
   base::eh(r_out, r_globals, "0xF20F11", 3)
   base::e1(r_out, r_globals, (j << 3) | "0x85")
   base::e4(r_out, r_globals, disp)
@@ -107,7 +107,7 @@ fn sh_xmm(r_out: region u8, r_globals: region i64, j: i64, disp: i64) -> i64 {
 }
 
 # sh_jmp_epi(): jmp rel32 to the shared epilogue
-fn sh_jmp_epi(r_out: region u8, r_globals: region i64) -> i64 {
+fn sh_jmp_epi(r_out: arena u8, r_globals: arena i64) -> i64 {
   base::e1(r_out, r_globals, "0xE9")
   let n = base::pos(r_globals) + 4
   base::e4(r_out, r_globals, r_globals[G_SHEPI] - n)
@@ -119,7 +119,7 @@ fn sh_jmp_epi(r_out: region u8, r_globals: region i64) -> i64 {
 # of the library, the blocks of ended threads are unmapped (rt_sh_reclaim) and this one is linked (rt_sh_link, which
 # releases the lock); the lock is never held while code that can trap runs. Last, the TLS word gets the block. Returns
 # with r15 = the block.
-fn sh_init(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12: region i64) -> i64 {
+fn sh_init(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_12: arena i64) -> i64 {
   r_globals[G_SHINIT] = base::pos(r_globals)
   base::eh(r_out, r_globals, "0x4531FF", 3)
   rt::mmap(r_out, r_globals, r_12, defs::RT_SIZE, "0x22")
@@ -156,7 +156,7 @@ fn sh_init(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdec
 # sh_regs(): the region descriptors of the declared regions, as the start-up of the executable writes
 # them (base: a fresh mapping; len: min; max; element size). Runs in sh_init with r15 = runtime block.
 # A buffer parameter of an export replaces its base, len and capacity on each call (sh_bind).
-fn sh_regs(r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12: region i64) -> i64 {
+fn sh_regs(r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_12: arena i64) -> i64 {
   var s = 0
   var sz = 0
   loop {
@@ -187,7 +187,7 @@ fn sh_regs(r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_12:
 # Integer arguments are the six registers saved at [rbp-160] (8 bytes each), float arguments the xmm
 # registers saved at [rbp-112]. A buffer parameter (kind 2 buf_ro, 3 buf_mut) takes two integer
 # registers: the pointer at the returned displacement and the byte length 8 bytes above it.
-fn sh_cdisp(r_image: region u8, rec: i64, j: i64) -> i64 {
+fn sh_cdisp(r_image: arena u8, rec: i64, j: i64) -> i64 {
   var i = 0
   var ii = 0
   var fi = 0
@@ -217,7 +217,7 @@ fn sh_cdisp(r_image: region u8, rec: i64, j: i64) -> i64 {
 
 # sh_fail(code): the export returns status `code` (< 0) at once, without running a node. The
 # shared epilogue is entered with rsp = rbp-40 and the result in rax:rdx (reserved and bits 0).
-fn sh_fail(r_out: region u8, r_globals: region i64, code: i64) -> i64 {
+fn sh_fail(r_out: arena u8, r_globals: arena i64, code: i64) -> i64 {
   base::e1(r_out, r_globals, "0xB8")
   base::e4(r_out, r_globals, code)
   base::eh(r_out, r_globals, "0x31D2", 2)
@@ -231,7 +231,7 @@ fn sh_fail(r_out: region u8, r_globals: region i64, code: i64) -> i64 {
 # element size; -3 an element count outside the declared min..max of the region; -4 two buffers
 # whose address ranges overlap (or whose end wraps around). Also refuses (shape 55) an export whose
 # integer arguments do not fit the six integer registers.
-fn sh_checks(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_err: region u8, rec: i64, ca: i64) -> i64 {
+fn sh_checks(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_err: arena u8, rec: i64, ca: i64) -> i64 {
   var j = 0
   var ni = 0
   var k2 = 0
@@ -340,7 +340,7 @@ fn sh_checks(r_image: region u8, r_out: region u8, r_globals: region i64, r_regd
 
 # sh_save(slot, n): before the n-th buffer parameter (0..2) takes `slot`, keep the library's own buffer of the slot in the
 # record n of RT_UNB for rt_unbind: base, length, capacity, and the tag 0x80 | slot (0x40: its RT_OWN bit)
-fn sh_save(r_out: region u8, r_globals: region i64, slot: i64, n: i64) -> i64 {
+fn sh_save(r_out: arena u8, r_globals: arena i64, slot: i64, n: i64) -> i64 {
   var f = 0
   loop {
     break if f == 3
@@ -364,7 +364,7 @@ fn sh_save(r_out: region u8, r_globals: region i64, slot: i64, n: i64) -> i64 {
 # element count, so a new or grow past the caller's buffer traps (r15 = the calling thread's runtime block, so the bind
 # and its record in RT_UNB are the thread's own; the checks of sh_checks have passed).
 # The buffer the slot had is kept (sh_save) and given back when the export returns or traps (rt_unbind).
-fn sh_bind(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, rec: i64, ca: i64) -> i64 {
+fn sh_bind(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, rec: i64, ca: i64) -> i64 {
   var j = 0
   var pd = 0
   var slot = 0
@@ -400,7 +400,7 @@ fn sh_bind(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdec
 # sh_args(rec, ca): the scalar parameters, in order, into the Rul argument registers RDI, RSI, RDX, RCX
 # (buffer parameters are not Rul arguments: the body reads them as regions). Scalars beyond four are
 # not passed, as before.
-fn sh_args(r_image: region u8, r_out: region u8, r_globals: region i64, rec: i64, ca: i64) -> i64 {
+fn sh_args(r_image: arena u8, r_out: arena u8, r_globals: arena i64, rec: i64, ca: i64) -> i64 {
   var j = 0
   var ra = 0
   var d = 0
@@ -429,7 +429,7 @@ fn sh_args(r_image: region u8, r_out: region u8, r_globals: region i64, rec: i64
 }
 
 # sh_bufs(rec, ca): 1 when the export has a buffer parameter
-fn sh_bufs(r_image: region u8, rec: i64, ca: i64) -> i64 {
+fn sh_bufs(r_image: arena u8, rec: i64, ca: i64) -> i64 {
   var j = 0
   var any = 0
   loop {
@@ -443,7 +443,7 @@ fn sh_bufs(r_image: region u8, rec: i64, ca: i64) -> i64 {
 }
 
 # sh_wrap(rec): the C entry of the export whose RLFX record is at input offset `rec`
-fn sh_wrap(r_image: region u8, r_out: region u8, r_globals: region i64, r_patches: region i64, r_regdecl: region i64, r_err: region u8, rec: i64) -> i64 {
+fn sh_wrap(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_patches: arena i64, r_regdecl: arena i64, r_err: arena u8, rec: i64) -> i64 {
   var ca
   var rt
   var fid = base::in16(r_image, rec)
@@ -507,7 +507,7 @@ fn sh_wrap(r_image: region u8, r_out: region u8, r_globals: region i64, r_patche
 }
 
 # sh_emit(): one wrapper per export record; region 10 gets (position, name offset, name length)
-fn sh_emit(r_image: region u8, r_out: region u8, r_globals: region i64, r_patches: region i64, r_regdecl: region i64, r_err: region u8, r_12: region i64) -> i64 {
+fn sh_emit(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_patches: arena i64, r_regdecl: arena i64, r_err: arena u8, r_12: arena i64) -> i64 {
   var k
   var n
   var rec
@@ -542,7 +542,7 @@ fn sh_emit(r_image: region u8, r_out: region u8, r_globals: region i64, r_patche
 
 # col_node(i, mode, rk): evaluate node i for the current element. mode 0 runs in the loop, mode 1
 # after it (only reductions behave differently: accumulate in the loop, fold after it).
-fn col_node(r_image: region u8, r_out: region u8, r_globals: region i64, r_regdecl: region i64, r_err: region u8, r_12: region i64, i: i64, mode: i64, rk: i64) -> i64 {
+fn col_node(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_err: arena u8, r_12: arena i64, i: i64, mode: i64, rk: i64) -> i64 {
   var c117_bb
   var c117_cc
   var c117_done = 0
@@ -728,9 +728,15 @@ fn col_node(r_image: region u8, r_out: region u8, r_globals: region i64, r_regde
     let c117_rdb2 = base::rdisp(c117_a & 65535, 0)
     base::ldn(r_out, r_globals, defs::RCX, c117_b)
     base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLK)
-    base::eh(r_out, r_globals, "0x48C1E003", 4)
-    base::r15op(r_out, r_globals, "0x03", 0, c117_rdb2)
-    base::eh(r_out, r_globals, "0x488908", 3)
+    if base::res(r_regdecl, c117_a & 65535) == 8 {
+      base::eh(r_out, r_globals, "0x48C1E003", 4)
+      base::r15op(r_out, r_globals, "0x03", 0, c117_rdb2)
+      base::eh(r_out, r_globals, "0x488908", 3)
+    } else {
+      # a mask column has 1-byte elements
+      base::r15op(r_out, r_globals, "0x03", 0, c117_rdb2)
+      base::eh(r_out, r_globals, "0x8808", 2)
+    }
     c117_done = 1
   }
   if c117_done == 0 {
@@ -740,7 +746,7 @@ fn col_node(r_image: region u8, r_out: region u8, r_globals: region i64, r_regde
 }
 
 # colfn_has(i): 1 when the Func at node `i` has a RegionColumn or RegionColumnStore in its body
-fn colfn_has(r_image: region u8, r_globals: region i64, r_funcs: region i64, i: i64) -> i64 {
+fn colfn_has(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, i: i64) -> i64 {
   var j
   var hit = 0
   let end = base::ft(r_funcs, base::na(r_image, r_globals, i), 1)
@@ -757,7 +763,7 @@ fn colfn_has(r_image: region u8, r_globals: region i64, r_funcs: region i64, i: 
   return hit
 }
 
-fn colfn_kind(r_image: region u8, r_globals: region i64, r_err: region u8, p0: i64) -> i64 {
+fn colfn_kind(r_image: arena u8, r_globals: arena i64, r_err: arena u8, p0: i64) -> i64 {
   var kind = 0
   let op = base::nop(r_image, r_globals, p0)
   let f64 = base::nelem(r_image, r_globals, p0) == 1
@@ -772,6 +778,9 @@ fn colfn_kind(r_image: region u8, r_globals: region i64, r_err: region u8, p0: i
   let a1 = is_add || is_sub
   if e2 || ((a1 || (is_mul || is_div)) && f64) {
     kind = 1
+  }
+  if kind == 1 && colkern::post(r_image, r_globals, p0) == 1 {
+    kind = 0
   }
   if op == opcode::REDSUM {
     kind = 2
@@ -817,7 +826,7 @@ fn colfn_kind(r_image: region u8, r_globals: region i64, r_err: region u8, p0: i
 }
 
 # colfn_opok(x, first): 1 when absolute node x is a scalar before `first` or an element value
-fn colfn_opok(r_image: region u8, r_globals: region i64, r_err: region u8, x: i64, first: i64) -> i64 {
+fn colfn_opok(r_image: arena u8, r_globals: arena i64, r_err: arena u8, x: i64, first: i64) -> i64 {
   var r = 0
   if x < first {
     r = 1
@@ -829,7 +838,7 @@ fn colfn_opok(r_image: region u8, r_globals: region i64, r_err: region u8, x: i6
 }
 
 # colfn_need(x, fs, first): operand x (function-relative, 0xFFFF = none) must pass colfn_opok
-fn colfn_need(r_image: region u8, r_globals: region i64, r_err: region u8, x: i64, fs: i64, first: i64) -> i64 {
+fn colfn_need(r_image: arena u8, r_globals: arena i64, r_err: arena u8, x: i64, fs: i64, first: i64) -> i64 {
   let goodm = colfn_opok(r_image, r_globals, r_err, x + fs, first) == 1
   if !(goodm || (x == 65535)) {
     base::bad_shape(r_globals, r_err, 22)
@@ -838,7 +847,7 @@ fn colfn_need(r_image: region u8, r_globals: region i64, r_err: region u8, x: i6
 }
 
 # colfn_check(j, fs, first): the operands of element and reduction node j
-fn colfn_check(r_image: region u8, r_globals: region i64, r_err: region u8, j: i64, fs: i64, first: i64) -> i64 {
+fn colfn_check(r_image: arena u8, r_globals: arena i64, r_err: arena u8, j: i64, fs: i64, first: i64) -> i64 {
   if 0 < colfn_kind(r_image, r_globals, r_err, j) {
     let op = base::nop(r_image, r_globals, j)
     let a = base::na(r_image, r_globals, j)
@@ -871,6 +880,15 @@ fn colfn_check(r_image: region u8, r_globals: region i64, r_err: region u8, j: i
       colfn_need(r_image, r_globals, r_err, ab, fs, first)
       colfn_need(r_image, r_globals, r_err, b, fs, first)
     }
+    if c_bin || c_rs || c_sz || c_rcs {
+      var x = fs
+      while x < j {
+        if colfn_kind(r_image, r_globals, r_err, x) == 2 && colkern::reads(r_image, r_globals, j, x - fs) == 1 {
+          base::bad_shape(r_globals, r_err, 22)
+        }
+        x = x + 1
+      }
+    }
   }
   return 0
 }
@@ -879,19 +897,19 @@ fn colfn_check(r_image: region u8, r_globals: region i64, r_err: region u8, j: i
 # ensure_tier0_columnar_bounds). lo is the length key of the first column of the kernel: an explicit
 # node (not 65535) means the length must lie in 0 .. len(sl); the sentinel means the length is the
 # first column's region length, so it must equal len(sl). Otherwise trap with 71.
-fn col_bchk(r_out: region u8, r_globals: region i64, r_12: region i64, lo: i64, sl: i64) -> i64 {
+fn col_bchk(r_out: arena u8, r_globals: arena i64, r_12: arena i64, lo: i64, sl: i64) -> i64 {
   let sent = lo == 65535
   let expl = !sent
   let rd = base::rdisp(sl, 1)
   if expl {
-    base::r15op(r_out, r_globals, "0x8B", 0, "RT_COLN")
+    base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLN)
     base::eh(r_out, r_globals, "0x4885C0", 3)
     base::trap_if(r_out, r_globals, r_12, "0x8C", 71)
     base::r15op(r_out, r_globals, "0x3B", 0, rd)
     base::trap_if(r_out, r_globals, r_12, "0x8F", 71)
   }
   if sent {
-    base::r15op(r_out, r_globals, "0x8B", 0, "RT_COLN")
+    base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLN)
     base::r15op(r_out, r_globals, "0x3B", 0, rd)
     base::trap_if(r_out, r_globals, r_12, "0x85", 71)
   }
@@ -900,7 +918,7 @@ fn col_bchk(r_out: region u8, r_globals: region i64, r_12: region i64, lo: i64, 
 
 # colfn_bounds(i, end, lo): col_bchk for every RegionColumn and RegionColumnStore of the columnar Func
 # at node i (nodes i+1 .. end-1); lo is the length key of the first column (pass 4 of colfn)
-fn colfn_bounds(r_image: region u8, r_out: region u8, r_globals: region i64, r_12: region i64, i: i64, end: i64, lo: i64) -> i64 {
+fn colfn_bounds(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena i64, i: i64, end: i64, lo: i64) -> i64 {
   var j
   var sl
   j = i + 1
@@ -923,7 +941,7 @@ fn colfn_bounds(r_image: region u8, r_out: region u8, r_globals: region i64, r_1
 }
 
 # colfn(i): body and End of the columnar Func at node `i` (its Func node is already emitted)
-fn colfn(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: region i64, r_patches: region i64, r_ctl: region i64, r_fwd: region i64, r_regdecl: region i64, r_err: region u8, r_10: region i64, r_11: region i64, r_12: region i64, i: i64) -> i64 {
+fn colfn(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_ctl: arena i64, r_fwd: arena i64, r_regdecl: arena i64, r_err: arena u8, r_10: arena i64, r_11: arena i64, r_12: arena i64, i: i64) -> i64 {
   var j
   var first
   var rk
@@ -991,7 +1009,7 @@ fn colfn(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: r
     } else {
       base::ldn(r_out, r_globals, defs::RAX, lo)
     }
-    base::stg(r_out, r_globals, defs::RAX, "RT_COLN")
+    base::stg(r_out, r_globals, defs::RAX, defs::RT_COLN)
     colfn_bounds(r_image, r_out, r_globals, r_12, i, end, lo)
   }
   # pass 5: the accumulators of each reduction start at +0.0 (ReduceSum), -inf (ReduceMax) and +inf
@@ -1016,11 +1034,22 @@ fn colfn(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: r
     j = j + 1
   }
   # pass 6: the element loop, k = 0 .. len-1
-  base::movi(r_out, r_globals, defs::RAX, 0)
-  base::r15op(r_out, r_globals, "0x89", 0, defs::RT_COLK)
+  # The constants are in their slots before it, for the scalar code after a loop of no element; then whole
+  # steps of 8 and 4 elements in AVX2 where colkern can
+  j = i + 1
+  while j < end {
+    if base::nop(r_image, r_globals, j) == opcode::CONSTF64 {
+      col_node(r_image, r_out, r_globals, r_regdecl, r_err, r_12, j - i, 0, 0)
+    }
+    j = j + 1
+  }
+  if colkern::vloop(r_image, r_out, r_globals, r_regdecl) == 0 {
+    base::movi(r_out, r_globals, defs::RAX, 0)
+    base::r15op(r_out, r_globals, "0x89", 0, defs::RT_COLK)
+  }
   top = base::pos(r_globals)
   base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLK)
-  base::r15op(r_out, r_globals, "0x3B", 0, "RT_COLN")
+  base::r15op(r_out, r_globals, "0x3B", 0, defs::RT_COLN)
   ex = base::jcc(r_out, r_globals, "0x8D")
   rk = 0
   j = i + 1
@@ -1064,7 +1093,7 @@ fn colfn(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: r
 }
 
 # step(i): emit node i, or a whole columnar Func from its Func node; returns the next node index
-fn step(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: region i64, r_patches: region i64, r_ctl: region i64, r_fwd: region i64, r_regdecl: region i64, r_err: region u8, r_10: region i64, r_11: region i64, r_12: region i64, i: i64) -> i64 {
+fn step(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_ctl: arena i64, r_fwd: arena i64, r_regdecl: arena i64, r_err: arena u8, r_10: arena i64, r_11: arena i64, r_12: arena i64, i: i64) -> i64 {
   var nx = i + 1
   if base::nop(r_image, r_globals, i) == opcode::FUNC {
     if colfn_has(r_image, r_globals, r_funcs, i) == 1 {
@@ -1083,7 +1112,7 @@ fn step(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: re
 # finish_so(ro): shared-object tail: hash, symbols, names, the relocation of SH_TPOFF (R_X86_64_TPOFF64, no symbol: the
 # loader writes the TLS offset of the library's PT_TLS segment), dynamic section (DF_STATIC_TLS), header, patches.
 # `ro` is the file offset of the rodata that follows the code.
-fn finish_so(r_image: region u8, r_out: region u8, r_globals: region i64, r_funcs: region i64, r_patches: region i64, r_10: region i64, r_12: region i64, ro: i64) -> i64 {
+fn finish_so(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_10: arena i64, r_12: arena i64, ro: i64) -> i64 {
   var n
   var k
   var h
@@ -1334,7 +1363,7 @@ fn finish_so(r_image: region u8, r_out: region u8, r_globals: region i64, r_func
 
 # is_shared(alen, off): 1 when the first alen bytes of argv[1] (region 13) equal the 8 bytes of
 # constant data at off (K_ARG_SH)
-fn is_shared(r_13: region u8, p0: i64, p1: i64) -> i64 {
+fn is_shared(r_13: arena u8, p0: i64, p1: i64) -> i64 {
   var i
   var r = 0
   if p0 == 8 {
@@ -1354,7 +1383,7 @@ fn is_shared(r_13: region u8, p0: i64, p1: i64) -> i64 {
 
 # argmode(): the output kind from the command line, as `rul build` reads it. No argument: executable.
 # `--shared`: shared object (rul build --shared). Anything else: usage error, exit 2.
-fn argmode(r_globals: region i64, r_err: region u8, r_13: region u8) -> i64 {
+fn argmode(r_globals: arena i64, r_err: arena u8, r_13: arena u8) -> i64 {
   var i
   r_globals[defs::G_ARGSHARED] = 0
   r_globals[defs::G_ARGREP] = 0

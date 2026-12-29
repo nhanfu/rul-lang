@@ -13,6 +13,7 @@
 const std = @import("std");
 const Io = std.Io;
 const lex = @import("lex.zig");
+const synth = @import("synth.zig");
 const parse = @import("parse.zig");
 const ast = @import("ast.zig");
 const Diag = lex.Diag;
@@ -36,8 +37,8 @@ const Unit = struct {
     open: bool = false,
 };
 
-const NameKind = enum { fn_, const_, region, key, group, extern_, type_ };
-const Name = struct { q: []const u8, kind: NameKind };
+const NameKind = enum { fn_, const_, region, chan, key, group, extern_, type_ };
+const Name = struct { q: []const u8, kind: NameKind, private: bool = false };
 
 pub const Linker = struct {
     alloc: std.mem.Allocator,
@@ -94,6 +95,57 @@ pub const Linker = struct {
         return null;
     }
 
+    /// the refined types that the file `src` can name through its `use` lines, read before it is parsed. A module
+    /// that is missing or does not parse gives none; useUnit reports it.
+    pub fn refinedUses(self: *Linker, src: []const u8, toks: []const lex.Token, depth: usize) Error![]const parse.Named {
+        var out: std.ArrayList(parse.Named) = .empty;
+        if (depth > 16) return out.items;
+        var i: usize = 0;
+        while (i + 1 < toks.len) : (i += 1) {
+            if (toks[i].kind != .ident or !std.mem.eql(u8, src[toks[i].start..toks[i].end], "use")) continue;
+            const path = src[toks[i + 1].start..toks[i + 1].end];
+            const dot = std.mem.indexOfScalar(u8, path, '.') orelse continue;
+            var j = i + 2;
+            var alias = path[dot + 1 ..];
+            if (j + 1 < toks.len and std.mem.eql(u8, src[toks[j].start..toks[j].end], "as")) {
+                alias = src[toks[j + 1].start..toks[j + 1].end];
+                j += 2;
+            }
+            var names: std.ArrayList([]const u8) = .empty;
+            if (j < toks.len and toks[j].kind == .lbrace) {
+                j += 1;
+                while (j < toks.len and toks[j].kind != .rbrace and toks[j].kind != .eof) : (j += 1) {
+                    if (toks[j].kind == .ident) try names.append(self.alloc, src[toks[j].start..toks[j].end]);
+                }
+            }
+            const stem = try std.mem.replaceOwned(u8, self.alloc, path, ".", "/");
+            const msrc = self.readModule(try std.mem.concat(self.alloc, u8, &.{ stem, ".rux" })) orelse continue;
+            var d: Diag = .{};
+            const mtoks = lex.lex(self.alloc, msrc, &d) catch |e| switch (e) {
+                error.Syntax => continue,
+                else => return error.OutOfMemory,
+            };
+            const ext = try self.refinedUses(msrc, mtoks, depth + 1);
+            var own: std.ArrayList(parse.Named) = .empty;
+            const made = synth.apply(self.alloc, msrc, mtoks, &d) catch |e| switch (e) {
+                error.Syntax => continue,
+                else => return error.OutOfMemory,
+            };
+            _ = parse.parseWith(self.alloc, made.src, made.toks, &d, true, ext, &own) catch |e| switch (e) {
+                error.Syntax => continue,
+                else => return error.OutOfMemory,
+            };
+            const full = try std.mem.replaceOwned(u8, self.alloc, path, ".", "::");
+            for (own.items) |t| {
+                const r: parse.RefinedTy = .{ .ty = t.r.ty, .cond = try parse.qualified(self.alloc, t.r.cond, alias) };
+                try out.append(self.alloc, .{ .name = try self.fmt("{s}::{s}", .{ alias, t.name }), .r = r });
+                try out.append(self.alloc, .{ .name = try self.fmt("{s}::{s}", .{ full, t.name }), .r = r });
+                for (names.items) |n| if (std.mem.eql(u8, n, t.name)) try out.append(self.alloc, .{ .name = t.name, .r = r });
+            }
+        }
+        return out.items;
+    }
+
     /// the unit of `use PATH` met in unit `from`: read, parsed and its own uses followed (depth first)
     fn useUnit(self: *Linker, from: *Unit, path: []const u8, at: Pos) Error!usize {
         if (self.parts.contains(path)) return self.failAt(from.rel, at, "this file is a part of a module; it is not used as a module:", path);
@@ -116,7 +168,12 @@ pub const Linker = struct {
             error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
             else => return error.OutOfMemory,
         };
-        const file = parse.parseModule(self.alloc, src, toks, &d) catch |e| switch (e) {
+        const ext = try self.refinedUses(src, toks, 0);
+        const made = synth.apply(self.alloc, src, toks, &d) catch |e| switch (e) {
+            error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
+            else => return error.OutOfMemory,
+        };
+        const file = parse.parseWith(self.alloc, made.src, made.toks, &d, true, ext, null) catch |e| switch (e) {
             error.Syntax => return self.failAt(rel, .{ .line = d.line, .col = d.col }, d.msg, d.detail),
             else => return error.OutOfMemory,
         };
@@ -161,7 +218,7 @@ pub const Linker = struct {
                         x.data.fn_.file = rel;
                     },
                     .const_, .struct_, .enum_, .trait_, .impl_ => {},
-                    .region => return self.failAt(rel, pi.pos, msg, "region"),
+                    .region => return self.failAt(rel, pi.pos, msg, "arena"),
                     .use_ => return self.failAt(rel, pi.pos, msg, "use"),
                     .part_ => return self.failAt(rel, pi.pos, msg, "part"),
                     .data => return self.failAt(rel, pi.pos, msg, "data"),
@@ -192,7 +249,7 @@ pub const Linker = struct {
                     try u.aliases.put(self.alloc, try std.mem.replaceOwned(u8, self.alloc, us.path, ".", "::"), t);
                     for (us.names) |n| try u.imports.put(self.alloc, n, t);
                 },
-                .cap, .module => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, region, data, extern, record, enum, struct, trait, impl and fn, not:", if (it.data == .cap) "cap" else "module"),
+                .cap, .module, .mem => if (u.num != 0) return self.failAt(u.rel, it.pos, "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, arena, chan, data, extern, record, enum, struct, trait, impl, fn, worker fn and coro fn, not:", if (it.data == .cap) "cap" else if (it.data == .mem) "mem" else "module"),
                 else => {},
             }
         }
@@ -212,12 +269,14 @@ pub const Linker = struct {
                     if (std.mem.lastIndexOf(u8, f.name, "::")) |d| if (u.aliases.contains(f.name[0..d]))
                         return self.failAt(u.rel, f.name_pos, "a file cannot declare a name inside a module that it uses:", f.name);
                     const q = if (u.num == 0 and keeps(f)) f.name else try self.fmt("{s}{s}", .{ prefix, f.name });
-                    try u.names.put(self.alloc, f.name, .{ .q = q, .kind = .fn_ });
+                    try u.names.put(self.alloc, f.name, .{ .q = q, .kind = .fn_, .private = f.private });
                 },
                 .const_ => |c| try u.names.put(self.alloc, c.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, c.name }), .kind = .const_ }),
                 .extern_ => |x| try u.names.put(self.alloc, x.name, .{ .q = x.name, .kind = .extern_ }),
                 .trait_ => |tr| for (tr.ops) |op| try u.names.put(self.alloc, op.name, .{ .q = op.name, .kind = .fn_ }),
                 .region => |r| try u.names.put(self.alloc, r.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, r.name }), .kind = .region }),
+                // a channel of a module is private to it, as a region (chore plan M1)
+                .chan => |c| if (u.num != 0) try u.names.put(self.alloc, c.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, c.name }), .kind = .chan }),
                 // a struct of a module has the name of its unit (rux writes `record m2_Point`); a generic one keeps its name
                 .struct_ => |st| if (u.num != 0 and st.tparam == null) try u.names.put(self.alloc, st.name, .{ .q = try self.fmt("m{d}_{s}", .{ u.num, st.name }), .kind = .type_ }),
                 .enum_ => |en| {
@@ -273,6 +332,12 @@ pub const Linker = struct {
         return try self.fmt("\x01{d}:{d}:{d}\x02{s}\x03{s}\x04", .{ at.line, at.col, @as(u8, if (u.num == 0) 0 else 1), s, res });
     }
 
+    /// a private function or a channel of another module is refused where it is named
+    fn shown(self: *Linker, u: *Unit, x: Name, s: []const u8, at: Pos) Error!void {
+        if (x.kind == .chan) return self.failAt(u.rel, at, "a channel belongs to its module, use a function of the module to reach:", s);
+        if (x.private) return self.failAt(u.rel, at, "this function is private to its module:", s);
+    }
+
     fn resolve(self: *Linker, u: *Unit, sc: *const Scope, s: []const u8, at: Pos) Error![]const u8 {
         if (try self.dataKey(u, s, at, false)) |k| return k;
         if (u.num != 0) if (u.names.get(s)) |x| if (x.kind == .group) return x.q;
@@ -283,14 +348,18 @@ pub const Linker = struct {
                 // `m::E.x`: a member of an enum of the module (the parser rewrites `E.x` only for its own enums)
                 const n2 = if (std.mem.indexOfScalar(u8, n, '.')) |dd| try self.fmt("{s}_{s}", .{ n[0..dd], n[dd + 1 ..] }) else n;
                 const x = self.units.items[t].names.get(n) orelse self.units.items[t].names.get(n2) orelse return self.failAt(u.rel, at, "the module has no item with this name:", s);
-                if (x.kind == .region) return self.failAt(u.rel, at, "a region belongs to its module, use a function of the module to reach:", s);
+                if (x.kind == .region) return self.failAt(u.rel, at, "an arena belongs to its module, use a function of the module to reach:", s);
                 if (x.kind == .extern_) return self.failAt(u.rel, at, "the library functions of a module are private to it:", s);
+                try self.shown(u, x, s, at);
                 return x.q;
             }
             // a function declared with a namespace (`fn ns::f`), in this file or in a namespace listed in `{ }`
             if (u.names.get(s)) |x| return x.q;
             const first = s[0..std.mem.indexOf(u8, s, "::").?];
-            if (u.imports.get(first)) |t| if (self.units.items[t].names.get(s)) |x| return x.q;
+            if (u.imports.get(first)) |t| if (self.units.items[t].names.get(s)) |x| {
+                try self.shown(u, x, s, at);
+                return x.q;
+            };
             return s;
         }
         if (sc.has(s)) {
@@ -436,6 +505,10 @@ pub const Linker = struct {
     }
 
     fn rewrite(self: *Linker, u: *Unit) Error!void {
+        for (u.file.items) |it| if (it.data == .use_) {
+            const us = it.data.use_;
+            for (us.names, 0..) |n, i| if (self.units.items[u.imports.get(n).?].names.get(n)) |x| try self.shown(u, x, n, us.name_pos[i]);
+        };
         var empty: Scope = .{};
         for (u.file.items) |*it| {
             switch (it.data) {
@@ -467,9 +540,13 @@ pub const Linker = struct {
                         st.name = x.q;
                     };
                 },
+                .mem => |x| try self.expr(u, &empty, x),
                 .const_ => |*c| {
                     c.name = u.names.get(c.name).?.q;
                     try self.expr(u, &empty, c.value);
+                },
+                .chan => |*c| if (u.names.get(c.name)) |x| {
+                    if (x.kind == .chan) c.name = x.q;
                 },
                 .region => |*r| {
                     r.name = u.names.get(r.name).?.q;
@@ -646,7 +723,7 @@ pub const Linker = struct {
                 };
             };
         }
-        for (items.items) |*it| if (it.data == .region and it.data.region.slot == null and !(it.data.region.struct_ty != null and bound.contains(it.data.region.struct_ty.?))) {
+        for (items.items) |*it| if (it.data == .region and it.data.region.slot == null and it.data.region.gs == null and !(it.data.region.struct_ty != null and bound.contains(it.data.region.struct_ty.?))) {
             var s: usize = 64;
             while (s > 0) {
                 s -= 1;
@@ -657,7 +734,7 @@ pub const Linker = struct {
             e.* = .{ .pos = it.pos, .data = .{ .int = try self.fmt("{d}", .{s}) } };
             it.data.region.slot = e;
         };
-        return .{ .items = items.items, .first_name = prog.first_name, .sized = sized, .first = if (prog.items.len > 0) prog.items[0].pos else .{ .line = 1, .col = 1 }, .first_text = prog.first_text };
+        return .{ .items = items.items, .first_name = prog.first_name, .sized = sized, .first = if (prog.items.len > 0) prog.items[0].pos else .{ .line = 1, .col = 1 } };
     }
 };
 
@@ -779,5 +856,5 @@ pub fn prune(alloc: std.mem.Allocator, f: ast.File) Error!ast.File {
     for (items, 0..) |*it, i| if (it.data == .fn_ and !live[i]) {
         it.data.fn_.dead = true;
     };
-    return .{ .items = items, .first_name = f.first_name, .sized = f.sized, .first = f.first, .first_text = f.first_text };
+    return .{ .items = items, .first_name = f.first_name, .sized = f.sized, .first = f.first };
 }

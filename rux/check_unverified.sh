@@ -76,11 +76,11 @@ data words {
   A = "ab\ncd\x41"
 }
 
-region out: u8 slot 0 len 16
+arena out: u8 slot 0 len 16
 
 entry fn main() -> i64 {
   var i = 0
-  while i < A.len @bound(16) {
+  while i < A.len && i < 16 @bound(16) {
     if 0 <= i && i < 16 {
       out[i] = words[A.off + i]
     }
@@ -110,7 +110,7 @@ data words {
   A = "abc"
 }
 
-region out: u8 slot 0 len 16
+arena out: u8 slot 0 len 16
 
 entry fn main() -> i64 {
   out[sys_argc()] = words[0]

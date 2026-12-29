@@ -7,11 +7,11 @@ reads the file itself; no text is pasted into the program. This file records the
 use zig.store
 use zig.array_list as list { ArrayList }
 
-region xs: ArrayList<i64>
+arena xs: ArrayList<i64>
 
 entry fn main() -> i64 {
   list::append(xs, 5)
-  return store::get(0)
+  return list::get(xs, 0) + store::room(5)
 }
 ```
 
@@ -39,10 +39,10 @@ Each decision has its reason, the other choice, and one consequence example.
   the program; it is an error. A region of the program may now be called `p` although the library has parameters `p`; with pasted text this was refused.
 - D-N6. An item of a file hides a built-in of the same name in that file only. Reason: `ring::len` and `table::drop` are natural names. Consequence example: in
   `ring_buffer.rux`, `len(p)` is the function of the module, and the length of a region cannot be read there with `len`.
-  Two names are an exception, `SysResult` and `res_open_at`: no file can declare them (`error-handling.md`, section 2.4).
+  `SysResult` and the calls `res_open_at`, `res_read`, .., `res_eventfd`, `res_send`, .., `res_spawn`, `res_argv` are an exception: no file can declare them (`error-handling.md`, section 2.4).
 - D-N7. A module exports `const`, `enum`, `struct`, `trait` (with its operations) and `fn`. A region is private. An `impl` has no name; it holds for the
   whole program when its module is loaded. Reason: with private regions, only the functions of a module can break its data; an impl belongs to a type and
-  not to a file. Consequence example: `store::store_mem[0]` is refused, `store::get(0)` works; `use zig.ord_asc` and `use zig.ord_desc` together are
+  not to a file. Consequence example: `store::store_mem[0]` is refused, `store::room(5)` works; `use zig.ord_asc` and `use zig.ord_desc` together are
   refused, as both give `Ord` for `i64`.
 - D-N8. The compiler assigns the slots of module regions: the highest number below 64 that no other region has. A module that writes `slot` is refused. A program that uses
   modules writes its own slots as numbers, not as constants. Reason: a module cannot know the slots of the program or of other modules. Other choice: a reserved
@@ -50,7 +50,7 @@ Each decision has its reason, the other choice, and one consequence example.
   63, 62 and 61. The limit of 64 regions counts all files. A slot can change when a module is added, so nothing may depend on its number.
 - D-N9. A module is loaded once, and its regions exist once. Reason: two copies would make two stores. Consequence example: if `count_a` and `count_b` both use
   `count`, they add to the same counter (`mod_shared`).
-- D-N10. A module holds only `use`, `const`, `region`, `enum`, `struct`, `trait`, `impl` and `fn` (with `pure` and `spec`). `cap`, `entry`, `export`,
+- D-N10. A module holds only `use`, `const`, `arena`, `enum`, `struct`, `trait`, `impl` and `fn` (with `pure` and `spec`). `cap`, `entry`, `export`,
   `extern`, `chan`, `data`, certificates and the rest are refused. Reason: capabilities and links are decisions of the program. Consequence example: a
   module that prints makes the program fail until the program declares `cap STDIO`.
   Since D-R3 (rux-refactor.md, section 9) this holds only when the program reaches the function that prints.
@@ -94,7 +94,7 @@ Each decision has its reason, the other choice, and one consequence example.
   `json::src_put(i, c)`, calls `json::parse(n)`, and reads strings with `json::out_at(i)`; a key to look for is written with `json::out_put(i, c)`. The names, the results
   and the error numbers of the other functions are the old ones. Outside the range `src_at` and `out_at` give -1. New is `json::stopped_at()`, the byte where the last `parse` stopped. Reason: D-N7 and D-N10 allow
   neither a public region nor `cap`, `export`, `data` and `slot`. Consequence example: `json.src[0] = u8(123)` becomes `json::src_put(0, 123)`; a program that linked the
-  old file with `import region json.src` must change to `use`.
+  old file with `import arena json.src` must change to `use`.
 - D-N20. The memory of the JSON module is fixed: 524288 bytes of text, 524288 bytes of output, 524424 words of nodes. Reason: the proof kernel accepts every index of a fixed array
   behind a guard, and the text limit is the one `parse` always had. The nodes cannot run out: a node takes at least two bytes
   of text (its own and a separator), except for at most 64 open brackets and the last node, so 262208 nodes are enough. Other choice: regions that grow, as before.
@@ -107,7 +107,7 @@ Each decision has its reason, the other choice, and one consequence example.
   names a package of `[dependencies]`, and nothing else. A proof certificate is then refused. Without a manifest D-N1 and D-N18 hold as written, and `use DIRECTORY.FILE` is a module in both cases.
   Reason: with a manifest, a name that is not listed must be an error, and a line with two meanings would hide it. Other choice: try the certificates when no dependency has the name. Consequence example:
   with a `rux.toml` that lists only `greet`, `use fib_bound` gives `` `[dependencies]` of the manifest has no package with this name: `fib_bound` `` (test `use_unknown/certificate`).
-- D-N23 to D-N31 (2026-12-27, accepted by the user): region parameters. A function takes a region of its caller as `NAME: region T`, and the front end makes one copy of the function for each set of regions it is called with. D-N7 holds: a module reaches only the regions it is given. The decisions are in `module-state.md`, section 9.
+- D-N23 to D-N31 (2026-12-27, accepted by the user): region parameters. A function takes a region of its caller as `NAME: arena T`, and the front end makes one copy of the function for each set of regions it is called with. D-N7 holds: a module reaches only the regions it is given. The decisions are in `module-state.md`, section 9.
 
 ## 2. How it works
 
@@ -151,12 +151,25 @@ and the refusals `mod_private_region`, `mod_no_item`, `mod_slot_number`, `mod_le
 The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, which was empty, so the line numbers of the expected errors did not change.
 `net_epoll` has a golden `.rul` text with plain constant names, so its constants are now written in the test itself; `mod_const` uses `lib.net`.
 
+### 4.1 Workers, coroutines, channels and private functions (2026-12-28)
+
+- D-N47. A module may hold `worker fn`, `coro fn` and `chan` (D-N10 changes again: `cap`, `entry` and `export` are still refused). Reason: a module that hides a
+  queue or a pool of threads needs all three. Consequence example: `jobs::run(5)` spawns the module's own `triple`, and the program never sees the channel. A worker or a
+  coroutine of a module is qualified like a function (`spawn(jobs::triple, 5)`). In the Rul output its name is `mods::mw_jobs::triple`.
+- D-N48. A channel is private to its module, as a region is (D-N7). `send(jobs::results, 1)` in another file stops with "a channel belongs to its module, use a function
+  of the module to reach:". Reason: a second sender or receiver could break what the module keeps true about the channel. In the Rul output it is written `m2_results`.
+- D-N49. `private fn` (also `private pure fn`, `private spec fn`, `private worker fn`, `private coro fn`) is a function that only its module and the parts of the module name.
+  A function without the word stays public, so old modules mean the same. The error is "this function is private to its module:", at the call or at the name between the braces
+  of `use`. A name `ns::f` that a brace opens hides its private functions in the same way. In the file of the program the word is accepted and has no effect. Only functions
+  take it: `private const` stops with "expected fn, pure fn, spec fn, worker fn or coro fn after private".
+- Tests: `mod_worker`, `mod_coro`, `mod_private`, `err_mod_chan_private`, `err_mod_private_call`, `err_mod_private_brace`, `err_mod_private_group`, `err_mod_private_worker`,
+  `err_private_const`.
+
 ## 5. Open
 
 - A module is a source file: there is no compiled form, so each program compiles its modules again.
-- `worker`, `coro`, `extern`, `data` and `chan` in a module; a private function (every `fn` of a module can be called).
 - The other files directly in `stdlib` (`base64`, `vec`, ...) are linked modules of the older kind (`cap`, `export fn`, `slot`) and were not changed; only `json_tape` is a module.
-- The compiler itself is still one file, `rux/rux.rux`. The seed has modules now (D-R9 in rux-refactor.md), so it can use the library.
+- Closed: the compiler is no longer one file. Most of it is in the modules of `rux/rx`; `rux/rux.rux` holds the rest (`module-state.md`).
 
 ## 6. An example: the employee program
 

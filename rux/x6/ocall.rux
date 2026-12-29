@@ -1,0 +1,619 @@
+# rux/x6/ocall.rux: what the optimizing generator knows about calls: which functions are on a call cycle, which
+# need the checks of the call stack, which are copied into their callers; and the passes over the instructions of
+# one function that have to do with calls: checks that an earlier one covers go away, vregs that are not used get
+# no frame slot, and each call gets the registers to store before it and to load after it.
+#
+# The call stack has two limits, 4096 frames and 1048576 frame units (a frame is the nodes of its function and
+# 72 more). One word of the runtime block counts both (x6/defs, W_FRAME), so a function adds one number to it.
+# A function that no chain of calls can bring past a limit has no check, and one that no checking function is
+# called from leaves the word alone. A callee copied into its caller has no frame, but its call still counts:
+# where it would have been called an I_STACK checks the limits as its entry did (x6/olow).
+#
+# r_fi: 8 words per function id. FI_CLOB: the registers a call of the function may change, with bit 10 set, or
+# 0 while it has no code yet.
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.ocom
+use x6.rt
+
+const FI_CAP = 0
+const FI_INL = 1
+# the longest chain of calls that ends in this function, in frames and in frame units
+const FI_DEPTH = 2
+const FI_UNITS = 3
+const FI_NODES = 4
+const FI_FLAGS = 5
+const FI_CLOB = 6
+const FI_SITES = 7
+
+# FI_FLAGS: on a call cycle; has checks; the word must be right when it is called; may run under a @depth(N);
+# has a @depth(N); calls through a table
+const F_CYCLE = 1
+const F_NEED = 2
+const F_TRACK = 4
+const F_CUT = 8
+const F_BOUND = 16
+const F_IND = 32
+
+const KNOWN = 0x400
+const MANY = 1000000000
+# more vregs than this are not copied into a function that recursion can reach: 4096 frames fit the stack
+const GROWTH = 1000
+
+fn flag(r_fi: arena i64, fid: i64, f: i64) -> i64 {
+  return i64((r_fi[fid * 8 + FI_FLAGS] & f) != 0)
+}
+
+fn mark(r_fi: arena i64, fid: i64, f: i64) -> i64 {
+  r_fi[fid * 8 + FI_FLAGS] = r_fi[fid * 8 + FI_FLAGS] | f
+  return 0
+}
+
+# 1 when a CallIndirect of function f has function g in its table
+fn in_table(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, f: i64, g: i64) -> i64 {
+  var i = base::ft(r_funcs, f, 0)
+  let end = base::ft(r_funcs, f, 1)
+  while i <= end {
+    if base::nop(r_image, r_globals, i) == opcode::CALLIND {
+      let k = rt::ct_proof(r_image, r_globals, base::na(r_image, r_globals, i) & 0xFFFF)
+      let cnt = base::pf(r_image, r_globals, k, 3)
+      let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+      var j = 0
+      while j < cnt {
+        if base::in32(r_image, at + j * 4) == g {
+          return 1
+        }
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the first call of function f at position `at` or later, or -1. A position is a node, or past the nodes the id of
+# a function in one of the tables f calls through.
+fn edge(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, f: i64, at: i64) -> i64 {
+  let nn = r_globals[defs::G_NN]
+  let nf = len(r_fi) / 8
+  var i = at
+  if i < nn {
+    let end = base::ft(r_funcs, f, 1)
+    while i <= end {
+      if base::nop(r_image, r_globals, i) == opcode::CALL {
+        if base::na(r_image, r_globals, i) < nf {
+          return i
+        }
+      }
+      i = i + 1
+    }
+    i = nn
+  }
+  if flag(r_fi, f, F_IND) == 1 {
+    while i < nn + nf {
+      if in_table(r_image, r_globals, r_funcs, f, i - nn) == 1 {
+        return i
+      }
+      i = i + 1
+    }
+  }
+  return -1
+}
+
+# the function called at a position of `edge`
+fn callee(r_image: arena u8, r_globals: arena i64, at: i64) -> i64 {
+  if at < r_globals[defs::G_NN] {
+    return base::na(r_image, r_globals, at)
+  }
+  return at - r_globals[defs::G_NN]
+}
+
+# The strongly connected parts of the call graph (Tarjan). r_t holds blocks of nf words: 0 the visit number,
+# 1 the lowest number reached, 2 is 1 while the function waits for its part, 3 the position of the walk, 4 the
+# waiting functions, 5 the path, 6 the result: the functions, callees before callers, the members of a cycle
+# next to each other.
+fn order(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, r_t: arena i64) -> i64 {
+  let nf = len(r_fi) / 8
+  if len(r_t) < nf * 8 {
+    grow(r_t, nf * 8 - len(r_t))
+  }
+  var i = 0
+  while i < nf * 8 {
+    r_t[i] = 0
+    i = i + 1
+  }
+  var seen = 0
+  var waiting = 0
+  var done = 0
+  var root = 0
+  while root < nf {
+    var sp = 0
+    if r_t[root] == 0 {
+      r_t[nf * 5] = root
+      sp = 1
+    }
+    while 0 < sp {
+      let f = r_t[nf * 5 + sp - 1]
+      if r_t[f] == 0 {
+        seen = seen + 1
+        r_t[f] = seen
+        r_t[nf + f] = seen
+        r_t[nf * 2 + f] = 1
+        r_t[nf * 3 + f] = base::ft(r_funcs, f, 0)
+        if r_fi[f * 8 + FI_NODES] == 0 {
+          # an id with no function
+          r_t[nf * 3 + f] = r_globals[defs::G_NN] + nf
+        }
+        r_t[nf * 4 + waiting] = f
+        waiting = waiting + 1
+      }
+      let at = edge(r_image, r_globals, r_funcs, r_fi, f, r_t[nf * 3 + f])
+      if at < 0 {
+        sp = sp - 1
+        if 0 < sp {
+          let up = r_t[nf * 5 + sp - 1]
+          if r_t[nf + f] < r_t[nf + up] {
+            r_t[nf + up] = r_t[nf + f]
+          }
+        }
+        if r_t[nf + f] == r_t[f] {
+          part(r_fi, r_t, nf, waiting, done, f)
+          while r_t[nf * 2 + f] == 1 {
+            waiting = waiting - 1
+            r_t[nf * 2 + r_t[nf * 4 + waiting]] = 0
+            done = done + 1
+          }
+        }
+      } else {
+        r_t[nf * 3 + f] = at + 1
+        let g = callee(r_image, r_globals, at)
+        if g == f {
+          mark(r_fi, f, F_CYCLE)
+        }
+        if r_t[g] == 0 {
+          r_t[nf * 5 + sp] = g
+          sp = sp + 1
+        } else {
+          if r_t[nf * 2 + g] == 1 && r_t[g] < r_t[nf + f] {
+            r_t[nf + f] = r_t[g]
+          }
+        }
+      }
+    }
+    root = root + 1
+  }
+  return done
+}
+
+# write the part whose first function is f, on top of the waiting ones, to the result from `done` on
+fn part(r_fi: arena i64, r_t: arena i64, nf: i64, waiting: i64, done: i64, f: i64) -> i64 {
+  var k = waiting - 1
+  var out = done
+  var bound = 0
+  var more = 1
+  while more == 1 {
+    let g = r_t[nf * 4 + k]
+    r_t[nf * 6 + out] = g
+    bound = bound | (r_fi[g * 8 + FI_FLAGS] & F_BOUND)
+    out = out + 1
+    k = k - 1
+    more = i64(g != f)
+  }
+  k = done
+  while k < out {
+    let g = r_t[nf * 6 + k]
+    if 1 < out - done {
+      mark(r_fi, g, F_CYCLE)
+    }
+    if bound != 0 {
+      mark(r_fi, g, F_CUT)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+fn capped(x: i64) -> i64 effects(none) {
+  if MANY < x {
+    return MANY
+  }
+  return x
+}
+
+# FI_DEPTH, FI_UNITS, FI_FLAGS of every function; r_t keeps the order of `order` at nf * 6
+fn limits(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, r_t: arena i64) -> i64 {
+  let nf = len(r_fi) / 8
+  var k = 0
+  while k < r_globals[defs::G_NP] {
+    if base::pf(r_image, r_globals, k, 0) == 15 {
+      let fid = base::pf(r_image, r_globals, k, 1)
+      if fid < nf {
+        mark(r_fi, fid, F_BOUND)
+      }
+    }
+    k = k + 1
+  }
+  order(r_image, r_globals, r_funcs, r_fi, r_t)
+  # callers first: the longest chain down to each function
+  k = nf - 1
+  while 0 <= k {
+    let f = r_t[nf * 6 + k]
+    if r_fi[f * 8 + FI_DEPTH] == 0 {
+      r_fi[f * 8 + FI_DEPTH] = 1
+      r_fi[f * 8 + FI_UNITS] = r_fi[f * 8 + FI_NODES] + 72
+    }
+    if flag(r_fi, f, F_CYCLE) == 1 {
+      r_fi[f * 8 + FI_DEPTH] = MANY
+    }
+    let d = r_fi[f * 8 + FI_DEPTH]
+    let u = r_fi[f * 8 + FI_UNITS]
+    if 4096 < d || 1048576 < u || flag(r_fi, f, F_CUT) == 1 {
+      mark(r_fi, f, F_NEED | F_TRACK)
+    }
+    var at = edge(r_image, r_globals, r_funcs, r_fi, f, base::ft(r_funcs, f, 0))
+    while -1 < at {
+      let g = callee(r_image, r_globals, at)
+      let gu = capped(u + r_fi[g * 8 + FI_NODES] + 72)
+      if r_fi[g * 8 + FI_DEPTH] < d + 1 {
+        r_fi[g * 8 + FI_DEPTH] = capped(d + 1)
+      }
+      if r_fi[g * 8 + FI_UNITS] < gu {
+        r_fi[g * 8 + FI_UNITS] = gu
+      }
+      if flag(r_fi, f, F_CUT) == 1 {
+        mark(r_fi, g, F_CUT)
+      }
+      at = edge(r_image, r_globals, r_funcs, r_fi, f, at + 1)
+    }
+    k = k - 1
+  }
+  # callees first: who calls a function that needs the word
+  k = 0
+  while k < nf {
+    let f = r_t[nf * 6 + k]
+    var at = edge(r_image, r_globals, r_funcs, r_fi, f, base::ft(r_funcs, f, 0))
+    while -1 < at {
+      if flag(r_fi, callee(r_image, r_globals, at), F_TRACK) == 1 {
+        mark(r_fi, f, F_TRACK)
+      }
+      at = edge(r_image, r_globals, r_funcs, r_fi, f, at + 1)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# one frame of function fid in the counting word
+fn word(r_fi: arena i64, fid: i64) -> i64 {
+  return base::frame_word(r_fi[fid * 8 + FI_NODES] + 72)
+}
+
+# may function fid be copied into the one being lowered, which has nv vregs now
+fn room(r_image: arena u8, r_globals: arena i64, r_fi: arena i64, fid: i64) -> i64 {
+  let root = base::na(r_image, r_globals, r_globals[ocom::G_ROOT])
+  if flag(r_fi, root, F_NEED) == 0 {
+    return 1
+  }
+  return i64(r_globals[ocom::G_NVR] + r_fi[fid * 8 + FI_NODES] <= r_fi[root * 8 + FI_NODES] + GROWTH)
+}
+
+# 1 when the instruction goes, or may go, to the label in its c: the passes below have to see every such edge
+fn jumps(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_JMP || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC || op == ocom::I_SWITCH || op == ocom::I_CASE)
+}
+
+fn least(a: i64, b: i64) -> i64 effects(none) {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+# Drop each I_STACK that a check on every way to it covers. The word is the same in all of the function, so a
+# check that passed holds from there on: frames and units known to fit only grow along a way, and a jump back
+# never knows less than the label it goes to. r_lab: per label the frames and units known at the jumps to it.
+fn guards(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
+  let nl = r_globals[ocom::G_NLAB]
+  if len(r_lab) < nl * 2 + 2 {
+    grow(r_lab, nl * 2 + 2 - len(r_lab))
+  }
+  var l = 0
+  while l < nl * 2 {
+    r_lab[l] = MANY
+    l = l + 1
+  }
+  var frames = 0
+  var units = 0
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    let c = r_ir[i * 8 + 4]
+    if op == ocom::I_LABEL {
+      frames = least(frames, r_lab[c * 2])
+      units = least(units, r_lab[c * 2 + 1])
+      if frames == MANY {
+        # nothing seen so far goes here
+        frames = 0
+        units = 0
+      }
+    }
+    if jumps(op) == 1 {
+      r_lab[c * 2] = least(frames, r_lab[c * 2])
+      r_lab[c * 2 + 1] = least(units, r_lab[c * 2 + 1])
+    }
+    if op == ocom::I_JMP || op == ocom::I_RET {
+      frames = MANY
+      units = MANY
+    }
+    if op == ocom::I_STACK {
+      let d = c / defs::W_FRAME
+      let u = c % defs::W_FRAME
+      if d <= frames && u <= units {
+        r_ir[i * 8] = ocom::I_NOP
+        r_ir[i * 8 + 5] = 0
+      } else {
+        frames = 0 - least(0 - frames, 0 - d)
+        units = 0 - least(0 - units, 0 - u)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# Number the vregs that are used without gaps, so that the frame has no slot for the others. The parameters
+# keep theirs; a function with an opaque node keeps all its own, since the old generator knows their slots.
+fn compact(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, nodes: i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  if len(r_vi) < nv {
+    grow(r_vi, nv - len(r_vi))
+  }
+  var next = 4
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_OPAQUE {
+      next = 64 + nodes
+    }
+    i = i + 1
+  }
+  var v = 0
+  while v < nv {
+    r_vi[v] = -1
+    if v < next {
+      r_vi[v] = v
+    }
+    v = v + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    var k = -1
+    while k < 4 && r_ir[i * 8] != ocom::I_OPAQUE {
+      var u = r_ir[i * 8 + 1]
+      if -1 < k {
+        u = ocom::use_at(r_ir, r_use, i, k)
+      }
+      if -1 < u {
+        if r_vi[u] < 0 {
+          r_vi[u] = next
+          next = next + 1
+        }
+        if k < 0 {
+          r_ir[i * 8 + 1] = r_vi[u]
+        } else {
+          ocom::set_use(r_ir, i, k, r_vi[u])
+        }
+      }
+      k = k + 1
+    }
+    i = i + 1
+  }
+  r_globals[ocom::G_NVR] = next
+  return 0
+}
+
+const ALL_REGS = 0x3FF
+# the registers from here on are xmm; FI_CLOB has XMM when a call of the function may change one
+const NGPR = 10
+const XMM = 0x800
+# rsi and rdi, which carry arguments
+const ARG_REGS = 6
+
+# the registers a call of function fid may change; all of them while it has no code
+fn clobbers(r_fi: arena i64, fid: i64) -> i64 {
+  let c = r_fi[fid * 8 + FI_CLOB]
+  if c == 0 {
+    return ALL_REGS
+  }
+  return c & ALL_REGS
+}
+
+# 1 when no xmm register is changed by a call of function fid: it and its callees have code and use none
+fn keeps_xmm(r_fi: arena i64, fid: i64) -> i64 {
+  let c = r_fi[fid * 8 + FI_CLOB]
+  return i64(c != 0 && (c & XMM) == 0)
+}
+
+# FI_CLOB of function fid: its registers and those of its callees; all of them for an instruction left to the
+# old generator. A call of itself adds nothing.
+fn changes(r_globals: arena i64, r_ir: arena i64, r_fi: arena i64, fid: i64) -> i64 {
+  var clob = r_globals[ocom::G_MASK] & ALL_REGS
+  if (r_globals[ocom::G_MASK] >> NGPR) != 0 {
+    clob = clob | XMM
+  }
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_OPAQUE {
+      clob = clob | ALL_REGS | XMM
+    }
+    if r_ir[i * 8] == ocom::I_CALLI {
+      # any function of the table may run, and some may use xmm registers
+      clob = clob | ARG_REGS | (r_ir[i * 8 + 4] & ALL_REGS) | XMM
+    }
+    if r_ir[i * 8] == ocom::I_CALL {
+      clob = clob | ARG_REGS
+      if r_ir[i * 8 + 4] != fid {
+        clob = clob | clobbers(r_fi, r_ir[i * 8 + 4])
+        if keeps_xmm(r_fi, r_ir[i * 8 + 4]) == 0 {
+          clob = clob | XMM
+        }
+      }
+    }
+    i = i + 1
+  }
+  r_fi[fid * 8 + FI_CLOB] = clob | KNOWN
+  return 0
+}
+
+# the register of vreg v as a bit, 0 for none
+fn bit(r_vi: arena i64, v: i64) -> i64 {
+  if v < 0 {
+    return 0
+  }
+  let k = r_vi[v * 8 + ocom::V_REG]
+  if k < 0 {
+    return 0
+  }
+  if NGPR <= k {
+    return 0
+  }
+  return 1 << k
+}
+
+# the registers instruction i reads
+fn reads(r_ir: arena i64, r_use: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let cnt = ocom::nops(r_ir, r_use, i)
+  var m = 0
+  var k = 0
+  while k < cnt {
+    m = m | bit(r_vi, ocom::use_at(r_ir, r_use, i, k))
+    k = k + 1
+  }
+  return m
+}
+
+# One walk back over the instructions with the registers whose value is read later. need 0: r_lab[2 l] becomes
+# those live at label l, and a call notes the ones live past it (in the bits of its loads). need 1, with that
+# known: r_lab[2 l + 1] those read before the next call that changes them, since that call loads them after
+# it; a call that stores a register reads it, and so does an instruction of the old generator each live one.
+# Returns 1 when a label changed.
+fn back(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i64, r_vi: arena i64, r_fi: arena i64, need: i64) -> i64 {
+  var changed = 0
+  var live = 0
+  var want = 0
+  var i = r_globals[ocom::G_NIR] - 1
+  while 0 <= i {
+    let op = r_ir[i * 8]
+    let c = r_ir[i * 8 + 4]
+    if op == ocom::I_LABEL {
+      if live != r_lab[c * 2] || want != r_lab[c * 2 + 1] {
+        changed = 1
+      }
+      r_lab[c * 2] = live
+      r_lab[c * 2 + 1] = want
+    }
+    if op == ocom::I_JMP || op == ocom::I_RET {
+      live = 0
+      want = 0
+    }
+    if jumps(op) == 1 {
+      live = live | r_lab[c * 2]
+      want = want | r_lab[c * 2 + 1]
+    }
+    let keep = bit(r_vi, r_ir[i * 8 + 1]) ^ ALL_REGS
+    live = live & keep
+    want = want & keep
+    if op == ocom::I_CALL || op == ocom::I_CALLI {
+      var changed_by = c & ALL_REGS
+      if op == ocom::I_CALL {
+        changed_by = clobbers(r_fi, c)
+      }
+      let over = live & (changed_by | ARG_REGS)
+      let flags = r_ir[i * 8 + 5]
+      if need == 0 {
+        r_ir[i * 8 + 5] = (flags & ocom::CALL_WORD) | (over << ocom::CALL_LOADS)
+      } else {
+        let stores = (flags >> ocom::CALL_STORES) & ALL_REGS
+        r_ir[i * 8 + 5] = (flags & (ocom::CALL_WORD | (ALL_REGS << ocom::CALL_STORES))) | ((over & want) << ocom::CALL_LOADS)
+        want = (want & (over ^ ALL_REGS)) | stores
+      }
+    }
+    let used = reads(r_ir, r_use, r_vi, i)
+    live = live | used
+    want = (want | used) * need
+    if op == ocom::I_OPAQUE {
+      want = live * need
+    }
+    i = i - 1
+  }
+  return changed
+}
+
+# One walk forward with the registers whose value is in the home of its vreg too: a call stores only the
+# others. r_lab[2 l + 1] is what holds at every jump to label l. Returns 1 when that changed.
+fn homes(r_globals: arena i64, r_ir: arena i64, r_lab: arena i64, r_vi: arena i64) -> i64 {
+  var changed = 0
+  var same = 0
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    let c = r_ir[i * 8 + 4]
+    if op == ocom::I_LABEL {
+      same = same & r_lab[c * 2 + 1]
+    }
+    if jumps(op) == 1 {
+      let was = r_lab[c * 2 + 1]
+      r_lab[c * 2 + 1] = was & same
+      if was != (was & same) {
+        changed = 1
+      }
+    }
+    if op == ocom::I_CALL || op == ocom::I_CALLI {
+      let flags = r_ir[i * 8 + 5]
+      let over = (flags >> ocom::CALL_LOADS) & ALL_REGS
+      let stores = over & (same ^ ALL_REGS)
+      r_ir[i * 8 + 5] = (flags & (ocom::CALL_WORD | (ALL_REGS << ocom::CALL_LOADS))) | (stores << ocom::CALL_STORES)
+      same = same | over
+    }
+    same = same & (bit(r_vi, r_ir[i * 8 + 1]) ^ ALL_REGS)
+    if op == ocom::I_OPAQUE {
+      same = 0
+    }
+    if op == ocom::I_JMP || op == ocom::I_RET {
+      same = ALL_REGS
+    }
+    i = i + 1
+  }
+  return changed
+}
+
+# after x6/ora: which registers each call stores before it and loads after it (ocom::CALL_STORES, CALL_LOADS)
+fn saves(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena i64, r_vi: arena i64, r_fi: arena i64, fid: i64) -> i64 {
+  changes(r_globals, r_ir, r_fi, fid)
+  let words = r_globals[ocom::G_NLAB] * 2
+  if len(r_lab) < words {
+    grow(r_lab, words - len(r_lab))
+  }
+  var l = 0
+  while l < words {
+    r_lab[l] = 0
+    l = l + 1
+  }
+  while back(r_globals, r_ir, r_use, r_lab, r_vi, r_fi, 0) == 1 {
+  }
+  l = 1
+  while l < words {
+    r_lab[l] = ALL_REGS
+    l = l + 2
+  }
+  while homes(r_globals, r_ir, r_lab, r_vi) == 1 {
+  }
+  l = 1
+  while l < words {
+    r_lab[l] = 0
+    l = l + 2
+  }
+  while back(r_globals, r_ir, r_use, r_lab, r_vi, r_fi, 1) == 1 {
+  }
+  return 0
+}

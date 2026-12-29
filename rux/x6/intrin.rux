@@ -1,0 +1,167 @@
+# rux/x6/intrin.rux: the machine code of the opcodes of v1.2: MulHiU, DivU, RemU, LoadLE32, LoadLE64,
+# LoadBE32, FindByte, CountByte, FindByte3. Both x86_64 generators load the operands into fixed registers and use this
+# code. It writes only rax, rcx, rdx and xmm0 to xmm5.
+use rul.opcode
+use x6.defs
+use x6.base
+
+# the byte scans: rax = the first address, rcx = past the last, rdx = the byte (FindByte3: three bytes,
+# a | b << 8 | c << 16). FindByte and FindByte3 leave in rax the address of the first match, or rcx; CountByte
+# the number of matches. SSE2, 16 bytes a step (FindByte: 64 after the first 16), then one at a time.
+data d0 {
+K_FIND = "\x0f\xb6\xd2\x69\xd2\x01\x01\x01\x01\x66\x0f\x6e\xca\x66\x0f\x70\xc9\x00\x48\x89\xca\x48\x29\xc2\x48\x83\xfa\x10\x0f\x82\xb3\x00\x00\x00\xf3\x0f\x6f\x00\x66\x0f\x74\xc1\x66\x0f\xd7\xd0\x85\xd2\x75\x79\x48\x83\xc0\x10\x48\x89\xca\x48\x29\xc2\x48\x83\xfa\x40\x72\x71\xf3\x0f\x6f\x00\xf3\x0f\x6f\x50\x10\xf3\x0f\x6f\x58\x20\xf3\x0f\x6f\x60\x30\x66\x0f\x74\xc1\x66\x0f\x74\xd1\x66\x0f\x74\xd9\x66\x0f\x74\xe1\x66\x0f\x6f\xe8\x66\x0f\xeb\xea\x66\x0f\xeb\xeb\x66\x0f\xeb\xec\x66\x0f\xd7\xd5\x85\xd2\x75\x06\x48\x83\xc0\x40\xeb\xb3\x66\x0f\xd7\xd0\x85\xd2\x75\x20\x48\x83\xc0\x10\x66\x0f\xd7\xd2\x85\xd2\x75\x14\x48\x83\xc0\x10\x66\x0f\xd7\xd3\x85\xd2\x75\x08\x48\x83\xc0\x10\x66\x0f\xd7\xd4\x0f\xbc\xd2\x48\x01\xd0\xeb\x34\x48\x83\xfa\x10\x72\x1c\xf3\x0f\x6f\x00\x66\x0f\x74\xc1\x66\x0f\xd7\xd0\x85\xd2\x75\xe2\x48\x83\xc0\x10\x48\x89\xca\x48\x29\xc2\xeb\xde\x66\x0f\x7e\xca\x48\x39\xc8\x73\x09\x38\x10\x74\x05\x48\xff\xc0\xeb\xf2"
+K_FIND3 = "\x56\x89\xd6\x40\x0f\xb6\xd6\x69\xd2\x01\x01\x01\x01\x66\x0f\x6e\xca\x66\x0f\x70\xc9\x00\x89\xf2\xc1\xea\x08\x0f\xb6\xd2\x69\xd2\x01\x01\x01\x01\x66\x0f\x6e\xd2\x66\x0f\x70\xd2\x00\x89\xf2\xc1\xea\x10\x0f\xb6\xd2\x69\xd2\x01\x01\x01\x01\x66\x0f\x6e\xda\x66\x0f\x70\xdb\x00\x48\x89\xca\x48\x29\xc2\x48\x83\xfa\x10\x72\x36\xf3\x0f\x6f\x00\x66\x0f\x6f\xe0\x66\x0f\x74\xe1\x66\x0f\x6f\xe8\x66\x0f\x74\xea\x66\x0f\xeb\xe5\x66\x0f\x74\xc3\x66\x0f\xeb\xc4\x66\x0f\xd7\xd0\x85\xd2\x75\x06\x48\x83\xc0\x10\xeb\xc6\x0f\xbc\xd2\x48\x01\xd0\xeb\x1f\x48\x39\xc8\x73\x1a\x40\x38\x30\x74\x15\x66\x0f\x7e\xd2\x38\x10\x74\x0d\x66\x0f\x7e\xda\x38\x10\x74\x05\x48\xff\xc0\xeb\xe1\x5e"
+K_ZERO = "\x48\x83\xf9\x10\x72\x2e\x48\x81\xf9\x80\x00\x00\x00\x77\x1a\x66\x0f\xef\xc0\xf3\x0f\x7f\x44\x0a\xf0\x48\x83\xe9\x10\x48\x83\xf9\x10\x73\xf0\xf3\x0f\x7f\x02\xeb\x39\x57\x48\x89\xd7\x31\xc0\xf3\xaa\x5f\xeb\x2e\x31\xc0\x48\x83\xf9\x08\x72\x0a\x48\x89\x02\x48\x89\x44\x0a\xf8\xeb\x1c\x48\x83\xf9\x04\x72\x08\x89\x02\x89\x44\x0a\xfc\xeb\x0e\x48\x85\xc9\x74\x09\x88\x44\x0a\xff\x48\xff\xc9\x75\xf7"
+K_COUNT = "\x0f\xb6\xd2\x69\xd2\x01\x01\x01\x01\x66\x0f\x6e\xca\x66\x0f\x70\xc9\x00\x56\x31\xf6\x66\x0f\xef\xd2\x48\x89\xca\x48\x29\xc2\x48\x83\xfa\x10\x72\x2f\xf3\x0f\x6f\x00\x66\x0f\x74\xc1\x66\x0f\xef\xdb\x66\x0f\xf8\xd8\x66\x0f\xf6\xda\x66\x48\x0f\x7e\xda\x48\x01\xd6\x66\x0f\x70\xdb\x4e\x66\x48\x0f\x7e\xda\x48\x01\xd6\x48\x83\xc0\x10\xeb\xc5\x48\x39\xc8\x73\x14\x66\x0f\x7e\xca\x38\x10\x0f\x94\xc2\x0f\xb6\xd2\x48\x01\xd6\x48\xff\xc0\xeb\xe7\x48\x89\xf0\x5e"
+# copy rcx bytes from [rsi] to [rdi], which do not overlap; writes rax, rdx, rsi, rdi, rcx
+K_COPY = "\x48\x83\xf9\x10\x77\x48\x48\x83\xf9\x08\x72\x12\x48\x8b\x06\x48\x8b\x54\x0e\xf8\x48\x89\x07\x48\x89\x54\x0f\xf8\xeb\x32\x48\x83\xf9\x04\x72\x0e\x8b\x06\x8b\x54\x0e\xfc\x89\x07\x89\x54\x0f\xfc\xeb\x1e\x48\x85\xc9\x74\x19\x0f\xb6\x06\x88\x07\x48\x83\xf9\x01\x74\x0e\x0f\xb7\x44\x0e\xfe\x66\x89\x44\x0f\xfe\xeb\x02\xf3\xa4"
+# the low byte of rax into rcx bytes at [rdi]; writes rax, rdx, rdi, rcx
+K_FILL = "\x0f\xb6\xc0\x48\xba\x01\x01\x01\x01\x01\x01\x01\x01\x48\x0f\xaf\xc2\x48\x83\xf9\x10\x77\x32\x48\x83\xf9\x08\x72\x0a\x48\x89\x07\x48\x89\x44\x0f\xf8\xeb\x24\x48\x83\xf9\x04\x72\x08\x89\x07\x89\x44\x0f\xfc\xeb\x16\x48\x85\xc9\x74\x11\x88\x07\x48\x83\xf9\x01\x74\x09\x66\x89\x44\x0f\xfe\xeb\x02\xf3\xaa"
+}
+
+# zero rcx bytes at rdx: 16 byte stores up to 128 bytes, rep stosb above. It writes rax, rcx, rdx and xmm0.
+fn zero(r_out: arena u8, r_globals: arena i64) -> i64 {
+  blob(r_out, r_globals, "K_ZERO.off", "K_ZERO.len")
+  return 0
+}
+
+# 1 when op is an opcode of v1.2
+fn is_new(op: i64) -> i64 effects(none) {
+  return i64((opcode::MULHIU <= op && op <= opcode::LOADLE64) || (opcode::LOADBE32 <= op && op <= opcode::ROTR32))
+}
+
+# rax = the high 64 bits of rax * rcx, unsigned
+fn mulhi(r_out: arena u8, r_globals: arena i64) -> i64 {
+  base::eh(r_out, r_globals, "0x48F7E1", 3)
+  base::eh(r_out, r_globals, "0x4889D0", 3)
+  return 0
+}
+
+# rax = rax / rcx or rax % rcx, unsigned; trap 72 when rcx is 0
+fn divu(r_out: arena u8, r_globals: arena i64, r_12: arena i64, rem: i64) -> i64 {
+  base::eh(r_out, r_globals, "0x4885C9", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x84", 72)
+  base::eh(r_out, r_globals, "0x31D2", 2)
+  base::eh(r_out, r_globals, "0x48F7F1", 3)
+  if rem == 1 {
+    base::eh(r_out, r_globals, "0x4889D0", 3)
+  }
+  return 0
+}
+
+# rax = `width` bytes (4 or 8) of the u8 region `slot` at rax, the first byte the lowest (be = 1: the
+# highest); trap 71 unless 0 <= rax <= len - width
+fn wide(r_out: arena u8, r_globals: arena i64, r_12: arena i64, slot: i64, width: i64, be: i64) -> i64 {
+  base::ldg(r_out, r_globals, defs::RDX, base::rdisp(slot, 1))
+  base::eh(r_out, r_globals, "0x4883EA", 3)
+  base::e1(r_out, r_globals, width)
+  base::trap_if(r_out, r_globals, r_12, "0x82", 71)
+  base::eh(r_out, r_globals, "0x4839D0", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x87", 71)
+  base::ldg(r_out, r_globals, defs::RCX, base::rdisp(slot, 0))
+  if width == 8 {
+    base::eh(r_out, r_globals, "0x488B0401", 4)
+  } else {
+    base::eh(r_out, r_globals, "0x8B0401", 3)
+  }
+  if be == 1 {
+    base::eh(r_out, r_globals, "0x0FC8", 2)
+  }
+  return 0
+}
+
+fn blob(r_out: arena u8, r_globals: arena i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len {
+    base::e1(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# FindByte (kind = FINDBYTE), CountByte or FindByte3 of the bytes [rax, rcx) of the u8 region `slot` equal to rdx; trap 71
+# unless 0 <= rax <= rcx <= len. The result in rax.
+fn scan(r_out: arena u8, r_globals: arena i64, r_12: arena i64, slot: i64, kind: i64) -> i64 {
+  base::r15op(r_out, r_globals, "0x3B", defs::RCX, base::rdisp(slot, 1))
+  base::trap_if(r_out, r_globals, r_12, "0x87", 71)
+  base::eh(r_out, r_globals, "0x4839C8", 3)
+  base::trap_if(r_out, r_globals, r_12, "0x87", 71)
+  base::r15op(r_out, r_globals, "0x03", defs::RAX, base::rdisp(slot, 0))
+  base::r15op(r_out, r_globals, "0x03", defs::RCX, base::rdisp(slot, 0))
+  if kind == opcode::COUNTBYTE {
+    blob(r_out, r_globals, "K_COUNT.off", "K_COUNT.len")
+  } else {
+    if kind == opcode::FINDBYTE3 {
+      blob(r_out, r_globals, "K_FIND3.off", "K_FIND3.len")
+    } else {
+      blob(r_out, r_globals, "K_FIND.off", "K_FIND.len")
+    }
+    base::r15op(r_out, r_globals, "0x2B", defs::RAX, base::rdisp(slot, 0))
+  }
+  return 0
+}
+
+# rax = the low 32 bits of rax rotated right by rcx & 31, the high half 0 (a 32 bit move first: a rotate by 0
+# need not clear it)
+fn rotr32(r_out: arena u8, r_globals: arena i64) -> i64 {
+  base::eh(r_out, r_globals, 0x89C0, 2)
+  base::eh(r_out, r_globals, 0xD3C8, 2)
+  return 0
+}
+
+# the elements of x6/oloop's bulk operations: rsi (a copy) and rdi are the addresses, rcx the count, rax the
+# value (a fill); size is 1 or 8 bytes
+fn bulk(r_out: arena u8, r_globals: arena i64, fill: i64, size: i64) -> i64 {
+  if size == 8 {
+    # rep movsq or rep stosq
+    if fill == 1 {
+      base::eh(r_out, r_globals, 0xF348AB, 3)
+    } else {
+      base::eh(r_out, r_globals, 0xF348A5, 3)
+    }
+  } else {
+    if fill == 1 {
+      blob(r_out, r_globals, "K_FILL.off", "K_FILL.len")
+    } else {
+      blob(r_out, r_globals, "K_COPY.off", "K_COPY.len")
+    }
+  }
+  return 0
+}
+
+# node i of the old generator: operands from their slots, the result into slot r
+fn node(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena i64, i: i64, r: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  if op == opcode::MULHIU || op == opcode::DIVU || op == opcode::REMU {
+    base::ldn(r_out, r_globals, defs::RAX, a)
+    base::ldn(r_out, r_globals, defs::RCX, b)
+    if op == opcode::MULHIU {
+      mulhi(r_out, r_globals)
+    } else {
+      divu(r_out, r_globals, r_12, i64(op == opcode::REMU))
+    }
+  }
+  if op == opcode::ROTR32 {
+    base::ldn(r_out, r_globals, defs::RAX, a)
+    base::ldn(r_out, r_globals, defs::RCX, b)
+    rotr32(r_out, r_globals)
+  }
+  if op == opcode::LOADLE32 || op == opcode::LOADLE64 || op == opcode::LOADBE32 {
+    base::ldn(r_out, r_globals, defs::RAX, b)
+    var width = 4
+    if op == opcode::LOADLE64 {
+      width = 8
+    }
+    wide(r_out, r_globals, r_12, a, width, i64(op == opcode::LOADBE32))
+  }
+  if op == opcode::FINDBYTE || op == opcode::COUNTBYTE || op == opcode::FINDBYTE3 {
+    base::ldn(r_out, r_globals, defs::RAX, a >> 16)
+    base::ldn(r_out, r_globals, defs::RCX, b & 65535)
+    base::ldn(r_out, r_globals, defs::RDX, b >> 16)
+    scan(r_out, r_globals, r_12, a & 65535, op)
+  }
+  base::stn(r_out, r_globals, defs::RAX, r)
+  return 0
+}

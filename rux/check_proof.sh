@@ -352,8 +352,18 @@ opm reqrest accept "bad_req_ne bad_req_or" '/^fn ob_call_reqs(/,/^}/ s/ob_req_re
 if [ -s "$W/opm.reqrest" ]; then bad "op-reqrest" "$(head -n 1 "$W/opm.reqrest")"; else ok; fi
 }
 j_opm_ensparam() {
-opm ensparam accept bad_ens_param '/^fn ob_ens_names(/,/^}/ s/return 1 - ob_cnt_touches(r_src, r_toks, r_ast, .*)$/return 1/' > "$W/opm.ensparam"
+opm ensparam accept "bad_ens_param bad_ens_spec_old bad_ens_or_old" '/^fn ob_ens_names(/,/^}/ s/return 1 - ob_cnt_touches(r_src, r_toks, r_ast, .*)$/return 1/' > "$W/opm.ensparam"
 if [ -s "$W/opm.ensparam" ]; then bad "op-ensparam" "$(head -n 1 "$W/opm.ensparam")"; else ok; fi
+}
+j_opm_orcase() {
+# O1: a copy of the generator that writes only the first side of a disjunction must accept bad_ens_or; one whose records of
+# disjunctions stay after their call is out of scope must accept bad_ens_or_scope.
+opm orcase accept bad_ens_or '/^fn dj_go(/,/^}/ s/break if s == 2 /break if s == 1 /' > "$W/opm.orcase"
+if [ -s "$W/opm.orcase" ]; then bad "op-orcase" "$(head -n 1 "$W/opm.orcase")"; else ok; fi
+}
+j_opm_orscope() {
+opm orscope accept bad_ens_or_scope '/^fn dj_next(/,/^}/ s/if r_ob\[defs::OB_MARK + r_ob\[d + 7\]\] == ep {/if 1 == 1 {/;/^fn dj_next(/,/^}/ s/if ob1::ob_lin_same(r_ob, .*) == 1 {$/if 1 == 1 {/' > "$W/opm.orscope"
+if [ -s "$W/opm.orscope" ]; then bad "op-orscope" "$(head -n 1 "$W/opm.orscope")"; else ok; fi
 }
 j_opm_enscall() {
 opm enscall refuse "ok_ens_call ok_ens_rec" '/^fn ob_call(/,/^}/ s/ob_call_ens(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, g, res)$/r_globals[G_OBMD] = r_globals[G_OBMD]/' > "$W/opm.enscall"
@@ -620,7 +630,7 @@ fi
 if [ $# -gt 0 ]; then names=$*; else names=$(cd "$T" && ls *.rux | sed 's/\.rux$//'); fi
 jobs=
 for n in $names; do jobs="$jobs test:$n"; done
-jobs="$jobs ir accept mutants selfcheck switch r13 nosig relation fin_call fin_facts r12 ctr_mutant_all ctr_mutant_requires ctr_mutant_ensures ctr_mutant_invariant ctr_mutant_over_all ctr_mutant_over_forall ctr_mutant_range_all ctr_mutant_range_sys ctr_mutant_range_ffi ctr_mutant_range_off ctr_mutant_range_len ctr_mutant_range_end ctr_mutant_range_const opm_unchecked opm_premises opm_float opm_reqrest opm_ensparam opm_enscall opm_r12gen opm_lpscale wrap r16 kern ctr_mutant_col_all ctr_mutant_col_later kern_mutant_col_equal math fib merge rf_case rf_same r15 desc_size desc_align desc_payload desc_kind desc_count desc_number desc_offset"
+jobs="$jobs ir accept mutants selfcheck switch r13 nosig relation fin_call fin_facts r12 ctr_mutant_all ctr_mutant_requires ctr_mutant_ensures ctr_mutant_invariant ctr_mutant_over_all ctr_mutant_over_forall ctr_mutant_range_all ctr_mutant_range_sys ctr_mutant_range_ffi ctr_mutant_range_off ctr_mutant_range_len ctr_mutant_range_end ctr_mutant_range_const opm_unchecked opm_premises opm_float opm_reqrest opm_ensparam opm_orcase opm_orscope opm_enscall opm_r12gen opm_lpscale wrap r16 kern ctr_mutant_col_all ctr_mutant_col_later kern_mutant_col_equal math fib merge rf_case rf_same r15 desc_size desc_align desc_payload desc_kind desc_count desc_number desc_offset"
 i=0
 for j in $jobs; do i=$((i+1)); printf '%s\n%s\n' "$W/out.$i" "$j"; done \
   | PROOF_W=$W xargs -n 2 -P "${JOBS:-8}" sh -c 'sh "$0" --job "$2" > "$1" 2>&1' "$R/rux/check_proof.sh"
