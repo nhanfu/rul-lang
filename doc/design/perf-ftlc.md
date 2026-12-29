@@ -254,3 +254,40 @@ Số đo sau cùng (cùng máy, trung vị 9 lần; kết quả tính giống b�
 | Vòng lặp chỉ chép hoặc điền phần tử chạy một lần bằng chép khối, khi mọi truy cập nằm trong arena và không vượt `@bound`; nếu không thì vòng lặp chạy như cũ và trap đúng chỗ cũ | `x6/oloop.rux` |
 
 `hasher` từ 116 ms còn 87 ms (ftlc 64 ms, chậm hơn 1,4 lần), trung vị 25 lần. Phần còn lại chủ yếu là `st` và `buf` nằm trong arena, trong khi C++ giữ cả đối tượng `Hasher` trong thanh ghi.
+
+## 12. Đã gộp bảy nhánh song song
+
+Ngày 29/12/2026. `claude/perf-ftlc` gồm `perf-op-sys`, `perf-op-memory`, `perf-op-simd`, `perf-liveness`, `perf-modules`, `perf-op-scalar` và `perf-op-control`. Mỗi nhánh có tài liệu riêng trong `doc/design/perf-*.md`. Chưa gộp vào `develop`.
+
+Khi ghép phần số thực (`perf-op-scalar`) với phần luồng điều khiển (`perf-op-control`) có hai chỗ cho kết quả sai, đã sửa. Test `rux/tests/rux/x64_float_flow.rux` và `tools/perf/fuzz_float.py` giữ hai chỗ này.
+
+| Lỗi | Sửa |
+|---|---|
+| Nhánh `if` so sánh hai `f64` bị đổi thành phép chọn so sánh số nguyên | `x6/oflow` giữ nguyên nhánh đó |
+| Gọi qua bảng hàm không cất các thanh ghi xmm còn dùng | `x6/oemit`, `x6/ocall` cất như lời gọi thường |
+
+### Số đo trên bản đã gộp
+
+Trung vị 15 lần, máy ảo 4 CPU Xeon 2,6 GHz, cột C++ dùng `g++ -O2`. Số đo trên máy này không so trực tiếp với các mục trước, vì máy đo đã đổi: cùng một commit cho `interp` 234 ms trên máy trước và 339 ms trên máy này.
+
+| Module | g++ -O2 | ftlc | Rux | Rux / ftlc |
+|---|---:|---:|---:|---:|
+| intarith | 20 ms | 28 ms | 24 ms | 0,9 |
+| liveness | 34 ms | 35 ms | 37 ms | 1,1 |
+| sha256 | 639 ms | 341 ms | 394 ms | 1,2 |
+| regalloc | 130 ms | 123 ms | 148 ms | 1,2 |
+| scan | 71 ms | 66 ms | 86 ms | 1,3 |
+| lvn | 115 ms | 127 ms | 168 ms | 1,3 |
+| hashmap | 148 ms | 148 ms | 199 ms | 1,3 |
+| domtree | 89 ms | 85 ms | 115 ms | 1,4 |
+| hasher | 79 ms | 69 ms | 104 ms | 1,5 |
+| lexer | 104 ms | 94 ms | 162 ms | 1,7 |
+| interp | 152 ms | 159 ms | 330 ms | 2,1 |
+
+### Còn lại
+
+- `interp`: kiểm tra ngăn xếp, cất và nạp thanh ghi quanh lời gọi, nạp địa chỉ arena.
+- `lexer`: không có phép phân loại 16 byte một lần, một `var` nằm một chỗ suốt đời.
+- `hasher` và `hashmap` chậm hơn khoảng 5-10% so với lúc mới gộp `perf-modules`, dù số lệnh máy chạy gần như không đổi. Đã thử căn đầu vòng lặp theo 32 byte, không nhanh hơn.
+- Lỗi có sẵn, chưa sửa: gọi qua bảng hàm bốn tham số, đối số đầu là biến, thì biên dịch bị từ chối; `cap auto` không cấp quyền ghi cho `sys_open_at`; `-x` với `f64` 0.0 cho `+0.0`.
+- Chưa chạy: gate cần Lean hoặc VS Code, gate `aarch64`, `windows`, `macos`, `zig`.
