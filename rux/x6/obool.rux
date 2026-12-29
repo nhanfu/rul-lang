@@ -1,0 +1,181 @@
+# rux/x6/obool.rux: a branch on `a && b` or `a || b` becomes a branch per compare, after x6/oflow and before x6/olocal.
+# Both sides are computed before the branch, so the order of what may trap does not change; the compares then
+# need no register for their result, and olocal learns from each branch (`0 <= i && i < N` makes a[i] safe).
+use x6.ocom
+use x6.oopt
+use x6.ora
+
+# splits in one function, and how deep an `a && b || c` is followed
+const MAX_SPLITS = 512
+const DEPTH = 4
+# how far back the definition of a condition is looked for
+const REACH = 64
+
+# the definition of t above instruction i, with no label between, or -1
+fn def_of(r_ir: arena i64, i: i64, t: i64) -> i64 {
+  var p = i - 1
+  while 0 <= p && i - p < REACH {
+    let op = r_ir[p * 8]
+    if op == ocom::I_LABEL || op == ocom::I_OPAQUE {
+      return -1
+    }
+    if r_ir[p * 8 + 1] == t {
+      return p
+    }
+    p = p - 1
+  }
+  return -1
+}
+
+# 1 when no instruction from p up to i writes v
+fn stays(r_ir: arena i64, p: i64, i: i64, v: i64) -> i64 {
+  var k = p
+  while k < i {
+    if r_ir[k * 8 + 1] == v {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# 1 when p is `t = a & b` or `t = a | b`
+fn joins(r_ir: arena i64, p: i64) -> i64 {
+  let kind = r_ir[p * 8 + 4]
+  return i64(r_ir[p * 8] == ocom::I_BIN && (r_ir[p * 8 + 5] & ocom::F_IMM) == 0 && (kind == ocom::B_AND || kind == ocom::B_OR))
+}
+
+# 1 when the branch at i can test t by itself: only the branch reads t, which is an integer compare whose operands
+# still have their values at i, or joins two such conditions
+fn testable(r_ir: arena i64, r_vi: arena i64, i: i64, t: i64, depth: i64) -> i64 {
+  if t < 0 || depth == 0 {
+    return 0
+  }
+  if oopt::single(r_vi, t) == 0 {
+    return 0
+  }
+  let p = def_of(r_ir, i, t)
+  if p < 0 {
+    return 0
+  }
+  if r_ir[p * 8] == ocom::I_CMP {
+    if stays(r_ir, p, i, r_ir[p * 8 + 2]) == 0 {
+      return 0
+    }
+    if (r_ir[p * 8 + 5] & ocom::F_IMM) != 0 {
+      return 1
+    }
+    return stays(r_ir, p, i, r_ir[p * 8 + 3])
+  }
+  if joins(r_ir, p) == 0 {
+    return 0
+  }
+  if testable(r_ir, r_vi, i, r_ir[p * 8 + 2], depth - 1) == 0 {
+    return 0
+  }
+  return testable(r_ir, r_vi, i, r_ir[p * 8 + 3], depth - 1)
+}
+
+# room for k instructions at position i
+fn open(r_globals: arena i64, r_ir: arena i64, i: i64, k: i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  ora::need(r_ir, (n + k) * 8)
+  var w = n * 8 - 1
+  while i * 8 <= w {
+    r_ir[w + k * 8] = r_ir[w]
+    w = w - 1
+  }
+  r_globals[ocom::G_NIR] = n + k
+  return 0
+}
+
+fn put(r_ir: arena i64, i: i64, op: i64, a: i64, label: i64) -> i64 {
+  oopt::drop(r_ir, i)
+  r_ir[i * 8] = op
+  r_ir[i * 8 + 2] = a
+  r_ir[i * 8 + 4] = label
+  return 0
+}
+
+# the branch at i on the condition its operand p joins: two branches; returns how many instructions were added
+fn split(r_globals: arena i64, r_ir: arena i64, i: i64, p: i64) -> i64 {
+  let op = r_ir[i * 8]
+  let to = r_ir[i * 8 + 4]
+  let a = r_ir[p * 8 + 2]
+  let b = r_ir[p * 8 + 3]
+  let any = i64(r_ir[p * 8 + 4] == ocom::B_OR)
+  oopt::drop(r_ir, p)
+  if any == i64(op == ocom::I_BRNZ) {
+    # one of them is enough to jump
+    open(r_globals, r_ir, i, 1)
+    put(r_ir, i, op, a, to)
+    put(r_ir, i + 1, op, b, to)
+    return 1
+  }
+  # one of them is enough to go on
+  let past = r_globals[ocom::G_NLAB]
+  r_globals[ocom::G_NLAB] = past + 1
+  open(r_globals, r_ir, i, 2)
+  put(r_ir, i, ocom::I_BRZ + ocom::I_BRNZ - op, a, past)
+  put(r_ir, i + 1, op, b, to)
+  put(r_ir, i + 2, ocom::I_LABEL, -1, past)
+  return 2
+}
+
+# the branch at i on the compare at p: compare in the branch
+fn fuse(r_ir: arena i64, i: i64, p: i64) -> i64 {
+  var cc = (r_ir[p * 8 + 5] >> 8) - 0x10
+  if r_ir[i * 8] == ocom::I_BRZ {
+    cc = cc ^ 1
+  }
+  r_ir[i * 8] = ocom::I_JCC
+  r_ir[i * 8 + 2] = r_ir[p * 8 + 2]
+  r_ir[i * 8 + 3] = r_ir[p * 8 + 3]
+  r_ir[i * 8 + 5] = (r_ir[p * 8 + 5] & ocom::F_IMM) | (cc << 8)
+  oopt::drop(r_ir, p)
+  return 0
+}
+
+# r_vi: the counts of oopt::count
+fn branches(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64) -> i64 {
+  oopt::count(r_globals, r_ir, r_use, r_vi)
+  var splits = 0
+  # the end of the branches made from one, all of whose conditions are testable
+  var made = 0
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    var again = 0
+    if op == ocom::I_BRZ || op == ocom::I_BRNZ {
+      let t = r_ir[i * 8 + 2]
+      if i < made || splits < MAX_SPLITS {
+        if i < made || testable(r_ir, r_vi, i, t, DEPTH) == 1 {
+          if made <= i {
+            made = i + 1
+          }
+          let p = above(r_ir, i, t)
+          if joins(r_ir, p) == 1 {
+            made = made + split(r_globals, r_ir, i, p)
+            splits = splits + 1
+            again = 1
+          } else {
+            fuse(r_ir, i, p)
+          }
+        }
+      }
+    }
+    if again == 0 {
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# the definition of the condition t of a branch made here: the labels between are new and lead from a branch above
+fn above(r_ir: arena i64, i: i64, t: i64) -> i64 {
+  var p = i - 1
+  while r_ir[p * 8 + 1] != t {
+    p = p - 1
+  }
+  return p
+}
