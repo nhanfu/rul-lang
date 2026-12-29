@@ -6,6 +6,7 @@ use rul.opcode
 use x6.defs
 use x6.base
 use x6.colf
+use x6.colkern
 use x6.gen
 use x6.pe
 use x6.rt
@@ -22,10 +23,9 @@ const RT_UNB = 2456
 const RT_SHLAND = 3840
 const RT_SHSTK = 3848
 const RT_SHCHSZ = 3880
-const RT_COLN = 16400
-const RTE_UNBIND = 6846
-const RTE_SH_LINK = 7371
-const RTE_SH_RECLAIM = 7048
+const RTE_UNBIND = 7510
+const RTE_SH_LINK = 8035
+const RTE_SH_RECLAIM = 7712
 # shared object: data slots at file offsets, code starts at SH_HDRSZ. SH_LOCK: the lock word of the list of
 # per-thread blocks (rt_sh_reclaim, rt_sh_link), SH_LOCK + 8 its head. SH_TPOFF: the offset from the thread pointer of
 # the TLS word that holds this thread's runtime block, written by the loader (R_X86_64_TPOFF64). SH_TLS: the PT_TLS
@@ -728,9 +728,15 @@ fn col_node(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl:
     let c117_rdb2 = base::rdisp(c117_a & 65535, 0)
     base::ldn(r_out, r_globals, defs::RCX, c117_b)
     base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLK)
-    base::eh(r_out, r_globals, "0x48C1E003", 4)
-    base::r15op(r_out, r_globals, "0x03", 0, c117_rdb2)
-    base::eh(r_out, r_globals, "0x488908", 3)
+    if base::res(r_regdecl, c117_a & 65535) == 8 {
+      base::eh(r_out, r_globals, "0x48C1E003", 4)
+      base::r15op(r_out, r_globals, "0x03", 0, c117_rdb2)
+      base::eh(r_out, r_globals, "0x488908", 3)
+    } else {
+      # a mask column has 1-byte elements
+      base::r15op(r_out, r_globals, "0x03", 0, c117_rdb2)
+      base::eh(r_out, r_globals, "0x8808", 2)
+    }
     c117_done = 1
   }
   if c117_done == 0 {
@@ -772,6 +778,9 @@ fn colfn_kind(r_image: arena u8, r_globals: arena i64, r_err: arena u8, p0: i64)
   let a1 = is_add || is_sub
   if e2 || ((a1 || (is_mul || is_div)) && f64) {
     kind = 1
+  }
+  if kind == 1 && colkern::post(r_image, r_globals, p0) == 1 {
+    kind = 0
   }
   if op == opcode::REDSUM {
     kind = 2
@@ -871,6 +880,15 @@ fn colfn_check(r_image: arena u8, r_globals: arena i64, r_err: arena u8, j: i64,
       colfn_need(r_image, r_globals, r_err, ab, fs, first)
       colfn_need(r_image, r_globals, r_err, b, fs, first)
     }
+    if c_bin || c_rs || c_sz || c_rcs {
+      var x = fs
+      while x < j {
+        if colfn_kind(r_image, r_globals, r_err, x) == 2 && colkern::reads(r_image, r_globals, j, x - fs) == 1 {
+          base::bad_shape(r_globals, r_err, 22)
+        }
+        x = x + 1
+      }
+    }
   }
   return 0
 }
@@ -884,14 +902,14 @@ fn col_bchk(r_out: arena u8, r_globals: arena i64, r_12: arena i64, lo: i64, sl:
   let expl = !sent
   let rd = base::rdisp(sl, 1)
   if expl {
-    base::r15op(r_out, r_globals, "0x8B", 0, "RT_COLN")
+    base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLN)
     base::eh(r_out, r_globals, "0x4885C0", 3)
     base::trap_if(r_out, r_globals, r_12, "0x8C", 71)
     base::r15op(r_out, r_globals, "0x3B", 0, rd)
     base::trap_if(r_out, r_globals, r_12, "0x8F", 71)
   }
   if sent {
-    base::r15op(r_out, r_globals, "0x8B", 0, "RT_COLN")
+    base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLN)
     base::r15op(r_out, r_globals, "0x3B", 0, rd)
     base::trap_if(r_out, r_globals, r_12, "0x85", 71)
   }
@@ -991,7 +1009,7 @@ fn colfn(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: aren
     } else {
       base::ldn(r_out, r_globals, defs::RAX, lo)
     }
-    base::stg(r_out, r_globals, defs::RAX, "RT_COLN")
+    base::stg(r_out, r_globals, defs::RAX, defs::RT_COLN)
     colfn_bounds(r_image, r_out, r_globals, r_12, i, end, lo)
   }
   # pass 5: the accumulators of each reduction start at +0.0 (ReduceSum), -inf (ReduceMax) and +inf
@@ -1016,11 +1034,22 @@ fn colfn(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: aren
     j = j + 1
   }
   # pass 6: the element loop, k = 0 .. len-1
-  base::movi(r_out, r_globals, defs::RAX, 0)
-  base::r15op(r_out, r_globals, "0x89", 0, defs::RT_COLK)
+  # The constants are in their slots before it, for the scalar code after a loop of no element; then whole
+  # steps of 8 and 4 elements in AVX2 where colkern can
+  j = i + 1
+  while j < end {
+    if base::nop(r_image, r_globals, j) == opcode::CONSTF64 {
+      col_node(r_image, r_out, r_globals, r_regdecl, r_err, r_12, j - i, 0, 0)
+    }
+    j = j + 1
+  }
+  if colkern::vloop(r_image, r_out, r_globals, r_regdecl) == 0 {
+    base::movi(r_out, r_globals, defs::RAX, 0)
+    base::r15op(r_out, r_globals, "0x89", 0, defs::RT_COLK)
+  }
   top = base::pos(r_globals)
   base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLK)
-  base::r15op(r_out, r_globals, "0x3B", 0, "RT_COLN")
+  base::r15op(r_out, r_globals, "0x3B", 0, defs::RT_COLN)
   ex = base::jcc(r_out, r_globals, "0x8D")
   rk = 0
   j = i + 1
