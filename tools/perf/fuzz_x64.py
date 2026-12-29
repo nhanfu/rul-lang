@@ -55,6 +55,11 @@ class Gen:
             amount = str(r.randrange(0, 64)) if r.random() < 0.5 else f"({e()} & 63)"
             return f"({e()} {r.choice(['<<', '>>'])} {amount})"
         if k == 5:
+            if r.random() < 0.35:
+                # by a constant, which a backend may do with a multiply
+                d = r.choice([2, 3, 5, 7, 10, 16, 48, 64, 100, 641, 1000, 65536, 1000000007, 2147483647, 1073741824,
+                              r.randrange(2, 2147483647)])
+                return f"({e()} {r.choice(['/', '%'])} {d})"
             if r.random() < 0.95:
                 return f"({e()} {r.choice(['/', '%'])} (({e()} & 1023) + 1))"
             return f"({e()} {r.choice(['/', '%'])} {e()})"
@@ -191,6 +196,8 @@ class Gen:
     def loop(self, st, pad, e):
         """A counted loop over elements of cel at constant indexes: what x6/oloop keeps in registers."""
         r = self.r
+        if r.random() < 0.4:
+            return self.bulk(st, pad)
         if r.random() < 0.3:
             return self.rows(st, pad) if r.random() < 0.6 else self.counted(st, pad)
         if r.random() < 0.35 or st["loop_depth"] > 0:
@@ -220,6 +227,61 @@ class Gen:
             else:
                 out += [f"{inner}{self.cell()} = {self.const()}"]
         return out + [f"{inner}{i} += 1", f"{pad}}}"]
+
+    def bulk(self, st, pad):
+        """A loop that only copies and fills, inside its arenas or not: what x6/oloop does at once."""
+        r = self.r
+        j = f"i{st['counters']}"
+        st["counters"] += 1
+        st["decls"].append(j)
+        low = r.randrange(3, 6) if r.random() < 0.99 else "(0 - 1)"
+        high = r.randrange(0, 12) if r.random() < 0.96 else r.randrange(12, 34)
+        # a bound the generator cannot see keeps the loop from being unrolled
+        if st["vars"] and r.random() < 0.6:
+            high = f"(({r.choice(st['vars'])} & {r.choice([3, 7, 7, 7, 15])}) + {r.choice([0, 3, 6])})"
+        bound = r.choice([64, 64, 64, 17, 4])
+        sizes = {"arr": 16, "arr2": 16, "bytes": 32, "bytes2": 32}
+
+        def at(name):
+            c = r.choice([0, 0, 0, 1, 2, 4, -1, -3])
+            if r.random() < 0.2 and offsets:
+                return f"{r.choice(offsets)} + {j}" if r.random() < 0.5 else f"{j} + {r.choice(offsets)}"
+            if c == 0:
+                return j
+            return f"{j} {'+' if c > 0 else '-'} {abs(c)}"
+
+        body = []
+        before = []
+        offsets = []
+        values = []
+        if r.random() < 0.6:
+            p = f"i{st['counters']}"
+            st["counters"] += 1
+            st["decls"].append(p)
+            seed = r.choice(st["vars"]) if st["vars"] else str(r.randrange(100))
+            before.append(f"{pad}{p} = {seed} & {r.choice([1, 3, 7])}")
+            offsets.append(p)
+            values.append(p)
+        for name in r.sample(list(sizes), r.randrange(1, 4)):
+            kind = r.randrange(5)
+            u8 = name.startswith("bytes")
+            if kind < 3:
+                if r.random() < 0.9:
+                    src = r.choice([n for n in sizes if n.startswith("bytes") == u8])
+                else:
+                    src = r.choice(list(sizes))
+                value = f"{src}[{at(src)}]"
+                if src.startswith("bytes") != u8:
+                    value = f"u8({value} & 255)" if u8 else f"i64({value})"
+            elif kind == 3:
+                value = f"u8({r.randrange(256)})" if u8 else self.const()
+            elif st["vars"] and not u8:
+                value = r.choice(st["vars"] + values)
+            else:
+                value = "u8(0)" if u8 else "0"
+            body.append(f"{pad}  {name}[{at(name)}] = {value}")
+        return before + [f"{pad}{j} = {low}", f"{pad}while {j} < {high} @bound({bound}) {{"] + body + [
+            f"{pad}  {j} += 1", f"{pad}}}", f"{pad}arr[0] = arr[0] * 31 + {j}"]
 
     def counted(self, st, pad):
         """A counted loop that reads and writes arr and bytes at the counter and next to it, sometimes past the
@@ -316,8 +378,9 @@ class Gen:
     def program(self):
         r = self.r
         text = ["cap STDIO | DIVERGE", "", "arena outb: u8 slot 0 len 32", "arena arr: i64 slot 1 len 16",
-                "arena bytes: u8 slot 2 len 32", "arena cel: i64 slot 4 len 8", "arena wide: i64 slot 5 len 48",
-                "arena lane: i64 slot 6 len 48", ""]
+                "arena bytes: u8 slot 2 len 32", "arena cel: i64 slot 4 len 8",
+                "arena arr2: i64 slot 5 len 16", "arena bytes2: u8 slot 6 len 32",
+                "arena wide: i64 slot 7 len 48", "arena lane: i64 slot 8 len 48", ""]
         if V12:
             text.insert(-1, "arena text: u8 slot 3 len 128")
         for i in range(r.randrange(2, 7)):
@@ -336,7 +399,8 @@ class Gen:
         text += ["  var w = 0", "  while w < 48 @bound(48) {", "    h = h * 37 + wide[w] + lane[w]", "    w += 1", "  }"]
         text += ["  var k = 0", "  while k < 16 @bound(16) {", "    h = h * 31 + arr[k] + i64(bytes[k]) + i64(bytes[k + 16])",
                  "    k += 1", "  }", "  show(h)", "  k = 0", "  while k < 8 @bound(8) {", "    show(cel[k])",
-                 "    k += 1", "  }", "  return h & 63", "}", ""]
+                 "    k += 1", "  }", "  k = 0", "  while k < 16 @bound(16) {",
+                 "    h = h * 31 + arr2[k] + i64(bytes2[k]) * 7 + i64(bytes2[k + 16])", "    k += 1", "  }", "  show(h)", "  return h & 63", "}", ""]
         return "\n".join(text)
 
 

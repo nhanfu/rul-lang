@@ -41,11 +41,17 @@ Cùng máy (container x86_64, 4 CPU, GCC 14.2 cho cột C++, ftlc 0.5.0 build t�
 
 Lệnh máy thực thi của `liveness` (callgrind): 691 triệu xuống 328 triệu; bản g++ -O2 là 247 triệu.
 
+Sau khi gộp `claude/perf-ftlc` tại `18afe845` (chia cho hằng, chép và lấp cả vòng một lần) vào nhánh này, `liveness` còn 37 đến 38 ms (ftlc 34 ms, 1,1 lần), `hasher` 90 ms (ftlc 66 ms); trung vị 31 và 41 lần.
+
+Khi gộp: `I_GUARD`, `I_RBASE` đổi số thành 26, 27 vì 24, 25 là `I_BCOPY`, `I_BFILL`. `oemit::func` chỉ giao các lệnh đến `I_RET` cho `control`, nên `I_GUARD` cần được gọi riêng; thiếu dòng này thì vòng lặp chạy không có kiểm tra biên.
+
 ## 4. Đã kiểm
 
 - `bootstrap.sh` (stage 2 == stage 3), `rul test rux/tests/rux` 845/0.
 - 40 gate: `x64`, `vfy`, `asm`, `cli`, `jumps`, `depth`, `modules`, `docs`, `lines`, `rux_comments`, `rux_coverage`, `summary`, `rul_test`, `test_drop`, `verify`, `rewrite`, `dev`, `unverified`, `rlerr`, `run_cache`, `sort`, `join`, `reader`, `proof`, `proof_cache`, `slots`, `diag`, `ratchet`, `traps`, `derive`, `libs`, `bench`, `cli_rux`, `rulc_src`, `m7`, `m8`, `crosskernel`, `ui`, `issue`, `employee_rules`.
 - `tools/perf/fuzz_x64.py` có thêm vòng lặp trên một hàng của arena `i64`, một phần trap. So với bộ sinh mã không tối ưu (`--v12`) và với nhánh gốc: không khác. Thử làm `guard` lỏng đi một phần tử thì fuzz bắt được.
+
+Bản đã gộp: `rul test` 845/0, 40 gate trên đều qua, fuzz so với bộ sinh mã không tối ưu (`--v12`) không khác.
 
 Chưa chạy: `aarch64`, `windows`, `macos`, `tier0`, `arena`, `zig`, `editor`. Chưa làm mới seed.
 
