@@ -1,0 +1,282 @@
+# rux/rx/rng.rux: ranged arenas, `arena R: i64 slot S len N range LO..HI` (doc/design/rux-ranges.md). Every element of R is
+# always in [LO, HI). The check here allows only the declaration, `R[..]`, `R[..] = v` and `len(R)`, refuses every other
+# use of the name, and lists the `R[` of the program; the obligation generator marks each one (rng::done).
+
+use rx.defs
+use rx.base
+use rx.ob1
+use rx.ob4
+use rx.parse1
+use rx.size
+
+# one entry per region: the declared LO and HI (token * 2 + 1 when negative; HI 0: no range), then their values
+const OB_RNG = 11079779
+# the number of uses `R[`, then 2 words each: the token of R, the state bits
+const OB_RNGN = 11080035
+const OB_RNGU = 11080036
+const RNG_MAX = 4096
+const RNG_SEEN = 1
+const RNG_STORE = 2
+const RNG_DONE = 4
+const RNG_LIM = 16777216
+
+const T_DOTDOT = 51
+
+data d0 {
+K_RNG_KW = "range"
+K_RNG_SYN = "expected `range LO..HI`"
+K_RNG_TY = "`range` needs an i64 arena with a fixed `len`, without `input` or `output`, not a module"
+K_RNG_VAL = "a range is LO..HI with LO `0` or `-N`, HI above 0, and both at most 16777216"
+K_RNG_USE = "an arena with a `range` may be used only as `R[i]`, `R[i] = v` and `len(R)`:"
+K_RNG_PROG = "a program with a ranged arena cannot use this:"
+K_RNG_OP = "write a store to a ranged arena as `R[i] = v`, without `@bound`:"
+K_RNG_MISS = "the proof did not reach this use of a ranged arena:"
+K_RNG_MANY = "too many uses of ranged arenas"
+K_RNG_LEN = "len"
+K_RNG_W1 = "use"
+K_RNG_W2 = "extern"
+K_RNG_W3 = "c_export"
+K_RNG_W4 = "worker"
+K_RNG_W5 = "coro"
+K_RNG_W6 = "spawn"
+K_RNG_MUT = "mut"
+}
+
+fn bound_tok(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  let neg = base::accept(r_globals, r_toks, defs::T_MINUS)
+  let k = base::pk(r_globals, r_toks)
+  if k != defs::T_INT && k != defs::T_IDENT {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_RNG_SYN.off", "K_RNG_SYN.len")
+  }
+  return base::adv(r_globals, r_toks) * 2 + neg
+}
+
+# decl(ri): the clause `range LO..HI` after the clauses of region ri, when it is there
+fn decl(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ri: i64) -> i64 {
+  if base::kw(r_src, r_globals, r_toks, "K_RNG_KW.off", "K_RNG_KW.len") == 0 {
+    return 0
+  }
+  base::adv(r_globals, r_toks)
+  let lo = bound_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "T_DOTDOT", "K_RNG_SYN.off", "K_RNG_SYN.len")
+  let hi = bound_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  r_ob[OB_RNG + 4 * ri] = lo
+  r_ob[OB_RNG + 4 * ri + 1] = hi
+  return 0
+}
+
+fn ranged(r_ob: arena i64, ri: i64) -> i64 {
+  if ri < 0 || defs::REG_CAP <= ri {
+    return 0
+  }
+  return i64(r_ob[OB_RNG + 4 * ri + 1] != 0)
+}
+
+fn lo_of(r_ob: arena i64, ri: i64) -> i64 {
+  return r_ob[OB_RNG + 4 * ri + 2]
+}
+
+fn hi_of(r_ob: arena i64, ri: i64) -> i64 {
+  return r_ob[OB_RNG + 4 * ri + 3]
+}
+
+# read_facts(ri, v): v is the value of a read of region ri: LO <= v < HI when ri is ranged
+fn read_facts(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ri: i64, v: i64) -> i64 {
+  if ranged(r_ob, ri) == 0 {
+    return 0
+  }
+  let lo = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lo_of(r_ob, ri))
+  ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v, lo, -1))
+  let hi = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi_of(r_ob, ri) - 1)
+  ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi, v, -1))
+  return 0
+}
+
+fn is_word(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  var w = base::tkeq(r_src, r_toks, t, "K_RNG_W1.off", "K_RNG_W1.len")
+  w = w + base::tkeq(r_src, r_toks, t, "K_RNG_W2.off", "K_RNG_W2.len")
+  w = w + base::tkeq(r_src, r_toks, t, "K_RNG_W3.off", "K_RNG_W3.len")
+  w = w + base::tkeq(r_src, r_toks, t, "K_RNG_W4.off", "K_RNG_W4.len")
+  w = w + base::tkeq(r_src, r_toks, t, "K_RNG_W5.off", "K_RNG_W5.len")
+  w = w + base::tkeq(r_src, r_toks, t, "K_RNG_W6.off", "K_RNG_W6.len")
+  return i64(0 < w)
+}
+
+fn kind_at(r_globals: arena i64, r_toks: arena i64, t: i64) -> i64 {
+  if t < 0 || r_globals[defs::G_NT] <= t {
+    return defs::T_EOF
+  }
+  return r_toks[(t << 2) + defs::TK_KIND]
+}
+
+# after_index(t): the token after the `]` that closes the `[` at t, and after any `)` that follows it
+fn after_index(r_globals: arena i64, r_toks: arena i64, t: i64) -> i64 {
+  var i = t
+  var dep = 0
+  loop {
+    let k = kind_at(r_globals, r_toks, i)
+    break if k == defs::T_EOF
+    if k == defs::T_LBRACK {
+      dep = dep + 1
+    }
+    if k == defs::T_RBRACK {
+      dep = dep - 1
+    }
+    i = i + 1
+    break if dep == 0
+  }
+  loop {
+    break if kind_at(r_globals, r_toks, i) != defs::T_RPAREN
+    i = i + 1
+  }
+  return i
+}
+
+fn site_add(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64, bits: i64) -> i64 {
+  let n = r_ob[OB_RNGN]
+  if n < 0 || RNG_MAX <= n {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_RNG_MANY.off", "K_RNG_MANY.len")
+    return 0
+  }
+  r_ob[OB_RNGU + 2 * n] = t
+  r_ob[OB_RNGU + 2 * n + 1] = bits
+  r_ob[OB_RNGN] = n + 1
+  return 0
+}
+
+# use_of(t, decl): token t is the name of a ranged arena: one of the four forms, else refused
+fn use_of(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64, dt: i64) -> i64 {
+  if t == dt {
+    return 0
+  }
+  var bad = 0
+  if kind_at(r_globals, r_toks, t - 1) == defs::T_DOT {
+    bad = 1
+  }
+  if 0 < t && base::tkeq(r_src, r_toks, t - 1, "K_RNG_MUT.off", "K_RNG_MUT.len") == 1 {
+    bad = 1
+  }
+  if kind_at(r_globals, r_toks, t + 1) == defs::T_LBRACK {
+    let a = after_index(r_globals, r_toks, t + 1)
+    let k = kind_at(r_globals, r_toks, a)
+    if k == defs::T_AT || k == defs::T_DOT || k == defs::T_LBRACK {
+      bad = 1
+    }
+    var bits = 0
+    if parse1::isassign(k) == 1 {
+      bits = RNG_STORE
+      if k != defs::T_ASSIGN {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_RNG_OP.off", "K_RNG_OP.len")
+      }
+    }
+    if bad == 0 {
+      return site_add(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, bits)
+    }
+  } else if 1 < t && kind_at(r_globals, r_toks, t - 1) == defs::T_LPAREN && kind_at(r_globals, r_toks, t + 1) == defs::T_RPAREN {
+    if base::tkeq(r_src, r_toks, t - 2, "K_RNG_LEN.off", "K_RNG_LEN.len") == 1 && bad == 0 {
+      return 0
+    }
+  }
+  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_RNG_USE.off", "K_RNG_USE.len")
+  return 0
+}
+
+# one(ri): the declaration of the ranged region ri and every use of its name
+fn one(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ri: i64) -> i64 {
+  let nt = r_regs[(ri << 3) + defs::R_TOK]
+  let fixed = r_regs[(ri << 3) + defs::R_HI] == r_regs[(ri << 3) + defs::R_LO]
+  if r_regs[(ri << 3) + defs::R_TYPE] != defs::Y_I64 || r_regs[(ri << 3) + defs::R_FLAGS] != 0 || !fixed || r_mod[defs::M_SELF] != 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_RNG_TY.off", "K_RNG_TY.len")
+  }
+  var i = 0
+  loop {
+    break if i == 2
+    let x = r_ob[OB_RNG + 4 * ri + i]
+    var v = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, x >> 1)
+    if v < 0 || RNG_LIM < v {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, x >> 1, "K_RNG_VAL.off", "K_RNG_VAL.len")
+    }
+    if (x & 1) == 1 {
+      v = 0 - v
+    }
+    r_ob[OB_RNG + 4 * ri + 2 + i] = v
+    i = i + 1
+  }
+  if 0 < lo_of(r_ob, ri) || hi_of(r_ob, ri) <= 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_RNG_VAL.off", "K_RNG_VAL.len")
+  }
+  var t = 0
+  loop {
+    break if !(t < r_globals[defs::G_NT])
+    if r_toks[(t << 2) + defs::TK_KIND] == defs::T_IDENT {
+      if base::tkeqt(r_src, r_toks, t, nt) == 1 {
+        use_of(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, nt)
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# check(): after parsing, every ranged arena
+fn check(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  var ri = 0
+  var any = 0
+  loop {
+    break if !(ri < r_globals[defs::G_NREG]) || defs::REG_CAP <= ri
+    if ranged(r_ob, ri) == 1 {
+      any = 1
+      one(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod, ri)
+    }
+    ri = ri + 1
+  }
+  if any == 0 {
+    return 0
+  }
+  var t = 0
+  loop {
+    break if !(t < r_globals[defs::G_NT])
+    if r_toks[(t << 2) + defs::TK_KIND] == defs::T_IDENT && is_word(r_src, r_toks, t) == 1 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_RNG_PROG.off", "K_RNG_PROG.len")
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# mark(t, bits): the generator visited the use whose name is token t
+fn mark(r_ob: arena i64, t: i64, bits: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[OB_RNGN]) || RNG_MAX <= i
+    if r_ob[OB_RNGU + 2 * i] == t {
+      r_ob[OB_RNGU + 2 * i + 1] = r_ob[OB_RNGU + 2 * i + 1] | bits
+      return 0
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# visit(t, bounded): the generator writes the bounds obligations of the access with the name t; `@bound` has none (the token
+# rule refuses it already, so a bounded access is not marked and done() refuses it)
+fn visit(r_ob: arena i64, t: i64, bounded: i64) -> i64 {
+  if bounded == 0 {
+    mark(r_ob, t, RNG_SEEN)
+  }
+  return 0
+}
+
+# done(): after all obligations: each use was visited, and each store has its obligations
+fn done(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[OB_RNGN]) || RNG_MAX <= i
+    let s = r_ob[OB_RNGU + 2 * i + 1]
+    if (s & RNG_SEEN) == 0 || (s & (RNG_STORE | RNG_DONE)) == RNG_STORE {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ob[OB_RNGU + 2 * i], "K_RNG_MISS.off", "K_RNG_MISS.len")
+    }
+    i = i + 1
+  }
+  return 0
+}

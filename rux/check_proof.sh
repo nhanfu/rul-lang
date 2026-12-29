@@ -321,6 +321,25 @@ ctr_mutant range-end bad_sys_end '/^fn ob_range(/,/^}/ s/ob_emit(r_src, r_hdr, r
 j_ctr_mutant_range_const() {
 ctr_mutant range-const bad_sys_len '/^fn ob_range(/,/^}/ s/ \&\& b <= lo - a {$/ {/'
 }
+# Ranged arenas (rux-ranges.md): a copy of the generator without one or both store obligations must accept the fixture that
+# needs them; a copy that no longer visits the store must refuse ok_rng by the self-check of rng::done.
+j_rng_hi() {
+ctr_mutant rng-hi bad_rng_store '/^fn ob_range_store(/,/^}/ s/ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi, v, -1)/ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v, v, -1)/;/^fn ob_range_store(/,/^}/ s/ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi, v, -1)/ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v, v, -1)/'
+}
+j_rng_lo() {
+ctr_mutant rng-lo bad_rng_store_low '/^fn ob_range_store(/,/^}/ s/ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v, lo, -1)/ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v, v, -1)/'
+}
+j_rng_miss() {
+mkgen "$W/gen_rng_miss" '/^fn ob_stmt(/,/^}/ s/ob_range_store(r_src, .*)$/r_globals[2109] = r_globals[2109]/'
+case $? in
+  2) bad "rng-miss" "the mutation did not apply to one function of rux/rux.rux and rux/rx" ;;
+  0) if (cd "$T" && "$W/gen_rng_miss/rux_mut" ok_rng.rux --oblig < "$T/ok_rng.rux") > /dev/null 2> "$W/gen_rng_miss/err"; then
+       bad "rng-miss" "a store without its obligation was not refused"
+     elif ! grep -q "did not reach" "$W/gen_rng_miss/err"; then bad "rng-miss" "refused for another reason: $(head -n 1 "$W/gen_rng_miss/err")"
+     else ok; fi ;;
+  *) bad "rng-miss" "the mutant generator does not build" ;;
+esac
+}
 opm() {
   mkgen "$W/gen_opm_$1" "$4"
   case $? in
@@ -630,7 +649,7 @@ fi
 if [ $# -gt 0 ]; then names=$*; else names=$(cd "$T" && ls *.rux | sed 's/\.rux$//'); fi
 jobs=
 for n in $names; do jobs="$jobs test:$n"; done
-jobs="$jobs ir accept mutants selfcheck switch r13 nosig relation fin_call fin_facts r12 ctr_mutant_all ctr_mutant_requires ctr_mutant_ensures ctr_mutant_invariant ctr_mutant_over_all ctr_mutant_over_forall ctr_mutant_range_all ctr_mutant_range_sys ctr_mutant_range_ffi ctr_mutant_range_off ctr_mutant_range_len ctr_mutant_range_end ctr_mutant_range_const opm_unchecked opm_premises opm_float opm_reqrest opm_ensparam opm_orcase opm_orscope opm_enscall opm_r12gen opm_lpscale wrap r16 kern ctr_mutant_col_all ctr_mutant_col_later kern_mutant_col_equal math fib merge rf_case rf_same r15 desc_size desc_align desc_payload desc_kind desc_count desc_number desc_offset"
+jobs="$jobs ir accept mutants selfcheck switch r13 nosig relation fin_call fin_facts r12 ctr_mutant_all ctr_mutant_requires ctr_mutant_ensures ctr_mutant_invariant ctr_mutant_over_all ctr_mutant_over_forall ctr_mutant_range_all ctr_mutant_range_sys ctr_mutant_range_ffi ctr_mutant_range_off ctr_mutant_range_len ctr_mutant_range_end ctr_mutant_range_const rng_hi rng_lo rng_miss opm_unchecked opm_premises opm_float opm_reqrest opm_ensparam opm_orcase opm_orscope opm_enscall opm_r12gen opm_lpscale wrap r16 kern ctr_mutant_col_all ctr_mutant_col_later kern_mutant_col_equal math fib merge rf_case rf_same r15 desc_size desc_align desc_payload desc_kind desc_count desc_number desc_offset"
 i=0
 for j in $jobs; do i=$((i+1)); printf '%s\n%s\n' "$W/out.$i" "$j"; done \
   | PROOF_W=$W xargs -n 2 -P "${JOBS:-8}" sh -c 'sh "$0" --job "$2" > "$1" 2>&1' "$R/rux/check_proof.sh"
