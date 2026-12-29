@@ -11,6 +11,7 @@ use x6.defs
 use x6.base
 use x6.ocom
 use x6.ocall
+use x6.oflow
 use x6.gen
 use x6.rt
 use x6.intrin
@@ -18,6 +19,7 @@ use x6.pe
 use x6.osse
 use x6.odiv
 use x6.ora
+use x6.ostatic
 
 const RAX = 0
 const RCX = 1
@@ -849,9 +851,21 @@ fn sib(r_out: arena u8, r_globals: arena i64, r: i64, ix: i64, scale: i64) -> i6
 }
 
 fn element(r_out: arena u8, r_globals: arena i64, r: i64, ix: i64, where: i64, off: i64) -> i64 {
-  let scale = where >> 4
+  let scale = (where >> 4) & 15
   let from = where & 15
   let bytes = off << scale
+  let fix = where >> 8
+  if fix != 0 {
+    # [ix * scale + disp32], or [disp32]: a sib byte with no base
+    base::e1(r_out, r_globals, ((r & 7) << 3) | 4)
+    if ix < 0 {
+      base::e1(r_out, r_globals, 0x25)
+    } else {
+      base::e1(r_out, r_globals, (scale << 6) | ((ix & 7) << 3) | 5)
+    }
+    base::e4(r_out, r_globals, fix + bytes)
+    return 0
+  }
   var mod = 0x80
   if bytes == 0 {
     mod = 0
@@ -986,9 +1000,13 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
   if (flags & ocom::F_RDX) != 0 {
     from = RDX
   }
+  # an arena at a fixed address: the address is in the instruction, as `from` -1
+  let fix = ostatic::static_addr(r_globals, r_regdecl, slot)
   # the register that holds where the arena is: its own when x6/oguard kept it in a vreg, else rcx or rdx
   let kept = r_ir[i * 8 + 6]
-  if 0 <= kept {
+  if fix != 0 {
+    from = 0
+  } else if 0 <= kept {
     from = reg(r_vi, kept)
     if from < 0 {
       load(r_out, r_globals, r_vi, RCX, kept)
@@ -997,7 +1015,8 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
   } else if (flags & ocom::F_HELD) == 0 {
     rm_r15(r_out, r_globals, 0x8B, from, base::rdisp(slot, 0))
   }
-  let where = from | (wide * 0x30)
+  # element() takes a fixed address in the bits above `from` and the scale
+  let where = from | (wide * 0x30) | (fix << 8)
   var xi = ix
   if ix < 0 {
     xi = 0
@@ -1454,6 +1473,9 @@ fn jump(r_out: arena u8, r_globals: arena i64, r_lab: arena i64, r_fix: arena i6
 
 fn place(r_out: arena u8, r_globals: arena i64, r_lab: arena i64, r_fix: arena i64, l: i64) -> i64 {
   let here = base::pos(r_globals)
+  if r_globals[ocom::G_JCC_END] == here {
+    r_globals[ocom::G_JCC_END] = -1
+  }
   r_lab[l * 2] = here
   var k = r_lab[l * 2 + 1]
   while -1 < k {
@@ -1463,7 +1485,36 @@ fn place(r_out: arena u8, r_globals: arena i64, r_lab: arena i64, r_fix: arena i
   return 0
 }
 
+# `jcc L; jmp M; L:` is written as the opposite jcc to M: for the jmp of instruction i, 1 when it was done. The
+# instructions between the two wrote no code.
+fn turn(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_lab: arena i64, r_fix: arena i64, i: i64) -> i64 {
+  let at = r_globals[ocom::G_JCC_END]
+  if at != base::pos(r_globals) {
+    return 0
+  }
+  let l = r_globals[ocom::G_JCC_LABEL]
+  # l is ahead (no code position yet) and among the labels that follow the jmp
+  if -1 < r_lab[l * 2] || oflow::falls(r_globals, r_ir, i, l) == 0 {
+    return 0
+  }
+  # the jcc is the last that waits for l
+  let k = r_lab[l * 2 + 1]
+  r_lab[l * 2 + 1] = r_fix[k * 2 + 1]
+  r_out[at - 5] = u8(i64(r_out[at - 5]) ^ 1)
+  let to = r_ir[i * 8 + 4]
+  let target = r_lab[to * 2]
+  if -1 < target {
+    base::patch(r_out, at - 4, target)
+  } else {
+    r_fix[k * 2 + 1] = r_lab[to * 2 + 1]
+    r_lab[to * 2 + 1] = k
+  }
+  r_globals[ocom::G_JCC_END] = -1
+  return 1
+}
+
 fn reset_labels(r_globals: arena i64, r_lab: arena i64) -> i64 {
+  r_globals[ocom::G_JCC_END] = -1
   var l = 0
   while l < r_globals[ocom::G_NLAB] * 2 {
     r_lab[l] = -1
@@ -1482,7 +1533,9 @@ fn control(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i
     place(r_out, r_globals, r_lab, r_fix, c)
   }
   if op == ocom::I_JMP {
-    jump(r_out, r_globals, r_lab, r_fix, -1, c)
+    if turn(r_out, r_globals, r_ir, r_lab, r_fix, i) == 0 {
+      jump(r_out, r_globals, r_lab, r_fix, -1, c)
+    }
   }
   if op == ocom::I_BRZ || op == ocom::I_BRNZ {
     let h = reg(r_vi, a)
@@ -1497,6 +1550,8 @@ fn control(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i
       cc = 0x85
     }
     jump(r_out, r_globals, r_lab, r_fix, cc, c)
+    r_globals[ocom::G_JCC_END] = base::pos(r_globals)
+    r_globals[ocom::G_JCC_LABEL] = c
   }
   if op == ocom::I_JCC && (r_ir[i * 8 + 5] & ocom::F_FEQ) != 0 {
     # unordered sets ZF, so PF is looked at first
@@ -1516,6 +1571,8 @@ fn control(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i
       compare(r_out, r_globals, r_ir, r_vi, i)
     }
     jump(r_out, r_globals, r_lab, r_fix, r_ir[i * 8 + 5] >> 8, c)
+    r_globals[ocom::G_JCC_END] = base::pos(r_globals)
+    r_globals[ocom::G_JCC_LABEL] = c
   }
   if op == ocom::I_GUARD {
     load(r_out, r_globals, r_vi, RAX, a)
