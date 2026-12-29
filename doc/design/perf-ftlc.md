@@ -382,3 +382,11 @@ Với kiểm tra còn bật, phần "chờ backend" gần như hoàn toàn do ô
 ## Kiểm tra lúc chạy đã bỏ (29/12/2026)
 
 Theo quyết định của chủ dự án, mã x86-64 không còn kiểm tra an toàn lúc chạy (chỉ số, độ dài vùng nhớ, độ sâu lời gọi, stack, giới hạn vòng lặp, bảng hàm), dù chương trình đã được chứng minh hay chưa. `x64 --checks` giữ lại các kiểm tra để so sánh. Lỗi mà phần chứng minh không bắt được sẽ đọc hoặc ghi sai bộ nhớ.
+
+## Lời gọi ở vị trí cuối thành lệnh nhảy
+
+Khi sau lời gọi chỉ còn các lệnh chép, nhảy và `return` chính kết quả đó, backend viết `leave; jmp` thay cho `call; leave; ret` (`jmp rax` với lời gọi qua bảng hàm). Điều kiện: phần kết hàm không phải trừ ô đếm ngăn xếp và không khôi phục `@depth(N)` (`x6/ocall::tails`).
+
+`interp`, ghim một nhân hiệu năng, ít chu kỳ nhất trong 30 lần: 577 còn 509 triệu chu kỳ (`ftlc` 446 triệu), số lời gọi từ 47 còn 26 triệu (`ftlc` 37 triệu), lệnh máy từ 1,76 còn 1,72 tỉ. Các module khác không đổi số lệnh máy.
+
+Đã thử, không giữ (chu kỳ không đổi hoặc trong nhiễu khoảng 3%): nâng `COPIES` lên 1200, 2000, 4000 để chép `wrap`; căn đầu hàm 16, 32, 64 byte; thay lệnh nhảy đến `return` bằng chính `return`; bỏ khung hàm khi hàm chỉ có lời gọi cuối.
