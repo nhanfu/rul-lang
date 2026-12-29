@@ -1,0 +1,1289 @@
+# Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
+# Rux port of the C tokenizer of FTLC src/front/lexer_raw.cpp: RawLexer::run_common and the functions it calls
+# (short_word, short_miss, long_ident, common_int, number for hex, common_string, decode_quoted, comment,
+# common_hash), with Interner of src/support/common.h. Differences from the C++:
+#  - short_word and space_run follow FTLC's own variant without SSE2 (FTL_LEX_SWAR); find_byte is find_byte3;
+#  - a token is the same three 64 bit words, in an arena of fixed size where C++ grows a vector;
+#  - `out.strings` is one byte arena with a start and a length per string, not a vector of std::string;
+#  - the C++ `switch` over the character class is a chain of `if`, most frequent first: a Rux `switch`
+#    leaves the whole function to the old code generator;
+#  - text that the generator does not make (floats, raw strings, splices, digraphs) ends the program with 3.
+cap STDIO|DIVERGE
+
+arena txt: u8 slot 0 len 262144
+arena toks: i64 slot 1 len 786432
+# ShortName {lo, hi, sym} x 2048
+arena shorts: i64 slot 2 len 6144
+arena cls: u8 slot 3 len 256
+arena st: i64 slot 4 len 16
+arena row: u8 slot 5 len 256
+arena col: u8 slot 6 len 256
+arena punct: i64 slot 7 len 512
+# CharClassTable
+arena cc: u8 slot 8 len 256
+arena one: u8 slot 9 len 256
+arena eq: u8 slot 10 len 256
+arena twice: u8 slot 11 len 256
+# Interner: open addressing slots, then the start, length and hash of each name, and their bytes
+arena slots: i64 slot 12 len 8192
+arena nm_at: i64 slot 13 len 4096
+arena nm_len: i64 slot 14 len 4096
+arena nm_hash: i64 slot 15 len 4096
+arena blob: u8 slot 16 len 65536
+# NameCacheEntry {h, name, len, sym} x 2048
+arena ncache: i64 slot 17 len 8192
+arena str_at: i64 slot 18 len 65536
+arena str_len: i64 slot 19 len 65536
+arena sb: u8 slot 20 len 1048576
+arena pool: u8 slot 21 len 28800
+arena pool_len: i64 slot 22 len 1200
+arena word_at: i64 slot 23 len 129
+arena outb: u8 slot 24 len 64
+
+const TEXT = 262144
+const NAMES = 1200
+const NAME_W = 24
+const ROUNDS = 100
+
+const S_P = 0
+const S_LINE = 1
+const S_LB1 = 2
+const S_NSTR = 3
+const S_SB = 4
+const S_INDIR = 5
+const S_INDEF = 6
+const S_INIF = 7
+const S_MASK = 8
+const S_NSYM = 9
+const S_BLOB = 10
+const S_SEED = 11
+const S_POS = 12
+
+const T_IDENT = 1
+const T_INT = 2
+const T_CHAR = 4
+const T_STR = 5
+const T_DOT = 14
+const T_COLON2 = 18
+const T_PERCENT = 23
+const T_SHL = 38
+const T_SHR = 39
+const T_PERCENTEQ = 46
+const T_SHLEQ = 50
+const T_SHREQ = 51
+const T_ELLIPSIS = 52
+const T_HASH = 53
+const T_PPNUMBER = 55
+const KW_BASE = 56
+const NKW = 44
+# the first symbol past FTLC's keywords and known names
+const KNOWN_END = 165
+
+const F_SLOW = 0
+const F_IDENT = 1
+const F_PREFIX = 2
+const F_SINGLE = 3
+const F_MULTI = 4
+const F_BLANK = 5
+const F_NEWLINE = 6
+const F_DIGIT = 7
+const F_SLASH = 8
+const F_DOT = 9
+const F_QUOTE = 10
+const F_TICK = 11
+const F_HASH = 12
+const F_PERCENT = 13
+
+const CC_START = 1
+const CC_CHAR = 2
+const CC_GOESON = 32
+
+const LINE_START = 65536
+const NOT_START = -65537
+const ONES = 72340172838076673
+const TOPS = -9187201950435737472
+const LOW = 9187201950435737471
+const B20 = 2314885530818453536
+const B1F = 2242545357980376863
+const B04 = 289360691352306692
+const B30 = 3472328296227680304
+const B76 = 8536140394893047414
+const SLOT = -6884282663029611473
+
+data d0 {
+WORDS = "int long short char bool _Bool void unsigned signed double float const static extern inline volatile register constexpr if else while for do return break continue struct sizeof true false using namespace auto typedef switch case default enum goto nullptr template typename class noexcept + - * = == != < > << >> <= >= && || ++ -- += -= -> & | ^ ! <<= >>= / /= % %= . ... : "
+SINGLES = "(){}[];,?~"
+SECONDS = "=+-&|<>:./*%0"
+DEFINE = "#define "
+}
+
+fn fail() -> i64 {
+  sys_exit(3)
+  return 0
+}
+
+# ---- short names
+
+# the top bit of each byte of w that ends a name
+fn name_ends(w: i64) -> i64 effects(none) {
+  let x = w & LOW
+  let lower = x | B20
+  let next = lower + ONES
+  let alpha = (lower + B1F) ^ (next + B04)
+  let underscore = next & ((x << 2) ^ -1)
+  let not_digit = (x ^ B30) + B76
+  return ((not_digit & ((alpha | underscore) ^ -1)) | w) & TOPS
+}
+
+# countr_zero(z) / 8 for a z != 0 that has only top bits of bytes
+fn byte_index(z: i64) -> i64 effects(none) {
+  let y = z >> 7
+  return ((((y & (0 - y)) - 1) & ONES) * ONES) >> 56
+}
+
+fn space_run(q: i64) -> i64 {
+  let z = load_le64(txt, q) ^ B20
+  if z != 0 {
+    return zero_bytes(z & (0 - z))
+  }
+  let y = load_le64(txt, q + 8) ^ B20
+  if y != 0 {
+    return 8 + zero_bytes(y & (0 - y))
+  }
+  return 16
+}
+
+# the zero bytes below the single bit `low`
+fn zero_bytes(low: i64) -> i64 effects(none) {
+  return ((((low - 1) >> 7) & ONES) * ONES) >> 56
+}
+
+fn id_run(q: i64) -> i64 {
+  let z = name_ends(load_le64(txt, q))
+  if z != 0 {
+    return byte_index(z)
+  }
+  let y = name_ends(load_le64(txt, q + 8))
+  if y != 0 {
+    return 8 + byte_index(y)
+  }
+  return 16
+}
+
+# ---- Interner
+
+fn mum(x: i64, y: i64) -> i64 effects(none) {
+  return (x * y) ^ mul_high_u(x, y)
+}
+
+fn hash(src: arena u8, p: i64, n: i64) -> i64 {
+  var h = n * -7046029254386353131
+  var a = 0
+  var b = 0
+  if 16 < n {
+    var i = 0
+    while i + 16 < n {
+      h = mum(load_le64(src, p + i) ^ h ^ -6884282663029611473, load_le64(src, p + i + 8) ^ -1800455987208640293)
+      i += 16
+    }
+    a = load_le64(src, p + n - 16)
+    b = load_le64(src, p + n - 8)
+  } else if 8 <= n {
+    a = load_le64(src, p)
+    b = load_le64(src, p + n - 8)
+  } else if 4 <= n {
+    a = load_le32(src, p)
+    b = load_le32(src, p + n - 4)
+  } else {
+    a = i64(src[p]) | (i64(src[p + n / 2]) << 8) | (i64(src[p + n - 1]) << 16)
+  }
+  return mum(a ^ h ^ -8161530843051276573, b ^ 6384245875588680899)
+}
+
+# the name at p of txt against the one at y of blob, both n long
+fn same_name(src: arena u8, p: i64, y: i64, n: i64) -> i64 {
+  if n < 4 {
+    if src[p] != blob[y] {
+      return 0
+    }
+    if src[p + n / 2] != blob[y + n / 2] {
+      return 0
+    }
+    return i64(src[p + n - 1] == blob[y + n - 1])
+  }
+  if n < 8 {
+    if load_le32(src, p) != load_le32(blob, y) {
+      return 0
+    }
+    return i64(load_le32(src, p + n - 4) == load_le32(blob, y + n - 4))
+  }
+  var i = 0
+  while i + 8 < n {
+    if load_le64(src, p + i) != load_le64(blob, y + i) {
+      return 0
+    }
+    i += 8
+  }
+  return i64(load_le64(src, p + n - 8) == load_le64(blob, y + n - 8))
+}
+
+fn insert_slot(h: i64, id: i64) -> i64 {
+  let mask = st[S_MASK]
+  var i = h & mask
+  while slots[i] != 0 {
+    i = (i + 1) & mask
+  }
+  slots[i] = (h & -4294967296) | (id + 1)
+  return 0
+}
+
+fn add_name(src: arena u8, p: i64, n: i64, h: i64) -> i64 {
+  let id = st[S_NSYM]
+  let at = st[S_BLOB]
+  var i = 0
+  while i < n {
+    blob[at + i] = src[p + i]
+    i += 1
+  }
+  st[S_BLOB] = at + n + 1
+  nm_at[id] = at
+  nm_len[id] = n
+  nm_hash[id] = h
+  st[S_NSYM] = id + 1
+  if st[S_MASK] + 1 < (id + 1) * 2 {
+    st[S_MASK] = st[S_MASK] * 2 + 1
+    i = 0
+    while i <= st[S_MASK] {
+      slots[i] = 0
+      i += 1
+    }
+    i = 0
+    while i <= id {
+      insert_slot(nm_hash[i], i)
+      i += 1
+    }
+  } else {
+    insert_slot(h, id)
+  }
+  return id
+}
+
+fn intern_hashed(src: arena u8, p: i64, n: i64, h: i64) -> i64 {
+  let mask = st[S_MASK]
+  var i = h & mask
+  loop {
+    let v = slots[i]
+    if v == 0 {
+      return add_name(src, p, n, h)
+    }
+    if ((v ^ h) >> 32) == 0 {
+      let id = (v & 4294967295) - 1
+      if nm_len[id] == n {
+        if same_name(src, p, nm_at[id], n) == 1 {
+          return id
+        }
+      }
+    }
+    i = (i + 1) & mask
+  }
+  return 0
+}
+
+# the symbol of name id: the keywords, then past FTLC's list of known names
+fn serial_sym(p: i64, n: i64, h: i64) -> i64 {
+  let e = ((h ^ (h >> 29)) & 2047) * 4
+  if ncache[e] == h {
+    if ncache[e + 2] == n {
+      if same_name(txt, p, ncache[e + 1], n) == 1 {
+        return ncache[e + 3]
+      }
+    }
+  }
+  let id = intern_hashed(txt, p, n, h)
+  var sym = id
+  if NKW <= id {
+    sym = id - NKW + KNOWN_END
+  }
+  ncache[e] = h
+  ncache[e + 1] = nm_at[id]
+  ncache[e + 2] = n
+  ncache[e + 3] = sym
+  return sym
+}
+
+# ---- tokens off the short path; each leaves the position, line and line start in st
+
+fn put(w: i64, a: i64, b: i64, c: i64) -> i64 {
+  toks[w] = a
+  toks[w + 1] = b
+  toks[w + 2] = c
+  return 0
+}
+
+fn long_ident(q: i64, n: i64, tag: i64, w: i64) -> i64 {
+  var z = q + n
+  while 16 <= TEXT - z {
+    let k = id_run(z)
+    z += k
+    break if k < 16
+  }
+  let c = i64(txt[z])
+  if c >= 128 || c == 92 {
+    fail()
+  }
+  st[S_P] = z
+  let sym = serial_sym(q, z - q, hash(txt, q, z - q))
+  if sym < NKW {
+    put(w, tag | (KW_BASE + sym), q - st[S_LB1], 0)
+  } else {
+    put(w, tag | T_IDENT, q - st[S_LB1], sym)
+  }
+  return 0
+}
+
+fn is_hex(c: i64) -> i64 effects(none) {
+  let l = c | 32
+  return i64((48 <= c && c <= 57) || (97 <= l && l <= 102))
+}
+
+fn keep_string(from: i64, to: i64) -> i64 {
+  let k = st[S_NSTR]
+  let at = st[S_SB]
+  var i = from
+  while i < to {
+    sb[at + i - from] = txt[i]
+    i += 1
+  }
+  str_at[k] = at
+  str_len[k] = to - from
+  st[S_SB] = at + to - from
+  st[S_NSTR] = k + 1
+  return k
+}
+
+# RawLexer::common_int: 1 when the token is a decimal with an integer suffix
+fn common_int(s: i64, tag: i64, w: i64) -> i64 {
+  let n = id_run(s)
+  let after = i64(txt[s + n])
+  if after == 46 || after == 39 || (i64(cc[after]) & CC_GOESON) != 0 || 16 <= n {
+    return 0
+  }
+  if st[S_INDIR] != 0 || txt[s] == u8(48) {
+    return 0
+  }
+  let e = s + n
+  var q = s
+  var v = 0
+  while q < e {
+    let d = i64(txt[q]) - 48
+    break if d < 0 || 9 < d
+    v = v * 10 + d
+    q += 1
+  }
+  var suffix = 0
+  while q < e {
+    let c = i64(txt[q]) | 32
+    if c == 117 {
+      suffix = suffix | 1
+    } else if c == 108 {
+      if (suffix & 2) != 0 {
+        suffix = suffix | 4
+      } else {
+        suffix = suffix | 2
+      }
+    } else {
+      return 0
+    }
+    q += 1
+  }
+  if suffix == 0 {
+    return 0
+  }
+  put(w, tag | T_INT | (suffix << 8), s - st[S_LB1], v)
+  st[S_P] = e
+  return 1
+}
+
+# RawLexer::number for a hex integer without suffix, a PPNumber with its spelling
+fn number(s: i64, tag: i64, w: i64) -> i64 {
+  if txt[s] != u8(48) || (i64(txt[s + 1]) | 32) != 120 {
+    fail()
+  }
+  var p = s + 2
+  var v = 0
+  while is_hex(i64(txt[p])) == 1 {
+    let c = i64(txt[p])
+    if c <= 57 {
+      v = v * 16 + c - 48
+    } else {
+      v = v * 16 + (c | 32) - 87
+    }
+    p += 1
+  }
+  let c = i64(txt[p])
+  if (i64(cc[c]) & CC_CHAR) != 0 || c == 46 || c == 39 {
+    fail()
+  }
+  let k = keep_string(s, p)
+  put(w, tag | T_PPNUMBER | (128 << 8), s - st[S_LB1], k)
+  st[S_P] = p
+  return 0
+}
+
+# RawLexer::literal_end
+fn literal_end(from: i64) -> i64 {
+  var q = from
+  loop {
+    let x = find_byte3(txt, q, TEXT, 34 | (10 << 8) | (10 << 16))
+    if TEXT <= x {
+      return -1
+    }
+    if txt[x] == u8(10) {
+      return -1
+    }
+    var b = x
+    while from < b {
+      break if txt[b - 1] != u8(92)
+      b -= 1
+    }
+    if ((x - b) & 1) == 0 {
+      return x
+    }
+    q = x + 1
+  }
+  return -1
+}
+
+fn escape(c: i64) -> i64 effects(none) {
+  if c == 110 {
+    return 10
+  }
+  if c == 116 {
+    return 9
+  }
+  if c == 114 {
+    return 13
+  }
+  if c == 34 || c == 92 || c == 39 {
+    return c
+  }
+  return -1
+}
+
+# RawLexer::common_string and quick_literal
+fn string(q: i64, tag: i64, w: i64) -> i64 {
+  let b = q + 1
+  let z = find_byte3(txt, b, TEXT, 34 | (92 << 8) | (10 << 16))
+  if TEXT <= z {
+    fail()
+  }
+  var close = z
+  var k = st[S_NSTR]
+  if txt[z] == u8(34) {
+    keep_string(b, z)
+  } else {
+    close = literal_end(b)
+    if close < 0 {
+      fail()
+    }
+    let at = st[S_SB]
+    var o = at
+    var r = b
+    while r < close {
+      let c = txt[r]
+      if c != u8(92) {
+        sb[o] = c
+        r += 1
+      } else {
+        let e = escape(i64(txt[r + 1]))
+        if e < 0 {
+          fail()
+        }
+        sb[o] = truncate_u8(e)
+        r += 2
+      }
+      o += 1
+    }
+    str_at[k] = at
+    str_len[k] = o - at
+    st[S_SB] = o
+    st[S_NSTR] = k + 1
+  }
+  put(w, tag | T_STR, q - st[S_LB1], k)
+  st[S_P] = close + 1
+  return 0
+}
+
+# RawLexer::skip_other for a block comment
+fn block_comment(from: i64) -> i64 {
+  let lim = TEXT - 1
+  var q = from + 2
+  loop {
+    q = find_byte3(txt, q, lim, 10 | (47 << 8) | (47 << 16))
+    if lim <= q {
+      fail()
+    }
+    if txt[q] == u8(10) {
+      st[S_LINE] = st[S_LINE] + 1
+      st[S_LB1] = q
+    } else {
+      if txt[q - 1] == u8(42) {
+        if from + 2 < q {
+          return q + 1
+        }
+      }
+    }
+    q += 1
+  }
+  return 0
+}
+
+# 1 when the bytes at p are the n bytes at `off` of d0
+fn is_word(p: i64, off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n {
+    if txt[p + i] != d0[off + i] {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+# RawLexer::common_hash; #include does not occur
+fn hash_line(q: i64) -> i64 {
+  st[S_INDIR] = 1
+  var p = q + 1
+  while txt[p] == u8(32) || txt[p] == u8(9) {
+    p += 1
+  }
+  st[S_INDEF] = is_word(p, "DEFINE.off" + 1, 6)
+  st[S_INIF] = i64(txt[p] == u8(105) && txt[p + 1] == u8(102))
+  if txt[p] == u8(105) && txt[p + 1] == u8(110) {
+    fail()
+  }
+  return 0
+}
+
+# RawLexer::simple_char: the length << 8 with the value
+fn simple_char(q: i64) -> i64 {
+  let c = i64(txt[q + 1])
+  if c != 92 {
+    if txt[q + 2] != u8(39) || c == 39 || c == 10 {
+      fail()
+    }
+    return (3 << 8) | c
+  }
+  if txt[q + 3] != u8(39) {
+    fail()
+  }
+  let e = escape(i64(txt[q + 2]))
+  if e < 0 {
+    fail()
+  }
+  return (4 << 8) | e
+}
+
+fn short_miss(q: i64, n: i64) -> i64 {
+  return serial_sym(q, n, hash(txt, q, n))
+}
+
+# ---- RawLexer::run_common, then the blank tail and the Eof token; returns the number of tokens
+
+fn run() -> i64 {
+  let lim = TEXT - 32
+  var q = 0
+  var lb1 = -1
+  var tag = (1 << 32) | LINE_START
+  var w = 0
+  while q < lim {
+    if txt[q] == u8(32) {
+      q += 1
+      break if lim <= q
+    }
+    let c = i64(txt[q])
+    let k = i64(cls[c])
+    if k <= F_PREFIX {
+      if k != F_IDENT {
+        if k == F_SLOW {
+          fail()
+        }
+        let d = txt[q + 1]
+        if d == u8(34) || d == u8(39) || (d == u8(82) && txt[q + 2] == u8(34)) || (d == u8(56) && (txt[q + 2] == u8(34) || txt[q + 2] == u8(39) || txt[q + 2] == u8(82))) {
+          fail()
+        }
+      }
+      # short_word
+      var lo = load_le64(txt, q)
+      var hi = 0
+      var n = 0
+      var z = name_ends(lo)
+      if z != 0 {
+        lo = lo & ((z ^ (z - 1)) >> 8)
+        n = byte_index(z)
+      } else {
+        hi = load_le64(txt, q + 8)
+        z = name_ends(hi)
+        n = 16
+        if z != 0 {
+          hi = hi & ((z ^ (z - 1)) >> 8)
+          n = 8 + byte_index(z)
+        }
+      }
+      if 16 <= n || (i64(cc[i64(txt[q + n])]) & CC_GOESON) != 0 {
+        st[S_LINE] = tag >> 32
+        st[S_LB1] = lb1
+        long_ident(q, n, tag, w)
+        w += 3
+        q = st[S_P]
+        tag = tag & NOT_START
+        continue
+      }
+      let e = (((lo ^ ((hi << 21) | (hi >> 43))) * SLOT) >> 53) * 3
+      var sym = shorts[e + 2]
+      if ((shorts[e] ^ lo) | (shorts[e + 1] ^ hi)) != 0 {
+        sym = short_miss(q, n)
+        shorts[e] = lo
+        shorts[e + 1] = hi
+        shorts[e + 2] = sym
+      }
+      let name = i64(sym < NKW) - 1
+      toks[w] = tag | ((KW_BASE + sym) & (name ^ -1)) | (T_IDENT & name)
+      toks[w + 1] = q - lb1
+      toks[w + 2] = sym & name
+      w += 3
+      tag = tag & NOT_START
+      q += n
+      continue
+    }
+    if k == F_SINGLE {
+      toks[w] = tag | i64(one[c])
+      toks[w + 1] = q - lb1
+      toks[w + 2] = 0
+      w += 3
+      q += 1
+      tag = tag & NOT_START
+      continue
+    }
+    if k == F_MULTI || k == F_DOT || k == F_SLASH {
+      let a = punct[i64(row[c]) * 16 + i64(col[i64(txt[q + 1])])]
+      if a != 0 {
+        toks[w] = tag | (a & 255)
+        toks[w + 1] = q - lb1
+        toks[w + 2] = 0
+        w += 3
+        q += (a >> 8) & 3
+        tag = tag & NOT_START
+        continue
+      }
+    }
+    if k == F_NEWLINE {
+      lb1 = q
+      q += 1
+      tag = (tag & NOT_START) + 4295032832
+      q += space_run(q)
+      st[S_INDIR] = 0
+      st[S_INDEF] = 0
+      st[S_INIF] = 0
+      continue
+    }
+    if k == F_BLANK {
+      q += 1
+      q += space_run(q)
+      continue
+    }
+    if k == F_DIGIT {
+      var z = q + 1
+      var v = c - 48
+      var d = i64(txt[z]) - 48
+      while 0 <= d && d <= 9 {
+        v = v * 10 + d
+        z += 1
+        d = i64(txt[z]) - 48
+      }
+      let x = d + 48
+      if 18 < z - q || TEXT <= z || (c == 48 && z != q + 1) || (i64(cc[x]) & CC_CHAR) != 0 || x == 46 || x == 39 {
+        st[S_LB1] = lb1
+        if common_int(q, tag, w) == 0 {
+          number(q, tag, w)
+        }
+        w += 3
+        q = st[S_P]
+        tag = tag & NOT_START
+        continue
+      }
+      toks[w] = tag | T_INT
+      toks[w + 1] = q - lb1
+      toks[w + 2] = v
+      w += 3
+      q = z
+      tag = tag & NOT_START
+      continue
+    }
+    var t = 0
+    var n = 2
+    var v = 0
+    if k == F_MULTI {
+      if i64(txt[q + 1]) != c {
+        fail()
+      }
+      if c == 58 {
+        fail()
+      }
+      if txt[q + 2] == u8(61) {
+        n = 3
+        t = T_SHREQ
+        if c == 60 {
+          t = T_SHLEQ
+        }
+      } else {
+        t = T_SHR
+        if c == 60 {
+          t = T_SHL
+        }
+      }
+    } else if k == F_SLASH {
+      if txt[q + 1] == u8(47) {
+        q = find_byte3(txt, q + 2, TEXT, 10 | (92 << 8) | (92 << 16))
+        if TEXT <= q {
+          fail()
+        }
+        if txt[q] != u8(10) {
+          fail()
+        }
+        continue
+      }
+      st[S_LINE] = tag >> 32
+      st[S_LB1] = lb1
+      q = block_comment(q)
+      tag = (st[S_LINE] << 32) | (tag & LINE_START)
+      lb1 = st[S_LB1]
+      continue
+    } else if k == F_QUOTE {
+      st[S_LB1] = lb1
+      string(q, tag, w)
+      w += 3
+      q = st[S_P]
+      tag = tag & NOT_START
+      continue
+    } else if k == F_TICK {
+      let r = simple_char(q)
+      t = T_CHAR
+      n = r >> 8
+      v = r & 255
+      if (i64(cc[i64(txt[q + n])]) & CC_START) != 0 {
+        fail()
+      }
+    } else if k == F_HASH {
+      if (tag & LINE_START) == 0 {
+        fail()
+      }
+      hash_line(q)
+      t = T_HASH
+      n = 1
+    } else if k == F_DOT {
+      if i64(txt[q + 1]) - 48 <= 9 && 48 <= i64(txt[q + 1]) {
+        fail()
+      }
+      t = T_DOT
+      n = 1
+      if txt[q + 2] == u8(46) {
+        t = T_ELLIPSIS
+        n = 3
+      }
+    } else {
+      if (tag & LINE_START) != 0 || txt[q + 1] == u8(58) || txt[q + 1] == u8(62) {
+        fail()
+      }
+      t = T_PERCENT
+      n = 1
+      if txt[q + 1] == u8(61) {
+        t = T_PERCENTEQ
+        n = 2
+      }
+    }
+    toks[w] = tag | t
+    toks[w + 1] = q - lb1
+    toks[w + 2] = v
+    w += 3
+    q += n
+    tag = tag & NOT_START
+  }
+  var line = tag >> 32
+  while q < TEXT {
+    let c = i64(txt[q])
+    if c == 10 {
+      line += 1
+      lb1 = q
+      tag = LINE_START
+    } else if c != 32 {
+      fail()
+    }
+    q += 1
+  }
+  put(w, (line << 32) | (tag & LINE_START), q - lb1, 0)
+  return w / 3 + 1
+}
+
+# ---- the tables
+
+fn put_one(c: i64, k: i64, a: i64) -> i64 {
+  cls[c & 255] = truncate_u8(k)
+  one[c & 255] = truncate_u8(a)
+  return 0
+}
+
+fn put_multi(c: i64, a: i64, b: i64, d: i64) -> i64 {
+  put_one(c, F_MULTI, a)
+  eq[c & 255] = truncate_u8(b)
+  twice[c & 255] = truncate_u8(d)
+  return 0
+}
+
+# one entry of PunctTable: the token | length << 8 | 0x8000, or 0
+fn entry_of(c: i64, d: i64) -> i64 {
+  let k = i64(cls[c])
+  if k == F_DOT {
+    if d != 46 && d != 48 {
+      return T_DOT | 0x8100
+    }
+    return 0
+  }
+  if k == F_SLASH {
+    if d == 47 || d == 42 {
+      return 0
+    }
+    if d == 61 {
+      return 45 | 0x8200
+    }
+    return 22 | 0x8100
+  }
+  if k == F_SINGLE {
+    return i64(one[c]) | 0x8100
+  }
+  if d == 61 && c != 58 {
+    return i64(eq[c]) | 0x8200
+  }
+  if d == c && twice[c] != u8(0) {
+    if c != 58 && c != 60 && c != 62 {
+      return i64(twice[c]) | 0x8200
+    }
+    return 0
+  }
+  if c == 45 && d == 62 {
+    return 15 | 0x8200
+  }
+  if !(c == 60 && (d == 58 || d == 37)) && !(c == 58 && d == 62) {
+    return i64(one[c]) | 0x8100
+  }
+  return 0
+}
+
+fn tables() -> i64 {
+  var c = 0
+  while c < 256 {
+    let l = c | 32
+    let letter = (97 <= l && l <= 122 && c < 128) || c == 95 || c == 36
+    let digit = 48 <= c && c <= 57
+    cc[c] = truncate_u8(i64(letter) | (i64(letter || digit) * 2) | (i64(c >= 128 || c == 92 || c == 36) * 32))
+    cls[c] = u8(F_SLOW)
+    if letter {
+      cls[c] = u8(F_IDENT)
+    }
+    if digit {
+      cls[c] = u8(F_DIGIT)
+    }
+    c += 1
+  }
+  cls[82] = u8(F_PREFIX)
+  cls[76] = u8(F_PREFIX)
+  cls[85] = u8(F_PREFIX)
+  cls[117] = u8(F_PREFIX)
+  cls[32] = u8(F_BLANK)
+  cls[9] = u8(F_BLANK)
+  cls[13] = u8(F_BLANK)
+  cls[12] = u8(F_BLANK)
+  cls[11] = u8(F_BLANK)
+  cls[10] = u8(F_NEWLINE)
+  cls[47] = u8(F_SLASH)
+  cls[46] = u8(F_DOT)
+  cls[34] = u8(F_QUOTE)
+  cls[39] = u8(F_TICK)
+  cls[35] = u8(F_HASH)
+  cls[37] = u8(F_PERCENT)
+  # ( ) { } [ ] ; , are the tokens 6 to 13, then ? and ~
+  var i = 0
+  while i < 8 {
+    put_one(i64(d0["SINGLES.off" + i]), F_SINGLE, 6 + i)
+    i += 1
+  }
+  put_one(63, F_SINGLE, 16)
+  put_one(126, F_SINGLE, 27)
+  put_multi(43, 19, 42, 40)
+  put_multi(45, 20, 43, 41)
+  put_multi(42, 21, 44, 0)
+  put_multi(94, 26, 49, 0)
+  put_multi(33, 28, 35, 0)
+  put_multi(61, 29, 34, 0)
+  put_multi(38, 24, 47, 36)
+  put_multi(124, 25, 48, 37)
+  put_multi(60, 30, 32, T_SHL)
+  put_multi(62, 31, 33, T_SHR)
+  put_multi(58, 17, 0, T_COLON2)
+  i = 0
+  while i < 13 {
+    col[i64(d0["SECONDS.off" + i])] = truncate_u8(i + 1)
+    i += 1
+  }
+  i = 48
+  while i < 58 {
+    col[i] = u8(13)
+    i += 1
+  }
+  var rows = 0
+  c = 0
+  while c < 256 {
+    let k = i64(cls[c])
+    if k == F_SINGLE || k == F_MULTI || k == F_DOT || k == F_SLASH {
+      rows += 1
+      row[c] = truncate_u8(rows)
+      punct[rows * 16] = entry_of(c, 32)
+      i = 0
+      while i < 13 {
+        punct[rows * 16 + i + 1] = entry_of(c, i64(d0["SECONDS.off" + i]))
+        i += 1
+      }
+    }
+    c += 1
+  }
+  return 0
+}
+
+# the starts of the words of WORDS, then the keywords into the interner
+fn keywords() -> i64 {
+  var i = 0
+  var k = 1
+  while i < "WORDS.len" {
+    txt[i] = d0["WORDS.off" + i]
+    if txt[i] == u8(32) {
+      word_at[k] = i + 1
+      k += 1
+    }
+    i += 1
+  }
+  st[S_MASK] = 511
+  k = 0
+  while k < NKW {
+    let n = word_at[k + 1] - 1 - word_at[k]
+    intern_hashed(txt, word_at[k], n, hash(txt, word_at[k], n))
+    k += 1
+  }
+  return 0
+}
+
+# ---- the text, the same generator as the C++ side
+
+fn rnd() -> i64 {
+  var x = st[S_SEED]
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  st[S_SEED] = x
+  return x >> 11
+}
+
+fn ch(c: i64) -> i64 {
+  txt[st[S_POS]] = truncate_u8(c)
+  st[S_POS] = st[S_POS] + 1
+  return 0
+}
+
+fn word(k: i64) -> i64 {
+  var i = word_at[k]
+  while i < word_at[k + 1] - 1 {
+    ch(i64(d0["WORDS.off" + i]))
+    i += 1
+  }
+  return 0
+}
+
+fn gen_name() -> i64 {
+  let a = rnd() % NAMES
+  let k = a * (rnd() % NAMES) / NAMES
+  var j = 0
+  while j < pool_len[k] {
+    ch(i64(pool[k * NAME_W + j]))
+    j += 1
+  }
+  return 0
+}
+
+fn decimal(v: i64) -> i64 {
+  var p = 1
+  while p * 10 <= v {
+    p = p * 10
+  }
+  while p != 0 {
+    ch(48 + v / p % 10)
+    p = p / 10
+  }
+  return 0
+}
+
+fn words(n: i64) -> i64 {
+  var j = 0
+  while j < n {
+    let r = rnd() % 32
+    if r < 26 {
+      ch(97 + r)
+    } else {
+      ch(32)
+    }
+    j += 1
+  }
+  return 0
+}
+
+fn string_literal() -> i64 {
+  ch(34)
+  let n = rnd() % 5
+  var j = 0
+  while j < n {
+    words(rnd() % 8)
+    let e = rnd() % 16
+    if e < 4 {
+      ch(92)
+      if e == 0 {
+        ch(110)
+      } else if e == 1 {
+        ch(116)
+      } else if e == 2 {
+        ch(34)
+      } else {
+        ch(92)
+      }
+    }
+    j += 1
+  }
+  ch(34)
+  return 0
+}
+
+fn token(k: i64) -> i64 {
+  if k < 38 {
+    return gen_name()
+  }
+  if k < 52 {
+    return word(rnd() % NKW)
+  }
+  if k < 75 {
+    return ch(i64(d0["SINGLES.off" + rnd() % 10]))
+  }
+  if k < 87 {
+    return word(NKW + rnd() % 32)
+  }
+  if k < 94 {
+    if rnd() % 3 != 0 {
+      return decimal(rnd() % 100)
+    }
+    return decimal(rnd() % 1000000)
+  }
+  if k < 95 {
+    decimal(rnd() % 100000)
+    let s = rnd() % 4
+    if s == 0 {
+      return ch(117)
+    }
+    if s == 1 {
+      ch(85)
+      return ch(76)
+    }
+    if s == 2 {
+      ch(117)
+      ch(108)
+      return ch(108)
+    }
+    return ch(76)
+  }
+  if k < 97 {
+    ch(48)
+    ch(120)
+    var n = 1 + rnd() % 8
+    while 0 < n {
+      let d = rnd() % 16
+      if d < 10 {
+        ch(48 + d)
+      } else {
+        ch(87 + d)
+      }
+      n -= 1
+    }
+    return 0
+  }
+  if k < 99 {
+    return string_literal()
+  }
+  ch(39)
+  let r = rnd() % 32
+  if r < 26 {
+    ch(97 + r)
+  } else {
+    ch(92)
+    if r < 29 {
+      ch(110)
+    } else {
+      ch(92)
+    }
+  }
+  ch(39)
+  return 0
+}
+
+fn gen_line() -> i64 {
+  let r = rnd() % 32
+  if r < 2 {
+    return ch(10)
+  }
+  if r == 2 {
+    var i = 0
+    while i < 8 {
+      ch(i64(d0["DEFINE.off" + i]))
+      i += 1
+    }
+    gen_name()
+    ch(32)
+    decimal(rnd() % 1000)
+    return ch(10)
+  }
+  if r == 3 {
+    ch(47)
+    ch(42)
+    ch(32)
+    words(rnd() % 40)
+    ch(10)
+    words(rnd() % 40)
+    ch(32)
+    ch(42)
+    ch(47)
+    return ch(10)
+  }
+  var n = (rnd() % 5) * 4
+  while 0 < n {
+    ch(32)
+    n -= 1
+  }
+  token(rnd() % 52)
+  var glue = 0
+  n = 2 + rnd() % 12
+  while 0 < n {
+    let k = rnd() % 100
+    let single = i64(52 <= k && k < 75)
+    # `rnd` is called only when the first part does not hold, as `||` does in the C++
+    var space = i64(single == 0 && glue == 0)
+    if space == 0 {
+      space = i64(rnd() % 4 == 0)
+    }
+    if space == 1 {
+      ch(32)
+    }
+    token(k)
+    glue = single
+    n -= 1
+  }
+  if rnd() % 16 == 0 {
+    ch(32)
+    ch(47)
+    ch(47)
+    ch(32)
+    words(rnd() % 40)
+  }
+  return ch(10)
+}
+
+fn make_text() -> i64 {
+  st[S_SEED] = 88172645463325252
+  var k = 0
+  while k < NAMES {
+    var n = 1 + rnd() % 9
+    if rnd() % 8 == 0 {
+      n += rnd() % 14
+    }
+    pool_len[k] = n
+    var j = 0
+    while j < n {
+      let r = rnd()
+      var c = 95
+      if j + 1 == n {
+        c = 65 + r % 26
+      } else if r % 27 < 26 {
+        c = 97 + r % 27
+      }
+      pool[k * NAME_W + j] = truncate_u8(c)
+      j += 1
+    }
+    k += 1
+  }
+  st[S_POS] = 0
+  while st[S_POS] < TEXT - 600 {
+    gen_line()
+  }
+  while st[S_POS] < TEXT {
+    ch(10)
+  }
+  return 0
+}
+
+fn mix(acc: i64, x: i64) -> i64 effects(none) {
+  return (acc ^ x) * 1099511628211
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+entry fn main() -> i64 {
+  tables()
+  keywords()
+  make_text()
+  var acc = 0
+  var r = 0
+  while r < ROUNDS {
+    st[S_NSTR] = 0
+    st[S_SB] = 0
+    let n = run()
+    acc = mix(mix(acc, n), st[S_NSTR])
+    var step = 64
+    if r + 1 == ROUNDS {
+      step = 1
+    }
+    var i = r % 64
+    while i < n {
+      acc = mix(mix(mix(acc, toks[i * 3]), toks[i * 3 + 1]), toks[i * 3 + 2])
+      i += step
+    }
+    r += 1
+  }
+  var k = 0
+  while k < st[S_NSTR] {
+    acc = mix(acc, str_len[k])
+    var j = 0
+    while j < str_len[k] {
+      acc = mix(acc, i64(sb[str_at[k] + j]))
+      j += 1
+    }
+    k += 1
+  }
+  print_u(acc)
+  sys_exit(0)
+  return 0
+}

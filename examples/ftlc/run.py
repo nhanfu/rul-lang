@@ -3,8 +3,8 @@
 
 usage: run.py FTLC_CHECKOUT [--ftlc=PATH] [--reps=N] [--rux-build=DIR] [--only=a,b] [--ceiling] [--extra=NAME=DIR ...]
 
-Build the Rux toolchain first (sh rux/bootstrap.sh). The C++ side needs g++ 14 or later (ftlc's headers
-ask for it). --ftlc adds the ftlc compiler as a C++ column. --extra adds a column for another Rux
+Build the Rux toolchain first (sh rux/bootstrap.sh). The C++ side needs g++ 14 or later, or
+CXX=clang++ with clang 18 (ftlc's headers ask for it). --ftlc adds the ftlc compiler as a C++ column. --extra adds a column for another Rux
 toolchain (a rux/build directory), so a change to the backend can be compared with the current one.
 --ceiling adds two columns for the .rul of the Rux program translated to C (tools/perf/rul2c.py) and built
 with clang -O2: "IR->C" as it is, and "IR->C+b" with the builtins that Rux lacks put in by
@@ -14,7 +14,7 @@ import os, re, statistics, subprocess, sys, time
 
 here = os.path.dirname(os.path.abspath(__file__))
 repo = os.path.dirname(os.path.dirname(here))
-MODS = ["intarith", "sha256", "hasher", "scan", "liveness"]
+MODS = sorted(m for m in os.listdir(here) if os.path.isfile(os.path.join(here, m, m + ".rux")))
 
 
 def main():
@@ -38,8 +38,9 @@ def main():
         main_cpp = os.path.join(d, "cpp", "harness.cpp" if m == "intarith" else "main.cpp")
         inc = ["-I", os.path.join(d, "cpp", "shim")] if m == "intarith" else []
         inc += ["-I", ftlc_src]
-        builds = [("g++ -O2", [cxx, "-std=c++23", "-O2", "-w"] + inc + [main_cpp]),
-                  ("g++ -O3", [cxx, "-std=c++23", "-O3", "-w"] + inc + [main_cpp])]
+        tag = os.path.basename(cxx).split("-")[0]
+        builds = [(tag + " -O2", [cxx, "-std=c++23", "-O2", "-w"] + inc + [main_cpp]),
+                  (tag + " -O3", [cxx, "-std=c++23", "-O3", "-w"] + inc + [main_cpp])]
         if "ftlc" in opts:
             builds.append(("ftlc", [opts["ftlc"], "-std=c++23", "-O3", "-w"] + inc + [main_cpp]))
         src = os.path.join(d, m + ".rux")
@@ -78,11 +79,11 @@ def main():
                 sys.exit(f"{m}: {name} prints {o!r}, {first} prints {outputs[first]!r}")
         columns = columns or list(times)
         rows.append((m, times, outputs[first].decode().strip()))
-    print("| module | " + " | ".join(columns) + " | rux / g++ |")
+    print("| module | " + " | ".join(columns) + " | rux / C++ -O2 |")
     print("|---|" + "---:|" * (len(columns) + 1))
     for m, t, _ in rows:
         cells = [f"{t[c] * 1000:.0f} ms" if c in t else "-" for c in columns]
-        print(f"| {m} | " + " | ".join(cells) + f" | {t['rux'] / t['g++ -O2']:.1f}x |")
+        print(f"| {m} | " + " | ".join(cells) + f" | {t['rux'] / t[columns[0]]:.1f}x |")
     print("outputs: " + ", ".join(f"{m}={o}" for m, _, o in rows))
 
 
