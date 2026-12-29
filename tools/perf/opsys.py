@@ -251,6 +251,40 @@ entry fn main() -> i64 effects(slot 0 owned->owned) {
     pthread_mutex_lock(&m); memcpy(ring[(h + n) % 2], a, sizeof a); n++; pthread_mutex_unlock(&m);
     pthread_mutex_lock(&m); memcpy(a, ring[h], sizeof a); h = (h + 1) % 2; n--; pthread_mutex_unlock(&m);
     bad += 1; if (a[0] != i) bad += 1;"""))
+REGION_C = c_prog("""  static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static double ring[2][64]; double a[64] = {0}; long h = 0, n = 0;""",
+                  """    a[0] = i;
+    pthread_mutex_lock(&m); memcpy(ring[(h + n) % 2], a, sizeof a); n++; pthread_mutex_unlock(&m);
+    pthread_mutex_lock(&m); memcpy(a, ring[h], sizeof a); h = (h + 1) % 2; n--; pthread_mutex_unlock(&m);
+    bad += 1; if (a[0] != i) bad += 1;""")
+for res, ops in (("res_recv", "ChanSend + ChanRecvRes (region, 64 f64)"), ("res_try_recv", "ChanSend + ChanTryRecvRes (region, 64 f64)")):
+    case("chan_" + res, ops, 2000000,
+         """cap auto
+chan frames: cap 2 kind arena f64 max 64
+arena fbuf: f64 slot 0 min 0 max 64
+entry fn main() -> i64 effects(slot 0 owned->owned) {
+  var s = 0
+  grow(fbuf, 64)
+  var i = 0
+  while i < N {
+    if 0 < len(fbuf) {
+      fbuf[0] = f64(i)
+    }
+    s += send(frames, fbuf)
+    let r = %s(frames, fbuf)
+    switch r {
+      SysResult.Ok(n) => { s += n }
+      SysResult.Err(e) => { sys_exit(3) }
+    }
+    if 0 < len(fbuf) {
+      if fbuf[0] != f64(i) {
+        s += 1
+      }
+    }
+    i += 1
+  }
+  return s & 63
+}
+""" % res, REGION_C)
 case("chan_bind", "ChanBindEventfd", 2000000,
      "cap auto\nchan q: cap 8 kind i64\nentry fn main() -> i64 {\n  let ev = sys_eventfd(0, 0)\n  var s = 0\n  var i = 0\n  while i < N {\n    s += bind_eventfd(q, ev)\n    i += 1\n  }\n  return s & 63\n}\n",
      c_prog("  static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static int bound; int ev = eventfd(0, 0);", "    pthread_mutex_lock(&m); bound = ev; pthread_mutex_unlock(&m);"))

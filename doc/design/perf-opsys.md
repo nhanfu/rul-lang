@@ -38,6 +38,8 @@ Mỗi dòng là một chương trình Rux và một chương trình C gọi cùn
 | chan_eagain | ChanTryRecv (empty, EAGAIN) | 4.2 | 7.0 | 5.0 | 0.8 | 1.18 | 89 | 109 | 52 |
 | chan_close | ChanClose | 7.7 | 19.8 | 4.5 | -3.2 | 0.58 | 125 | 263 | 49 |
 | chan_region | ChanSend + ChanRecv (region, 64 f64) | 32.6 | 53.8 | 41.1 | 8.6 | 1.26 | 294 | 1488 | 1234 |
+| chan_res_recv | ChanSend + ChanRecvRes (region, 64 f64) | 32.1 | 55.2 | 41.2 | 9.1 | 1.28 | 294 | 1526 | 1242 |
+| chan_res_try_recv | ChanSend + ChanTryRecvRes (region, 64 f64) | 30.3 | 55.1 | 41.3 | 11.0 | 1.36 | 294 | 1526 | 1242 |
 | chan_bind | ChanBindEventfd | 3.7 | 3.4 | 4.9 | 1.2 | 1.32 | 70 | 76 | 67 |
 | spawn_join | TaskSpawn + TaskJoin | 33497.0 | 55132.4 | 31030.3 | -2466.7 | 0.93 | 2361 | 21889 | 21828 |
 | chan_threads | ChanSend + ChanRecv (2 threads, cap 64) | 376.9 | 372.0 | 371.4 | -5.5 | 0.99 | 346 | 428 | 251 |
@@ -51,6 +53,51 @@ Mỗi dòng là một chương trình Rux và một chương trình C gọi cùn
 | loop_with_chan | vòng tính + 1 ChanTrySend | 1.1 | 3.5 | 1.0 | -0.0 | 0.99 | 9 | 58 | 10 |
 
 `SysExit` và `FailExit` kết thúc tiến trình nên không có số đo; mã máy của chúng là một `syscall` thoát. `RegionColumn`, `RegionColumnStore` thuộc nhóm SIMD dạng cột.
+
+## Theo opcode
+
+Thời gian là của cả dòng đo trong bảng trên (ns mỗi vòng), Rux trước khi sửa, Rux sau khi sửa và C. Opcode đi theo cặp dùng chung một số.
+
+| Opcode | Lệnh | Dòng đo | Trước | Sau | C |
+|---|---|---|---:|---:|---:|
+| 0x70 | SysArgc | argc | 0.5 | 0.6 | 0.3 |
+| 0x71 | SysArgv | argv | 8.1 | 8.1 | 2.2 |
+| 0x72 | SysOpenAt | open_close | 620 | 613 | 580 |
+| 0x73 | SysRead | read | 103 | 104 | 97 |
+| 0x74 | SysWrite | write | 85 | 85 | 77 |
+| 0x75 | SysClose | open_close | 620 | 613 | 580 |
+| 0x76 | SysStat | stat, fstat | 263, 118 | 266, 118 | 247, 111 |
+| 0x77 | SysClockGettime | clock | 108 | 23 | 22 |
+| 0x78 | SysExit | không đo (kết thúc tiến trình) | | | |
+| 0x79 | SysSocket | socket_close | 1396 | 1365 | 1350 |
+| 0x7A | SysSetsockopt | setsockopt | 128 | 128 | 124 |
+| 0x7B | SysBind | bind_listen | 2875 | 2836 | 2803 |
+| 0x7C | SysListen | bind_listen | 2875 | 2836 | 2803 |
+| 0x7D | SysAccept | connect_accept | 8529 | 8546 | 8548 |
+| 0x7E | SysConnect | connect_accept | 8529 | 8546 | 8548 |
+| 0x7F | SysGetsockname | getsockname | 155 | 152 | 148 |
+| 0x80 | SysSendTo | udp | 831 | 828 | 809 |
+| 0x81 | SysRecvFrom | udp | 831 | 828 | 809 |
+| 0x82 | SysEpollCreate | epoll_create | 622 | 613 | 591 |
+| 0x83 | SysEpollCtl | epoll_ctl | 542 | 537 | 525 |
+| 0x84 | SysEpollWait | epoll_wait | 168 | 165 | 160 |
+| 0x85 | ChanSend | chan_block | 32 | 14 | 13 |
+| 0x86 | ChanTrySend | chan_try | 31 | 14 | 13 |
+| 0x87 | ChanRecv | chan_block | 32 | 14 | 13 |
+| 0x88 | ChanTryRecv | chan_try, chan_eagain | 31, 7.0 | 14, 5.0 | 13, 4.2 |
+| 0x89 | ChanRecvVal | chan_block | 32 | 14 | 13 |
+| 0x8A | ChanClose | chan_close | 20 | 4.5 | 7.7 |
+| 0x8B | SysEventfd | eventfd_create | 520 | 511 | 484 |
+| 0x8C | ChanBindEventfd | chan_bind | 3.4 | 4.9 | 3.7 |
+| 0x8D | TaskSpawn | spawn_join | 55132 | 31030 | 33497 |
+| 0x8E | TaskJoin | spawn_join | 55132 | 31030 | 33497 |
+| 0x8F | TaskSelf | task_self | chưa có | 0.8 | 0.3 |
+| 0x90 | SysCpuCount | cpu_count | chưa có | 131 | 131 |
+| 0x91 | FfiBuf | ffi_buf_ro, ffi_buf_mut | 4.5, 5.0 | 3.6, 3.8 | 0.6, 0.8 |
+| 0x92 | FfiCall | ffi_i64, ffi_six, ffi_f64 | 3.6, 4.3, 2.9 | 1.4, 3.3, 1.9 | 0.6, 1.0, 0.5 |
+| 0x93 | FailExit | không đo (kết thúc tiến trình) | | | |
+| 0x94 | ChanRecvRes | chan_res_recv | 55 | 41 | 32 |
+| 0x95 | ChanTryRecvRes | chan_res_try_recv | 55 | 41 | 30 |
 
 ## Đã sửa
 
