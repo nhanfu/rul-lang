@@ -896,6 +896,46 @@ fn control(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i
   return 0
 }
 
+# I_SWITCH: past the table to c, else through the rel32 (from the table) of the entry. The table comes after the
+# function; until then d holds where the lea names it.
+fn table_jump(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_lab: arena i64, r_fix: arena i64, i: i64) -> i64 {
+  let ix = index(r_out, r_globals, r_vi, r_ir[i * 8 + 2])
+  alui(r_out, r_globals, 7, ix, r_ir[i * 8 + 3])
+  jump(r_out, r_globals, r_lab, r_fix, 0x83, r_ir[i * 8 + 4])
+  # lea rcx, [rip + table]
+  base::eh(r_out, r_globals, 0x488D0D, 3)
+  r_ir[i * 8 + 1] = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  # movsxd rax, [rcx + ix * 4]; add rax, rcx; jmp rax
+  rex(r_out, r_globals, 1, RAX, ix, RCX)
+  base::e1(r_out, r_globals, 0x63)
+  sib(r_out, r_globals, RAX, ix, 2)
+  base::eh(r_out, r_globals, 0x4801C8, 3)
+  base::eh(r_out, r_globals, 0xFFE0, 2)
+  return 0
+}
+
+# the jump tables of the function, once every label has its place
+fn tables(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_lab: arena i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_SWITCH {
+      while (base::pos(r_globals) & 3) != 0 {
+        base::e1(r_out, r_globals, 0xCC)
+      }
+      let here = base::pos(r_globals)
+      base::patch(r_out, r_ir[i * 8 + 1], here)
+      var j = 1
+      while j <= r_ir[i * 8 + 3] {
+        base::e4(r_out, r_globals, r_lab[r_ir[(i + j) * 8 + 4] * 2] - here)
+        j = j + 1
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 # rotr32: a 32 bit move into the result, then the rotate; an immediate count is b
 fn rotate(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
   let d = r_ir[i * 8 + 1]
@@ -1089,8 +1129,12 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
     if ocom::I_LABEL <= op && op <= ocom::I_RET {
       control(r_out, r_globals, r_ir, r_vi, r_lab, r_fix, r_bb, i)
     }
+    if op == ocom::I_SWITCH {
+      table_jump(r_out, r_globals, r_ir, r_vi, r_lab, r_fix, i)
+    }
     i = i + 1
   }
   traps(r_out, r_globals, r_bb, r_12)
+  tables(r_out, r_globals, r_ir, r_lab)
   return 0
 }

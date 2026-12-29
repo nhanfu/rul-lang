@@ -5,6 +5,7 @@ use rul.opcode
 use x6.defs
 use x6.base
 use x6.ocom
+use x6.gen
 
 const FI_CAP = 0
 const FI_INL = 1
@@ -60,13 +61,37 @@ fn opaque(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
   }
   let value = op == opcode::CONSTI64 || op == opcode::CONSTF64 || op == opcode::LOCALGET || op == opcode::LOCALSET
   let mem = op == opcode::RLOAD || op == opcode::RSTORE || op == opcode::RLEN || op == opcode::RLEASE || op == opcode::RENDLEASE
-  let flow = (0x4F < op && op < 0x57) || op == opcode::RETURN || op == opcode::CALL
+  let flow = (0x4F < op && op < 0x57) || op == opcode::RETURN || op == opcode::CALL || op == opcode::BRTABLE
   if op == opcode::CALLARG {
     return i64(base::nop(r_image, r_globals, i + 1) != opcode::CALL)
   }
   let uns = opcode::MULHIU <= op && op <= opcode::LOADLE64
   let scan = opcode::LOADBE32 <= op && op <= opcode::ROTR32
   return i64(!(value || mem || flow || uns || scan))
+}
+
+# 1 when every target of the BrTable at node i, inside `sp` open scopes, is a Block, an If or a Loop with no
+# @bound (the verifier takes no other)
+fn table_ok(r_image: arena u8, r_globals: arena i64, r_match: arena i64, i: i64, sp: i64) -> i64 {
+  let k = gen::brt_proof(r_image, r_globals, base::nb(r_image, r_globals, i))
+  let cnt = base::pf(r_image, r_globals, k, 3)
+  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+  var j = 0
+  while j <= cnt {
+    var d = base::pf(r_image, r_globals, k, 1)
+    if j < cnt {
+      d = base::in32(r_image, at + j * 4)
+    }
+    if sp - 1 <= d {
+      return 0
+    }
+    let to = r_match[r_globals[defs::G_NN] * 2 + sp - 1 - d]
+    if base::nop(r_image, r_globals, to) == opcode::LOOP && 0 < base::nproof(r_image, r_globals, to) {
+      return 0
+    }
+    j = j + 1
+  }
+  return 1
 }
 
 # fill r_match and the capable flag of every function
@@ -101,7 +126,7 @@ fn scan(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: ar
         r_fi[fid * 8 + 4] = i - open + 1
       }
     }
-    var bad = op == opcode::BRTABLE || op == opcode::CALLIND || op == opcode::RCOL || op == opcode::RCOLST
+    var bad = op == opcode::CALLIND || op == opcode::RCOL || op == opcode::RCOLST
     # a task-isolated call, a jump to the level of the function, a local out of range: left to the old generator
     if op == opcode::CALL {
       bad = (base::in8(r_image, base::nbase(r_globals, i) + 2) >> 4) == 15
@@ -111,6 +136,9 @@ fn scan(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_match: ar
     }
     if op == opcode::BRIF {
       bad = sp - 1 <= base::nb(r_image, r_globals, i)
+    }
+    if op == opcode::BRTABLE {
+      bad = table_ok(r_image, r_globals, r_match, i, sp) == 0
     }
     if op == opcode::LOCALGET || op == opcode::LOCALSET {
       bad = 63 < a
