@@ -75,6 +75,23 @@ inline Fn load() {
     return nullptr;
 }
 
+// The arrays of one thread, kept for the next call. They grow and are not set to zero: every cell the library reads
+// is written first.
+template <class T> struct Buffer {
+    T* p = nullptr;
+    std::size_t cap = 0;
+    T* room(std::size_t n) {
+        if (n > cap) {
+            std::free(p);
+            cap = n + n / 2 + 64;
+            p = static_cast<T*>(std::malloc(cap * sizeof(T)));
+            if (!p) cap = 0;
+        }
+        return p;
+    }
+    ~Buffer() { std::free(p); }
+};
+
 // The fixed point over the rows of use and def. false: the sizes are above what the library takes, or it could not
 // run; live_in and live_out are then unchanged and the caller runs its own loop.
 template <class Function, class Vec64>
@@ -83,37 +100,52 @@ inline bool solve(const Function& f, std::size_t nb, std::size_t words, const Ve
     static const bool loaded = (rl_target = reinterpret_cast<void*>(load())) != nullptr;
     std::size_t cells = nb * words;
     if (!loaded || nb > 1000000 || cells > 524288) return false;
-    thread_local std::vector<long> gr;
-    thread_local std::vector<unsigned long> sets, io;
-    gr.clear();
-    gr.resize(2 + 2 * (nb + 1));
+    // gr is written in one pass over the blocks (liveness.rux states the layout). Its edges are not counted before
+    // the pass, so the room asked for is a guess and the pass stops to ask for more.
+    thread_local Buffer<long> graph;
+    thread_local Buffer<unsigned long> set_cells, io_cells;
+    std::size_t head = 3 + 2 * nb, at = head;
+    long* gr = graph.room(head + 8 * nb);
+    if (!gr) return false;
+    std::size_t cap = graph.cap;
     gr[0] = long(nb), gr[1] = long(words);
+    auto* const* blocks = f.blocks.data();
     for (std::size_t b = 0; b < nb; ++b) {
-        gr[2 + b] = long(gr.size());
-        for (auto* x : f.blocks[b]->succs) gr.push_back(long(x->id));
+        const auto* block = blocks[b];
+        auto* const* s = block->succs.data();
+        auto* const* p = block->preds.data();
+        std::size_t ns = block->succs.size(), np = block->preds.size();
+        if (at + ns + np > cap) [[unlikely]] {
+            std::size_t more = 2 * (at + ns + np);
+            if (more > 4194304) return false;
+            long* bigger = static_cast<long*>(std::realloc(graph.p, more * sizeof(long)));
+            if (!bigger) return false;
+            graph.p = gr = bigger, graph.cap = cap = more;
+        }
+        gr[2 + 2 * b] = long(at);
+        for (std::size_t k = 0; k < ns; ++k) gr[at++] = long(s[k]->id);
+        gr[3 + 2 * b] = long(at);
+        for (std::size_t k = 0; k < np; ++k) gr[at++] = long(p[k]->id);
     }
-    gr[2 + nb] = long(gr.size());
-    for (std::size_t b = 0; b < nb; ++b) {
-        gr[3 + nb + b] = long(gr.size());
-        for (auto* p : f.blocks[b]->preds) gr.push_back(long(p->id));
-    }
-    gr[3 + 2 * nb] = long(gr.size());
-    if (gr.size() > 4194304) return false;
-    sets.resize(2 * cells), io.resize(2 * cells);
-    std::memcpy(sets.data(), use.data(), cells * 8);
-    std::memcpy(sets.data() + cells, def.data(), cells * 8);
-    std::memcpy(io.data(), live_in.data(), cells * 8);
-    std::memcpy(io.data() + cells, live_out.data(), cells * 8);
+    gr[2 + 2 * nb] = long(at);
+    if (at > 4194304) return false;
+    unsigned long* sets = set_cells.room(2 * cells);
+    unsigned long* io = io_cells.room(2 * cells);
+    if (!sets || !io) return false;
+    std::memcpy(sets, use.data(), cells * 8);
+    std::memcpy(sets + cells, def.data(), cells * 8);
+    // io[0, cells) is for live_in, which the library only writes.
+    std::memcpy(io + cells, live_out.data(), cells * 8);
 #ifdef FTL_LIVE_STATS
     unsigned long t0 = __rdtsc();
 #endif
-    Result r = rl_jump(gr.data(), long(gr.size() * 8), sets.data(), long(sets.size() * 8), io.data(), long(io.size() * 8));
+    Result r = rl_jump(gr, long(at * 8), sets, long(2 * cells * 8), io, long(2 * cells * 8));
 #ifdef FTL_LIVE_STATS
     RuxStats::inner += __rdtsc() - t0;
 #endif
     if (r.status != 0) return false;
-    std::memcpy(live_in.data(), io.data(), cells * 8);
-    std::memcpy(live_out.data(), io.data() + cells, cells * 8);
+    std::memcpy(live_in.data(), io, cells * 8);
+    std::memcpy(live_out.data(), io + cells, cells * 8);
     return true;
 }
 
