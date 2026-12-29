@@ -180,8 +180,10 @@ class Gen:
             return self.io(st, pad)
         if RESIZE and r.random() < 0.3:
             return self.resize(pad, lambda: self.expr(env, 2, calls))
-        k = r.randrange(14)
+        k = r.randrange(16)
         e = lambda d=3: self.expr(env, d, calls)
+        if k >= 14:
+            return self.switch(st, depth, indent, in_loop, e)
         if k >= 12:
             return self.loop(st, pad, e)
         if k < 4 and st["vars"]:
@@ -239,6 +241,40 @@ class Gen:
         if k == 3:
             return [f"{pad}{v} += i64(sys_clock(1) > 0) + {w}"]
         return [f"{pad}{v} = labs({e}) + {w}"]
+
+    def switch(self, st, depth, indent, in_loop, e):
+        """A dense switch: few cases, many, gaps, a selector past the table on either side or a constant."""
+        r = self.r
+        pad = "  " * indent
+        low = r.choice([0, 0, 1, 7, 100])
+        span = r.choice([1, 2, 3, 4, 5, 6, 8, 12, 20, 40])
+        values = r.sample(range(low, low + span), r.randrange(1, min(span, 14) + 1))
+        k = r.randrange(8)
+        if k == 0:
+            sel = str(low + r.randrange(0, span + 2))
+        elif k == 1:
+            sel = e(2)
+        elif k == 2:
+            sel = f"i64(bytes[({e(1)}) & 31])"
+        else:
+            sel = f"((({e(2)}) & {r.choice([3, 7, 15, 31, 63])}) + {max(0, low - r.randrange(0, 3))})"
+        out = [f"{pad}switch {sel} {{"]
+        for v in values + ["else"]:
+            body = []
+            if depth > 0 and r.random() < 0.4:
+                body = self.block(st, depth - 1, indent + 2, in_loop)
+            elif st["vars"]:
+                x = r.choice(st["vars"])
+                body = [f"{pad}    {x} = {x} * 3 + {self.const()}"]
+            elif r.random() < 0.8:
+                body = [f"{pad}    arr[{r.randrange(16)}] += {self.const()}"]
+            k = r.randrange(12)
+            if k == 0:
+                body += [f"{pad}    return {e(2)}"]
+            elif k < 3 and in_loop:
+                body += [f"{pad}    {r.choice(['break', 'continue'])}"]
+            out += [f"{pad}  {v} => {{"] + body + [f"{pad}  }}"]
+        return out + [f"{pad}}}"]
 
     def cell(self):
         return f"cel[{self.r.randrange(8)}]"
