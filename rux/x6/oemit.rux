@@ -19,6 +19,7 @@ use x6.pe
 use x6.osse
 use x6.odiv
 use x6.ora
+use x6.ostatic
 
 const RAX = 0
 const RCX = 1
@@ -850,9 +851,21 @@ fn sib(r_out: arena u8, r_globals: arena i64, r: i64, ix: i64, scale: i64) -> i6
 }
 
 fn element(r_out: arena u8, r_globals: arena i64, r: i64, ix: i64, where: i64, off: i64) -> i64 {
-  let scale = where >> 4
+  let scale = (where >> 4) & 15
   let from = where & 15
   let bytes = off << scale
+  let fix = where >> 8
+  if fix != 0 {
+    # [ix * scale + disp32], or [disp32]: a sib byte with no base
+    base::e1(r_out, r_globals, ((r & 7) << 3) | 4)
+    if ix < 0 {
+      base::e1(r_out, r_globals, 0x25)
+    } else {
+      base::e1(r_out, r_globals, (scale << 6) | ((ix & 7) << 3) | 5)
+    }
+    base::e4(r_out, r_globals, fix + bytes)
+    return 0
+  }
   var mod = 0x80
   if bytes == 0 {
     mod = 0
@@ -987,9 +1000,13 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
   if (flags & ocom::F_RDX) != 0 {
     from = RDX
   }
+  # an arena at a fixed address: the address is in the instruction, as `from` -1
+  let fix = ostatic::static_addr(r_globals, r_regdecl, slot)
   # the register that holds where the arena is: its own when x6/oguard kept it in a vreg, else rcx or rdx
   let kept = r_ir[i * 8 + 6]
-  if 0 <= kept {
+  if fix != 0 {
+    from = 0
+  } else if 0 <= kept {
     from = reg(r_vi, kept)
     if from < 0 {
       load(r_out, r_globals, r_vi, RCX, kept)
@@ -998,7 +1015,8 @@ fn memory(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i6
   } else if (flags & ocom::F_HELD) == 0 {
     rm_r15(r_out, r_globals, 0x8B, from, base::rdisp(slot, 0))
   }
-  let where = from | (wide * 0x30)
+  # element() takes a fixed address in the bits above `from` and the scale
+  let where = from | (wide * 0x30) | (fix << 8)
   var xi = ix
   if ix < 0 {
     xi = 0
