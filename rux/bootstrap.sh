@@ -205,11 +205,15 @@ generate() {
     if [ "$GK" = "$NOW" ]; then store "$3" "$GK"; fi
   fi
 }
+# module NAME ROOT FILE: the obligations of one module and the kernel. A module without obligations is type checked
+# here too; its output and exit code are kept, and replayed in module order
 module() {
   if obligations "$1" "$2" "$3"; then
     if kernel "$P.n" "$P.e"; then echo proved; else echo refused; fi
+  elif rux "$1" $MK "--lib=$2" < "$3" > "$P.o" 2> "$P.a"; then
+    echo alone 0
   else
-    echo alone
+    echo alone $?
   fi > "$P.s"
 }
 unit() {
@@ -273,21 +277,32 @@ case $1 in
         # a part of a module (`part DIR.FILE`) is not checked alone, where it has no arenas: it is checked with its module
         PT=$(while read -r m f; do sed -n 's/^part  *\([A-Za-z0-9_]*\)\.\([A-Za-z0-9_]*\).*/\1\/\2.rux/p' "${f##* }"; done < "$O.u" | tr '\n' ' ')
         awk -v P="$PT" '{ n = split(P, a, " "); for (i = 1; i <= n; i++) if ($NF == a[i] || substr($NF, length($NF) - length(a[i])) == "/" a[i]) next; print }' "$O.u" > "$O.w" && mv "$O.w" "$O.u"
+        # J jobs at a time, the biggest module first. A job starts when it gets one of the J lines of the pipe, and
+        # puts a line back when it ends
         I=0
         while read -r m f; do
           unit
+          printf '%s %s %s %s %s\n' "$(wc -c < "$f")" "$I" "$MK" "$m" "$f"
+        done < "$O.u" | sort -k1,1nr -k2,2n > "$O.b"
+        mkfifo "$O.q"
+        exec 3<> "$O.q"
+        j=0
+        while [ $j -lt "$J" ]; do echo >&3; j=$((j + 1)); done
+        while read -r _ I MK m f; do
+          read -r _ <&3
           P=$O.$I
-          module "$m" "$(dirname "$1")" "$f" &
-          if [ $((I % J)) = 0 ]; then wait; fi
-        done < "$O.u"
+          ( trap 'echo >&3' EXIT; module "$m" "$(dirname "$1")" "$f" ) &
+        done < "$O.b"
         wait
+        exec 3>&-
         I=0
         while read -r m f; do
           unit
-          case $(cat "$O.$I.s") in
+          r=$(cat "$O.$I.s" 2> /dev/null) || r=
+          case $r in
             proved) ;;
             refused) echo "ruxc: the $W $m is refused by the proof kernel" >&2; cat "$O.$I.e" >&2; exit 1 ;;
-            alone) rux "$m" $MK "--lib=$(dirname "$1")" < "$f" ;;
+            alone\ *) cat "$O.$I.o"; cat "$O.$I.a" >&2; [ "$r" = "alone 0" ] || exit "${r#alone }" ;;
             *) echo "ruxc: the check of the $W $m did not finish" >&2; exit 1 ;;
           esac
         done < "$O.u"
