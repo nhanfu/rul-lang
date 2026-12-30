@@ -1,0 +1,742 @@
+# Tests of packages/pg, for `rul test`; rux/check_libs.sh pg runs them (the package needs a rux.toml, which the
+# script writes). The proof of the package is in pg_proof_test.rux.
+#
+# The test encodes server messages itself and compares what the package reads with the values that it encoded: the
+# random messages from a fixed seed, the hand cases and the malformed messages written out. The client messages the
+# package builds are compared with the bytes of the protocol.
+cap STDIO|DIVERGE
+
+use pg
+
+arena msg: u8 slot 0 min 8192 max 8192
+# the values that the message was made of, in the order in which report() reads them back
+arena want: i64 slot 1 len 2048
+arena got: i64 slot 2 len 2048
+# 0 bytes in msg, 1 items in want, 2 items in got, 3 random state, 4 start of the body of the message being built
+arena st: i64 slot 3 len 8
+# a word being built
+arena w: u8 slot 4 len 16
+
+data txt {
+  LETTERS = "abcXYZ019_"
+  ERRSEV = "ERROR"
+}
+
+data bad {
+  B0 = "\x00\x00\x00\x00\x04"
+  B1 = "Z\x00\x00\x00\x03"
+  B2 = "D\x7f\xff\xff\xff"
+  B3 = "D\x00\x00\x00\x0c\x00\x01\x00\x00\x00\x05ab"
+  B4 = "D\x00\x00\x00\x0b\x00\x02\x00\x00\x00\x01a"
+  B5 = "D\x00\x00\x00\x0a\x00\x01\xff\xff\xff\xfe"
+  B6 = "T\x00\x00\x00\x0a\x00\x01name"
+  B7 = "T\x00\x00\x00\x19\x00\x01n\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+  B8 = "T\x00\x00\x00\x06\x07\xd0"
+  B9 = "R\x00\x00\x00\x06\x00\x00"
+  B10 = "Z\x00\x00\x00\x04"
+  # a ready-for-query, which a broken stream must not give any more
+  ZI = "Z\x00\x00\x00\x05I"
+}
+
+data client {
+  CLIENT = "\x00\x00\x00\x17\x00\x03\x00\x00user\x00postgres\x00\x00Q\x00\x00\x00\x0dselect 1\x00X\x00\x00\x00\x04"
+  SQL = "select 1"
+  USER = "user"
+  NAME = "postgres"
+}
+
+# ---------------------------------------------------------------- the encoder
+
+fn random(n: i64) -> i64 {
+  st[3] = st[3] * 6364136223846793005 + 1442695040888963407
+  return ((st[3] >> 33) & 1073741823) % n
+}
+
+fn add(c: i64) -> i64 {
+  let n = st[0]
+  if n >= 0 && n < 8192 {
+    msg[n] = u8(c & 255)
+    st[0] = n + 1
+  }
+  return 0
+}
+
+fn add16(v: i64) -> i64 {
+  add(v >> 8)
+  return add(v)
+}
+
+fn add32(v: i64) -> i64 {
+  add16(v >> 16)
+  return add16(v)
+}
+
+fn expect_item(v: i64) -> i64 {
+  let n = st[1]
+  if n >= 0 && n < 2048 {
+    want[n] = v
+    st[1] = n + 1
+  }
+  return 0
+}
+
+fn open(kind: i64) -> i64 {
+  st[0] = 0
+  st[1] = 0
+  add(kind)
+  add32(0)
+  st[4] = st[0]
+  return 0
+}
+
+# writes the length of the body into the message
+fn end() -> i64 {
+  let body = st[0] - st[4]
+  let len = body + 4
+  msg[1] = u8((len >> 24) & 255)
+  msg[2] = u8((len >> 16) & 255)
+  msg[3] = u8((len >> 8) & 255)
+  msg[4] = u8(len & 255)
+  return 0
+}
+
+# a word of lo .. 11 letters, into w; its length
+fn word(lo: i64) -> i64 {
+  let n = lo + random(12 - lo)
+  var i = 0
+  while i < n @bound(16) {
+    w[i & 15] = txt["LETTERS.off" + random("LETTERS.len")]
+    i += 1
+  }
+  return n
+}
+
+# the word of n bytes: into the message, and (keep 1) into the expected values, closed by -99
+fn put_word(n: i64, keep: i64) -> i64 {
+  var i = 0
+  while i < n @bound(16) {
+    add(i64(w[i & 15]))
+    if keep == 1 {
+      expect_item(i64(w[i & 15]))
+    }
+    i += 1
+  }
+  if keep == 1 {
+    expect_item(-99)
+  }
+  return 0
+}
+
+fn make_auth() -> i64 {
+  var code = 0
+  let p = random(4)
+  if p == 1 {
+    code = 3
+  }
+  if p == 2 {
+    code = 5
+  }
+  if p == 3 {
+    code = 10
+  }
+  open(82)
+  add32(code)
+  if code != 0 {
+    add(97)
+    add(98)
+    add(99)
+    add(100)
+  }
+  end()
+  expect_item(code)
+  return 0
+}
+
+fn make_ready() -> i64 {
+  var s = 73
+  let p = random(3)
+  if p == 1 {
+    s = 84
+  }
+  if p == 2 {
+    s = 69
+  }
+  open(90)
+  add(s)
+  end()
+  expect_item(s)
+  return 0
+}
+
+fn pick_count() -> i64 {
+  let p = random(5)
+  if p == 3 {
+    return 5
+  }
+  if p == 4 {
+    return 40
+  }
+  return p
+}
+
+fn pick_oid() -> i64 {
+  let p = random(6)
+  if p == 0 {
+    return 16
+  }
+  if p == 1 {
+    return 20
+  }
+  if p == 2 {
+    return 23
+  }
+  if p == 3 {
+    return 25
+  }
+  if p == 4 {
+    return 1700
+  }
+  return 4294967295
+}
+
+fn pick_size() -> i64 {
+  let p = random(4)
+  if p == 0 {
+    return -1
+  }
+  if p == 1 {
+    return 1
+  }
+  if p == 2 {
+    return 4
+  }
+  return 8
+}
+
+fn make_columns() -> i64 {
+  let n = pick_count()
+  open(84)
+  add16(n)
+  expect_item(n)
+  var i = 0
+  while i < n @bound(40) {
+    put_word(word(0), 1)
+    add(0)
+    let oid = pick_oid()
+    let size = pick_size()
+    let format = random(2)
+    add32(0)
+    add16(0)
+    add32(oid)
+    add16(size)
+    add32(-1)
+    add16(format)
+    expect_item(oid)
+    expect_item(size)
+    expect_item(format)
+    i += 1
+  }
+  end()
+  return 0
+}
+
+fn make_row() -> i64 {
+  let n = pick_count()
+  open(68)
+  add16(n)
+  expect_item(n)
+  var i = 0
+  while i < n @bound(40) {
+    if random(5) == 0 {
+      add32(-1)
+      expect_item(-1)
+      expect_item(-99)
+    } else {
+      let l = word(0)
+      add32(l)
+      expect_item(l)
+      put_word(l, 1)
+    }
+    i += 1
+  }
+  end()
+  return 0
+}
+
+# an error: up to 3 of the fields S, C, M in any order; the driver asks for M, then C
+fn make_error() -> i64 {
+  # a permutation of 0, 1, 2 and how many of it are kept
+  let a = random(3)
+  var b = (a + 1 + random(2)) % 3
+  let c = 3 - a - b
+  let keep = random(4)
+  var m_at = -1
+  var c_at = -1
+  var m_len = 0
+  var c_len = 0
+  open(69)
+  var i = 0
+  while i < keep && i < 3 @bound(3) {
+    var which = a
+    if i == 1 {
+      which = b
+    }
+    if i == 2 {
+      which = c
+    }
+    let off = st[0] - st[4] + 1
+    if which == 0 {
+      add(83)
+      var j = 0
+      while j < 5 @bound(5) {
+        add(i64(txt["ERRSEV.off" + j]))
+        j += 1
+      }
+    }
+    if which == 1 {
+      add(67)
+      c_at = off
+      c_len = st[0]
+      add(52)
+      add(50)
+      put_word(word(0), 0)
+      c_len = st[0] - c_len
+    }
+    if which == 2 {
+      add(77)
+      m_at = off
+      m_len = st[0]
+      put_word(word(1), 0)
+      m_len = st[0] - m_len
+    }
+    add(0)
+    i += 1
+  }
+  add(0)
+  end()
+  expect_item(m_at)
+  expect_item(c_at)
+  expect_text(m_at, m_len)
+  expect_text(c_at, c_len)
+  return 0
+}
+
+# the text of the error field whose value starts at `at` of the body, from the message itself
+fn expect_text(at: i64, len: i64) -> i64 {
+  if at < 0 {
+    return 0
+  }
+  var i = 0
+  while i < len @bound(16) {
+    expect_item(i64(msg[(st[4] + at + i) & 8191]))
+    i += 1
+  }
+  expect_item(-99)
+  return 0
+}
+
+# a parameter status message: the package gives only its body
+fn make_status() -> i64 {
+  open(83)
+  put_word(word(0), 0)
+  add(0)
+  put_word(word(0), 0)
+  add(0)
+  end()
+  return 0
+}
+
+# ---------------------------------------------------------------- reading it back
+
+fn item(v: i64) -> i64 {
+  let n = st[2]
+  if n >= 0 && n < 2048 {
+    got[n] = v
+    st[2] = n + 1
+  }
+  return 0
+}
+
+fn body_text(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n && i < 100 @bound(100) {
+    item(pg::body_at(off + i))
+    i += 1
+  }
+  item(-99)
+  return 0
+}
+
+fn report(t: i64) -> i64 {
+  st[2] = 0
+  if t == 82 {
+    item(pg::auth_code())
+  }
+  if t == 90 {
+    item(pg::ready_status())
+  }
+  if t == 84 {
+    let n = pg::columns()
+    item(n)
+    var i = 0
+    while i < n && i < 40 @bound(40) {
+      body_text(pg::name_off(i), pg::str_len(pg::name_off(i)))
+      item(pg::type_oid(i))
+      item(pg::type_size(i))
+      item(pg::format_code(i))
+      i += 1
+    }
+  }
+  if t == 68 {
+    let n = pg::cells()
+    item(n)
+    var i = 0
+    while i < n && i < 40 @bound(40) {
+      item(pg::cell_len(i))
+      body_text(pg::cell_off(i), pg::cell_len(i))
+      i += 1
+    }
+  }
+  if t == 69 {
+    let m = pg::error_off(77)
+    let c = pg::error_off(67)
+    item(m)
+    item(c)
+    if m >= 0 {
+      body_text(m, pg::str_len(m))
+    }
+    if c >= 0 {
+      body_text(c, pg::str_len(c))
+    }
+  }
+  return 0
+}
+
+# gives the message to the package; the first answer that is not 0, which must come with its last byte (else -2)
+fn send() -> i64 {
+  var t = 0
+  var i = 0
+  while i < st[0] @bound(8192) {
+    let r = pg::in_byte(i64(msg[i]))
+    if r != 0 && i != st[0] - 1 {
+      return -2
+    }
+    t = r
+    i += 1
+  }
+  return t
+}
+
+# 0 when the message in msg, of type msg[0], reads back as want[]
+fn reads_back() -> i64 {
+  let t = i64(msg[0])
+  if send() != t {
+    return 1
+  }
+  if pg::body_len() != st[0] - 5 {
+    return 2
+  }
+  report(t)
+  if st[2] != st[1] {
+    return 3
+  }
+  var i = 0
+  while i < st[1] @bound(2048) {
+    if got[i] != want[i] {
+      return 4
+    }
+    i += 1
+  }
+  return 0
+}
+
+fn make_random() -> i64 {
+  let k = random(10)
+  if k == 0 {
+    make_auth()
+  }
+  if k == 1 {
+    make_ready()
+  }
+  if k == 2 || k == 3 {
+    make_columns()
+  }
+  if k >= 4 && k <= 6 {
+    make_row()
+  }
+  if k == 7 || k == 8 {
+    make_error()
+  }
+  if k == 9 {
+    make_status()
+  }
+  return 0
+}
+
+# 0, or the number of the first message that does not read back; all on one connection
+fn random_messages() -> i64 {
+  st[3] = 1
+  pg::in_reset()
+  var k = 1
+  while k <= 4000 @bound(4000) {
+    make_random()
+    if reads_back() != 0 {
+      return k
+    }
+    k += 1
+  }
+  return 0
+}
+
+test "4000 random messages of every kind" {
+  expect_eq(random_messages(), 0)
+}
+
+# ---------------------------------------------------------------- hand cases
+
+test "authentication and ready-for-query" {
+  pg::in_reset()
+  open(82)
+  add32(5)
+  add32(16909060)
+  end()
+  expect_eq(send(), 82)
+  expect_eq(pg::auth_code(), 5)
+  expect_eq(pg::i32_at(4), 16909060)
+  expect_eq(pg::ready_status(), -1)
+  expect_eq(pg::columns(), 0)
+  expect_eq(pg::cells(), 0)
+  open(90)
+  add(84)
+  end()
+  expect_eq(send(), 90)
+  expect_eq(pg::ready_status(), 84)
+  expect_eq(pg::auth_code(), -1)
+}
+
+test "a row description: signed numbers and the oid above 2^31" {
+  pg::in_reset()
+  open(84)
+  add16(1)
+  add(105)
+  add(100)
+  add(0)
+  add32(0)
+  add16(0)
+  add32(-1)
+  add16(-1)
+  add32(-1)
+  add16(1)
+  end()
+  expect_eq(send(), 84)
+  expect_eq(pg::columns(), 1)
+  expect_eq(pg::str_len(pg::name_off(0)), 2)
+  expect_eq(pg::body_at(pg::name_off(0)), 105)
+  expect_eq(pg::type_oid(0), 4294967295)
+  expect_eq(pg::type_size(0), -1)
+  expect_eq(pg::format_code(0), 1)
+  expect_eq(pg::type_oid(1), -1)
+  expect_eq(pg::type_oid(-1), -1)
+  expect_eq(pg::i16_at(0), 1)
+}
+
+test "a data row: NULL, an empty cell, and indexes outside the row" {
+  pg::in_reset()
+  open(68)
+  add16(3)
+  add32(-1)
+  add32(0)
+  add32(1)
+  add(55)
+  end()
+  expect_eq(send(), 68)
+  expect_eq(pg::cells(), 3)
+  expect_eq(pg::cell_len(0), -1)
+  expect_eq(pg::cell_len(1), 0)
+  expect_eq(pg::cell_len(2), 1)
+  expect_eq(pg::body_at(pg::cell_off(2)), 55)
+  expect_eq(pg::cell_len(3), -1)
+  expect_eq(pg::cell_off(-1), -1)
+  expect_eq(pg::body_at(-1), 0)
+  expect_eq(pg::body_at(pg::body_len()), 0)
+}
+
+test "a notice has fields as an error has" {
+  pg::in_reset()
+  open(78)
+  add(77)
+  add(104)
+  add(105)
+  add(0)
+  add(0)
+  end()
+  expect_eq(send(), 78)
+  expect_eq(pg::error_off(77), 1)
+  expect_eq(pg::str_len(1), 2)
+  expect_eq(pg::error_off(67), -1)
+  expect_eq(pg::str_len(-1), -1)
+  expect_eq(pg::str_len(4), 0)
+  expect_eq(pg::str_len(5), -1)
+}
+
+# a data row of one cell of n bytes `z`, given to the package byte by byte; the last answer
+fn big_row(n: i64) -> i64 {
+  pg::in_reset()
+  pg::in_byte(68)
+  let len = n + 10
+  pg::in_byte((len >> 24) & 255)
+  pg::in_byte((len >> 16) & 255)
+  pg::in_byte((len >> 8) & 255)
+  pg::in_byte(len & 255)
+  pg::in_byte(0)
+  pg::in_byte(1)
+  pg::in_byte((n >> 24) & 255)
+  pg::in_byte((n >> 16) & 255)
+  pg::in_byte((n >> 8) & 255)
+  var t = pg::in_byte(n & 255)
+  var i = 0
+  while i < n && i < 1000000 @bound(1000000) {
+    t = pg::in_byte(122)
+    i += 1
+  }
+  while i < n @bound(48570) {
+    t = pg::in_byte(122)
+    i += 1
+  }
+  return t
+}
+
+test "a row of a million bytes" {
+  expect_eq(big_row(1000000), 68)
+  expect_eq(pg::body_len(), 1000006)
+  expect_eq(pg::cells(), 1)
+  expect_eq(pg::cell_len(0), 1000000)
+  expect_eq(pg::body_at(pg::cell_off(0)), 122)
+  expect_eq(pg::body_at(pg::cell_off(0) + 999999), 122)
+}
+
+test "a body of 1048576 bytes is taken, one more is not" {
+  expect_eq(big_row(1048570), 68)
+  pg::in_reset()
+  pg::in_byte(68)
+  pg::in_byte(0)
+  pg::in_byte(16)
+  pg::in_byte(0)
+  expect_eq(pg::in_byte(5), -1)
+}
+
+# the malformed message bad[off .. off + len), then a ready-for-query: the package says -1 once something is
+# wrong, and nothing else before it or after it. 0 when so.
+fn refused(off: i64, len: i64) -> i64 {
+  pg::in_reset()
+  var first = 0
+  var last = 0
+  var i = 0
+  while i < len + "ZI.len" @bound(64) {
+    var c = 0
+    if i < len {
+      c = i64(bad["B0.off" + off + i])
+    } else {
+      c = i64(bad["ZI.off" + i - len])
+    }
+    last = pg::in_byte(c)
+    if first == 0 {
+      first = last
+    }
+    i += 1
+  }
+  if first == -1 && last == -1 {
+    return 0
+  }
+  return 1
+}
+
+test "a type of 0 is no message" {
+  expect_eq(refused("B0.off" - "B0.off", "B0.len"), 0)
+}
+
+test "a length below 4 or above the limit is refused" {
+  expect_eq(refused("B1.off" - "B0.off", "B1.len"), 0)
+  expect_eq(refused("B2.off" - "B0.off", "B2.len"), 0)
+}
+
+test "a data row that does not add up is refused" {
+  expect_eq(refused("B3.off" - "B0.off", "B3.len"), 0)
+  expect_eq(refused("B4.off" - "B0.off", "B4.len"), 0)
+  expect_eq(refused("B5.off" - "B0.off", "B5.len"), 0)
+}
+
+test "a row description that does not add up is refused" {
+  expect_eq(refused("B6.off" - "B0.off", "B6.len"), 0)
+  expect_eq(refused("B7.off" - "B0.off", "B7.len"), 0)
+  expect_eq(refused("B8.off" - "B0.off", "B8.len"), 0)
+}
+
+test "a short authentication and an empty ready-for-query are refused" {
+  expect_eq(refused("B9.off" - "B0.off", "B9.len"), 0)
+  expect_eq(refused("B10.off" - "B0.off", "B10.len"), 0)
+}
+
+# ---------------------------------------------------------------- client messages
+
+fn text(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n @bound(64) {
+    pg::out_byte(i64(client["CLIENT.off" + off + i]))
+    i += 1
+  }
+  pg::out_byte(0)
+  return 0
+}
+
+# 0 when the out buffer is CLIENT
+fn is_client() -> i64 {
+  if pg::out_len() != "CLIENT.len" {
+    return -1
+  }
+  var i = 0
+  while i < "CLIENT.len" @bound(256) {
+    if pg::out_at(i) != i64(client["CLIENT.off" + i]) {
+      return i + 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+test "startup, query and terminate are the bytes of the protocol" {
+  pg::out_clear()
+  pg::out_start(0)
+  pg::out_i32(196608)
+  text("USER.off" - "CLIENT.off", "USER.len")
+  text("NAME.off" - "CLIENT.off", "NAME.len")
+  pg::out_byte(0)
+  expect_eq(pg::out_end(), 23)
+  pg::out_start(81)
+  text("SQL.off" - "CLIENT.off", "SQL.len")
+  pg::out_end()
+  pg::out_start(88)
+  pg::out_end()
+  expect_eq(is_client(), 0)
+}
+
+test "out_i16, out_clear, and the overflow of the out buffer" {
+  pg::out_clear()
+  pg::out_i16(258)
+  expect_eq(pg::out_len(), 2)
+  expect_eq(pg::out_at(0), 1)
+  expect_eq(pg::out_at(1), 2)
+  pg::out_clear()
+  expect_eq(pg::out_len(), 0)
+  pg::out_start(81)
+  var i = 0
+  while i < 65536 @bound(65536) {
+    pg::out_byte(1)
+    i += 1
+  }
+  expect_eq(pg::out_len(), 0)
+  expect_eq(pg::out_end(), 0)
+  pg::out_clear()
+  pg::out_byte(7)
+  expect_eq(pg::out_len(), 1)
+}

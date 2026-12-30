@@ -51,8 +51,9 @@ for dir in wp-tier0 tier0; do
       unsup="$unsup $(sed -n 's/^ERR unsupported opcode \([0-9a-f]*\) at node.*/\1/p' "$W/err")"
     fi
     # an error of the interpreter names the trap of the compiled program: its code, and its line on stderr
+    # (compiled with x64 --checks; without it x86-64 code has no run-time checks)
     if [ "$e" = 1 ]; then
-      "$B/x64" < "$W/v.rl" > "$W/native" && chmod +x "$W/native"
+      "$B/x64" --checks < "$W/v.rl" > "$W/native" && chmod +x "$W/native"
       set +e
       (cd "$W/run" && "$W/native" < /dev/null > /dev/null 2> "$W/nerr")
       c=$?

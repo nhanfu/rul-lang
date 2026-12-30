@@ -6,7 +6,8 @@
 #           `exit N`: rulc builds it as proved and it ends with N: a code that no obligation covers (the o* cases). When such
 #           a case fails because rulc now refuses the program, move it to c* and correct the table.
 #   line 2 (optional): `dev exit N` or `dev value V`: the same, built with --dev (run-time checks, no obligations, no
-#           kernel). This keeps the crash that the refusal prevents in view (exit N: a trap code 70..78).
+#           kernel). x86-64 code has no run-time checks by default, so only the cases that are still stopped
+#           have this line (division, requires/ensures, syscall ranges, region allocation).
 # The tests/attack corpus runs the pipeline without the proof (rux, asm, vfy, x64); this one is the user's view.
 # NAME.in, when it exists, is the argument of the program (the data file of a pipeline).
 # Without a NAME it also checks the table of doc/design/crash-proof-plan.md (section 5, P4): each trap code of

@@ -16,8 +16,11 @@ It takes Blood's model and fits it to Rux:
 `layout`, `render` and `flush` have `cost` clauses, so the proof kernel bounds the steps of one frame: 76558, 7788232
 and 2220122.
 
-`examples/checklist` is a small app. `sh rux/check_ui.sh` compares 600 random trees with a second reading of the layout
-rules, and the screens of the app for some key sequences.
+`examples/checklist` is a small app. `sh rux/check_ui.sh` runs `sh rux/check_libs.sh ui` and compares the screens of the
+app for some key sequences. The tests of `tests/` are `rul test` tests: hand screens, the keys, `flush`, and 600 random
+trees whose screens a second reading of the layout rules (in Python) drew once. They run on a copy of the package without
+its `cost` lines, because a test build has no proof; `tests/ui_proof.rux`, built by `rulc` with the package as it is,
+keeps the proof.
 
 ## Not done
 

@@ -7,8 +7,8 @@ The pattern becomes a Thompson NFA and all its states run over the text at once:
 per state and byte, whatever the pattern. Every loop has a fixed bound and every index is proved. A pattern is at
 most 255 bytes and 1024 states; a bigger one is refused with a code.
 
-`sh rux/check_libs.sh regex` builds `tests/drive.rux` with the proof and compares 6000 random patterns with Python's
-`re`.
+`sh rux/check_libs.sh regex` runs the tests of `tests/` with `rul test`: hand cases, random patterns with the answers
+that Python's `re` gave once, and one `@proved` test that has the proof kernel accept the package.
 
 ## Not done
 
