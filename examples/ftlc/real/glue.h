@@ -1,6 +1,6 @@
 // glue.h: the host side of liveness.rux inside FTLC.
 //
-// FTLC links only static programs and refuses shared libraries, so the library that `rulc --shared` writes is
+// FTLC links only static programs and refuses shared libraries, so the library that `ruxc --shared` writes is
 // compiled into the program as bytes (liveness_so.h, made by embed.py) and loaded here: one PT_LOAD segment,
 // mapped read, write and execute, and one R_X86_64_TPOFF64 relocation for the library's per-thread word.
 #pragma once

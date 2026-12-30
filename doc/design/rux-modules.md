@@ -23,7 +23,7 @@ Each decision has its reason, the other choice, and one consequence example.
   exactly two parts. Reason: `use NAME` (one part) already names a proof certificate of `packages/math`, so the dot tells the two apart, and two
   parts make the internal names unique. Other choice: a new word such as `import`, which is taken by linked functions. Consequence example:
   `use fib_bound` is still a certificate and `use mods.fib_bound` is a module; `use a.b.c` is refused.
-- D-N2. Library root: `DIRECTORY/FILE.rux` is looked for in the directory of the program, then in each `--lib=DIR` in the order given. `rulc` adds
+- D-N2. Library root: `DIRECTORY/FILE.rux` is looked for in the directory of the program, then in each `--lib=DIR` in the order given. `ruxc` adds
   `stdlib` and `rux/rux` of its own tree at the end. The first file found is taken. Reason: a program carries its own modules without a flag, and the
   library needs no path in the source. Other choice: only a flag. Consequence example: a program with its own `zig/store.rux` beside it uses that file
   in place of the library's, also for the library modules it loads. A path inside a module is searched in the same way, not from the module's directory.
@@ -60,13 +60,13 @@ Each decision has its reason, the other choice, and one consequence example.
   then be checked before its users. Consequence example: `a` uses `b` and `b` uses `a`: `mods/cycle_b.rux:1:5: modules use each other in a cycle`;
   the shared part must move to a third module.
 - D-N12. Each module is checked alone, then linked. `rux --module` compiles a file as a module without a program: it needs no entry, takes all capabilities, and has
-  one region of `i64` elements for each generic struct. `rulc` does this for every module (names and types, then the proof kernel) before the program.
+  one region of `i64` elements for each generic struct. `ruxc` does this for every module (names and types, then the proof kernel) before the program.
   The obligations of the modules are then checked again with the program, and only that second check is what the build without index checks relies on, because
   the size of the shared memory of the generic structs depends on the program. Consequence example: a module with an unguarded index is refused by
   its own name (`the module mods/bad_proof.rux is refused by the proof kernel`). The cost: compiling takes about twice as long
   (`std_big_int` 0.6 s before, 1.3 s now).
   Since D-R1 the program holds only the functions of a module that it reaches; `--module` still gives all of them.
-- D-N13. When a module cannot be proved because it uses a statement outside the proof, `rulc` builds with run-time checks, as it does for a program without modules.
+- D-N13. When a module cannot be proved because it uses a statement outside the proof, `ruxc` builds with run-time checks, as it does for a program without modules.
   Consequence example: one `loop` in a module takes the proof from the whole program. `check_modules.sh` and `.proved` tests see it.
 - D-N14. The library keeps its place: `stdlib/zig/NAME.rux`, used as `zig.NAME`. The test helpers stay in `rux/rux/lib` as `lib.trace`,
   `lib.text` and `lib.net`. Reason: the place gives the name in `use`. Consequence example: `use zig.array_list` is the file `stdlib/zig/array_list.rux`.
@@ -85,7 +85,7 @@ Each decision has its reason, the other choice, and one consequence example.
   sends the reader to the wrong place; reading it would keep two formats alive. The `.rux` file is looked for in all directories first. Consequence example:
   with only `mods/old_ext.rxi`, `use mods.old_ext` gives ``a module is a `.rux` file, rename the `.rxi` file of this module to `.rux`: `mods.old_ext` ``; with a
   `mods/old_ext.rux` in a later `--lib` directory that file is taken and the `.rxi` file is ignored. The test needs one `.rxi` file, `tests/rux/mods/old_ext.rxi`, the only one left.
-- D-N18. `rulc` also looks in the root of its own tree, after `stdlib` and `rux/rux`; `rul test` does the same (as `check_rux.sh` did before `rux-test.md`). A file directly in `stdlib` is then
+- D-N18. `ruxc` also looks in the root of its own tree, after `stdlib` and `rux/rux`; `rul test` does the same (as `check_rux.sh` did before `rux-test.md`). A file directly in `stdlib` is then
   `use stdlib.NAME`. Reason: a module name has two parts (D-N1), and a one-part `use NAME` is a proof certificate. Other choices: move the file to a
   directory below `stdlib`, or make `use json_tape` a module when no certificate has that name, which gives one line two meanings. Consequence example:
   `use stdlib.json_tape as json` loads `stdlib/json_tape.rux`; `use stdlib.base64` finds a file too and is refused with `a module holds only ...`, as that file still
@@ -100,7 +100,7 @@ Each decision has its reason, the other choice, and one consequence example.
   of text (its own and a separator), except for at most 64 open brackets and the last node, so 262208 nodes are enough. Other choice: regions that grow, as before.
   Consequence example: a text of 524289 bytes gives -1, as before, and the caller must read a larger file in parts (section 6).
 - D-N21. The loops of the module have no `continue` and the parser is one function for each step. Reason: the proof does not support `continue` (D-N13), and one such statement
-  takes the proof from every program that uses the module. Consequence example: `rulc` checks the module alone with the proof kernel (60 facts), so a wrong index in it stops
+  takes the proof from every program that uses the module. Consequence example: `ruxc` checks the module alone with the proof kernel (60 facts), so a wrong index in it stops
   the compilation. A program that reads a `data` text by index, as `json_import_basic` does, is itself outside the proof and is built with run-time checks. The new code was compared with
   the old one on 6000 random texts, two thirds of them damaged: the same nodes, strings, numbers and error numbers.
 - D-N22. On `develop` since 195f9487 (built on branch package-phase1, merged through `rux-primitives`, 80494de1). It adds to D-N1 and D-N18. In a program with a manifest (`package-config.md`), a one-part `use NAME`
@@ -124,7 +124,7 @@ Options of `rux`: `--lib=DIR` (may be repeated), `--module`, `--units` (lists th
   regions of them, 16 records) count all files together.
 - A string that names a constant (`r[i + "NAME"]`, the old form in the compiler sources) follows the rules for names (D-R7 in rux-refactor.md). A name that is not found
   is reported by the assembler and not by `rux`.
-- `rulc` replaces the slot number in a verifier message by the region name only for regions of the program.
+- `ruxc` replaces the slot number in a verifier message by the region name only for regions of the program.
 
 ## 4. Tests
 
@@ -173,7 +173,7 @@ The `.pre` lists are gone. In the `std_err_*` tests the uses are on line 2, whic
 
 ## 6. An example: the employee program
 
-`examples/employee/employee.rux` keeps employees in a JSON file. Build: `rux/build/rulc examples/employee/employee.rux employee`.
+`examples/employee/employee.rux` keeps employees in a JSON file. Build: `rux/build/ruxc examples/employee/employee.rux employee`.
 What each command must do, and which part of it is proved, is in `examples/employee/RULES.md`.
 
 ```

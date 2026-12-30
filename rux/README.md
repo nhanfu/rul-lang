@@ -22,7 +22,7 @@ reader, and prints either a dump of the decoded program (exit code 0) or the fir
 (`ERR <Variant> [values]`, exit code 1). The dump format is described at the top of the file.
 
 ```sh
-rux/build/rulc rux/rl_reader.rux build/rl_reader
+rux/build/ruxc rux/rl_reader.rux build/rl_reader
 rux/build/rl_reader < some_program.rl
 sh rux/check_reader.sh
 ```
@@ -142,7 +142,7 @@ case.
 
 ## `rul` command
 
-`cli.rux` is the `rul` command written in Rux (it replaced the generated `cli.rul`, which is in git history: the Rul parts and `cli/gen.py` are gone). The data groups `K_S*` hold the fixed texts (help, version, ...) and `const BENCH = 0` selects the `rul-bench` build (`sed` turns it into 1, see `bootstrap.sh`). The `rux` compiler lowers it; `rulc cli.rux out` does both steps.
+`cli.rux` is the `rul` command written in Rux (it replaced the generated `cli.rul`, which is in git history: the Rul parts and `cli/gen.py` are gone). The data groups `K_S*` hold the fixed texts (help, version, ...) and `const BENCH = 0` selects the `rul-bench` build (`sed` turns it into 1, see `bootstrap.sh`). The `rux` compiler lowers it; `ruxc cli.rux out` does both steps.
 
 The driver does each command by running the other selfhost tools (`asm`, `vfy`, ...) from its
 own directory through libc `system()`, with temporary files in `/tmp/rul-<pid>`. The bootstrap
@@ -181,22 +181,22 @@ by the tools themselves. `bootstrap.sh` builds the assembler, the verifier and t
 from their Rul sources with the seeds (stage 1, not verified since the seeds have no
 verifier), then again with the stage 1 tools (stage 2, every image verified by the stage 1
 verifier) and with the stage 2 tools (stage 3), and checks that stage 2 and stage 3 are
-identical. It also writes `build/rulc`,
+identical. It also writes `build/ruxc`,
 which compiles a program with the three tools (asm, then vfy, then x64):
 
 ```sh
 rux/bootstrap.sh
-rux/build/rulc program.rul program && ./program
+rux/build/ruxc program.rul program && ./program
 ```
 
 The seeds are a fixpoint: the bootstrap reproduces them byte for byte. To refresh them after a
 change to `asm.rul` or `x64.rul`, run the bootstrap and copy `build/asm` and `build/x64` over
-`seed/`. `rulc` refuses any program the verifier rejects or cannot check yet.
+`seed/`. `ruxc` refuses any program the verifier rejects or cannot check yet.
 
-`rulc` keeps the obligations of each module of a `.rux` program in a cache, `$HOME/.cache/rux-oblig` or the directory that
+`ruxc` keeps the obligations of each module of a `.rux` program in a cache, `$HOME/.cache/rux-oblig` or the directory that
 `RUX_OBLIG_CACHE` names; an empty `RUX_OBLIG_CACHE` turns it off. The name of an entry is the hash of the `rux` binary, the arguments,
 the module source and the path and content of every file the module uses. The proof kernel checks every entry again, but it does not
-check that an entry belongs to the source, so only the user that runs `rulc` may write the directory. Nothing removes old entries.
+check that an entry belongs to the source, so only the user that runs `ruxc` may write the directory. Nothing removes old entries.
 `check_oblig_cache.sh` tests the cache.
 
 `check_arena.sh`, `check_arena_grow.sh` and `check_proof.sh` keep slow results in `$HOME/.cache/rux-gate`, or the directory that `RUX_GATE_CACHE`
@@ -205,15 +205,15 @@ files; a program run (the Lean model, the library driver, each wrong library) by
 passing theorem checks and runs that end with 0 or 61 without stderr are kept. `check_proof.sh` keeps each changed copy of the compiler
 that it builds, named by the hash of the four tools, the copy and the library files it uses. `check_run_cache.sh` tests the cache.
 
-A `.rux` program is proved or `rulc` fails. When the obligations of the program cannot be written (a statement the proof slice
-does not support, for example), or for a `--shared` library, which gets no obligations, `rulc` prints `NOT VERIFIED` and writes
+A `.rux` program is proved or `ruxc` fails. When the obligations of the program cannot be written (a statement the proof slice
+does not support, for example), or for a `--shared` library, which gets no obligations, `ruxc` prints `NOT VERIFIED` and writes
 nothing. `--allow-unverified` builds it anyway, with a warning and without run-time checks; it does not override a refusal by the
 proof kernel (except in the second try below) or a byte narrowing that must be proved. A program that reads a `data` block, or that has a
 `loop`, `switch`, `break` or `continue`, is tried a second time with `rux --oblig-data`; a `data` read keeps its index check. A program
 with a `# proof_index` line gets `rux --oblig-jumps` instead: the same jumps, no `data` reads. `check_unverified.sh` and `check_jumps.sh` test this.
 
-`rulc` checks the modules side by side, one job per core, and reports them in the order of `rux --units`. For quick edit loops,
-`rulc --dev prog.rux out` writes no obligations and does not run the proof kernel. It prints a warning that the program is not
+`ruxc` checks the modules side by side, one job per core, and reports them in the order of `rux --units`. For quick edit loops,
+`ruxc --dev prog.rux out` writes no obligations and does not run the proof kernel. It prints a warning that the program is not
 proved. Never use it for a release or a test that asks for a proof (`rux/check_dev.sh`).
 
 The x86-64 code has no run-time safety checks, with or without a proof: no index, region length, call depth, call stack,

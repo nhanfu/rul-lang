@@ -4,7 +4,7 @@
     python3 tools/perf/opsys.py [--runs=5] [--insns] [--only=a,b] [--other=name=BUILD_DIR]
 
 Every case is one Rux program and one C program that do the same N calls and print the same result.
-The Rux program is built with `rulc --dev` (no proof step; the run-time checks stay), the C one with
+The Rux program is built with `ruxc --dev` (no proof step; the run-time checks stay), the C one with
 `gcc -O2`. Only local files, /dev/null, /dev/zero and loopback sockets are used. `--insns` also counts user
 space instructions per loop turn with callgrind. `--other` adds a column for the tools of another checkout.
 """
@@ -379,7 +379,7 @@ def build_rux(tools, work, c, n, tag):
     exe = src[:-4]
     with open(src, "w") as f:
         f.write(re.sub(r"\bN\b", str(n), c["rux"]))
-    p = sh(os.path.join(tools, "rulc"), "--dev", src, exe)
+    p = sh(os.path.join(tools, "ruxc"), "--dev", src, exe)
     if p.returncode:
         return None, p.stderr.decode().strip().splitlines()[-1]
     return exe, ""

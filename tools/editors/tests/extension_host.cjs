@@ -34,7 +34,7 @@ exports.run = async function () {
   await step("the extension starts its server", async () => {
     await vscode.extensions.getExtension("local.rux").activate();
   });
-  await step("an edit and a save show the error of rulc under the right word", async () => {
+  await step("an edit and a save show the error of ruxc under the right word", async () => {
     const edit = new vscode.WorkspaceEdit();
     edit.insert(file, document.lineAt(document.lineCount - 1).range.end, "\n");
     await vscode.workspace.applyEdit(edit);

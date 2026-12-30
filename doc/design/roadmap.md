@@ -81,7 +81,7 @@ flowchart TD
     FE1["N5 Q9a: try"]:::queue --> FE2["78 and @bound, P2 mem"]:::queue --> FE3["X2: cap on functions"]:::queue
   end
   subgraph lane_proof["Compiler proof"]
-    P1["N3 B1, B2: rulc --report-all, table"] --> P3["N3 B3: fix obligations<br/>x4 agents, one per tool"]:::multi --> P4["N3 B4: rux.rux, kernel capacity"]
+    P1["N3 B1, B2: ruxc --report-all, table"] --> P3["N3 B3: fix obligations<br/>x4 agents, one per tool"]:::multi --> P4["N3 B4: rux.rux, kernel capacity"]
   end
   subgraph lane_measure["Measuring"]
     MA["N3 A1, A5, A6: timing, benchmarks, profile"] --> MB["N3 A2 to A4: node map, rul prof, per opcode<br/>backend queue, small"]:::queue
@@ -216,7 +216,7 @@ flowchart TD
 | Zig oracle port (running) | parallel with everything (adds `rux/oracle/` only) | 1 | | | none; after its merge every language change updates the oracle in the same step |
 | N3 A1, A5, A6 measuring tools and baseline | parallel | 1 | | merges done | speed runs of other items (lock) |
 | N3 A2 to A4 node map, `rul prof`, per opcode | backend queue (small change in `x64`) | 1 | | A1 | N3 C2, N3 B3 on x64, N6 L1 |
-| N3 B1, B2 report of unproved obligations | parallel | 1 | | merges done | edits to `rux/bootstrap.sh` (rulc) |
+| N3 B1, B2 report of unproved obligations | parallel | 1 | | merges done | edits to `rux/bootstrap.sh` (ruxc) |
 | N3 B3 fix obligations per tool | parallel across tools | up to 4 | one agent per tool: asm, vfy, x64 (before C2), wasm, opt, tier0 and tier2, link and decompile, cli; `rux.rux` last, alone | B2 | the agent on x64 conflicts with C2 and A2; the agent on `rux.rux` conflicts with the front end queue |
 | N3 B4 kernel capacity for `rux.rux` | proof kernel queue | 1 | | B3 | T6, proof of 78 and `@bound` |
 | N3 C1 front end hot spots | front end queue | 1 | | A6 | every other front end item |

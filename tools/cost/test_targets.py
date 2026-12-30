@@ -78,7 +78,7 @@ def main():
         listed = {tuple(line.split()) for line in f}
     with tempfile.TemporaryDirectory() as work, ThreadPoolExecutor(os.cpu_count()) as pool:
         wasm = os.path.join(work, "backend")
-        made = test_programs.run([os.path.join(BUILD, "rulc"), "--no-kernel", "--lib=" + os.path.join(ROOT, "rux"), os.path.join(WASM, "wasm.rux"), wasm])
+        made = test_programs.run([os.path.join(BUILD, "ruxc"), "--no-kernel", "--lib=" + os.path.join(ROOT, "rux"), os.path.join(WASM, "wasm.rux"), wasm])
         if made.returncode != 0:
             print("FAIL the wasm backend does not build: " + made.stderr.strip().split("\n")[0])
             return 1

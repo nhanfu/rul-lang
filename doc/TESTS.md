@@ -57,7 +57,7 @@ Counts so far (batches 1-8): 483 programs green, 47 unsupported by the Rul toolc
 ## Shared-library mode (explicit)
 
 The mode is given by the command, as in the Rust oracle: `rul check --shared` and `rul build --shared`
-are `vfy --shared` and `x64 --shared` here, and `rulc --shared prog.rul out` passes the flag to both.
+are `vfy --shared` and `x64 --shared` here, and `ruxc --shared prog.rul out` passes the flag to both.
 Without the flag the image is a program (Executable): the entry rules apply (arity 0, non-void return,
 output is the entry) even when an export table is present, and the backend writes ET_EXEC. With the flag
 the image must carry an export table (vfy rejects it otherwise) and the entry rules are skipped; x64 writes

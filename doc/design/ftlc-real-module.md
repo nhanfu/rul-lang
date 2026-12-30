@@ -93,7 +93,7 @@ time. The library would still get no obligations (below), so this was not done.
 ## What Rux and its library interface lack for this
 
 1. **A static object to link.** FTLC links only static programs and refuses a `.so` (`FTLC does not support shared
-   libraries`). `rulc` writes only a `.so` or an executable. `glue.h` therefore carries the `.so` as bytes and loads it
+   libraries`). `ruxc` writes only a `.so` or an executable. `glue.h` therefore carries the `.so` as bytes and loads it
    (about 40 lines, one relocation). An object file output (`--static-lib`, an ELF `.o` with a symbol per export) would
    remove the loader and the writable and executable mapping.
 2. **A header.** The host declares the signature and `{int status; int64 value}` by hand.

@@ -8,7 +8,7 @@ RUX_OBLIG_CACHE=
 export RUX_OBLIG_CACHE
 one() {
   rm -f "$W/exe"
-  (cd "$1" && "$B/rulc" main.rux "$W/exe") > /dev/null 2> "$W/err"; code=$?
+  (cd "$1" && "$B/ruxc" main.rux "$W/exe") > /dev/null 2> "$W/err"; code=$?
   if [ -f "$1/main.err" ]; then
     [ "$code" -ne 0 ] || { echo "FAIL $2: accepted, it must be refused"; return 1; }
     cmp -s "$W/err" "$1/main.err" || { echo "FAIL $2: another refusal: $(head -n 1 "$W/err")"; return 1; }

@@ -7,7 +7,7 @@ sh rux/bootstrap.sh
 python3 tools/perf/opsys.py --insns --other=base=DIR_RUX_BUILD_CU
 ```
 
-Mỗi dòng là một chương trình Rux và một chương trình C gọi cùng số lần và in cùng kết quả. Rux dựng bằng `rulc --dev` (bỏ bước chứng minh, giữ mọi kiểm tra lúc chạy). `base` là toolchain của `claude/perf-ftlc`. `ns` là thời gian cả chương trình chia số vòng; `insns` là số lệnh user space mỗi vòng (callgrind).
+Mỗi dòng là một chương trình Rux và một chương trình C gọi cùng số lần và in cùng kết quả. Rux dựng bằng `ruxc --dev` (bỏ bước chứng minh, giữ mọi kiểm tra lúc chạy). `base` là toolchain của `claude/perf-ftlc`. `ns` là thời gian cả chương trình chia số vòng; `insns` là số lệnh user space mỗi vòng (callgrind).
 
 ## Bảng
 

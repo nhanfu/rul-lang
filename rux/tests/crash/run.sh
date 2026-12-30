@@ -1,10 +1,10 @@
 #!/bin/bash
-# The crash-proof corpus (doc/design/crash-proof-plan.md, P0). Each NAME.rux goes through `rulc` (default mode: obligations and the
+# The crash-proof corpus (doc/design/crash-proof-plan.md, P0). Each NAME.rux goes through `ruxc` (default mode: obligations and the
 # proof kernel), as a user builds a program, and NAME.expect says what must happen:
-#   line 1: `refused TEXT`: rulc refuses the program and its stderr holds TEXT; or `value V`: rulc builds it and the program
+#   line 1: `refused TEXT`: ruxc refuses the program and its stderr holds TEXT; or `value V`: ruxc builds it and the program
 #           (run with no arguments, so sys_argc() is 0) returns V from main (its 8 bytes on stdout, exit code 0); or
-#           `exit N`: rulc builds it as proved and it ends with N: a code that no obligation covers (the o* cases). When such
-#           a case fails because rulc now refuses the program, move it to c* and correct the table.
+#           `exit N`: ruxc builds it as proved and it ends with N: a code that no obligation covers (the o* cases). When such
+#           a case fails because ruxc now refuses the program, move it to c* and correct the table.
 #   line 2 (optional): `dev exit N` or `dev value V`: the same, built with --dev (run-time checks, no obligations, no
 #           kernel). x86-64 code has no run-time checks by default, so only the cases that are still stopped
 #           have this line (division, requires/ensures, syscall ranges, region allocation).
@@ -25,7 +25,7 @@ one() {
   f=$(cd "$(dirname "$1")" && pwd)/$(basename "$1"); n=$(basename "$f" .rux); e="${f%.rux}.expect"; o="$W/$n"
   want=$(sed -n 1p "$e"); un=$(sed -n 2p "$e"); ue=$(sed -n 3p "$e"); v=PASS; got=
   i="${f%.rux}.in"; [ -f "$i" ] || i=
-  if (cd "$(dirname "$f")" && "$B/rulc" "$f" "$o.exe") > "$o.out" 2> "$o.err"; then
+  if (cd "$(dirname "$f")" && "$B/ruxc" "$f" "$o.exe") > "$o.out" 2> "$o.err"; then
     got=$(res "$o.exe" "$i")
     [ "$want" = "$got" ] || v="FAIL (want $want)"
   else
@@ -36,7 +36,7 @@ one() {
     esac
   fi
   if [ -n "$un" ]; then
-    if (cd "$(dirname "$f")" && "$B/rulc" --dev "$f" "$o.u") > /dev/null 2>&1; then
+    if (cd "$(dirname "$f")" && "$B/ruxc" --dev "$f" "$o.u") > /dev/null 2>&1; then
       ug="dev $(res "$o.u" "$i")"
     else ug="dev: not built"; fi
     [ "$un" = "$ug" ] || v="FAIL (want $un, got $ug)"

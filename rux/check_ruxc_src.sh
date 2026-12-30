@@ -9,11 +9,11 @@ if [ $# -gt 0 ]; then list=$*; else
     tests/rux/decls tests/rux/loops tests/rux/port_vfy tests/rux/switch tests/rux/cmp"
 fi
 for s in $list; do
-  if (cd "$R/rux/$(dirname "$s")" && "$R/rux/build/rulc" --allow-unverified "$(basename "$s").rux" "$W/exe") > /dev/null 2> "$W/err"; then
+  if (cd "$R/rux/$(dirname "$s")" && "$R/rux/build/ruxc" --allow-unverified "$(basename "$s").rux" "$W/exe") > /dev/null 2> "$W/err"; then
     pass=$((pass+1))
   else
-    echo "FAIL $s: $(grep -v '^rulc:.*warning' "$W/err" | head -n 2 | tr '\n' ' ')"; fail=$((fail+1))
+    echo "FAIL $s: $(grep -v '^ruxc:.*warning' "$W/err" | head -n 2 | tr '\n' ' ')"; fail=$((fail+1))
   fi
 done
-echo "rulc sources: pass=$pass fail=$fail"
+echo "ruxc sources: pass=$pass fail=$fail"
 [ $fail -eq 0 ]

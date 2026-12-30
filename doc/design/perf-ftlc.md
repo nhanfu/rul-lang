@@ -21,7 +21,7 @@ sh rux/bootstrap.sh
 python3 examples/ftlc/run.py FTLC_CHECKOUT --ftlc=PATH_TO_FTLC --ceiling --extra=develop=DIR_RUX_BUILD_CUA_DEVELOP
 ```
 
-Cột Rux dựng bằng `rulc --dev` (bỏ bước chứng minh; mã sinh ra vẫn giữ mọi kiểm tra lúc chạy).
+Cột Rux dựng bằng `ruxc --dev` (bỏ bước chứng minh; mã sinh ra vẫn giữ mọi kiểm tra lúc chạy).
 
 ## 2. Kết quả
 
@@ -75,7 +75,7 @@ Cùng IR, cùng kiểm tra lúc chạy, chỉ đổi backend: nhanh hơn 4 đế
 
 Với backend tốt, kiểm tra biên, trần vòng lặp và kiểm tra chia tốn 0 đến khoảng 17% ở `intarith`, `hasher`, `scan`, `liveness`. Ở `sha256` bản viết tay, bỏ hết kiểm tra giảm 487 ms còn 377 ms (gcc -O3), vì kiểm tra chặn việc gộp 4 lần đọc byte thành một. `@bound(N)` ở backend hiện tại thêm khoảng 0,4 ns mỗi vòng (371 lên 446 ms cho 200 triệu vòng).
 
-Kiểm tra biên hiện luôn được sinh ra, kể cả khi kernel đã chứng minh chỉ số trong biên. Bốn trong năm bản port (`sha256`, `hasher`, `scan`, `liveness`) không qua được `rulc` mặc định nếu không thêm guard hay invariant.
+Kiểm tra biên hiện luôn được sinh ra, kể cả khi kernel đã chứng minh chỉ số trong biên. Bốn trong năm bản port (`sha256`, `hasher`, `scan`, `liveness`) không qua được `ruxc` mặc định nếu không thêm guard hay invariant.
 
 ## 4. Thử nghiệm đã làm trong core
 
@@ -193,7 +193,7 @@ Còn lại so với đích "không thua ftlc": còn 1,7 đến 5,5 lần.
 | `FindByte`, `CountByte` | `find_byte(r, from, to, c)`, `count_byte(r, from, to, c)` | tìm, đếm một byte; SSE2, 16 byte một bước |
 | `FindByte3` | `find_byte3(r, from, to, set)` | byte đầu tiên bằng một trong ba byte ở 24 bit thấp của `set` |
 
-Đọc hoặc quét ngoài arena thì trap 71. Proof kernel từ chối chương trình khi không chứng minh được khoảng đọc nằm trong arena hoặc số chia khác 0; `rulc --dev` để việc đó cho trap lúc chạy. Image dùng các lệnh này có minor version 2, image khác không đổi. Hàm do người dùng viết trùng tên vẫn được ưu tiên.
+Đọc hoặc quét ngoài arena thì trap 71. Proof kernel từ chối chương trình khi không chứng minh được khoảng đọc nằm trong arena hoặc số chia khác 0; `ruxc --dev` để việc đó cho trap lúc chạy. Image dùng các lệnh này có minor version 2, image khác không đổi. Hàm do người dùng viết trùng tên vẫn được ưu tiên.
 
 Số đo (cùng máy, trung vị 7 lần, `examples/ftlc/run.py`; kết quả tính của mọi bản giống bản C++):
 

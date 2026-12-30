@@ -11,7 +11,7 @@ O=$(cd "$2" && pwd)
 rm -rf "$O/ftlc"
 cp -a "$S" "$O/ftlc"
 mkdir -p "$O/ftlc/src/rux"
-"$R/rux/build/rulc" --shared --allow-unverified "$H/liveness.rux" "$O/liveness.so"
+"$R/rux/build/ruxc" --shared --allow-unverified "$H/liveness.rux" "$O/liveness.so"
 python3 -I "$H/embed.py" "$O/liveness.so" "$O/ftlc/src/rux/liveness_so.h"
 cp "$H/glue.h" "$H/stats.h" "$O/ftlc/src/rux/"
 python3 -I "$H/patch.py" "$O/ftlc"

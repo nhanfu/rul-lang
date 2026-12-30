@@ -13,8 +13,8 @@ Yêu cầu: lên plan refactor toàn bộ compiler, tìm chỗ có vấn đề v
 | `asm` trên kết quả đó | 0,55 giây (ảnh `.rl` 2,29 MB) |
 | `vfy` | 0,22 giây |
 | `x64` | 0,77 giây (ELF 2,55 MB) |
-| `rulc` mặc định (có chứng minh) trên `rux/asm.rux` | từ chối sau 7 giây: `this grow may take the region past its max`, `am/base.rux:34` |
-| `rulc` mặc định trên `rux/vfy.rux` | từ chối sau 11 giây: cùng lỗi, `vf/out.rux:151` |
+| `ruxc` mặc định (có chứng minh) trên `rux/asm.rux` | từ chối sau 7 giây: `this grow may take the region past its max`, `am/base.rux:34` |
+| `ruxc` mặc định trên `rux/vfy.rux` | từ chối sau 11 giây: cùng lỗi, `vf/out.rux:151` |
 | benchmark cũ (`/mnt/project-files/duckdb-pipeline/rul-bench/run-100M-stage4-2026-12-17.txt`) | kernel hash viết bằng Rul chạy bằng 0,51 đến 0,67 lần tốc độ bản Zig cùng thuật toán |
 
 Đọc code:
@@ -26,7 +26,7 @@ Chưa đo: thời gian của bộ sinh nghĩa vụ (`oblig`) và kernel trên t�
 
 ## 2. Mục tiêu và giới hạn
 
-1. **Không crash, có chứng minh:** mọi tool của compiler (`rux`, `asm`, `vfy`, `x64`, `aarch64`, `wasm`, `opt`, `tier0`, `tier2`, `link`, `decompile`, `rul`) build được bằng `rulc` mặc định, không `--allow-unverified`. Khi đó mọi mã trap lớp A (`crash-proof-plan.md` mục 1.1) được chứng minh không xảy ra trong chính compiler, giống như với chương trình người dùng.
+1. **Không crash, có chứng minh:** mọi tool của compiler (`rux`, `asm`, `vfy`, `x64`, `aarch64`, `wasm`, `opt`, `tier0`, `tier2`, `link`, `decompile`, `rul`) build được bằng `ruxc` mặc định, không `--allow-unverified`. Khi đó mọi mã trap lớp A (`crash-proof-plan.md` mục 1.1) được chứng minh không xảy ra trong chính compiler, giống như với chương trình người dùng.
 2. **Không crash với mọi input:** input sai làm compiler in lỗi và thoát với mã của nó (1 hoặc 2), không bao giờ trap 70 đến 78.
 3. **Nhanh:** thời gian dịch, và tốc độ của mã sinh ra so với C (`-O2`) và Zig (`ReleaseFast`) trên cùng thuật toán.
 4. Giữ nguyên: stage 2 bằng stage 3; ISA v1 đóng băng; kernel chứng minh và mô hình Lean không đổi luật, trừ khi có quyết định riêng.
@@ -48,9 +48,9 @@ Chủ dự án muốn: đúng trước, tối ưu sau; tối ưu ca nhỏ trư�
 
 | Bước | Việc | Gate |
 |---|---|---|
-| B1 | `rulc --report-all`: không dừng ở nghĩa vụ đầu tiên bị từ chối mà liệt kê hết, theo file và theo loại (71, 72, 74, `requires`, ...) | trên `asm.rux` ra đủ danh sách; cùng danh sách hai lần |
+| B1 | `ruxc --report-all`: không dừng ở nghĩa vụ đầu tiên bị từ chối mà liệt kê hết, theo file và theo loại (71, 72, 74, `requires`, ...) | trên `asm.rux` ra đủ danh sách; cùng danh sách hai lần |
 | B2 | Bảng đầu: số nghĩa vụ chưa chứng minh của mỗi tool. Ghi vào `crash-proof-plan.md` (bảng P4 mà P4 đang cần) | |
-| B3 | Sửa theo thứ tự tool nhỏ trước: thêm guard hay `requires` đúng như code vốn ngụ ý, giống cách D-P105 đã làm với `stdlib/zig`. Không đổi hành vi: một `grow` có thể vượt `max` trở thành một lỗi in ra và thoát 1 (input quá lớn là lỗi của input, lớp B) | mỗi tool: build bằng `rulc` mặc định; mọi gate của `gates.md` cho cùng số |
+| B3 | Sửa theo thứ tự tool nhỏ trước: thêm guard hay `requires` đúng như code vốn ngụ ý, giống cách D-P105 đã làm với `stdlib/zig`. Không đổi hành vi: một `grow` có thể vượt `max` trở thành một lỗi in ra và thoát 1 (input quá lớn là lỗi của input, lớp B) | mỗi tool: build bằng `ruxc` mặc định; mọi gate của `gates.md` cho cùng số |
 | B4 | Chỗ kernel hết dung lượng (`learn-from-blood.md` 6.1 ghi `rux.rux` báo `NOT VERIFIED` vì hết chỗ của lát chứng minh): chia nghĩa vụ theo module, hoặc nâng giới hạn có lý do | `rux.rux` qua kernel |
 | B5 | Fuzz compiler: input sinh ngẫu nhiên và biến thể của `rux/tests` đưa vào từng tool; mọi lần chạy phải thoát 0, 1 hoặc 2, không bao giờ 63 hay 70 đến 78 | 1 triệu input mỗi tool, không trap. Đây là gate "không crash" đo được, bổ sung cho chứng minh (chứng minh không phủ lớp C) |
 | B6 | Phần còn phải tin, ghi rõ: seed nhị phân (`rux/seed`), runtime `rux/rt/sys.S` (2.128 dòng assembly, không được chứng minh), kernel và mô hình Lean, tính đúng của backend (mã máy làm đúng điều `.rl` nói). Cho phần cuối: so sánh Tier 0 với native trên chương trình sinh ngẫu nhiên (`learn-from-blood.md` mục 5, fuzz giữa các backend) | danh sách trong `crash-proof-plan.md`; fuzz giữa backend chạy trong CI |

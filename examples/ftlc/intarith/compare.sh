@@ -11,7 +11,7 @@ SRC=${1:?usage: compare.sh FTLC_CHECKOUT}
 OUT=${OUT:-/tmp/ftlc-intarith}
 mkdir -p "$OUT"
 
-"$R/rux/build/rulc" --lib="$R/stdlib" "$D/intarith.rux" "$OUT/rux_intarith"
+"$R/rux/build/ruxc" --lib="$R/stdlib" "$D/intarith.rux" "$OUT/rux_intarith"
 g++ -std=c++17 -O2 -I "$D/cpp/shim" -I "$SRC/src" "$D/cpp/harness.cpp" -o "$OUT/cpp_intarith"
 
 now() { date +%s%N; }

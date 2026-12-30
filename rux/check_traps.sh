@@ -20,13 +20,13 @@ if python3 -I "$S/rt/blob.py" --check > "$W/o" 2>&1; then ok; else bad "runtime 
 
 for t in t75_deadlock t71_read_range t71_task_range; do
   c=${t%%_*}; c=${c#t}
-  "$B/rulc" --dev "$D/$t.rux" "$W/exe" 2> "$W/e" || { bad "$t: not built: $(head -n 1 "$W/e")"; continue; }
+  "$B/ruxc" --dev "$D/$t.rux" "$W/exe" 2> "$W/e" || { bad "$t: not built: $(head -n 1 "$W/e")"; continue; }
   timeout 10 "$W/exe" < /dev/null > "$W/o" 2> "$W/e"; got=$?
   if [ $got = "$c" ] && [ "$(cat "$W/e")" = "$(line "$c")" ]; then ok; else bad "$t: exit $got: $(head -n 1 "$W/e")"; fi
 done
 
 # 64 MiB of stack and two regions of 8 MiB, limits in KiB; without a limit the program ends with 7
-if "$B/rulc" "$D/t74_memory.rux" "$W/exe" 2> "$W/e"; then
+if "$B/ruxc" "$D/t74_memory.rux" "$W/exe" 2> "$W/e"; then
   "$W/exe" 2> "$W/e"; got=$?
   if [ $got = 7 ] && [ ! -s "$W/e" ]; then ok; else bad "t74_memory without a limit: exit $got"; fi
   for v in 60000 70000 78000; do
@@ -35,7 +35,7 @@ if "$B/rulc" "$D/t74_memory.rux" "$W/exe" 2> "$W/e"; then
   done
 else bad "t74_memory: not built: $(head -n 1 "$W/e")"; fi
 # a receive of a region that needs 8 MiB more: Err(ENOMEM), and the item is still in the channel (19); without a limit 31
-if "$B/rulc" "$D/enomem_recv.rux" "$W/exe" 2> "$W/e"; then
+if "$B/ruxc" "$D/enomem_recv.rux" "$W/exe" 2> "$W/e"; then
   for v in unlimited 92000 96000; do
     want=19; [ $v = unlimited ] && want=31
     (ulimit -v $v; exec "$W/exe") 2> "$W/e"; got=$?

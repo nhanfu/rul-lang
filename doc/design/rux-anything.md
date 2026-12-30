@@ -61,7 +61,7 @@ Một unit chỉ được bật (A9) khi mọi dòng sau qua:
 1. **Hành vi:** mọi ca đã ghi cho cùng kết quả (byte của output và buffer, mã lỗi). Ca của bản ghi cũ hơn code gốc thì gate từ chối (như `recorded-from.json` của họ).
 2. **Input giữ lại:** input ngẫu nhiên mới và biến thể một chỗ của ca đã ghi, chạy trên cả hai bên. Phần sinh input dùng property test X1 của `rux-test.md` khi nó có; trước đó dùng bộ sinh của skill.
 3. **Chống gian lận:** port chứa hằng lấy từ đáp án đã ghi bị từ chối; ca canary với đáp án bị đổi phải bị báo là khác.
-4. **Chứng minh:** `rulc` mặc định, không `--allow-unverified`, không `--dev`. Mọi `requires` của hàm export được bridge kiểm trước khi gọi (dữ liệu từ ngôn ngữ gốc là lớp B, `crash-proof-plan.md` mục 1.1).
+4. **Chứng minh:** `ruxc` mặc định, không `--allow-unverified`, không `--dev`. Mọi `requires` của hàm export được bridge kiểm trước khi gọi (dữ liệu từ ngôn ngữ gốc là lớp B, `crash-proof-plan.md` mục 1.1).
 5. **Test của dự án gốc:** toàn bộ test có sẵn của dự án đích chạy với unit bật, không mất test nào.
 6. **Tốc độ:** unit không chậm hơn bản gốc quá ngưỡng (mặc định: không chậm hơn), và cả workload của A0 không chậm hơn. Nếu chậm hơn thì unit không được bật, ghi lý do (thường là chi phí qua ranh giới).
 7. **Báo cáo:** in ra những gì chưa được kiểm (đường lỗi không ca nào chạm tới, ghi file không so được).

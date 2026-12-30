@@ -188,7 +188,7 @@ used. Current state, from the word-bounded `op_Name(` calls (comments and `as::o
 - Kept on purpose: `op_MaskAnd(u8, mask)` in x64.rux. The plain `if mask {` form makes the x64 compiler emit
   code that hangs the stage 2 build (rux.s2 on asm.rux), so the u8 mask stays until the backend handles it.
 - Kept: `vfy` error text (`node #N`, `proof_idx`, `arena_len`, `len_key`, capability bits). It is the verifier's
-  contract and its goldens are frozen. `rulc` already maps `node #N` to the Rux line and region names for `.rux` input.
+  contract and its goldens are frozen. `ruxc` already maps `node #N` to the Rux line and region names for `.rux` input.
 - Out of the bootstrap chain and not changed: `rux/tier0/tier0.rux` still uses `op_` calls and `@id`/`@slot`.
 
 ## Leaked abstractions: status

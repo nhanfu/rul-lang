@@ -2,7 +2,7 @@
 """Times each arena / constant data microbenchmark against the same work in C.
 
 usage: run.py [--runs=N] [--build=DIR] [--only=name,name]
-Needs rux/build (sh rux/bootstrap.sh) and gcc. A .rux or .rul file is built with rulc --dev
+Needs rux/build (sh rux/bootstrap.sh) and gcc. A .rux or .rul file is built with ruxc --dev
 (run-time checks kept, no proof), the .c file of the same name with -O2 and -O3. The outputs must be equal."""
 import os, subprocess, sys, tempfile, time
 
@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if not os.path.exists(src):
             src = os.path.join(HERE, n + '.rul')
         rx = os.path.join(tmp, n + '.rux.bin')
-        subprocess.run([os.path.join(build, 'rulc'), '--dev', src, rx], check=True, capture_output=True)
+        subprocess.run([os.path.join(build, 'ruxc'), '--dev', src, rx], check=True, capture_output=True)
         res = [best(rx)]
         for o in ('-O2', '-O3'):
             exe = os.path.join(tmp, n + o)

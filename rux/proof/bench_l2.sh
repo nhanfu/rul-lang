@@ -67,7 +67,7 @@ for n in 16 4096; do
     f=$W/debit_${n}_$mode
     gen $n $mode > $f.rux
     (cd $W && "$B/rux" debit_${n}_$mode.rux < debit_${n}_$mode.rux > debit_${n}_$mode.rul) || { echo "rux failed: $mode N=$n"; exit 1; }
-    (cd $W && "$B/rulc" debit_${n}_$mode.rul debit_${n}_$mode.exe) > /dev/null 2>&1 || { echo "rulc failed: $mode N=$n"; exit 1; }
+    (cd $W && "$B/ruxc" debit_${n}_$mode.rul debit_${n}_$mode.exe) > /dev/null 2>&1 || { echo "ruxc failed: $mode N=$n"; exit 1; }
     times=""
     i=0
     while [ $i -lt $RUNS ]; do

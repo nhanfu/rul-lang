@@ -47,7 +47,7 @@ def cases(name):
 
 
 def compile_program(name, target, *options):
-    command = ["sh", os.path.join(BUILD, "rulc"), *options, "--lib=" + os.path.join(ROOT, "rux"), name + ".rux", target]
+    command = ["sh", os.path.join(BUILD, "ruxc"), *options, "--lib=" + os.path.join(ROOT, "rux"), name + ".rux", target]
     return subprocess.run(command, cwd=TESTS, capture_output=True, text=True)
 
 

@@ -170,7 +170,7 @@ SysEpollCtl, SysEpollWait; the generic CallArg-pending check at the start of eac
 output of `rux/vfy.rul` is byte-identical to it. `asm/SHA256SUMS` line for `./rux/vfy.rl` updated
 (sha256 `9d90a4f9...` -> `432a1050...`).
 Reader row `reader/cases.txt` `asm/rux/vfy.rl`: `763f8a0b...` -> `b5087079...`. This value is the output of the
-selfhost reader (`rux/rl_reader.rux`, built with `rulc`), not of the Rust dumper: no Rust build was run for this
+selfhost reader (`rux/rl_reader.rux`, built with `ruxc`), not of the Rust dumper: no Rust build was run for this
 row. The selfhost reader gives the frozen Rust dump on the other 479 rows, so the value is expected to match the Rust
 dump; re-run the Rust dumper once to confirm. `reader/SHA256SUMS` updated for `cases.txt`.
 Corpus and mutant verdicts are unchanged (they are Rust verdicts): RUL50-38 and RUL50-39 and their mutants now match.

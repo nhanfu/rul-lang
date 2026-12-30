@@ -26,7 +26,7 @@ STEP=$L/.lake/build/bin/arena_seg
 [ -x "$STEP" ] || { echo "FAIL no arena_seg in $L (set LEAN_PROOF)"; exit 1; }
 export STEP
 
-"$S/build/rulc" "--lib=$LIB" "$T/grow_drive.rux" "$W/drive" 2> "$W/err" || fail "grow_drive.rux does not build: $(head -n 1 "$W/err")"
+"$S/build/ruxc" "--lib=$LIB" "$T/grow_drive.rux" "$W/drive" 2> "$W/err" || fail "grow_drive.rux does not build: $(head -n 1 "$W/err")"
 "$S/build/rux" grow_drive.rux --oblig "--lib=$LIB" < "$T/grow_drive.rux" 2> /dev/null | "$S/build/oblig" > "$W/proof" 2>&1 || fail "grow_drive.rux is not proved"
 echo "driver: $(tail -n 1 "$W/proof")"
 
@@ -49,7 +49,7 @@ wrong() {
     function swap(s,  i, out) { out = ""; while (i = index(s, from)) { out = out substr(s, 1, i - 1) to; s = substr(s, i + length(from)); hits++ } return out s }
     { if ($0 ~ /^fn /) here = (fn == "*" || index($0, "fn " fn "<") == 1 || index($0, "fn " fn "(") == 1); text = text $0 "\n"; if ($0 == "}" || $0 == "") { if (here || fn == "*") { gsub(/[ \n]+/, " ", text); text = swap(text) "\n" } printf "%s", text; text = "" } }
     END { printf "%s", text; exit hits ? 0 : 3 }' "$LIB/rux/strpool.rux" > "$W/w/$name/rux/strpool.rux" || { echo "missed $name: the edit does not apply"; return; }
-  "$S/build/rulc" --no-kernel "--lib=$W/w/$name" "$T/grow_drive.rux" "$W/w/$name/drive" 2> "$W/w/$name/err" || { echo "missed $name: it does not build: $(head -n 1 "$W/w/$name/err")"; return; }
+  "$S/build/ruxc" --no-kernel "--lib=$W/w/$name" "$T/grow_drive.rux" "$W/w/$name/drive" 2> "$W/w/$name/err" || { echo "missed $name: it does not build: $(head -n 1 "$W/w/$name/err")"; return; }
   cached_run "$W/w/$name/drive" "$W/ops.$2" "$W/w/$name/out" 2> /dev/null
   code=$?
   [ $code = 61 ] && { echo "caught $name: its own check stops it with 61"; return; }

@@ -3,7 +3,7 @@
 `sh rux/bootstrap.sh && python3 tools/perf/op_control.py` builds each `NAME.rux` and `NAME.c` here, checks that they
 print the same value and times them. `gen.py` writes the programs.
 
-Measured on a shared x86_64 container (4 CPUs), GCC and Clang from the system, median of 9 runs, `rulc --dev`.
+Measured on a shared x86_64 container (4 CPUs), GCC and Clang from the system, median of 9 runs, `ruxc --dev`.
 "before" is `claude/perf-ftlc` at 6e98c176; "best C" is the fastest of the three C builds. Read ratios, not times.
 
 | program | opcodes | gcc -O2 | gcc -O3 | clang -O2 | Rux before | Rux | Rux / best C |

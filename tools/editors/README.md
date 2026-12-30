@@ -1,6 +1,6 @@
 # Editor support for Rux and Rul
 
-Colors for `.rux` and `.rul` in VS Code, and the errors of `rulc` when a file is saved. The design and its reasons are in `doc/design/tooling-plan.md`.
+Colors for `.rux` and `.rul` in VS Code, and the errors of `ruxc` when a file is saved. The design and its reasons are in `doc/design/tooling-plan.md`.
 
 ## What is needed
 
@@ -46,7 +46,7 @@ vim.lsp.enable("rux")
 
 - A check runs when a file is saved, not when it is opened or edited.
 - `rux` stops at its first error. The next one appears after the first is corrected.
-- A program that is not proved is an error, as in `rulc`.
+- A program that is not proved is an error, as in `ruxc`.
 - A module is checked alone. A program that uses it is checked when the program is saved.
 - A link module, for example `stdlib/base64.rux`, is checked without a proof. A note on line 1 says so.
 

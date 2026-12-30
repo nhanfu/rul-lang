@@ -490,7 +490,7 @@ Each decision has its reason and one consequence example.
   example: `x + u8(1)` in a function that nothing calls is still ``mods/bad_type.rux:2:12`` with the same text as before.
 - D-R3. A function that is left out does not need a capability and does not count as recursion. Reason: a capability belongs to code that runs. Consequence
   example: a module with one function that reads a file (`mods/greedy`) can be used by a program without `cap FS_READ`, as long as the program does not reach that function (`mod_unused_cap`).
-- D-R4. The obligations of a function that is left out are not written with the program. Reason: they protect code that is not in the output, and `rulc` has proved
+- D-R4. The obligations of a function that is left out are not written with the program. Reason: they protect code that is not in the output, and `ruxc` has proved
   each module alone before (D-N12). Consequence example: `rux --module` on the module leaves out nothing, so `mod_proof_alone` is still refused.
 - D-R5. Functions of an `impl` are always kept, and so are the constants, regions and types of a module. Reason: an `impl` has no name (D-N7), so names do not show who needs
   it; constants and types cost no code. Consequence example: a module that is used and has a region keeps that region, its slot and its place in memory, also when nothing reads it.
@@ -522,7 +522,7 @@ bytes as without the line. Before, the first seven did not pass the assembler.
 - D-R9. `seed-rux/rux` is now the stage 3 `rux` of the commit that adds D-R12, taken with `cp rux/build/rux rux/seed-rux/rux`. `seed/asm` and `seed/x64` and the three stages are as
   before. Reason: the old seed has no modules, so `rux.rux` could not use the library. Other choice: a list of files pasted in front of `rux.rux` for stage 1
   only, which would build stage 1 from another text than stage 2. Consequence example: a `use` line in `rux.rux` gave ``expected a declaration ... found `use` `` in stage 1; now it is built.
-- D-R10. `bootstrap.sh` and each check script that gives a tool source to `rux` directly name the library with `--lib`. `rulc` did so already. Reason: `rux` has no
+- D-R10. `bootstrap.sh` and each check script that gives a tool source to `rux` directly name the library with `--lib`. `ruxc` did so already. Reason: `rux` has no
   built-in place for the library (D-N2). Consequence example: a new script that runs `rux asm.rux < asm.rux` without `--lib` stops with
   a message that the module is missing; the library directory is `stdlib` of the same tree.
 - D-R11. A change of a library file that `rux.rux` uses is a change of the compiler. Reason: stage 1 reads the library too. Consequence example: a mistake in

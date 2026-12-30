@@ -7,7 +7,7 @@ Module đầu tiên của việc so sánh code C/C++ (project [rysana-os/ftlc](h
 
 ## Kết quả
 
-`sh examples/ftlc/intarith/compare.sh SRC` chạy trong WSL: build bản Rux bằng `rulc`, build bản C++ gốc (không sửa) bằng `g++ -O2`, cùng sinh 1.000.000 trường hợp (xorshift64, có giá trị biên), băm kết quả và so.
+`sh examples/ftlc/intarith/compare.sh SRC` chạy trong WSL: build bản Rux bằng `ruxc`, build bản C++ gốc (không sửa) bằng `g++ -O2`, cùng sinh 1.000.000 trường hợp (xorshift64, có giá trị biên), băm kết quả và so.
 
 | | C++ (FTLC gốc) | Rux (port) |
 |---|---|---|

@@ -7,9 +7,9 @@
 | T1 | VS Code first |
 | T2 | The highlight grammar is generated from one keyword list, taken from the compiler sources. A check fails when they differ |
 | T3 | The files are in `tools/editors/` at the root of the repository |
-| T4 | The language server is Python and calls `rulc` and `rux`, as section 4 says |
+| T4 | The language server is Python and calls `ruxc` and `rux`, as section 4 says |
 | T5 | Packages from npm are allowed only with exact versions, for the VS Code extension and its tests |
-| T6 | A program that is not proved is an error, as in `rulc` |
+| T6 | A program that is not proved is an error, as in `ruxc` |
 | T7 | No formatter yet |
 | T8 | The extension is not published. Its license is the one decision still open for the user, and the work does not depend on it |
 
@@ -24,7 +24,7 @@ Today an editor shows both languages as plain text, and errors are read in a ter
 | Order | What the user gets | Phase |
 |---|---|---|
 | 1 | Colors for `.rux` and `.rul` in VS Code | E1 |
-| 2 | Errors of `rulc` under the right word when a file is saved, with the `help` line of the proof kernel | E2 |
+| 2 | Errors of `ruxc` under the right word when a file is saved, with the `help` line of the proof kernel | E2 |
 | 3 | The signature and the contract of a function when the pointer is on its name | E3 |
 | 4 | Jump to the definition, also into a module named by `use` | E4 |
 | 5 | Completion of names, fields and `imath::` functions | E5 |
@@ -36,8 +36,8 @@ The five choices that shape the rest:
 - The word lists come from the compiler sources by a generator, so a new keyword cannot be missing from the grammar without a red test (section 3.2).
 - The TextMate grammar is primary, because the first editor is VS Code. tree-sitter follows in E6 (section 3.1).
 - `rux --tokens` already prints the tokens of a file. It is the reference for every highlighting test (section 3.4).
-- The language server is a small Python program that starts `rulc` and `rux` as they are. The compiler does not change (section 4.1).
-- Diagnostics run on save, not on each key. `rulc` on `examples/employee` takes about 1 second (section 4.3).
+- The language server is a small Python program that starts `ruxc` and `rux` as they are. The compiler does not change (section 4.1).
+- Diagnostics run on save, not on each key. `ruxc` on `examples/employee` takes about 1 second (section 4.3).
 
 How to read it:
 
@@ -68,7 +68,7 @@ None was found. What was searched, over the files that git tracks:
 | `rux NAME --ast < FILE` | the program as a tree in text; no positions and no contracts, so it cannot serve hover | `rux/rux.rux`, `K_S550` (1694) |
 | `rux NAME --units --lib=DIR` | each module and the path of its file, dependencies first | `doc/design/rux-modules.md` section 2 |
 | `rux NAME --module [--oblig]` | checks one library module without a program | `doc/design/rux-modules.md` D-N12, used in `rux/check_modules.sh` |
-| `rulc FILE OUT` | the full check and the build | `rux/bootstrap.sh`, the text after `cat > "$O/rulc"` (49) |
+| `ruxc FILE OUT` | the full check and the build | `rux/bootstrap.sh`, the text after `cat > "$O/ruxc"` (49) |
 | `oblig` | the proof kernel: errors with place, reason and help | `rux/proof/oblig.rux` |
 | `rul check --json FILE.rul` | one JSON diagnostic for a Rul file | `rux/cli.rux` |
 | `asm --lines < FILE.rul` | the source line of each node, one number on each line | `rux/asm.rux`, `K_LINESARG` (288) |
@@ -215,7 +215,7 @@ An item of a file hides a built-in with the same name in that file (`doc/design/
 
 ### 2.5 What a `.rux` file can be
 
-`rulc` refuses a library module, because it looks for an entry: on `stdlib/zig/array_list.rux` it prints ``1:1: the program has no `entry fn` ``. The server must therefore know the kind of a file.
+`ruxc` refuses a library module, because it looks for an entry: on `stdlib/zig/array_list.rux` it prints ``1:1: the program has no `entry fn` ``. The server must therefore know the kind of a file.
 
 | Kind | How to recognize it | Example |
 |---|---|---|
@@ -229,7 +229,7 @@ An item of a file hides a built-in with the same name in that file (`doc/design/
 
 From `doc/design/rux-modules.md`:
 
-- A path `D.F` is the file `D/F.rux`, looked for in the directory of the program and then in each `--lib` directory in order. `rulc` adds `stdlib`, `rux/rux` and the root of its own tree
+- A path `D.F` is the file `D/F.rux`, looked for in the directory of the program and then in each `--lib` directory in order. `ruxc` adds `stdlib`, `rux/rux` and the root of its own tree
   (D-N2, D-N18). A path inside a module is searched in the same way, not from the directory of the module.
 - The qualifier is `F`, or the name after `as`, and is valid only in the file with the `use` (D-N3).
 - A name in braces is used without a qualifier. It can be an item, or a prefix: `earr` stands for `earr::get` and `earr::set` (D-N4).
@@ -388,7 +388,7 @@ A new sample is written with `--bless NAME`, as in `rul test --bless`, and its e
 One process that speaks the Language Server Protocol on its standard input and output: `python3 tools/editors/lsp/rux_lsp.py`. It uses only the Python standard library.
 
 ```
-editor  <-- JSON-RPC -->  rux_lsp.py  -- starts -->  rulc, rux, oblig, rul
+editor  <-- JSON-RPC -->  rux_lsp.py  -- starts -->  ruxc, rux, oblig, rul
                               |
                               +-- own tokenizer and index (hover, definition, completion)
 ```
@@ -407,7 +407,7 @@ What to run, by the kind of 2.5:
 
 | Kind | Command | Existing user of the command |
 |---|---|---|
-| Program | `rux/build/rulc [--lib=DIR ...] FILE OUT` | `rux/check_employee.sh` |
+| Program | `rux/build/ruxc [--lib=DIR ...] FILE OUT` | `rux/check_employee.sh` |
 | Module | `rux NAME --module --lib=...`, then `rux NAME --module --oblig --lib=...` and `oblig` on its output | `one()` in `rux/check_modules.sh` |
 | Link module | `rux NAME --lib=...`, without a proof; the server says that no proof was tried | none; `rux` alone was tried on three files |
 | Rul | `rux/build/rul check --json FILE` | `rux/check_cli.sh` |
@@ -423,9 +423,9 @@ The messages come in these forms. All but the last two were produced for this pl
 | Compiler warning | ``v.rux:1:5: warning: the declared `cap` is wider than the program needs; ...`` | warning |
 | Proof error, 4 lines | see below | error |
 | Verifier error, line only | `v.rux:4: verify error: RegionIndexOutOfBounds { arena r, index: 9, max_len: 8 }` | error |
-| Refused module, before its proof errors | `rulc: the module mods/bad_proof.rux is refused by the proof kernel` | heading, not shown alone |
+| Refused module, before its proof errors | `ruxc: the module mods/bad_proof.rux is refused by the proof kernel` | heading, not shown alone |
 | Rul error | `ERR line 2: unknown directive 'Foo'` | error |
-| No proof | `rulc: NOT VERIFIED: FILE: REASON` | error at line 1; at the place in REASON when it has one |
+| No proof | `ruxc: NOT VERIFIED: FILE: REASON` | error at line 1; at the place in REASON when it has one |
 | Any other line | | shown at line 1, never dropped |
 
 ```
@@ -445,7 +445,7 @@ Rules for the parser and the positions:
 - An error inside a module has a path such as `staff/field.rux`, not a path from the working directory. `rux --units` gives the file of each module. When `--units` itself fails, use the search order of 2.6.
 - The kernel can report the same place many times: `rux/tests/proof/bad_amgm_arg.err` has 18 reports of one kind at 5 places. Equal place and equal text count once.
 - `rux` reports only its first error. After it is fixed the next one appears, so one diagnostic does not mean one mistake.
-- For Rul, `rul check --json` gives `line` for an assembler error, but `null` and a `node_idx` for a verifier error. Line `node_idx + 1` of the output of `asm --lines` is then the source line, as `rulc` does it.
+- For Rul, `rul check --json` gives `line` for an assembler error, but `null` and a `node_idx` for a verifier error. Line `node_idx + 1` of the output of `asm --lines` is then the source line, as `ruxc` does it.
 
 A clean run publishes an empty list, for the file and for every module file that had an error before.
 
@@ -455,36 +455,36 @@ Measured with `rux/build` as it was on 2026-12-26, on a 13th generation Core i7-
 
 | Command | Time | Runs |
 |---|---|---|
-| `rulc examples/employee/employee.rux`, obligation cache filled | 0.94 s (0.85 to 1.22); an earlier series 0.67 to 0.90 | 10, and 3 earlier |
+| `ruxc examples/employee/employee.rux`, obligation cache filled | 0.94 s (0.85 to 1.22); an earlier series 0.67 to 0.90 | 10, and 3 earlier |
 | the same, cache turned off | 1.15 s (0.97 to 1.32) | 10 |
 | the same, cache empty at the start | 1.29 s (1.06 to 1.51) | 6 |
 | `rux ... --proved` on the same program: names and types only | 0.07 s | 5 |
 | `stdlib/zig/array_list.rux` as a module, obligations and kernel, 429 facts | 0.07 s | 1 |
-| `rulc` on the 109 programs `rux/tests/rux/std_*.rux` that must build | 0.15 s; the longest 0.40 s | 1 each |
-| `rulc --no-kernel` on `rux/cli.rux`, 15,051 lines | 0.66 s | 1 |
-| `rulc --no-kernel` on `rux/rux.rux`, 34,912 lines | 4.1 s | 1 |
+| `ruxc` on the 109 programs `rux/tests/rux/std_*.rux` that must build | 0.15 s; the longest 0.40 s | 1 each |
+| `ruxc --no-kernel` on `rux/cli.rux`, 15,051 lines | 0.66 s | 1 |
+| `ruxc --no-kernel` on `rux/rux.rux`, 34,912 lines | 4.1 s | 1 |
 
 The first number in a cell with several runs is the median. `examples/employee` is 1,219 lines in four files.
 
 So a run on save is fast enough for programs of this size, and a run on each key is not. A faster first answer is possible: `rux --proved` takes 0.07 s and finds wrong names and types. It
 assumes the proof and checks nothing of it, so its silence says nothing. E2 does not use it. Add it only if a second of waiting turns out to disturb the user.
 
-`rulc --dev` is not a way around the wait: it refuses `examples/employee` with `staff/field.rux:12:8: a cost clause needs a proved program`.
+`ruxc --dev` is not a way around the wait: it refuses `examples/employee` with `staff/field.rux:12:8: a cost clause needs a proved program`.
 
 ### 4.4 What can go wrong with diagnostics
 
 | Problem | What the server does |
 |---|---|
 | A proof takes long | One run at a time for each program. A new save stops the old run. After 30 s (a setting) the run is stopped and a warning at line 1 says that the check did not finish; the old errors are removed, as they may be wrong |
-| `rulc` starts child processes | Start it in its own process group and stop the whole group |
-| A stopped `rulc` leaves its temporary files: 23 of them in a trial with the employee program | Give each run its own `TMPDIR` under a directory of the server, and remove that directory after the run. OUT is in it as well |
-| The program cannot be proved (`NOT VERIFIED`) | This is an error, as in `rulc`. The server never passes `--allow-unverified` by itself |
-| The obligation cache | `rulc` keeps obligations in `$HOME/.cache/rux-oblig` and nothing removes old entries (`rux/README.md`); here it has 1,226 files and 102 MB. The key includes the hash of the `rux` binary and of each source, and the kernel checks every entry again, so an old entry is not used for new text. A save writes new entries, though, so the server sets `RUX_OBLIG_CACHE` to empty. By the table this costs about 0.2 s on the employee program |
+| `ruxc` starts child processes | Start it in its own process group and stop the whole group |
+| A stopped `ruxc` leaves its temporary files: 23 of them in a trial with the employee program | Give each run its own `TMPDIR` under a directory of the server, and remove that directory after the run. OUT is in it as well |
+| The program cannot be proved (`NOT VERIFIED`) | This is an error, as in `ruxc`. The server never passes `--allow-unverified` by itself |
+| The obligation cache | `ruxc` keeps obligations in `$HOME/.cache/rux-oblig` and nothing removes old entries (`rux/README.md`); here it has 1,226 files and 102 MB. The key includes the hash of the `rux` binary and of each source, and the kernel checks every entry again, so an old entry is not used for new text. A save writes new entries, though, so the server sets `RUX_OBLIG_CACHE` to empty. By the table this costs about 0.2 s on the employee program |
 | The build is older than the sources | `rux/build` is not in git (`.gitignore`), so after a `git pull` it can be old, and its errors are those of the old compiler. When `rux/rux.rux` or `rux/proof/oblig.rux` is newer than its binary, the server shows one message with `sh rux/bootstrap.sh`. It does not build by itself |
 | No build at all | One message with the same command. Hover, definition and completion still work |
 | A module is saved, but the error is in a program that uses it | The module is checked alone. Its programs are checked when they are saved. Checking all of them is not planned |
 | The file changed after the save | Publish with the version of the save, and drop the result when a newer save exists |
-| The path of `rulc` comes from a project setting | A foreign project could then start any program. The path is read only from the user's own settings or from the environment, never from the opened folder |
+| The path of `ruxc` comes from a project setting | A foreign project could then start any program. The path is read only from the user's own settings or from the environment, never from the opened folder |
 
 The server never runs a program that it has compiled.
 
@@ -584,7 +584,7 @@ The gate G for every phase is the list of `doc/design/cost-coverage.md` section 
 | Group | Gates |
 |---|---|
 | Build | `bootstrap.sh`: stage 2 equals stage 3 |
-| Language and proof | `rul test rux/tests/rux`, `check_proof`, `check_modules`, `check_jumps`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_rulc_src`, `check_rux_comments` |
+| Language and proof | `rul test rux/tests/rux`, `check_proof`, `check_modules`, `check_jumps`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_ruxc_src`, `check_rux_comments` |
 | Verifier and backends | `check_vfy`, `check_x64`, `check_cli`, `check_m7`, `check_summary`, `check_tier0`, `check_wasm` |
 | Programs | `check_employee`, `check_employee_rules`, `rux/tests/attack/run.sh`, `rux/tests/attack_div/run.sh`, `rux/tests/shared/run.sh` |
 | Cost | `check_cost.sh`, `tools/crosskernel/check_lean.sh` |
@@ -636,7 +636,7 @@ Cases of `diagnostics`:
 
 | Case | Expected |
 |---|---|
-| the program of the red test | the same place, text and `help` as `rulc` prints |
+| the program of the red test | the same place, text and `help` as `ruxc` prints |
 | every `rux/tests/proof/bad_*.rux` with an `.err` file | the set of places and texts equals the set in the `.err` file |
 | `rux/tests/rux/mod_proof_alone.rux` | the error is published for the file `mods/bad_proof.rux`, not for the program |
 | `stdlib/zig/array_list.rux`, a module | no diagnostic; in particular not ``the program has no `entry fn` `` |
@@ -644,7 +644,7 @@ Cases of `diagnostics`:
 | a program that is corrected and saved again | an empty list |
 | a program outside the proof, as in `rux/check_unverified.sh` | one error with `NOT VERIFIED` |
 | a Rul file with an unknown directive on line 2 | an error on line 2 |
-| a false `rulc` that sleeps, limit 1 s | the warning, and no process of the group is left |
+| a false `ruxc` that sleeps, limit 1 s | the warning, and no process of the group is left |
 | two saves in quick succession | only the result of the second |
 | `examples/employee/employee.rux` | an empty list, within 10 s |
 | after all cases | the obligation cache in a private `HOME` has no new file, and no temporary file is left |
@@ -706,8 +706,8 @@ The grammar describes items, blocks and expressions, not types or names. As word
 | Risk | Sign | Answer |
 |---|---|---|
 | The two grammars drift apart from the compiler | part `words` or `tokens` is red after a compiler change | the author of the compiler change runs `gen.py` and assigns the new word to a group |
-| A message of `rulc` changes its form | a case of `diagnostics` is red | adapt the parser; unknown lines are shown at line 1 meanwhile |
-| Large programs take longer than now | the measured time in 4.3 grows | first show the result of `rux --proved`, then that of `rulc` |
+| A message of `ruxc` changes its form | a case of `diagnostics` is red | adapt the parser; unknown lines are shown at line 1 meanwhile |
+| Large programs take longer than now | the measured time in 4.3 grows | first show the result of `rux --proved`, then that of `ruxc` |
 | A package from npm disappears or changes | `scopes` fails in installation | exact versions with checksums in `package-lock.json`; levels A and the token test in Python do not need it |
 
 ## 7. For coding agents
@@ -737,7 +737,7 @@ Commands. They exist only after the phase that makes them:
 |---|---|---|
 | Build the compiler | `sh rux/bootstrap.sh` | exists |
 | Tokens of a file | `rux/build/rux NAME.rux --tokens < FILE` | exists |
-| Check a program | `rux/build/rulc FILE.rux OUT` | exists |
+| Check a program | `rux/build/ruxc FILE.rux OUT` | exists |
 | Check a module | `sh rux/check_modules.sh LIBDIR LIBDIR/DIR/FILE.rux` | exists |
 | Write the grammars | `python3 tools/editors/gen.py` | E1 |
 | Compare the grammars | `python3 tools/editors/gen.py --check` | E1 |
@@ -753,7 +753,7 @@ Environment variables:
 | `RUX_HOME` | root of the repository whose `rux/build` the server uses. Without it: the tree that holds the server | new in E2 |
 | `RUX_LSP_TIMEOUT` | limit of one check in seconds, 30 without it | new in E2 |
 | `RUX_LSP_LOG` | a file for the log. Without it there is no log; standard output belongs to the protocol | new in E2 |
-| `RUX_OBLIG_CACHE` | cache of `rulc`; the server sets it to empty for its runs | exists, `rux/README.md` |
+| `RUX_OBLIG_CACHE` | cache of `ruxc`; the server sets it to empty for its runs | exists, `rux/README.md` |
 | `RUX_GATE_CACHE` | cache of slow gates; do not change it | exists, `rux/run_cache.sh` |
 | `TMPDIR` | the server sets it for each run | standard |
 
@@ -781,7 +781,7 @@ T1 to T7 are decided; see the top of this file. The table keeps the reasons.
 | T3 | Where do the files live? | `tools/editors/` in this repository | the grammar and the compiler change in one commit. A separate repository is easier to publish but can lag behind |
 | T4 | In which language is the server written? | Python, standard library only | see below |
 | T5 | May tests use packages from npm? | yes: `vscode-textmate`, `vscode-oniguruma` and, for the extension, `vscode-languageclient`; exact versions, never needed by the compiler | without them the grammar can be tested only with an imitation of the VS Code engine |
-| T6 | Is a program without a proof an error or a warning in the editor? | an error, as in `rulc` | a warning would hide that `rulc` writes no program |
+| T6 | Is a program without a proof an error or a warning in the editor? | an error, as in `ruxc` | a warning would hide that `ruxc` writes no program |
 | T7 | A formatter? | not now | E7 stays empty; the style has to be decided first |
 | T8 | License and distribution of the extension | not decided; DECIDED by the user on 2026-12-27 (master plan U5): the extension is not published until the licence is decided | the list below |
 
@@ -789,7 +789,7 @@ T4 in detail. "Reuse the compiler" can mean two things: call its programs, or us
 
 | Language | Reuse | For | Against |
 |---|---|---|---|
-| Python | calls `rulc`, `rux`, `oblig` | the compiler stays unchanged; the repository already uses Python for checks, for example `rux/check_conv.py` and `tools/cost/interpret.py`; quick to change | the token rules exist twice, held together by a test; the user needs Python |
+| Python | calls `ruxc`, `rux`, `oblig` | the compiler stays unchanged; the repository already uses Python for checks, for example `rux/check_conv.py` and `tools/cost/interpret.py`; quick to change | the token rules exist twice, held together by a test; the user needs Python |
 | Rux | could use the code itself, later | one language, no second tokenizer | `rx::fail` ends the process at the first error, the compiler is one program with fixed regions and not a module, and a server needs JSON, processes and time limits. The compiler would have to be rebuilt first |
 | TypeScript | calls the same programs | comes with VS Code | other editors would need Node; the repository has no TypeScript |
 | Rust | calls the same programs | one fast binary | Cargo is not installed here and the Rust sources are no longer in this tree |
@@ -816,7 +816,7 @@ T8: what needs a decision before anything is published. Until then the extension
 - The cost of hover, definition and completion: to be measured. The limits of 100 ms and 30 s are targets, not measurements.
 - The times in 4.3 are from one machine that was in use by another agent. The time of a proof for a program much larger than `examples/employee` is to be measured, also on other machines.
 - The JSON output of `rul check --json` was seen for one assembler error and one verifier error, not for every kind.
-- macOS and Windows. `rulc` is a shell script that makes x86-64 Linux programs; an editor on another system would need the server on a Linux machine.
+- macOS and Windows. `ruxc` is a shell script that makes x86-64 Linux programs; an editor on another system would need the server on a Linux machine.
 - The `.rux` files in `packages`, `bench` and `perf` were part of the token probe, but were not looked at as targets for the server.
 - Large files in an editor: whether VS Code colors the 34,912 lines of `rux/rux.rux` without a delay is to be measured.
 

@@ -79,12 +79,12 @@ lane shape it now gives the plain path's bits: the zone branch of `run_fast_pred
 ## Checks
 
 ```sh
-rux/bootstrap.sh          # builds rux/build/rulc
+rux/bootstrap.sh          # builds rux/build/ruxc
 rux/tier2/check_tier2.sh  # goldens in rux/golden/tier2
 ```
 
 `check_tier2.sh` assembles each golden program with the bootstrap assembler and does not run the
-verifier on the images (it has no arena support). `rulc` verifies `tier2.rux` itself.
+verifier on the images (it has no arena support). `ruxc` verifies `tier2.rux` itself.
 `renumber.py` fixes the function ids after an edit.
 
 ## Whole-column route: FilterCompact and Gather

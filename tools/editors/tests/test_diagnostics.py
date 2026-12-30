@@ -71,7 +71,7 @@ def case(name):
     return run
 
 
-@case("the error of bad_and_index.rux has the place, the text and the help of rulc")
+@case("the error of bad_and_index.rux has the place, the text and the help of ruxc")
 def _():
     found = client.check(copy("one/bad_and_index.rux", "rux/tests/proof/bad_and_index.rux"))
     good = len(found) == 1 and place(found[0]) == (9, 18) and found[0]["severity"] == 1
@@ -221,7 +221,7 @@ def fake(name, script):
     build.mkdir()
     for tool in ("rux", "asm", "oblig", "rul"):
         os.symlink(ROOT / "rux/build" / tool, build / tool)
-    write(f"{name}/rux/build/rulc", script).chmod(0o755)
+    write(f"{name}/rux/build/ruxc", script).chmod(0o755)
     return {**ENV, "RUX_HOME": str(root)}
 
 
@@ -325,7 +325,7 @@ def _():
     return found == [] and spent < 10, (spent, found)
 
 
-@case("a compiler source is checked as rulc builds it, without the kernel")
+@case("a compiler source is checked as ruxc builds it, without the kernel")
 def _():
     found = client.check(ROOT / "rux/rl_reader.rux")
     return found == [], found

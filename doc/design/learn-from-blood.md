@@ -14,7 +14,7 @@ Blood là một ngôn ngữ kiểu Rust không có lifetime: kiểm tra ownershi
 |---|---|---|---|---|
 | A | Kiểu có điều kiện (`type Month = i64 where ...`), chứng minh lúc biên dịch | Cao | front end, nghĩa vụ chứng minh | không đổi |
 | B | Ghi `mut`/`move` ở chỗ gọi, và `linear struct` do người dùng khai báo | Cao | front end | không đổi |
-| C | Cache chứng minh theo chữ ký: sửa thân hàm không chứng minh lại nơi gọi | Cao | driver `rulc`, cache | không đổi |
+| C | Cache chứng minh theo chữ ký: sửa thân hàm không chứng minh lại nơi gọi | Cao | driver `ruxc`, cache | không đổi |
 | D | UI thống nhất: một engine Rux, host mỏng theo nền tảng | Cao (dài hạn) | package mới, FFI, shared lib | không đổi |
 | E | Model checker cho thiết kế (`packages/verify`) | Trung bình cao | package mới | không đổi |
 | F | Tính năng cho agent: test chống lệch tài liệu, `rul guide`, JSON diag có phiên bản | Trung bình cao | công cụ, tài liệu | không đổi |
@@ -93,7 +93,7 @@ Phần hay: niche. `compiler/link/types.blood` gộp các khoảng thành một 
 
 Điểm yếu Blood tự nhận (`docs/features/ownership-spec.md`): ownership được suy ra từ thân hàm, nên "an edit to a body can make a caller fail". Chữ ký thật của Blood phụ thuộc vào thân hàm.
 
-**Hợp với Rux không.** Hợp hơn ở Blood. Hợp đồng của Rux là tường minh: `requires`, `ensures`, `cost`, `effects`. Nghĩa vụ ở một chỗ gọi chỉ phụ thuộc vào hợp đồng của hàm được gọi, không phụ thuộc thân. Hiện `rulc` kiểm mỗi module hai lần (D-N12: một mình, rồi cùng chương trình), `std_big_int` từ 0,6 lên 1,3 giây; `RUX_OBLIG_CACHE` đã có nhưng theo cả chương trình.
+**Hợp với Rux không.** Hợp hơn ở Blood. Hợp đồng của Rux là tường minh: `requires`, `ensures`, `cost`, `effects`. Nghĩa vụ ở một chỗ gọi chỉ phụ thuộc vào hợp đồng của hàm được gọi, không phụ thuộc thân. Hiện `ruxc` kiểm mỗi module hai lần (D-N12: một mình, rồi cùng chương trình), `std_big_int` từ 0,6 lên 1,3 giây; `RUX_OBLIG_CACHE` đã có nhưng theo cả chương trình.
 
 **Rux cần gì.**
 - Digest cho mỗi hàm gồm hai phần: hợp đồng (tham số, `requires`, `ensures`, `cost`, `func_region_effect`, kích thước region nó thấy) và thân.
@@ -308,7 +308,7 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 | Đợt | Mục | Cổng |
 |---|---|---|
 | 1 | A, B (`mut`/`move` ở chỗ gọi, `linear struct`), F1 | mỗi luật một test phải bị từ chối và một test phải qua; `check_rux.sh` không đổi số trên code cũ (hoặc chỉ cảnh báo) |
-| 2 | C | build ấm và lạnh cho cùng kết quả trên toàn bộ `rux/tests`; đo thời gian `rulc` trước và sau trên `rux.rux` |
+| 2 | C | build ấm và lạnh cho cùng kết quả trên toàn bộ `rux/tests`; đo thời gian `ruxc` trước và sau trên `rux.rux` |
 | 3 | E (V0, V1), M (`rul rewrite`) | mô hình channel/futex và kênh huỷ: mỗi đột biến đã biết cho `Violated` |
 | 4 | D (U0 terminal), F2, F3 | một app checklist nhỏ chạy trong terminal, mọi nghĩa vụ chứng minh được, `cost` cho một khung |
 | 5 | D (U1 web), G0, H, I | cùng app chạy trên web; struct ABI sinh ra khớp offset |
@@ -323,7 +323,7 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 |---|---|---|
 | A | `type NAME = T where E` cho tham số, kết quả, `let`, `var` (kiểm sau mỗi lần gán), tham số của `worker fn`; `NAME::check(x)`; dùng từ module khác (`lib::NAME`); chứng minh lúc biên dịch | phần tử region, trường struct (cần kernel giữ bất biến của region, tức là đổi phần được tin) |
 | B | `mut`/`move` ở chỗ gọi (thiếu `mut` chỉ cảnh báo, ghi sai là lỗi); `linear struct` dùng đúng một lần | `linear struct` trong region hoặc trường; nguồn của compiler vẫn thiếu `mut` vì seed chưa đọc được cú pháp này |
-| C | `rulc` cache theo nội dung: kernel chấp nhận (theo mã băm của kernel và nghĩa vụ), nghĩa vụ cả chương trình (theo mã băm mọi file nguồn); `rux/check_proof_cache.sh` | cache theo chữ ký từng hàm |
+| C | `ruxc` cache theo nội dung: kernel chấp nhận (theo mã băm của kernel và nghĩa vụ), nghĩa vụ cả chương trình (theo mã băm mọi file nguồn); `rux/check_proof_cache.sh` | cache theo chữ ký từng hàm |
 | D | U0: `packages/ui` trên terminal, `examples/checklist`, `cost` của một khung được chứng minh. U1: cùng app chạy trong trình duyệt (`examples/checklist/web`: wasm, host JS, canvas); `rux/check_ui.sh` | ABI khung hình riêng (quad, text run, header C) chờ struct ABI của G0; canvas và worker chưa được thử trên trình duyệt thật; U2 (native), U3 (theme, trợ năng, `kit`) |
 | E | `packages/verify` (V0), liveness (V2), hai mô hình V1 trong `packages/verify/models`; `rux/check_verify.sh`. Một phát hiện ở runtime: futex tỉnh giả có thể làm thoát 75 sai (đã sửa, xem README) | |
 | F | F1: `doc/design/rux-diagnostics.md`, `rux-stdlib.md` được sinh, `rux/check_docs.sh`. F2: `rul guide TOPIC`. F3: `rul check [--json] x.rux`, `schema_version`, trường `fix`. F4: lỗ có kiểu `?NAME: T` (i64, u8, bool, f64): chương trình bị từ chối, thông báo kèm tên đang dùng được và các điều kiện kernel không chứng minh được | thử tên cục bộ để gợi ý (như `blood-suggest`) |
@@ -335,7 +335,7 @@ Những thứ đọc được ở Blood mà thuộc phạm vi của thread test.
 | L | `packages/decimal`, `csv`, `regex`, `pg` (chỉ thông điệp giao thức, chưa có SCRAM/MD5); `rux/check_libs.sh` | bsqlite, parquet, arrow |
 | M | `rul rewrite [--check] FILE...` (`rux/check_rewrite.sh`); `rux/check_ratchet.sh`: giới hạn byte trong `tools/docs/budget.tsv` chỉ được giảm | lint có tầng (thuộc tools track); part của module (D-N42) |
 
-**C khác đề xuất.** Cache theo chữ ký từng hàm chưa an toàn: bộ sinh nghĩa vụ đọc thân hàm được gọi (`ob_ens_names`, `ob_len_flags`) và đánh số toàn cục, nên chỉ so chữ ký sẽ nhận lại chứng minh đã cũ. Muốn làm thì trước hết nơi gọi chỉ được dựa vào chữ ký. Trên chính `rux.rux`, `rulc` báo `NOT VERIFIED` (hết chỗ của lát chứng minh, có từ trước) nên cache không áp dụng.
+**C khác đề xuất.** Cache theo chữ ký từng hàm chưa an toàn: bộ sinh nghĩa vụ đọc thân hàm được gọi (`ob_ens_names`, `ob_len_flags`) và đánh số toàn cục, nên chỉ so chữ ký sẽ nhận lại chứng minh đã cũ. Muốn làm thì trước hết nơi gọi chỉ được dựa vào chữ ký. Trên chính `rux.rux`, `ruxc` báo `NOT VERIFIED` (hết chỗ của lát chứng minh, có từ trước) nên cache không áp dụng.
 
 **Hai lỗi có sẵn đã vá trong lúc làm.** `spawn`, `io_async` và các chỗ khởi chạy `worker fn` khác không chứng minh `requires` của nó (chỉ kiểm lúc chạy). Backend wasm ghi sai độ dài section khi mã từ 16 KiB, nên module không nạp được.
 

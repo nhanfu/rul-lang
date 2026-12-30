@@ -1,13 +1,13 @@
 #!/bin/sh
-# rux/check_reader.sh: build the .rl reader (rux/rl_reader.rux) with rulc and compare its stdout
+# rux/check_reader.sh: build the .rl reader (rux/rl_reader.rux) with ruxc and compare its stdout
 # and exit code on every image in rux/golden/reader/cases.txt with the frozen Rust reader output (no Rust needed).
 R=$(cd "$(dirname "$0")/.." && pwd)
 S=$R/rux
 G=$S/golden
-RULC=${RULC:-$S/build/rulc}
+RUXC=${RUXC:-$S/build/ruxc}
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-"$RULC" --allow-unverified "$S/rl_reader.rux" "$T/reader" || { echo "rulc failed on rl_reader.rux"; exit 1; }
+"$RUXC" --allow-unverified "$S/rl_reader.rux" "$T/reader" || { echo "ruxc failed on rl_reader.rux"; exit 1; }
 same=0; diff=0
 while read -r p want_rc want_sha; do
   "$T/reader" < "$G/$p" > "$T/out" 2> /dev/null; rc=$?

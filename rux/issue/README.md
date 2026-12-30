@@ -8,7 +8,7 @@ translated part by part (the Rul parts are removed; the translation kept their b
 - `parts/*.rux`: the source, 24 parts in name order. Edit the parts. Each is under 5000 lines; the
   joined program is about 7800 lines and is not committed.
 - `bootstrap.sh` and `check_issue.sh` join them with `cat parts/*.rux` into a temporary
-  `report_issue.rux` and build it with `rux/build/rulc` (rux, asm, vfy, x64).
+  `report_issue.rux` and build it with `rux/build/ruxc` (rux, asm, vfy, x64).
 - `cls.py`: prints the K_CLS line of `parts/99_data.rux` (the byte classes of `cl(b, k)`).
 - `parts/99_data.rux`: the message group `msg` and the offset and length constants `K_X_OFF` /
   `K_X_LEN` of each message (generated once from the former Rul data segment).
@@ -20,7 +20,7 @@ every case of `golden/issue/cases.txt`: 199 same, 47 different and 69 unsupporte
 
 ## Check
 
-`rux/check_issue.sh` runs the port (built with `rux/build/rulc`, no Rust) on the 144 cases of
+`rux/check_issue.sh` runs the port (built with `rux/build/ruxc`, no Rust) on the 144 cases of
 `rux/golden/issue/cases.txt`. Each case must match the Rust oracle output and exit code
 (`rux/golden/issue/regen.sh` records them from `target/release/rul`). `VIA_RUL=1` runs the same
 cases through the driver (`rux/build/rul report-issue`).

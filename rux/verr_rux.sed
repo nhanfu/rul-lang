@@ -1,4 +1,4 @@
-# verr_rux.sed: the verifier messages of a .rux input in Rux terms, run after the rulc steps that
+# verr_rux.sed: the verifier messages of a .rux input in Rux terms, run after the ruxc steps that
 # drop node numbers, map slots to region names and name the capabilities. One rule per kind; a
 # region the source does not declare keeps its slot number out of the message.
 s/^verify error: ImmutableArenaMutation\(\w*\)$/verify error: an arena is written but is immutable/

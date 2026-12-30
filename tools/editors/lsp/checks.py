@@ -32,7 +32,7 @@ def _group(name):
 def package_root(path):
     """The folder of rux.toml for the file of a package (NAME.rux beside a package.toml of that name), else None.
 
-    A package finds its modules from the folder of the program's rux.toml, as rulc does (review C2 of 9e8c2df8).
+    A package finds its modules from the folder of the program's rux.toml, as ruxc does (review C2 of 9e8c2df8).
     Without rux.toml above it, the folder above the package's folder stands in for it."""
     path = Path(path).resolve()
     folder, manifest = path.parent, path.parent / "package.toml"
@@ -142,7 +142,7 @@ class Check:
         tools = [self.home / "rux" / name for name in TOOLS]
         if self.path.parent in tools:
             flags = ["--no-kernel", f"--lib={self.home / 'rux'}", *flags]
-        code, text = self.run([self.build / "rulc", *flags, self.path, Path(self.work) / "program"])
+        code, text = self.run([self.build / "ruxc", *flags, self.path, Path(self.work) / "program"])
         return str(self.path), code, text
 
     def module(self):
@@ -230,7 +230,7 @@ class Check:
                 sources[path] = Source(path)
             where = sources[path]
             area = where.token_range(report.line, report.column) if report.column else where.line_range(report.line)
-            name = "rul" if self.path.suffix == ".rul" else "rulc"
+            name = "rul" if self.path.suffix == ".rul" else "ruxc"
             item = {"range": area, "severity": report.severity, "source": name, "message": text}
             if item not in result.setdefault(path, []):
                 result[path].append(item)

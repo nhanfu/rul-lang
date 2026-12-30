@@ -1,21 +1,21 @@
 #!/bin/sh
 R=$(cd "$(dirname "$0")/.." && pwd)
-RULC=${RULC:-$R/rux/build/rulc}
+RUXC=${RUXC:-$R/rux/build/ruxc}
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 export RUX_OBLIG_CACHE=
 pass=0; fail=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
-build() { rm -f "$W/out"; (cd "$W" && "$RULC" "$@" out) > "$W/log" 2> "$W/err"; code=$?; }
+build() { rm -f "$W/out"; (cd "$W" && "$RUXC" "$@" out) > "$W/log" 2> "$W/err"; code=$?; }
 refused() {
   [ "$code" != 0 ] || bad "$1: exit 0"
-  grep -q "^rulc: NOT VERIFIED: $2" "$W/err" || bad "$1: no NOT VERIFIED line: $(head -n 1 "$W/err")"
+  grep -q "^ruxc: NOT VERIFIED: $2" "$W/err" || bad "$1: no NOT VERIFIED line: $(head -n 1 "$W/err")"
   [ ! -e "$W/out" ] && ok || bad "$1: an output file is written"
 }
 allowed() {
   [ "$code" = 0 ] && [ -x "$W/out" ] || { bad "$1: does not build: $(head -n 1 "$W/err")"; return; }
-  grep -q "^rulc: warning: NOT VERIFIED: $2" "$W/err" && ok || bad "$1: no warning"
+  grep -q "^ruxc: warning: NOT VERIFIED: $2" "$W/err" && ok || bad "$1: no warning"
 }
 cat > "$W/loop.rux" <<'EOF'
 cap STDIO | DIVERGE

@@ -245,7 +245,7 @@ If columnar programs matter sooner, C8 can move before C5; nothing else depends 
 6. `rul2rux` Level 0 right after C0. `cap auto` default. `lease r { }` and the FFI call form.
    `>>` unsigned, `>>s` signed, `<u` unsigned compare. (Items 1 to 4 of section 7 are approved; item 5,
    columnar syntax, is still a sketch.)
-7. Examples: `tests/rux/lines.rux` (verified through `rulc` as hand-lowered `lines.rul`) and
+7. Examples: `tests/rux/lines.rux` (verified through `ruxc` as hand-lowered `lines.rul`) and
    `tests/rux/showcase.rux` (design only, not compilable).
 
 ## 9. Task cards (ready to assign)
@@ -259,7 +259,7 @@ Each card: goal, deliverable, gate. Order is a dependency order; cards on one li
 | T2 | Lexer and parser for the C0 subset in `rux.rul` (`fn`, `let/var`, `if/while/loop/break/continue/return`, calls, scalar ops, `arena`, `cap`) | `rux/rux.rul` part 1, AST dump mode | golden AST for `lines.rux` | T0 |
 | T3 | Lowering for the C0 subset | `rux` emits `.rul` | `lines.rux` gives the same `.rl` bytes as `tests/rux/lines.rul` | T2 |
 | T4 | Test gate script `check_rux.sh` and the first 10 feature tests (red then green) | `rux/check_rux.sh`, `tests/rux/*` | script green; each test has expected `.rul` and `.rl` | T3 |
-| T5 | Bootstrap integration: build `rux` as a fourth tool, `rulc` accepts `.rux` | `bootstrap.sh`, `rulc` | stage 2 == stage 3 still holds | T3 |
+| T5 | Bootstrap integration: build `rux` as a fourth tool, `ruxc` accepts `.rux` | `bootstrap.sh`, `ruxc` | stage 2 == stage 3 still holds | T3 |
 | T6 | Source map: `# file:line` comments in output; map `vfy` error `node #n` back to the `.rux` line | `rux` and a small wrapper | a rejected program reports its `.rux` line | T3 |
 | T7 | `rux check`, part 1: scope, `cap` against builtins, loop bound, arity and local limits | diagnostics with `file:line:col` | must-fail tests: `rux` rejects and the lowered `.rul` makes `vfy` reject | T3 |
 | T8 | `rul2rux` Level 0 (1:1 converter) | `rux/tools/rul2rux.rul` | whole corpus round-trips to identical `.rl` (most via `asm { }`) | T3 |

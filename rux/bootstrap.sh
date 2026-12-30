@@ -8,7 +8,7 @@
 # and stage 3 does the same with the stage 2 tools. Stage 2 and stage 3 must be byte for
 # byte the same (stage 1 can differ when the sources generate different code than the
 # seeds; rux/seed can then be refreshed from rux/build). The tools land in
-# rux/build. `rux/build/rulc prog.rul out` then compiles a program:
+# rux/build. `rux/build/ruxc prog.rul out` then compiles a program:
 # asm | vfy | x64 (the fourth tool, rux, is the Rux compiler: rux < x.rux > x.rul). rux/build/rul is the `rul` command itself (rux/cli.rux).
 # Usage: rux/bootstrap.sh [--quick] [seed_dir]
 # What does not depend on each other is built at the same time.
@@ -96,9 +96,9 @@ else
   done
   for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 fi
-cat > "$O/rulc" <<'SH'
+cat > "$O/ruxc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# ruxc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --ir writes the verified image to out instead, for another backend (rux/wasm).
@@ -209,7 +209,7 @@ while :; do
     *) break ;;
   esac
 done
-[ -z "$DEV" ] || echo "rulc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
+[ -z "$DEV" ] || echo "ruxc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
 PR=
 NV=
 MF=
@@ -218,7 +218,7 @@ case $1 in
   *.rux)
     if [ -z "$NK" ] && [ -n "$SH" ]; then NV="a --shared library gets no proof obligations"; fi
     if [ -z "$NK" ] && [ -z "$SH" ]; then
-      if [ ! -x "$D/oblig" ]; then echo "rulc: the proof kernel $D/oblig is missing (build it first, or pass --no-kernel)" >&2; exit 1; fi
+      if [ ! -x "$D/oblig" ]; then echo "ruxc: the proof kernel $D/oblig is missing (build it first, or pass --no-kernel)" >&2; exit 1; fi
       O=$(mktemp)
       trap 'rm -f "$T" "$V" "$X" "$E" "$O" "$O".*' EXIT
       C=${RUX_OBLIG_CACHE-${HOME:+$HOME/.cache/rux-oblig}}
@@ -241,9 +241,9 @@ case $1 in
           unit
           case $(cat "$O.$I.s") in
             proved) ;;
-            refused) echo "rulc: the $W $m is refused by the proof kernel" >&2; cat "$O.$I.e" >&2; exit 1 ;;
+            refused) echo "ruxc: the $W $m is refused by the proof kernel" >&2; cat "$O.$I.e" >&2; exit 1 ;;
             alone) rux "$m" $MK "--lib=$(dirname "$1")" < "$f" ;;
-            *) echo "rulc: the check of the $W $m did not finish" >&2; exit 1 ;;
+            *) echo "ruxc: the check of the $W $m did not finish" >&2; exit 1 ;;
           esac
         done < "$O.u"
       fi
@@ -272,12 +272,12 @@ case $1 in
     fi
     if ! rux "$1" $PR --mark-narrowing < "$1" > "$X" 2> "$E"; then
       cat "$E" >&2
-      if [ -n "$NV" ] && grep -q ' needs a proved program$' "$E"; then echo "rulc: NOT VERIFIED: $1: $NV" >&2; fi
+      if [ -n "$NV" ] && grep -q ' needs a proved program$' "$E"; then echo "ruxc: NOT VERIFIED: $1: $NV" >&2; fi
       exit 1
     fi
     cat "$E" >&2
     if [ -z "$NK" ] && [ -z "$PR" ] && grep -q '^# sized integers:' "$X"; then
-      echo "rulc: $1 uses a sized integer type and must be proved" >&2
+      echo "ruxc: $1 uses a sized integer type and must be proved" >&2
       [ -z "$SH" ] && cat "$O.g" >&2
       exit 1
     fi
@@ -320,18 +320,18 @@ if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
 fi
 if [ -n "$NV" ]; then
   if [ -z "$AU" ]; then
-    echo "rulc: NOT VERIFIED: $1: $NV" >&2
-    echo "rulc: nothing is written; --allow-unverified builds it without a proof; the code has no run-time checks" >&2
+    echo "ruxc: NOT VERIFIED: $1: $NV" >&2
+    echo "ruxc: nothing is written; --allow-unverified builds it without a proof; the code has no run-time checks" >&2
     exit 1
   fi
-  echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
+  echo "ruxc: warning: NOT VERIFIED: $1: $NV" >&2
 fi
 if [ -n "$IR" ]; then cat "$V" > "$2"; exit 0; fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
 SH
 cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$O/"
-chmod +x "$O/rulc"
+chmod +x "$O/ruxc"
 cp "$S/rewrite.sh" "$O/rul-rewrite" && chmod +x "$O/rul-rewrite"
 # the other backends and tools, which the `rul` command driver runs from its own directory
 sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux"
@@ -344,15 +344,15 @@ for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "op
     "report_issue $O/report_issue.rux" \
     "link $S/tools/link/link.rux" "diag $S/tools/diag/diag.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
-  { quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }; } &
+  { quiet_mut "$O/ruxc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }; } &
   pids+=($!)
 done
 # the `rul` command driver
-{ quiet_mut "$O/rulc" --no-kernel "$S/cli.rux" "$O/rul" || { echo "bootstrap: rul does not build"; exit 1; }; } &
+{ quiet_mut "$O/ruxc" --no-kernel "$S/cli.rux" "$O/rul" || { echo "bootstrap: rul does not build"; exit 1; }; } &
 pids+=($!)
 # rul-bench: the same driver with BENCH = 1 (the bench functions of rux/cli.rux)
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rux" > "$O/bench.rux"
-{ quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }; } &
+{ quiet_mut "$O/ruxc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }; } &
 pids+=($!)
 all "${pids[@]}"
 rm -f "$O/x64w.rux" "$O/aarch64_macos.rux" "$O/bench.rux"

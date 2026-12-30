@@ -75,7 +75,7 @@ def program(seed):
 
 
 def run(build, src, out):
-    c = subprocess.run([os.path.join(build, "rulc"), "--dev", src, out], capture_output=True, text=True, timeout=300)
+    c = subprocess.run([os.path.join(build, "ruxc"), "--dev", src, out], capture_output=True, text=True, timeout=300)
     if c.returncode != 0:
         return ("compile", c.stderr[-500:])
     try:

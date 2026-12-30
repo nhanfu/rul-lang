@@ -12,7 +12,7 @@ backend leaves to the node by node one).
 short If arms that a backend may turn into selects, recursion with calls of small functions, and depths at
 the limit of the call stack (trap 78).
 
-Each program is compiled with `rulc --dev` of both rux/build directories and run; standard output and the
+Each program is compiled with `ruxc --dev` of both rux/build directories and run; standard output and the
 exit code must be the same (a trap is an exit code, so traps must match too). A failing program is kept as
 fuzz-SEED.rux in the current directory.
 """
@@ -756,7 +756,7 @@ class Gen:
 
 
 def run(build, src, out):
-    c = subprocess.run([os.path.join(build, "rulc"), "--dev", src, out], capture_output=True, text=True, timeout=120)
+    c = subprocess.run([os.path.join(build, "ruxc"), "--dev", src, out], capture_output=True, text=True, timeout=120)
     if c.returncode != 0:
         return ("compile", c.returncode, (c.stderr + c.stdout)[-600:])
     try:
