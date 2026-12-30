@@ -1,103 +1,78 @@
 #!/usr/bin/env sh
-# Official One-Line Installer for Rul (.rl) Toolchain (`rul`, `rul-bench`)
-# Usage: curl -fsSL https://raw.githubusercontent.com/rul-lang/rul/main/install.sh | sh
+# Installer of the Rux toolchain in this tree: the `rul` command and the `ruxc` compiler, built from source.
+# The toolchain is Linux x86_64 only (it starts from the seed programs in rux/seed). No Rust is needed.
+# Usage: sh install.sh                      from a checkout: installs the committed state of that checkout
+#        curl -fsSL <url of this file> | sh  clones the repository first
 # Optional overrides:
-#   RUL_VERSION=v1.3.1           Install a specific GitHub Release tag (defaults to latest)
-#   RUL_INSTALL_DIR=$HOME/.local/bin
-#   RUL_RELEASE_BASE_URL=<url>   Override release download base URL (mirrors / offline testing)
+#   RUX_REF=develop                 branch or tag to clone (not used from a checkout)
+#   RUX_REPO=<url or path>          repository to clone (not used from a checkout)
+#   RUX_HOME=$HOME/.local/share/rux where the source tree and the built tools are kept
+#   RUL_INSTALL_DIR=$HOME/.local/bin where the `rul` and `ruxc` commands are put
 set -eu
 
-REPO="rul-lang/rul"
-REPO_URL="https://github.com/${REPO}.git"
-INSTALL_DIR="${RUL_INSTALL_DIR:-$HOME/.local/bin}"
-VERSION="${RUL_VERSION:-latest}"
+REPO=${RUX_REPO:-https://github.com/nhanfu/rul-lang.git}
+REF=${RUX_REF:-develop}
+ROOT=${RUX_HOME:-$HOME/.local/share/rux}
+BIN=${RUL_INSTALL_DIR:-$HOME/.local/bin}
+MARK=.rux-install
 
-echo "==> Installing Rul (.rl) 128-Bit Binary Language Toolchain..."
+die() { echo "install: $1" >&2; exit 1; }
 
-OS="$(uname -s)"
-ARCH="$(uname -m)"
-
-TARBALL=""
-ARCH_LABEL=""
-if [ "$OS" = "Linux" ]; then
-    case "$ARCH" in
-        x86_64|amd64)
-            TARBALL="rul-linux-x86_64.tar.gz"
-            ARCH_LABEL="Linux x86_64"
-            ;;
-        aarch64|arm64)
-            TARBALL="rul-linux-aarch64.tar.gz"
-            ARCH_LABEL="Linux AArch64"
-            ;;
-    esac
-elif [ "$OS" = "Darwin" ]; then
-    case "$ARCH" in
-        arm64|aarch64)
-            TARBALL="rul-macos-aarch64.tar.gz"
-            ARCH_LABEL="macOS AArch64"
-            ;;
-    esac
+case "$(uname -s) $(uname -m)" in
+  "Linux x86_64"|"Linux amd64") ;;
+  *) die "only Linux x86_64 is supported, this is $(uname -s) $(uname -m)" ;;
+esac
+for tool in bash git tar awk sed sha256sum nproc mktemp; do
+  command -v "$tool" >/dev/null 2>&1 || die "the command '$tool' is needed and was not found"
+done
+# the paths are written into the two command files between single quotes
+case "$ROOT$BIN" in *\'*) die "RUX_HOME and RUL_INSTALL_DIR must not contain a single quote" ;; esac
+case $ROOT in /*) ;; *) ROOT=$(pwd)/$ROOT ;; esac
+# an existing RUX_HOME is replaced only when an earlier run of this script made it
+if [ -e "$ROOT" ] && [ ! -f "$ROOT/$MARK" ]; then
+  die "$ROOT exists and was not made by this installer: move it away or set RUX_HOME"
 fi
 
-if [ -n "$TARBALL" ] && command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
-    if [ -n "${RUL_RELEASE_BASE_URL:-}" ]; then
-        BASE_URL="${RUL_RELEASE_BASE_URL%/}"
-    elif [ "$VERSION" = "latest" ]; then
-        BASE_URL="https://github.com/${REPO}/releases/latest/download"
-    else
-        BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
-    fi
+NEW=$ROOT.new.$$
+trap 'rm -rf "$NEW"' EXIT
+mkdir -p "$NEW"
 
-    TARBALL_URL="${BASE_URL}/${TARBALL}"
-    SHA256_URL="${TARBALL_URL}.sha256"
-
-    TMP_DIR="$(mktemp -d)"
-    trap 'rm -rf "$TMP_DIR" "$INSTALL_DIR/.rul.tmp.$$" "$INSTALL_DIR/.rul-bench.tmp.$$"' EXIT
-
-    if curl -fsSL "$TARBALL_URL" -o "$TMP_DIR/$TARBALL" 2>/dev/null; then
-        if curl -fsSL "$SHA256_URL" -o "$TMP_DIR/${TARBALL}.sha256" 2>/dev/null; then
-            if command -v sha256sum >/dev/null 2>&1; then
-                (cd "$TMP_DIR" && sha256sum -c "${TARBALL}.sha256" >/dev/null) || {
-                    echo "Error: SHA-256 checksum verification failed for ${TARBALL}." >&2
-                    exit 1
-                }
-            elif command -v shasum >/dev/null 2>&1; then
-                (cd "$TMP_DIR" && shasum -a 256 -c "${TARBALL}.sha256" >/dev/null) || {
-                    echo "Error: SHA-256 checksum verification failed for ${TARBALL}." >&2
-                    exit 1
-                }
-            fi
-        fi
-
-        mkdir -p "$TMP_DIR/extract" "$INSTALL_DIR"
-        tar -xzf "$TMP_DIR/$TARBALL" -C "$TMP_DIR/extract"
-
-        for bin_name in rul rul-bench; do
-            if [ ! -f "$TMP_DIR/extract/$bin_name" ]; then
-                echo "Error: Release archive ${TARBALL} is missing executable '${bin_name}'." >&2
-                exit 1
-            fi
-            tmp_bin="$INSTALL_DIR/.${bin_name}.tmp.$$"
-            cp "$TMP_DIR/extract/$bin_name" "$tmp_bin"
-            chmod 0755 "$tmp_bin"
-            mv -f "$tmp_bin" "$INSTALL_DIR/$bin_name"
-        done
-
-        echo "==> Installed prebuilt ${ARCH_LABEL} binaries to $INSTALL_DIR (Zero Rust/Cargo required):"
-        echo "      $INSTALL_DIR/rul"
-        echo "      $INSTALL_DIR/rul-bench"
-        echo "==> Try creating a pure Rul project anywhere:"
-        echo "      rul new hello_rul && cd hello_rul && rul run"
-        exit 0
-    fi
-fi
-
-if command -v cargo >/dev/null 2>&1; then
-    cargo install --git "$REPO_URL" --bins --force
-    echo "==> Installed from source via cargo: rul, rul-bench"
-    echo "==> Try creating a pure Rul project anywhere:"
-    echo "      rul new hello_rul && cd hello_rul && rul run"
+SRC=
+case $0 in
+  */install.sh|install.sh)
+    here=$(cd "$(dirname "$0")" && pwd)
+    if [ -f "$here/rux/bootstrap.sh" ] && [ -e "$here/.git" ]; then SRC=$here; fi ;;
+esac
+if [ -n "$SRC" ]; then
+  echo "==> Copying the committed tree of $SRC"
+  git -C "$SRC" archive --format=tar HEAD > "$NEW/tree.tar"
+  tar -xf "$NEW/tree.tar" -C "$NEW"
+  rm "$NEW/tree.tar"
 else
-    echo "Error: Could not download prebuilt binary for ${OS}/${ARCH} and cargo was not found." >&2
-    exit 1
+  echo "==> Cloning $REPO ($REF)"
+  git clone --quiet --depth 1 --branch "$REF" "$REPO" "$NEW"
 fi
+[ -f "$NEW/rux/bootstrap.sh" ] || die "this tree has no rux/bootstrap.sh (is RUX_REF right?)"
+
+echo "==> Building the tools (a few minutes)"
+bash "$NEW/rux/bootstrap.sh"
+[ -x "$NEW/rux/build/rul" ] && [ -x "$NEW/rux/build/ruxc" ] || die "the build did not make rul and ruxc (is RUX_REF right?)"
+: > "$NEW/$MARK"
+
+rm -rf "$ROOT"
+mv "$NEW" "$ROOT"
+
+# not links: each tool finds the others and the standard library from the path it is started by
+mkdir -p "$BIN"
+for name in rul ruxc; do
+  printf '#!/bin/sh\nexec '\''%s/rux/build/%s'\'' "$@"\n' "$ROOT" "$name" > "$BIN/.$name.tmp.$$"
+  chmod 0755 "$BIN/.$name.tmp.$$"
+  mv -f "$BIN/.$name.tmp.$$" "$BIN/$name"
+done
+
+echo "==> Installed: $BIN/rul and $BIN/ruxc (tree and tools in $ROOT)"
+case ":$PATH:" in
+  *":$BIN:"*) ;;
+  *) echo "==> $BIN is not in PATH: add it, for example: export PATH=\"$BIN:\$PATH\"" ;;
+esac
+echo "==> Try: rul new hello && cd hello && rul run"
