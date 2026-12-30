@@ -1,4 +1,5 @@
 #!/bin/bash
+# Usage: bash rux/check_employee_rules.sh, or rux/check_employee_rules.sh (bash, not sh: it uses bash syntax).
 R=$(cd "$(dirname "$0")/.." && pwd)
 B=$R/rux/build
 A=${APP:-$R/examples/employee}

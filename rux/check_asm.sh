@@ -1,5 +1,5 @@
 #!/bin/sh
-# rux/check_asm.sh FILE...: assemble each .rul with the Rul assembler (rux/build/asm) and
+# rux/check_asm.sh [FILE...] (default rux/tests/asm/*.rul): assemble each .rul with the Rul assembler (rux/build/asm) and
 # compare with the frozen Rust output in rux/golden/asm: byte-exact .rl, or the size and hash in the
 # header of the .inspect dump, or an empty .rustfail marker where Rust rejects the source (asm must reject too).
 # A source with none of these is NOGOLDEN (fail). No Rust needed.
@@ -14,6 +14,7 @@ hash_of() { # file -> "0x" + the 8 header bytes at offset 8, most significant fi
   r=""; for b in $h; do r="$b$r"; done
   echo "0x$r"
 }
+[ $# -gt 0 ] || set -- "$R"/rux/tests/asm/*.rul
 for f in "$@"; do
   [ -f "$f" ] || { echo "missing $f"; fail=$((fail+1)); continue; }
   p=$(cd "$(dirname "$f")" && pwd)/$(basename "$f")

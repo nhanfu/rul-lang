@@ -1,4 +1,5 @@
 #!/bin/bash
+# Usage: bash rux/check_issue.sh, or rux/check_issue.sh (bash, not sh: it uses bash syntax).
 # rux/check_issue.sh: compare the Rux port of `rul report-issue` (rux/issue/parts/*.rux, joined)
 # with the Rust oracle recorded in rux/golden/issue (see rux/golden/issue/regen.sh).
 # The port is built with rux/build/rulc (no Rust). A missing toolchain or port exits 1 or 2.
