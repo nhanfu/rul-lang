@@ -44,7 +44,7 @@ async function corpus() {
   const ruxWrong = wrong.filter((w) => w.includes(".rux:")), rulWrong = wrong.filter((w) => w.includes(".rul:"));
   check(`the Rux grammar splits ${sum("rux")} files (${sum("tokens")} tokens) as rux --tokens does`,
     !ruxWrong.length && sum("rux") > 2000, `${ruxWrong.length} files\n${ruxWrong.slice(0, 12).join("\n")}`);
-  check(`rux splits all but ${skipped.length} files`, skipped.length === 3, skipped.join(" "));
+  check(`rux splits all but ${skipped.length} files`, skipped.length === 1, skipped.join(" "));
   check(`the first word of ${sum("lines")} lines in ${sum("rul")} valid Rul files is a directive, an opcode or a name`,
     !rulWrong.length && sum("rul") > 500, `${rulWrong.length} files\n${rulWrong.slice(0, 12).join("\n")}`);
 }
