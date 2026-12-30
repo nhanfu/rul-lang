@@ -1,0 +1,3120 @@
+# A C/C++ preprocessor that prints what `ftlc -E` prints (src/front/preprocessed_text.cpp and the expander of
+# src/front/preprocess.cpp). See doc/design/ftlc-pp.md.
+#
+#   pp [--predef FILE] [-I DIR] [-D NAME[=VALUE]] FILE
+#
+# --predef names a file of `#define` lines (the output of `ftlc -E -dM` on an empty file); it is read before FILE.
+#
+# Memory is in fixed arenas. A token is a record; lists of tokens are chains through `next`. Tokens of files (and so of
+# macro bodies) stay; tokens made while expanding are reused once the output has taken them.
+
+use zig.string_map as smap { StringMap }
+use zig.bytes as bytes { Bytes }
+use zig.u64 as u64m
+
+cap STDIO|FS_READ|DIVERGE
+
+const NTOK = 1048576
+const NTEXT = 16777216
+const NOUT = 16777216
+const NSEQ = 1048576
+const NMAC = 131072
+const NARG = 65536
+const NINC = 201
+const NFILE = 4096
+const NSPL = 1048576
+
+# token kinds
+const K_ID = 1
+const K_NUM = 2
+const K_STR = 3
+const K_CHR = 4
+const K_PUNC = 5
+const K_OTHER = 6
+const K_ENDM = 7
+const K_BAR = 8
+const K_PRAGMA = 9
+const K_PM = 10
+
+# flags
+const F_SP = 1
+const F_LS = 2
+const F_BL = 4
+const F_NOEXP = 8
+
+# builtin macros
+const B_LINE = 1
+const B_FILE = 2
+const B_COUNTER = 3
+const B_LEVEL = 4
+const B_DEFINED = 5
+const B_HAS_INCLUDE = 6
+
+# globals
+const G_NTOK = 0
+const G_PERSIST = 1
+const G_NTEXT = 2
+const G_NOUT = 3
+const G_PEND = 4
+const G_DEPTH = 5
+const G_CARRY = 6
+const G_NSEQ = 7
+const G_NMAC = 8
+const G_NARG = 9
+const G_NINC = 10
+const G_NCOND = 11
+const G_COUNTER = 12
+const G_NINCL = 13
+const G_CURLINE = 14
+const G_CUROFF = 15
+const G_CURLEN = 16
+const G_LSTART = 17
+const G_RESYNC = 18
+const G_HASPREV = 19
+const G_PKIND = 20
+const G_PFOFF = 21
+const G_PLINE = 22
+const G_PCOL = 23
+const G_PLAST = 24
+const G_FIRSTAT = 25
+const G_FIRSTLINE = 26
+const G_FIRSTOFF = 27
+const G_FIRSTLEN = 28
+const G_HAVEFIRST = 29
+const G_EV = 30
+const G_EU = 31
+const G_EP = 32
+const G_QUIET = 33
+const G_NFILE = 34
+const G_NSPL = 35
+const G_NINCB = 36
+const G_NDIR = 37
+const G_MAINOFF = 38
+const G_MAINLEN = 39
+const G_PREV_PFLEN = 40
+const G_NARG_AT = 41
+const G_OUTN = 42
+
+struct Tok {
+  k: i64,
+  off: i64,
+  len: i64,
+  foff: i64,
+  flen: i64,
+  line: i64,
+  col: i64,
+  fl: i64,
+  next: i64,
+  aux: i64
+}
+
+struct Mac {
+  isfn: i64,
+  variadic: i64,
+  nparams: i64,
+  bs: i64,
+  be: i64,
+  disabled: i64,
+  builtin: i64,
+  vaopt: i64
+}
+
+struct Arg {
+  raw: i64,
+  exp: i64,
+  done: i64,
+  nraw: i64,
+  cline: i64,
+  ccol: i64
+}
+
+struct Src {
+  cur: i64,
+  end: i64,
+  poff: i64,
+  plen: i64,
+  cond: i64
+}
+
+arena tk: Tok slot 1 len 1048576
+arena text: u8 slot 2 len 16777216
+arena out: u8 slot 3 len 16777216
+arena raw: u8 slot 4 len 16777216
+arena g: i64 slot 5 len 64
+arena seq: i64 slot 6 len 1048576
+arena macs: Mac slot 7 len 131072
+arena args: Arg slot 8 len 65536
+arena inc: Src slot 9 len 201
+arena path: u8 slot 10 len 8192
+arena spl: i64 slot 11 len 1048576
+arena incb: u8 slot 12 len 1048576
+arena dirs: i64 slot 13 len 128
+arena err: u8 slot 14 len 4096
+arena macros: StringMap<i64>
+arena once: StringMap<i64>
+arena listed: StringMap<i64>
+arena key: Bytes<u8>
+
+data d0 {
+E_TOK = "too many tokens"
+E_TEXT = "out of text memory"
+E_OUT = "the output is too long"
+E_DEEP = "expansion or include nesting is too deep"
+E_MAC = "too many macros"
+E_ARGS = "wrong number of macro arguments"
+E_OPEN = "cannot open the file"
+E_INCL = "file not found"
+E_UNTERM = "unterminated macro call or conditional"
+E_DIR = "bad preprocessor directive"
+E_EXPR = "bad #if expression"
+E_PASTE = "## does not give one token"
+E_NAME = "a name or path longer than 4096 bytes"
+E_ERROR = "#error"
+E_USAGE = "usage: pp [--predef FILE] [-I DIR] [-D NAME[=VALUE]] FILE"
+P_PREFIX = "pp: "
+W_DEFINE = "define"
+W_UNDEF = "undef"
+W_INCLUDE = "include"
+W_IF = "if"
+W_IFDEF = "ifdef"
+W_IFNDEF = "ifndef"
+W_ELIF = "elif"
+W_ELIFDEF = "elifdef"
+W_ELIFNDEF = "elifndef"
+W_ELSE = "else"
+W_ENDIF = "endif"
+W_LINE = "line"
+W_PRAGMA = "pragma"
+W_ONCE = "once"
+W_ERROR = "error"
+W_WARNING = "warning"
+W_DEFINED = "defined"
+W_VAARGS = "__VA_ARGS__"
+W_VAOPT = "__VA_OPT__"
+W_LINEM = "__LINE__"
+W_FILEM = "__FILE__"
+W_COUNTER = "__COUNTER__"
+W_LEVEL = "__INCLUDE_LEVEL__"
+W_HASINC = "__has_include"
+W_TRUE = "true"
+W_FALSE = "false"
+W_HASH = "#"
+W_HASH2 = "%:"
+W_LP = "("
+W_RP = ")"
+W_COMMA = ","
+W_LT = "<"
+W_GT = ">"
+W_QUEST = "?"
+W_COLON = ":"
+W_PRAGMAOUT = "#pragma "
+W_INCOUT = "#include <"
+W_ZERO = "0"
+W_ONE = "1"
+W_EMPTY = ""
+O_PREDEF = "--predef"
+O_I = "-I"
+O_D = "-D"
+# the punctuators of 4, 3 and 2 bytes; each group is a run of entries of its length
+P4 = "%:%:"
+P3 = "<<=>>=...->*<=>"
+P2 = "::->++--<<>><=>===!=&&||+=-=*=/=%=&=^=|=.*<::><%%>%:"
+JOIN = "++--+=-=->*=/=%=<<<=<:<%>>>===!=&&&=|||=^=::##%>%::>../*//"
+}
+
+fn err_put(w: i64, c: i64) -> i64 {
+  if 0 <= w {
+    if w < 4096 {
+      err[w] = truncate_u8(c)
+      return w + 1
+    }
+  }
+  return w
+}
+
+fn die(off: i64, n: i64) -> i64 {
+  var w = 0
+  var i = 0
+  while i < "P_PREFIX.len" {
+    w = err_put(w, dch("P_PREFIX.off" + i))
+    i += 1
+  }
+  let top = g[G_NINC] - 1
+  if 0 <= top && top < 201 {
+    let po = inc[top].poff
+    let pl = inc[top].plen
+    var j = 0
+    while j < pl && j < 1000 {
+      w = err_put(w, tch(po + j))
+      j += 1
+    }
+    w = err_put(w, 58)
+    w = err_put(w, 32)
+  }
+  i = 0
+  while i < n && i < 200 {
+    w = err_put(w, dch(off + i))
+    i += 1
+  }
+  w = err_put(w, 10)
+  if 0 <= w && w <= 4096 {
+    let r = sys_write(2, err, 0, w)
+  }
+  sys_exit(1)
+}
+
+fn tch(i: i64) -> i64 {
+  if 0 <= i && i < 16777216 {
+    return i64(text[i])
+  }
+  return 0
+}
+
+fn dch(i: i64) -> i64 {
+  if 0 <= i && i < len(d0) {
+    return i64(d0[i])
+  }
+  return 0
+}
+
+fn put_text(c: i64) -> i64 {
+  let n = g[G_NTEXT]
+  if 0 <= n && n < 16777216 {
+    text[n] = truncate_u8(c)
+    g[G_NTEXT] = n + 1
+    return 0
+  }
+  die("E_TEXT.off", "E_TEXT.len")
+  return 0
+}
+
+fn copy_text(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n {
+    put_text(tch(off + i))
+    i += 1
+  }
+  return 0
+}
+
+fn const_text(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n {
+    put_text(dch(off + i))
+    i += 1
+  }
+  return 0
+}
+
+# the text at [off, off+n) is the constant at [c, c+cn)
+fn is_word(off: i64, n: i64, c: i64, cn: i64) -> i64 {
+  if n != cn {
+    return 0
+  }
+  var i = 0
+  while i < n {
+    if tch(off + i) != dch(c + i) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+fn text_eq(a: i64, an: i64, b: i64, bn: i64) -> i64 {
+  if an != bn {
+    return 0
+  }
+  if a == b {
+    return 1
+  }
+  var i = 0
+  while i < an {
+    if tch(a + i) != tch(b + i) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+fn mk_key(off: i64, n: i64) -> i64 {
+  if 4096 < n {
+    die("E_NAME.off", "E_NAME.len")
+  }
+  bytes::clear(key)
+  var i = 0
+  while i < n {
+    bytes::push(key, truncate_u8(tch(off + i)))
+    i += 1
+  }
+  return 0
+}
+
+# ---- tokens
+
+fn new_tok() -> i64 {
+  let n = g[G_NTOK]
+  if 0 <= n && n < 1048576 {
+    g[G_NTOK] = n + 1
+    tk[n].k = 0
+    tk[n].off = 0
+    tk[n].len = 0
+    tk[n].foff = 0
+    tk[n].flen = 0
+    tk[n].line = 0
+    tk[n].col = 0
+    tk[n].fl = 0
+    tk[n].next = 0 - 1
+    tk[n].aux = 0
+    return n
+  }
+  die("E_TOK.off", "E_TOK.len")
+  return 0
+}
+
+fn kind(t: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    return tk[t].k
+  }
+  return 0
+}
+
+fn flags(t: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    return tk[t].fl
+  }
+  return 0
+}
+
+fn set_flags(t: i64, v: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    tk[t].fl = v
+  }
+  return 0
+}
+
+fn set_space(t: i64, on: i64) -> i64 {
+  let f = flags(t)
+  if on != 0 {
+    set_flags(t, f | F_SP)
+  } else {
+    set_flags(t, f & (0 - 2))
+  }
+  return 0
+}
+
+fn next_of(t: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    return tk[t].next
+  }
+  return 0 - 1
+}
+
+fn set_next(t: i64, v: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    tk[t].next = v
+  }
+  return 0
+}
+
+fn aux(t: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    return tk[t].aux
+  }
+  return 0
+}
+
+fn set_aux(t: i64, v: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    tk[t].aux = v
+  }
+  return 0
+}
+
+fn toff(t: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    return tk[t].off
+  }
+  return 0
+}
+
+fn tlen(t: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    return tk[t].len
+  }
+  return 0
+}
+
+fn line_of(t: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    return tk[t].line
+  }
+  return 0
+}
+
+fn copy_tok(t: i64) -> i64 {
+  let n = new_tok()
+  if 0 <= t && t < 1048576 && 0 <= n && n < 1048576 {
+    tk[n].k = tk[t].k
+    tk[n].off = tk[t].off
+    tk[n].len = tk[t].len
+    tk[n].foff = tk[t].foff
+    tk[n].flen = tk[t].flen
+    tk[n].line = tk[t].line
+    tk[n].col = tk[t].col
+    tk[n].fl = tk[t].fl
+    tk[n].aux = tk[t].aux
+  }
+  return n
+}
+
+# t takes the position of `at`
+fn set_pos(t: i64, at: i64) -> i64 {
+  if 0 <= t && t < 1048576 && 0 <= at && at < 1048576 {
+    tk[t].foff = tk[at].foff
+    tk[t].flen = tk[at].flen
+    tk[t].line = tk[at].line
+    tk[t].col = tk[at].col
+    tk[t].fl = (tk[t].fl & (0 - 7)) | (tk[at].fl & F_BL)
+  }
+  return 0
+}
+
+fn set_text(t: i64, k: i64, off: i64, n: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    tk[t].k = k
+    tk[t].off = off
+    tk[t].len = n
+  }
+  return 0
+}
+
+fn tok_is(t: i64, c: i64, cn: i64) -> i64 {
+  return is_word(toff(t), tlen(t), c, cn)
+}
+
+fn is_punc(t: i64, c: i64, cn: i64) -> i64 {
+  if kind(t) != K_PUNC {
+    return 0
+  }
+  return tok_is(t, c, cn)
+}
+
+fn is_hash(t: i64) -> i64 {
+  return is_punc(t, "W_HASH.off", "W_HASH.len") | is_punc(t, "W_HASH2.off", "W_HASH2.len")
+}
+
+# ---- lexer
+
+fn is_digit(c: i64) -> bool {
+  return c >= 48 && c <= 57
+}
+
+fn is_idstart(c: i64) -> bool {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || c == 36 || c >= 128
+}
+
+fn is_idc(c: i64) -> bool {
+  return is_idstart(c) || is_digit(c)
+}
+
+fn is_blank(c: i64) -> bool {
+  return c == 32 || c == 9 || c == 13 || c == 12 || c == 11 || c == 10
+}
+
+# the byte at i of the file being lexed, 0 past its end
+fn at(i: i64, e: i64) -> i64 {
+  if i < e {
+    return tch(i)
+  }
+  return 0
+}
+
+fn punct_len(i: i64, e: i64) -> i64 {
+  var n = 4
+  while 1 < n {
+    var base = "P4.off"
+    var total = "P4.len"
+    if n == 3 {
+      base = "P3.off"
+      total = "P3.len"
+    }
+    if n == 2 {
+      base = "P2.off"
+      total = "P2.len"
+    }
+    var p = 0
+    while p < total {
+      var same = 1
+      var j = 0
+      while j < n {
+        if at(i + j, e) != dch(base + p + j) {
+          same = 0
+        }
+        j += 1
+      }
+      if same == 1 {
+        return n
+      }
+      p += n
+    }
+    n -= 1
+  }
+  return 1
+}
+
+# the end of a quoted literal that starts at the quote i; the line end when it is not closed
+fn quoted(i: i64, e: i64) -> i64 {
+  let q = at(i, e)
+  var j = i + 1
+  while j < e {
+    let c = at(j, e)
+    if c == 10 {
+      return j
+    }
+    if c == 92 {
+      j += 2
+    } else if c == q {
+      return j + 1
+    } else {
+      j += 1
+    }
+  }
+  return e
+}
+
+# the end of a raw string literal whose quote is at i
+fn raw_string(i: i64, e: i64) -> i64 {
+  var j = i + 1
+  while j < e && at(j, e) != 40 {
+    j += 1
+  }
+  let dl = j - (i + 1)
+  j += 1
+  while j < e {
+    if at(j, e) == 41 {
+      var same = 1
+      var m = 0
+      while m < dl && m < 32 {
+        if at(j + 1 + m, e) != at(i + 1 + m, e) {
+          same = 0
+        }
+        m += 1
+      }
+      if same == 1 {
+        if at(j + 1 + dl, e) == 34 {
+          return j + 2 + dl
+        }
+      }
+    }
+    j += 1
+  }
+  return e
+}
+
+fn suffix_end(i: i64, e: i64) -> i64 {
+  var j = i
+  if is_idstart(at(j, e)) {
+    while j < e && is_idc(at(j, e)) {
+      j += 1
+    }
+  }
+  return j
+}
+
+# lex(s, e, name): the tokens of the cleaned text [s, e) of the file whose name is the text span `name` (packed
+# off * 65536 + len). g[G_NSPL] splice offsets are in spl. The result is the first token; they are consecutive.
+fn lex(s: i64, e: i64, name: i64) -> i64 {
+  let first = g[G_NTOK]
+  var i = s
+  var line = 1
+  var lstart = s
+  var sp = 1
+  var ls = 1
+  var bl = 1
+  var k = 0
+  var held = 0
+  let nspl = g[G_NSPL]
+  while i < e {
+    # a logical line keeps the number of its first line; the lines joined to it are counted at its end
+    while k < nspl && spl_at(k) <= i {
+      held += 1
+      k += 1
+    }
+    let c = at(i, e)
+    let c1 = at(i + 1, e)
+    if c == 10 {
+      line += 1 + held
+      held = 0
+      i += 1
+      lstart = i
+      sp = 1
+      ls = 1
+      bl = 1
+    } else if is_blank(c) {
+      i += 1
+      sp = 1
+      bl = 1
+    } else if c == 47 && c1 == 47 {
+      while i < e && at(i, e) != 10 {
+        i += 1
+      }
+      sp = 1
+      bl = 0
+    } else if c == 47 && c1 == 42 {
+      i += 2
+      var done = 0
+      while i < e && done == 0 {
+        if at(i, e) == 42 && at(i + 1, e) == 47 {
+          done = 1
+          i += 2
+        } else {
+          while k < nspl && spl_at(k) <= i {
+            held += 1
+            k += 1
+          }
+          if at(i, e) == 10 {
+            line += 1 + held
+            held = 0
+            lstart = i + 1
+          }
+          i += 1
+        }
+      }
+      sp = 1
+      bl = 0
+    } else {
+      var j = i + 1
+      var tkind = K_PUNC
+      var quote = 0
+      if is_digit(c) || (c == 46 && is_digit(c1)) {
+        tkind = K_NUM
+        var more = 1
+        while j < e && more == 1 {
+          let n0 = at(j, e)
+          let n1 = at(j + 1, e)
+          if (n0 == 101 || n0 == 69 || n0 == 112 || n0 == 80) && (n1 == 43 || n1 == 45) {
+            j += 2
+          } else if is_idc(n0) || n0 == 46 {
+            j += 1
+          } else if n0 == 39 && is_idc(n1) {
+            j += 2
+          } else {
+            more = 0
+          }
+        }
+      } else if is_idstart(c) {
+        tkind = K_ID
+        while j < e && is_idc(at(j, e)) {
+          j += 1
+        }
+        let n = j - i
+        let q = at(j, e)
+        if (q == 34 || q == 39) && n <= 3 {
+          # u8 u U L R uR u8R UR LR
+          let last = at(j - 1, e)
+          var israw = 0
+          var pl = n
+          if last == 82 {
+            israw = 1
+            pl = n - 1
+          }
+          let pre = pl == 0 || (pl == 1 && (c == 117 || c == 85 || c == 76)) || (pl == 2 && c == 117 && c1 == 56)
+          if pre {
+            if israw == 0 {
+              quote = j
+            } else if q == 34 {
+              j = suffix_end(raw_string(j, e), e)
+              tkind = K_STR
+            }
+          }
+        }
+      } else if c == 34 || c == 39 {
+        quote = i
+      } else {
+        j = i + punct_len(i, e)
+        if c == 92 || c == 64 || c == 96 {
+          tkind = K_OTHER
+        }
+      }
+      if 0 < quote {
+        tkind = K_STR
+        if at(quote, e) == 39 {
+          tkind = K_CHR
+        }
+        j = suffix_end(quoted(quote, e), e)
+      }
+      if e < j {
+        j = e
+      }
+      let t = new_tok()
+      set_text(t, tkind, i, j - i)
+      if 0 <= t && t < 1048576 {
+        tk[t].foff = name / 65536
+        tk[t].flen = name % 65536
+        tk[t].line = line
+        tk[t].col = i - lstart + 1
+        tk[t].fl = sp * F_SP + ls * F_LS + bl * F_BL
+      }
+      # a raw string may hold newlines
+      var m = i
+      while m < j {
+        if at(m, e) == 10 {
+          line += 1
+          lstart = m + 1
+        }
+        m += 1
+      }
+      i = j
+      sp = 0
+      ls = 0
+      bl = 0
+    }
+  }
+  return first
+}
+
+fn spl_at(k: i64) -> i64 {
+  if 0 <= k && k < 1048576 {
+    return spl[k]
+  }
+  return 0
+}
+
+fn raw_at(i: i64, n: i64) -> i64 {
+  if i < n {
+    if 0 <= i {
+      if i < 16777216 {
+        return i64(raw[i])
+      }
+    }
+  }
+  return 0
+}
+
+# clean(n): raw[0, n) goes to the text without backslash-newlines; the places where one was are in spl
+fn clean(n: i64) -> i64 {
+  var i = 0
+  g[G_NSPL] = 0
+  while i < n {
+    let c = raw_at(i, n)
+    let c1 = raw_at(i + 1, n)
+    let c2 = raw_at(i + 2, n)
+    if c == 92 && (c1 == 10 || (c1 == 13 && c2 == 10)) {
+      let k = g[G_NSPL]
+      if 0 <= k && k < 1048576 {
+        spl[k] = g[G_NTEXT]
+        g[G_NSPL] = k + 1
+      }
+      i += 2
+      if c1 == 13 {
+        i += 1
+      }
+    } else {
+      put_text(c)
+      i += 1
+    }
+  }
+  return 0
+}
+
+# ---- files
+
+# open_path(off, n): the descriptor of the file named by the text span, negative when there is none
+fn open_path(off: i64, n: i64) -> i64 {
+  if 8000 < n || n < 0 {
+    die("E_NAME.off", "E_NAME.len")
+  }
+  var i = 0
+  while i < n {
+    if 0 <= i && i < 8192 {
+      path[i] = truncate_u8(tch(off + i))
+    }
+    i += 1
+  }
+  if 0 <= n && n <= 8000 {
+    return sys_open_at(AT_FDCWD, path, 0, n, 0, 0)
+  }
+  return 0 - 1
+}
+
+fn read_raw(fd: i64) -> i64 {
+  var n = 0
+  var more = 1
+  while more == 1 {
+    var got = 0
+    if 0 <= n && n <= 16777216 - 65536 {
+      got = sys_read(fd, raw, n, 65536)
+    } else {
+      die("E_TEXT.off", "E_TEXT.len")
+    }
+    if got <= 0 {
+      more = 0
+    } else {
+      n += got
+    }
+  }
+  sys_close(fd)
+  return n
+}
+
+# push_src(first, poff, plen): the tokens from `first` up to here are read before the rest of the file below
+fn push_src(first: i64, poff: i64, plen: i64) -> i64 {
+  let d = g[G_NINC]
+  if 0 <= d && d < 200 {
+    inc[d].cur = first
+    inc[d].end = g[G_NTOK]
+    inc[d].poff = poff
+    inc[d].plen = plen
+    inc[d].cond = 0
+    g[G_NINC] = d + 1
+    g[G_PERSIST] = g[G_NTOK]
+    return 0
+  }
+  die("E_DEEP.off", "E_DEEP.len")
+  return 0
+}
+
+# enter(fd, poff, plen): lex the open file and read it next
+fn enter(fd: i64, poff: i64, plen: i64) -> i64 {
+  let n = read_raw(fd)
+  let s = g[G_NTEXT]
+  clean(n)
+  let first = lex(s, g[G_NTEXT], poff * 65536 + plen)
+  return push_src(first, poff, plen)
+}
+
+fn enter_text(s: i64, name: i64, nlen: i64) -> i64 {
+  g[G_NSPL] = 0
+  let e = g[G_NTEXT]
+  let first = lex(s, e, name * 65536 + nlen)
+  return push_src(first, name, nlen)
+}
+
+fn src_cur() -> i64 {
+  let d = g[G_NINC] - 1
+  if 0 <= d && d < 201 {
+    if inc[d].cur < inc[d].end {
+      return inc[d].cur
+    }
+  }
+  return 0 - 1
+}
+
+fn src_advance() -> i64 {
+  let d = g[G_NINC] - 1
+  if 0 <= d && d < 201 {
+    inc[d].cur = inc[d].cur + 1
+  }
+  return 0
+}
+
+# the next token of the current file when it is still on the directive line, else -1
+fn line_next() -> i64 {
+  let t = src_cur()
+  if t < 0 {
+    return 0 - 1
+  }
+  if (flags(t) & F_LS) != 0 {
+    return 0 - 1
+  }
+  src_advance()
+  return t
+}
+
+fn line_peek() -> i64 {
+  let t = src_cur()
+  if t < 0 {
+    return 0 - 1
+  }
+  if (flags(t) & F_LS) != 0 {
+    return 0 - 1
+  }
+  return t
+}
+
+fn skip_line() -> i64 {
+  var t = line_next()
+  while 0 <= t {
+    t = line_next()
+  }
+  return 0
+}
+
+# ---- macros
+
+fn lookup(off: i64, n: i64) -> i64 {
+  mk_key(off, n)
+  if smap::get(macros, key) == 1 {
+    return macros.value - 1
+  }
+  return 0 - 1
+}
+
+fn new_mac(off: i64, n: i64) -> i64 {
+  let m = g[G_NMAC]
+  if 0 <= m && m < 131072 {
+    g[G_NMAC] = m + 1
+    macs[m].isfn = 0
+    macs[m].variadic = 0
+    macs[m].nparams = 0
+    macs[m].bs = 0
+    macs[m].be = 0
+    macs[m].disabled = 0
+    macs[m].builtin = 0
+    macs[m].vaopt = 0
+    mk_key(off, n)
+    smap::put(macros, key, m + 1)
+    return m
+  }
+  die("E_MAC.off", "E_MAC.len")
+  return 0
+}
+
+fn undef(off: i64, n: i64) -> i64 {
+  mk_key(off, n)
+  smap::put(macros, key, 0)
+  return 0
+}
+
+fn m_isfn(m: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    return macs[m].isfn
+  }
+  return 0
+}
+
+fn m_variadic(m: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    return macs[m].variadic
+  }
+  return 0
+}
+
+fn m_nparams(m: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    return macs[m].nparams
+  }
+  return 0
+}
+
+fn m_bs(m: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    return macs[m].bs
+  }
+  return 0
+}
+
+fn m_be(m: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    return macs[m].be
+  }
+  return 0
+}
+
+fn m_disabled(m: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    return macs[m].disabled
+  }
+  return 0
+}
+
+fn set_disabled(m: i64, v: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    macs[m].disabled = v
+  }
+  return 0
+}
+
+fn m_builtin(m: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    return macs[m].builtin
+  }
+  return 0
+}
+
+fn m_vaopt(m: i64) -> i64 {
+  if 0 <= m && m < 131072 {
+    return macs[m].vaopt
+  }
+  return 0
+}
+
+fn builtin(off: i64, n: i64, b: i64) -> i64 {
+  let s = g[G_NTEXT]
+  const_text(off, n)
+  let m = new_mac(s, n)
+  if 0 <= m && m < 131072 {
+    macs[m].builtin = b
+  }
+  return 0
+}
+
+# the parameter names of the macro being defined are the tokens pstart, pstart + 2, ... are not consecutive in general,
+# so their token numbers are kept in seq above g[G_NSEQ]
+fn seq_at(i: i64) -> i64 {
+  if 0 <= i && i < 1048576 {
+    return seq[i]
+  }
+  return 0 - 1
+}
+
+fn seq_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 1048576 {
+    seq[i] = v
+    return 0
+  }
+  die("E_TOK.off", "E_TOK.len")
+  return 0
+}
+
+fn seq_push(v: i64) -> i64 {
+  let n = g[G_NSEQ]
+  seq_set(n, v)
+  g[G_NSEQ] = n + 1
+  return 0
+}
+
+fn do_define() -> i64 {
+  let name = line_next()
+  if kind(name) != K_ID {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  let m = new_mac(toff(name), tlen(name))
+  var isfn = 0
+  var variadic = 0
+  var vaopt = 0
+  let base = g[G_NSEQ]
+  var t = line_peek()
+  if 0 <= t {
+    if is_punc(t, "W_LP.off", "W_LP.len") == 1 && (flags(t) & F_SP) == 0 {
+      isfn = 1
+      src_advance()
+      var more = 1
+      while more == 1 {
+        let p = line_next()
+        if p < 0 {
+          die("E_DIR.off", "E_DIR.len")
+        }
+        if is_punc(p, "W_RP.off", "W_RP.len") == 1 {
+          more = 0
+        } else if kind(p) == K_ID {
+          seq_push(p)
+        } else if tlen(p) == 3 {
+          variadic = 1
+          # `...` stands for __VA_ARGS__; `name...` names the variable arguments
+          if 0 <= line_back(p) {
+            if kind(line_back(p)) != K_ID {
+              seq_push(0 - 1)
+            }
+          }
+        }
+      }
+    }
+  }
+  let np = g[G_NSEQ] - base
+  var bs = 0
+  var be = 0
+  var n = line_next()
+  var have = 0
+  while 0 <= n {
+    if have == 0 {
+      bs = n
+      have = 1
+    }
+    be = n + 1
+    if kind(n) == K_ID {
+      var i = 0
+      while i < np {
+        let p = seq_at(base + i)
+        if p < 0 {
+          if tok_is(n, "W_VAARGS.off", "W_VAARGS.len") == 1 {
+            set_aux(n, i + 1)
+          }
+        } else if text_eq(toff(n), tlen(n), toff(p), tlen(p)) == 1 {
+          set_aux(n, i + 1)
+        }
+        i += 1
+      }
+      if tok_is(n, "W_VAOPT.off", "W_VAOPT.len") == 1 {
+        vaopt = 1
+      }
+    }
+    n = line_next()
+  }
+  g[G_NSEQ] = base
+  if 0 <= m && m < 131072 {
+    macs[m].isfn = isfn
+    macs[m].variadic = variadic
+    macs[m].nparams = np
+    macs[m].bs = bs
+    macs[m].be = be
+    macs[m].vaopt = vaopt
+  }
+  return 0
+}
+
+fn line_back(t: i64) -> i64 {
+  return t - 1
+}
+
+# ---- expansion
+
+fn push_pending(head: i64, tail: i64) -> i64 {
+  set_next(tail, g[G_PEND])
+  g[G_PEND] = head
+  return 0
+}
+
+fn marker(k: i64, m: i64) -> i64 {
+  let t = new_tok()
+  set_text(t, k, 0, 0)
+  set_aux(t, m)
+  return t
+}
+
+# paint(t): a name of a macro that is being expanded is not expanded later either
+fn paint(t: i64) -> i64 {
+  if kind(t) != K_ID || (flags(t) & F_NOEXP) != 0 {
+    return t
+  }
+  let m = lookup(toff(t), tlen(t))
+  if m < 0 {
+    return t
+  }
+  if m_disabled(m) == 0 {
+    return t
+  }
+  let c = copy_tok(t)
+  set_flags(c, flags(c) | F_NOEXP)
+  return c
+}
+
+# raw_next(): the next token before expansion, -1 at a barrier or at the end of the input. Directives are done here.
+fn raw_next() -> i64 {
+  while 1 == 1 {
+    let p = g[G_PEND]
+    if 0 <= p {
+      g[G_PEND] = next_of(p)
+      let k = kind(p)
+      if k == K_ENDM {
+        set_disabled(aux(p), 0)
+      } else if k == K_BAR {
+        return 0 - 1
+      } else {
+        return p
+      }
+    } else {
+      let t = src_cur()
+      if t < 0 {
+        let d = g[G_NINC]
+        if d <= 0 {
+          return 0 - 1
+        }
+        if 0 < d && d <= 201 {
+          if inc[d - 1].cond != 0 {
+            die("E_UNTERM.off", "E_UNTERM.len")
+          }
+        }
+        g[G_NINC] = d - 1
+        if d == 1 {
+          return 0 - 1
+        }
+      } else if (flags(t) & F_LS) != 0 && is_hash(t) == 1 {
+        src_advance()
+        let pr = directive()
+        if 0 <= pr {
+          return pr
+        }
+      } else {
+        src_advance()
+        return t
+      }
+    }
+  }
+  return 0 - 1
+}
+
+# is `(` the next token?
+fn lparen_next() -> i64 {
+  var p = g[G_PEND]
+  while 0 <= p {
+    let k = kind(p)
+    if k == K_BAR {
+      return 0
+    }
+    if k != K_ENDM {
+      return is_punc(p, "W_LP.off", "W_LP.len")
+    }
+    p = next_of(p)
+  }
+  let t = src_cur()
+  if t < 0 {
+    return 0
+  }
+  return is_punc(t, "W_LP.off", "W_LP.len")
+}
+
+# chain_add(headtail, t): the chain is kept in two cells of seq
+fn chain_add(h: i64, t: i64) -> i64 {
+  set_next(t, 0 - 1)
+  let tail = seq_at(h + 1)
+  if tail < 0 {
+    seq_set(h, t)
+  } else {
+    set_next(tail, t)
+  }
+  seq_set(h + 1, t)
+  return 0
+}
+
+fn arg_raw(a: i64) -> i64 {
+  if 0 <= a && a < 65536 {
+    return args[a].raw
+  }
+  return 0 - 1
+}
+
+fn arg_exp(a: i64) -> i64 {
+  if 0 <= a && a < 65536 {
+    return args[a].exp
+  }
+  return 0 - 1
+}
+
+fn arg_done(a: i64) -> i64 {
+  if 0 <= a && a < 65536 {
+    return args[a].done
+  }
+  return 0
+}
+
+fn arg_count(a: i64) -> i64 {
+  if 0 <= a && a < 65536 {
+    return args[a].nraw
+  }
+  return 0
+}
+
+fn arg_new() -> i64 {
+  let a = g[G_NARG]
+  if 0 <= a && a < 65536 {
+    args[a].raw = 0 - 1
+    args[a].exp = 0 - 1
+    args[a].done = 0
+    args[a].nraw = 0
+    args[a].cline = 0
+    args[a].ccol = 0
+    g[G_NARG] = a + 1
+    return a
+  }
+  die("E_DEEP.off", "E_DEEP.len")
+  return 0
+}
+
+fn set_comma(a: i64, t: i64) -> i64 {
+  let l = line_of(t)
+  let c = col_of(t)
+  if 0 <= a && a < 65536 {
+    args[a].cline = l
+    args[a].ccol = c
+  }
+  return 0
+}
+
+fn arg_comma_line(a: i64) -> i64 {
+  if 0 <= a && a < 65536 {
+    return args[a].cline
+  }
+  return 0
+}
+
+fn arg_comma_col(a: i64) -> i64 {
+  if 0 <= a && a < 65536 {
+    return args[a].ccol
+  }
+  return 0
+}
+
+# collect(m): read the arguments after the name of a function-like macro; the result is the first Arg
+fn collect(m: i64) -> i64 {
+  let first = g[G_NARG]
+  var t = raw_next()
+  # the `(` itself
+  var depth = 0
+  var a = arg_new()
+  var tail = 0 - 1
+  var more = 1
+  let np = m_nparams(m)
+  let va = m_variadic(m)
+  while more == 1 {
+    t = raw_next()
+    if t < 0 {
+      die("E_UNTERM.off", "E_UNTERM.len")
+    }
+    let lp = is_punc(t, "W_LP.off", "W_LP.len")
+    let rp = is_punc(t, "W_RP.off", "W_RP.len")
+    let comma = is_punc(t, "W_COMMA.off", "W_COMMA.len")
+    var keep = 1
+    if rp == 1 && depth == 0 {
+      more = 0
+      keep = 0
+    } else if comma == 1 && depth == 0 {
+      if va == 0 || a - first < np - 1 {
+        a = arg_new()
+        # where the comma before this argument is
+        set_comma(a, t)
+        tail = 0 - 1
+        keep = 0
+      }
+    }
+    depth += lp
+    depth -= i64(rp == 1 && more == 1)
+    if keep == 1 {
+      let c = copy_tok(paint(t))
+      if (flags(c) & F_LS) != 0 {
+        set_flags(c, (flags(c) | F_SP) & (0 - 3))
+      }
+      if tail < 0 {
+        if 0 <= a && a < 65536 {
+          args[a].raw = c
+        }
+      } else {
+        set_next(tail, c)
+      }
+      tail = c
+      if 0 <= a && a < 65536 {
+        args[a].nraw = args[a].nraw + 1
+      }
+    }
+  }
+  return first
+}
+
+# the expansion of argument a on its own
+fn pre_expand(a: i64) -> i64 {
+  if arg_done(a) != 0 {
+    return 0
+  }
+  let bar = marker(K_BAR, 0)
+  set_next(bar, g[G_PEND])
+  g[G_PEND] = bar
+  # copies of the raw tokens, ahead of the barrier
+  let h = g[G_NSEQ]
+  seq_push(0 - 1)
+  seq_push(0 - 1)
+  var t = arg_raw(a)
+  while 0 <= t {
+    chain_add(h, copy_tok(t))
+    t = next_of(t)
+  }
+  if 0 <= seq_at(h) {
+    push_pending(seq_at(h), seq_at(h + 1))
+  }
+  seq_set(h, 0 - 1)
+  seq_set(h + 1, 0 - 1)
+  let saved = g[G_CARRY]
+  g[G_CARRY] = 0
+  g[G_DEPTH] = g[G_DEPTH] + 1
+  if 300 < g[G_DEPTH] {
+    die("E_DEEP.off", "E_DEEP.len")
+  }
+  var x = next_token()
+  while 0 <= x {
+    chain_add(h, copy_tok(x))
+    x = next_token()
+  }
+  g[G_DEPTH] = g[G_DEPTH] - 1
+  g[G_CARRY] = saved
+  if 0 <= a && a < 65536 {
+    args[a].exp = seq_at(h)
+    args[a].done = 1
+  }
+  g[G_NSEQ] = h
+  return 0
+}
+
+fn esc_byte(c: i64) -> i64 {
+  if c == 34 || c == 92 {
+    put_text(92)
+  }
+  put_text(c)
+  return 0
+}
+
+# stringify(first, at): the string literal of a chain of tokens
+fn stringify(first: i64, at_tok: i64) -> i64 {
+  let s = g[G_NTEXT]
+  put_text(34)
+  var t = first
+  var n = 0
+  while 0 <= t {
+    let k = kind(t)
+    if k != K_PM {
+      if 0 < n && (flags(t) & F_SP) != 0 {
+        put_text(32)
+      }
+      let o = toff(t)
+      let l = tlen(t)
+      var i = 0
+      while i < l {
+        if k == K_STR || k == K_CHR {
+          esc_byte(tch(o + i))
+        } else {
+          put_text(tch(o + i))
+        }
+        i += 1
+      }
+      n += 1
+    }
+    t = next_of(t)
+  }
+  put_text(34)
+  let r = copy_tok(at_tok)
+  set_text(r, K_STR, s, g[G_NTEXT] - s)
+  set_aux(r, 0)
+  return r
+}
+
+# paste(a, b): the one token that the spellings of a and b make
+fn paste(a: i64, b: i64) -> i64 {
+  let s = g[G_NTEXT]
+  copy_text(toff(a), tlen(a))
+  copy_text(toff(b), tlen(b))
+  let e = g[G_NTEXT]
+  g[G_NSPL] = 0
+  let mark = g[G_NTOK]
+  let first = lex(s, e, 0)
+  if g[G_NTOK] != mark + 1 {
+    die("E_PASTE.off", "E_PASTE.len")
+  }
+  let r = copy_tok(a)
+  set_text(r, kind(first), s, e - s)
+  set_aux(r, 0)
+  set_flags(r, flags(r) & (0 - 9))
+  return r
+}
+
+# two `#` with nothing between them at t
+fn hashhash(t: i64, be: i64) -> i64 {
+  if t + 1 < be {
+    if is_hash(t) == 1 && is_hash(t + 1) == 1 {
+      return i64(!(line_of(t + 1) == line_of(t) && col_of(t) + tlen(t) < col_of(t + 1)))
+    }
+  }
+  return 0
+}
+
+# apply_carry(i): the token at seq[i] takes the pending space
+fn apply_carry(i: i64) -> i64 {
+  let t = seq_at(i)
+  if g[G_CARRY] != 0 {
+    set_space(t, 1)
+    g[G_CARRY] = 0
+  }
+  return 0
+}
+
+# push_chain(first): copies of a chain go on seq
+fn push_chain(first: i64) -> i64 {
+  var t = first
+  while 0 <= t {
+    seq_push(copy_tok(t))
+    t = next_of(t)
+  }
+  return 0
+}
+
+fn va_present(m: i64, abase: i64) -> i64 {
+  if m_variadic(m) == 0 {
+    return 0
+  }
+  let a = abase + m_nparams(m) - 1
+  if arg_count(a) == 0 {
+    return 0
+  }
+  pre_expand(a)
+  return i64(0 <= arg_exp(a))
+}
+
+# the closing parenthesis of __VA_OPT__( whose `(` is at t
+fn matching(t: i64, be: i64) -> i64 {
+  var depth = 0
+  var i = t
+  while i < be {
+    depth += is_punc(i, "W_LP.off", "W_LP.len")
+    if is_punc(i, "W_RP.off", "W_RP.len") == 1 {
+      depth -= 1
+      if depth == 0 {
+        return i
+      }
+    }
+    i += 1
+  }
+  return be
+}
+
+# subst(m, at, abase, range): the replacement of macro m for the body tokens [lo, hi), appended to seq.
+# range is lo * 1048576 + hi. g[G_CARRY] is the space that waits for the next token.
+fn subst(m: i64, at_tok: i64, abase: i64, range: i64) -> i64 {
+  let lo = range / 1048576
+  let hi = range % 1048576
+  let start = g[G_NSEQ]
+  let np = m_nparams(m)
+  let isfn = m_isfn(m)
+  let va = m_variadic(m)
+  var absent = 0
+  if va == 1 {
+    if arg_count(abase + np - 1) == 0 && arg_given(abase) < np {
+      absent = 1
+    }
+  }
+  var j = lo
+  var pasting = 0
+  while j < hi {
+    let pi = aux(j)
+    let paste_next = hashhash(j + 1, hi)
+    if hashhash(j, hi) == 1 && lo < j && j + 2 < hi {
+      let n = g[G_NSEQ]
+      var comma = 0
+      if va == 1 && start < n {
+        if aux(j + 2) == np {
+          comma = is_punc(seq_at(n - 1), "W_COMMA.off", "W_COMMA.len")
+        }
+      }
+      if comma == 1 {
+        # GNU `, ## __VA_ARGS__`: the comma goes when there is no variable argument, and nothing is pasted
+        let a = abase + np - 1
+        if absent == 1 {
+          g[G_NSEQ] = n - 1
+        } else {
+          let first = g[G_NSEQ]
+          push_chain(arg_raw(a))
+          if first < g[G_NSEQ] {
+            let f = seq_at(first)
+            set_space(f, i64(!(line_of(f) == arg_comma_line(a) && col_of(f) == arg_comma_col(a) + 1)))
+          }
+        }
+        j += 3
+      } else {
+        pasting = 1
+        j += 2
+      }
+    } else if isfn == 1 && is_hash(j) == 1 && j + 1 < hi && 0 < aux(j + 1) {
+      let s = stringify(arg_raw(abase + aux(j + 1) - 1), at_tok)
+      set_space(s, flags(j) & F_SP)
+      j += 2
+      emit_operand(s, pasting, start)
+      pasting = 0
+    } else if 0 < pi && isfn == 1 {
+      let a = abase + pi - 1
+      let first = g[G_NSEQ]
+      if pasting == 1 || paste_next == 1 {
+        push_chain(arg_raw(a))
+        if g[G_NSEQ] == first {
+          let pm = copy_tok(j)
+          set_text(pm, K_PM, 0, 0)
+          seq_push(pm)
+        }
+        let h = seq_at(first)
+        set_space(h, flags(j) & F_SP)
+        if pasting == 1 {
+          paste_at(first)
+          pasting = 0
+        }
+      } else {
+        pre_expand(a)
+        push_chain(arg_exp(a))
+        if first < g[G_NSEQ] {
+          set_space(seq_at(first), (flags(j) & F_SP) | g[G_CARRY])
+          g[G_CARRY] = 0
+        } else {
+          g[G_CARRY] = g[G_CARRY] | (flags(j) & F_SP)
+        }
+      }
+      j += 1
+    } else if m_vaopt(m) == 1 && kind(j) == K_ID && tok_is(j, "W_VAOPT.off", "W_VAOPT.len") == 1 && j + 1 < hi {
+      let close = matching(j + 1, hi)
+      let present = va_present(m, abase)
+      let first = g[G_NSEQ]
+      if present == 1 && j + 2 < close {
+        let c = g[G_CARRY]
+        g[G_CARRY] = 0
+        subst(m, at_tok, abase, (j + 2) * 1048576 + close)
+        if first < g[G_NSEQ] {
+          set_space(seq_at(first), (flags(j) & F_SP) | c)
+        }
+      } else {
+        g[G_CARRY] = g[G_CARRY] | (flags(j) & F_SP)
+      }
+      if pasting == 1 {
+        if first < g[G_NSEQ] {
+          paste_at(first)
+        }
+        pasting = 0
+      } else if first == g[G_NSEQ] && hashhash(close + 1, hi) == 1 {
+        let pm = copy_tok(j)
+        set_text(pm, K_PM, 0, 0)
+        seq_push(pm)
+      }
+      j = close + 1
+    } else {
+      let c = copy_tok(j)
+      set_aux(c, 0)
+      emit_operand(c, pasting, start)
+      pasting = 0
+      j += 1
+    }
+  }
+  return 0
+}
+
+fn col_of(t: i64) -> i64 {
+  if 0 <= t && t < 1048576 {
+    return tk[t].col
+  }
+  return 0
+}
+
+# the number of arguments that the call gave, at most nparams
+fn arg_given(abase: i64) -> i64 {
+  return g[G_NARG_AT] - abase
+}
+
+fn emit_operand(t: i64, pasting: i64, start: i64) -> i64 {
+  let n = g[G_NSEQ]
+  seq_push(t)
+  if pasting == 1 {
+    if start < n {
+      paste_at(n)
+    }
+  } else {
+    apply_carry(n)
+  }
+  return 0
+}
+
+# paste_at(i): seq[i - 1] ## seq[i], the rest of seq moves down
+fn paste_at(i: i64) -> i64 {
+  if i <= 0 {
+    return 0
+  }
+  let l = seq_at(i - 1)
+  let r = seq_at(i)
+  let space = flags(l) & F_SP
+  var res = l
+  if kind(l) == K_PM {
+    res = copy_tok(r)
+  } else if kind(r) != K_PM {
+    res = paste(l, r)
+  }
+  set_space(res, space)
+  seq_set(i - 1, res)
+  var k = i
+  let n = g[G_NSEQ]
+  while k + 1 < n {
+    seq_set(k, seq_at(k + 1))
+    k += 1
+  }
+  g[G_NSEQ] = n - 1
+  return 0
+}
+
+# expand(at, m, abase): the replacement of macro m goes before the pending input
+fn expand(at_tok: i64, m: i64, abase: i64) -> i64 {
+  let s = g[G_NSEQ]
+  g[G_CARRY] = 0
+  subst(m, at_tok, abase, m_bs(m) * 1048576 + m_be(m))
+  let n = g[G_NSEQ]
+  var head = 0 - 1
+  var tail = 0 - 1
+  var i = s
+  var first = 1
+  while i < n {
+    let t = seq_at(i)
+    if kind(t) != K_PM {
+      set_pos(t, at_tok)
+      if first == 1 {
+        set_space(t, flags(at_tok) & F_SP)
+        head = t
+        first = 0
+      } else {
+        set_next(tail, t)
+      }
+      tail = t
+    }
+    i += 1
+  }
+  g[G_NSEQ] = s
+  if first == 1 {
+    g[G_CARRY] = g[G_CARRY] | (flags(at_tok) & F_SP)
+  }
+  let end = marker(K_ENDM, m)
+  if first == 1 {
+    head = end
+  } else {
+    set_next(tail, end)
+  }
+  set_disabled(m, 1)
+  push_pending(head, end)
+  return 0
+}
+
+fn number_tok(v: i64, at_tok: i64) -> i64 {
+  let s = g[G_NTEXT]
+  put_dec(v)
+  let r = copy_tok(at_tok)
+  set_text(r, K_NUM, s, g[G_NTEXT] - s)
+  set_aux(r, 0)
+  return r
+}
+
+fn put_dec(v: i64) -> i64 {
+  if 10 <= v {
+    put_dec(v / 10)
+  }
+  var d = v % 10
+  if d < 0 {
+    d = 0
+  }
+  put_text(48 + d)
+  return 0
+}
+
+fn builtin_value(t: i64, b: i64) -> i64 {
+  if b == B_LINE {
+    return number_tok(line_of(t), t)
+  }
+  if b == B_COUNTER {
+    let v = g[G_COUNTER]
+    g[G_COUNTER] = v + 1
+    return number_tok(v, t)
+  }
+  if b == B_LEVEL {
+    return number_tok(g[G_NINC] - 1, t)
+  }
+  if b == B_FILE {
+    let s = g[G_NTEXT]
+    var o = 0
+    var l = 0
+    if 0 <= t && t < 1048576 {
+      o = tk[t].foff
+      l = tk[t].flen
+    }
+    put_text(34)
+    var i = 0
+    while i < l {
+      esc_byte(tch(o + i))
+      i += 1
+    }
+    put_text(34)
+    let r = copy_tok(t)
+    set_text(r, K_STR, s, g[G_NTEXT] - s)
+    return r
+  }
+  return t
+}
+
+# next_token(): the next token after expansion, -1 at a barrier or at the end
+fn next_token() -> i64 {
+  while 1 == 1 {
+    var t = raw_next()
+    if t < 0 {
+      return 0 - 1
+    }
+    var m = 0 - 1
+    if kind(t) == K_ID && (flags(t) & F_NOEXP) == 0 {
+      m = lookup(toff(t), tlen(t))
+    }
+    var done = 1
+    if 0 <= m {
+      let b = m_builtin(m)
+      if 0 < b {
+        if b <= B_LEVEL {
+          t = builtin_value(t, b)
+        }
+      } else if m_disabled(m) == 1 {
+        t = copy_tok(t)
+        set_flags(t, flags(t) | F_NOEXP)
+      } else if m_isfn(m) == 0 {
+        let c = g[G_CARRY]
+        expand(t, m, g[G_NARG])
+        g[G_CARRY] = g[G_CARRY] | c
+        done = 0
+      } else if lparen_next() == 1 {
+        let c = g[G_CARRY]
+        let at_tok = copy_tok(t)
+        let abase = collect(m)
+        check_args(m, abase)
+        # the number of arguments given, before the missing ones are added as empty
+        let given = g[G_NARG]
+        while g[G_NARG] < abase + m_nparams(m) {
+          arg_new()
+        }
+        let saved = g[G_NARG_AT]
+        g[G_NARG_AT] = given
+        expand(at_tok, m, abase)
+        g[G_NARG_AT] = saved
+        g[G_NARG] = abase
+        g[G_CARRY] = g[G_CARRY] | c
+        done = 0
+      }
+    }
+    if done == 1 {
+      if g[G_CARRY] != 0 {
+        t = copy_tok(t)
+        set_space(t, 1)
+        g[G_CARRY] = 0
+      }
+      return t
+    }
+  }
+  return 0 - 1
+}
+
+# check_args(m, abase): the number of arguments fits the macro; missing ones are added empty
+fn check_args(m: i64, abase: i64) -> i64 {
+  let np = m_nparams(m)
+  var n = g[G_NARG] - abase
+  if n == 1 && arg_count(abase) == 0 && np == 0 {
+    n = 0
+  }
+  let need = np - m_variadic(m)
+  if n < need || (np < n && m_variadic(m) == 0) {
+    die("E_ARGS.off", "E_ARGS.len")
+  }
+  return 0
+}
+
+# ---- conditionals and #if expressions
+
+fn top_cond(by: i64) -> i64 {
+  let d = g[G_NINC] - 1
+  if 0 <= d && d < 201 {
+    inc[d].cond = inc[d].cond + by
+    return inc[d].cond
+  }
+  return 0
+}
+
+fn cond_word(t: i64) -> i64 {
+  if tok_is(t, "W_IF.off", "W_IF.len") == 1 {
+    return 1
+  }
+  if tok_is(t, "W_IFDEF.off", "W_IFDEF.len") == 1 {
+    return 2
+  }
+  if tok_is(t, "W_IFNDEF.off", "W_IFNDEF.len") == 1 {
+    return 3
+  }
+  if tok_is(t, "W_ELIF.off", "W_ELIF.len") == 1 {
+    return 4
+  }
+  if tok_is(t, "W_ELIFDEF.off", "W_ELIFDEF.len") == 1 {
+    return 5
+  }
+  if tok_is(t, "W_ELIFNDEF.off", "W_ELIFNDEF.len") == 1 {
+    return 6
+  }
+  if tok_is(t, "W_ELSE.off", "W_ELSE.len") == 1 {
+    return 7
+  }
+  if tok_is(t, "W_ENDIF.off", "W_ENDIF.len") == 1 {
+    return 8
+  }
+  return 0
+}
+
+fn defined_line(want: i64) -> i64 {
+  let n = line_next()
+  var v = 0
+  if 0 <= n {
+    v = i64(0 <= lookup(toff(n), tlen(n)))
+  }
+  skip_line()
+  return i64(v == want)
+}
+
+# skip_group(all): pass the lines of a group that is not taken; with all = 1 pass every branch up to the #endif
+fn skip_group(all: i64) -> i64 {
+  var depth = 0
+  var done = 0
+  while done == 0 {
+    let t = src_cur()
+    if t < 0 {
+      die("E_UNTERM.off", "E_UNTERM.len")
+    }
+    src_advance()
+    if (flags(t) & F_LS) != 0 && is_hash(t) == 1 {
+      let d = line_next()
+      var w = 0
+      if 0 <= d {
+        w = cond_word(d)
+      }
+      if 1 <= w && w <= 3 {
+        depth += 1
+      } else if w == 8 {
+        if depth == 0 {
+          skip_line()
+          top_cond(0 - 1)
+          done = 1
+        } else {
+          depth -= 1
+        }
+      } else if depth == 0 && all == 0 {
+        if w == 4 {
+          done = eval_line()
+        } else if w == 5 {
+          done = defined_line(1)
+        } else if w == 6 {
+          done = defined_line(0)
+        } else if w == 7 {
+          skip_line()
+          done = 1
+        }
+      }
+    }
+  }
+  return 0
+}
+
+# the #if line: `defined` and __has_include are answered first, then macros are expanded
+fn eval_line() -> i64 {
+  let h = g[G_NSEQ]
+  seq_push(0 - 1)
+  seq_push(0 - 1)
+  var t = line_next()
+  while 0 <= t {
+    if kind(t) == K_ID && tok_is(t, "W_DEFINED.off", "W_DEFINED.len") == 1 {
+      var n = line_next()
+      var paren = 0
+      if 0 <= n {
+        if is_punc(n, "W_LP.off", "W_LP.len") == 1 {
+          paren = 1
+          n = line_next()
+        }
+      }
+      if n < 0 {
+        die("E_EXPR.off", "E_EXPR.len")
+      }
+      let v = number_tok(i64(0 <= lookup(toff(n), tlen(n))), t)
+      chain_add(h, v)
+      if paren == 1 {
+        line_next()
+      }
+    } else if kind(t) == K_ID && tok_is(t, "W_HASINC.off", "W_HASINC.len") == 1 {
+      line_next()
+      let v = number_tok(has_include(), t)
+      chain_add(h, v)
+    } else {
+      chain_add(h, copy_tok(t))
+    }
+    t = line_next()
+  }
+  let bar = marker(K_BAR, 0)
+  set_next(bar, g[G_PEND])
+  g[G_PEND] = bar
+  if 0 <= seq_at(h) {
+    push_pending(seq_at(h), seq_at(h + 1))
+  }
+  g[G_NSEQ] = h
+  let saved = g[G_CARRY]
+  var x = next_token()
+  while 0 <= x {
+    seq_push(x)
+    x = next_token()
+  }
+  g[G_CARRY] = saved
+  g[G_EP] = h
+  g[G_QUIET] = 0
+  ternary()
+  let v = i64(g[G_EV] != 0)
+  g[G_NSEQ] = h
+  return v
+}
+
+# __has_include(<x>) or ("x"): the `(` has been read
+fn has_include() -> i64 {
+  let t = line_next()
+  if t < 0 {
+    die("E_EXPR.off", "E_EXPR.len")
+  }
+  var found = 0
+  if kind(t) == K_STR {
+    found = find_include(toff(t) + 1, tlen(t) - 2, 1)
+    line_next()
+  } else {
+    var e = line_next()
+    while 0 <= e && is_punc(e, "W_GT.off", "W_GT.len") == 0 {
+      e = line_next()
+    }
+    if e < 0 {
+      die("E_EXPR.off", "E_EXPR.len")
+    }
+    found = find_include(toff(t) + 1, toff(e) - toff(t) - 1, 0)
+    # a standard header is not a file here
+    if found < 0 {
+      found = 0
+    }
+    line_next()
+  }
+  if 0 <= found {
+    if 0 < found || kind(t) == K_STR {
+      sys_close(found)
+    }
+    return 1
+  }
+  return 0
+}
+
+fn cur_tok() -> i64 {
+  let p = g[G_EP]
+  if p < g[G_NSEQ] {
+    return seq_at(p)
+  }
+  return 0 - 1
+}
+
+fn step() -> i64 {
+  g[G_EP] = g[G_EP] + 1
+  return 0
+}
+
+fn set_val(v: i64, u: i64) -> i64 {
+  g[G_EV] = v
+  g[G_EU] = u
+  return 0
+}
+
+fn ternary() -> i64 {
+  binary(1)
+  let t = cur_tok()
+  if t < 0 {
+    return 0
+  }
+  if is_punc(t, "W_QUEST.off", "W_QUEST.len") == 0 {
+    return 0
+  }
+  step()
+  let c = i64(g[G_EV] != 0)
+  let q = g[G_QUIET]
+  g[G_QUIET] = q | (1 - c)
+  ternary()
+  let av = g[G_EV]
+  let au = g[G_EU]
+  step()
+  g[G_QUIET] = q | c
+  ternary()
+  let bv = g[G_EV]
+  let bu = g[G_EU]
+  g[G_QUIET] = q
+  if c == 1 {
+    set_val(av, au | bu)
+  } else {
+    set_val(bv, au | bu)
+  }
+  return 0
+}
+
+# the operator at t as (precedence * 100 + code), 0 when t is no binary operator
+fn binop(t: i64) -> i64 {
+  if t < 0 {
+    return 0
+  }
+  if kind(t) != K_PUNC {
+    return 0
+  }
+  let a = tch(toff(t))
+  var b = 0
+  if tlen(t) == 2 {
+    b = tch(toff(t) + 1)
+  }
+  if 2 < tlen(t) {
+    return 0
+  }
+  if a == 124 && b == 124 {
+    return 101
+  }
+  if a == 38 && b == 38 {
+    return 202
+  }
+  if a == 124 && b == 0 {
+    return 303
+  }
+  if a == 94 && b == 0 {
+    return 404
+  }
+  if a == 38 && b == 0 {
+    return 505
+  }
+  if a == 61 && b == 61 {
+    return 606
+  }
+  if a == 33 && b == 61 {
+    return 607
+  }
+  if a == 60 && b == 0 {
+    return 708
+  }
+  if a == 62 && b == 0 {
+    return 709
+  }
+  if a == 60 && b == 61 {
+    return 710
+  }
+  if a == 62 && b == 61 {
+    return 711
+  }
+  if a == 60 && b == 60 {
+    return 812
+  }
+  if a == 62 && b == 62 {
+    return 813
+  }
+  if a == 43 && b == 0 {
+    return 914
+  }
+  if a == 45 && b == 0 {
+    return 915
+  }
+  if a == 42 && b == 0 {
+    return 1016
+  }
+  if a == 47 && b == 0 {
+    return 1017
+  }
+  if a == 37 && b == 0 {
+    return 1018
+  }
+  return 0
+}
+
+fn less(a: i64, b: i64, u: i64) -> i64 {
+  if u == 1 {
+    return u64m::less(a, b)
+  }
+  return i64(a < b)
+}
+
+fn divide(a: i64, b: i64, how: i64) -> i64 {
+  # how: 1 unsigned, 2 remainder
+  if b == 0 {
+    if g[G_QUIET] == 0 {
+      die("E_EXPR.off", "E_EXPR.len")
+    }
+    return 0
+  }
+  if how == 1 {
+    return u64m::div(a, b)
+  }
+  if how == 3 {
+    return u64m::rem(a, b)
+  }
+  if b == 0 - 1 {
+    if how == 2 {
+      return 0
+    }
+    return 0 - a
+  }
+  if how == 2 {
+    return signed_div(a, b, 1)
+  }
+  return signed_div(a, b, 0)
+}
+
+fn signed_div(a: i64, b: i64, rem: i64) -> i64 {
+  if 0 < b {
+    if rem == 1 {
+      return a % b
+    }
+    return a / b
+  }
+  if b < -1 {
+    if rem == 1 {
+      return a % b
+    }
+    return a / b
+  }
+  return 0
+}
+
+fn shift_right(a: i64, n: i64, u: i64) -> i64 {
+  if u == 1 {
+    return a >> n
+  }
+  return a >>s n
+}
+
+fn apply(op: i64, a: i64, au: i64, b: i64) -> i64 {
+  let u = au
+  if op == 3 {
+    return set_val(a | b, u)
+  }
+  if op == 4 {
+    return set_val(a ^ b, u)
+  }
+  if op == 5 {
+    return set_val(a & b, u)
+  }
+  if op == 6 {
+    return set_val(i64(a == b), 0)
+  }
+  if op == 7 {
+    return set_val(i64(a != b), 0)
+  }
+  if op == 8 {
+    return set_val(less(a, b, u), 0)
+  }
+  if op == 9 {
+    return set_val(less(b, a, u), 0)
+  }
+  if op == 10 {
+    return set_val(1 - less(b, a, u), 0)
+  }
+  if op == 11 {
+    return set_val(1 - less(a, b, u), 0)
+  }
+  if op == 14 {
+    return set_val(a + b, u)
+  }
+  if op == 15 {
+    return set_val(a - b, u)
+  }
+  if op == 16 {
+    return set_val(a * b, u)
+  }
+  if op == 17 {
+    return set_val(divide(a, b, u), u)
+  }
+  return set_val(divide(a, b, 2 + u), u)
+}
+
+fn binary(min: i64) -> i64 {
+  unary()
+  var code = binop(cur_tok())
+  while min * 100 <= code {
+    let prec = code / 100
+    let op = code % 100
+    step()
+    let a = g[G_EV]
+    let au = g[G_EU]
+    let q = g[G_QUIET]
+    if op == 1 && a != 0 {
+      g[G_QUIET] = 1
+    }
+    if op == 2 && a == 0 {
+      g[G_QUIET] = 1
+    }
+    binary(prec + 1)
+    g[G_QUIET] = q
+    let b = g[G_EV]
+    let bu = g[G_EU]
+    if op == 1 {
+      set_val(i64(a != 0) | i64(b != 0), 0)
+    } else if op == 2 {
+      set_val(i64(a != 0) & i64(b != 0), 0)
+    } else if op == 12 {
+      set_val(a << (b & 63), au)
+    } else if op == 13 {
+      set_val(shift_right(a, b & 63, au), au)
+    } else {
+      apply(op, a, au | bu, b)
+    }
+    code = binop(cur_tok())
+  }
+  return 0
+}
+
+fn unary() -> i64 {
+  let t = cur_tok()
+  if t < 0 {
+    die("E_EXPR.off", "E_EXPR.len")
+  }
+  step()
+  let k = kind(t)
+  if k == K_NUM {
+    return number(t)
+  }
+  if k == K_CHR {
+    return character(t)
+  }
+  if k == K_ID {
+    var v = 0
+    if tok_is(t, "W_TRUE.off", "W_TRUE.len") == 1 {
+      v = 1
+    }
+    if tok_is(t, "W_DEFINED.off", "W_DEFINED.len") == 1 {
+      var n = cur_tok()
+      step()
+      var paren = 0
+      if 0 <= n {
+        if is_punc(n, "W_LP.off", "W_LP.len") == 1 {
+          paren = 1
+          n = cur_tok()
+          step()
+        }
+      }
+      if 0 <= n {
+        v = i64(0 <= lookup(toff(n), tlen(n)))
+      }
+      if paren == 1 {
+        step()
+      }
+    }
+    return set_val(v, 0)
+  }
+  let c = tch(toff(t))
+  if tlen(t) == 1 {
+    if c == 40 {
+      ternary()
+      step()
+      return 0
+    }
+    if c == 33 {
+      unary()
+      return set_val(i64(g[G_EV] == 0), 0)
+    }
+    if c == 126 {
+      unary()
+      return set_val(g[G_EV] ^ (0 - 1), g[G_EU])
+    }
+    if c == 45 {
+      unary()
+      return set_val(0 - g[G_EV], g[G_EU])
+    }
+    if c == 43 {
+      unary()
+      return 0
+    }
+  }
+  die("E_EXPR.off", "E_EXPR.len")
+  return 0
+}
+
+fn digit_value(c: i64) -> i64 {
+  if is_digit(c) {
+    return c - 48
+  }
+  if 97 <= c && c <= 102 {
+    return c - 87
+  }
+  if 65 <= c && c <= 70 {
+    return c - 55
+  }
+  return 99
+}
+
+fn number(t: i64) -> i64 {
+  var i = toff(t)
+  let e = i + tlen(t)
+  var base = 10
+  if tch(i) == 48 && i + 1 < e {
+    let x = tch(i + 1)
+    if x == 120 || x == 88 {
+      base = 16
+      i += 2
+    } else if x == 98 || x == 66 {
+      base = 2
+      i += 2
+    } else {
+      base = 8
+    }
+  }
+  var v = 0
+  var u = 0
+  while i < e {
+    let c = tch(i)
+    if c != 39 {
+      let d = digit_value(c)
+      if d < base {
+        v = v * base + d
+      } else if c == 117 || c == 85 {
+        u = 1
+      } else if c != 108 && c != 76 && c != 122 && c != 90 {
+        die("E_EXPR.off", "E_EXPR.len")
+      }
+    }
+    i += 1
+  }
+  if v < 0 {
+    u = 1
+  }
+  return set_val(v, u)
+}
+
+fn character(t: i64) -> i64 {
+  var i = toff(t)
+  var wide = 0
+  while i < toff(t) + tlen(t) && tch(i) != 39 {
+    wide = 1
+    i += 1
+  }
+  i += 1
+  var v = tch(i)
+  if v == 92 {
+    let c = tch(i + 1)
+    v = c
+    if c == 110 {
+      v = 10
+    } else if c == 116 {
+      v = 9
+    } else if c == 114 {
+      v = 13
+    } else if 48 <= c && c <= 55 {
+      v = 0
+      var j = i + 1
+      while 48 <= tch(j) && tch(j) <= 55 && j < i + 4 {
+        v = v * 8 + tch(j) - 48
+        j += 1
+      }
+    } else if c == 120 {
+      v = 0
+      var j = i + 2
+      while digit_value(tch(j)) < 16 && j < i + 18 {
+        v = v * 16 + digit_value(tch(j))
+        j += 1
+      }
+    }
+  }
+  if wide == 0 && 128 <= v && v < 256 {
+    v -= 256
+  }
+  return set_val(v, 0)
+}
+
+# ---- includes
+
+# the length of the directory part of the current file name, its `/` included
+fn dir_len(off: i64, n: i64) -> i64 {
+  var i = n
+  while 0 < i {
+    if tch(off + i - 1) == 47 {
+      return i
+    }
+    i -= 1
+  }
+  return 0
+}
+
+fn dir_at(i: i64) -> i64 {
+  if 0 <= i && i < 128 {
+    return dirs[i]
+  }
+  return 0
+}
+
+fn set_dir(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 128 {
+    dirs[i] = v
+    return 0
+  }
+  die("E_DEEP.off", "E_DEEP.len")
+  return 0
+}
+
+# find_include(name, n, quoted): an open descriptor of the header, or -1; its path is left in g[G_MAINOFF..]
+fn find_include(name: i64, n: i64, quoted_form: i64) -> i64 {
+  if tch(name) == 47 {
+    g[G_MAINOFF] = name
+    g[G_MAINLEN] = n
+    return open_path(name, n)
+  }
+  let d = g[G_NINC] - 1
+  if quoted_form == 1 && 0 <= d && d < 201 {
+    let s = g[G_NTEXT]
+    copy_text(inc[d].poff, dir_len(inc[d].poff, inc[d].plen))
+    copy_text(name, n)
+    let fd = open_path(s, g[G_NTEXT] - s)
+    if 0 <= fd {
+      g[G_MAINOFF] = s
+      g[G_MAINLEN] = g[G_NTEXT] - s
+      return fd
+    }
+  }
+  var i = 0
+  while i < g[G_NDIR] {
+    let s = g[G_NTEXT]
+    copy_text(dir_at(2 * i), dir_at(2 * i + 1))
+    put_text(47)
+    copy_text(name, n)
+    let fd = open_path(s, g[G_NTEXT] - s)
+    if 0 <= fd {
+      g[G_MAINOFF] = s
+      g[G_MAINLEN] = g[G_NTEXT] - s
+      return fd
+    }
+    i += 1
+  }
+  return 0 - 1
+}
+
+fn inc_byte(c: i64) -> i64 {
+  let n = g[G_NINCB]
+  if 0 <= n && n < 1048576 {
+    incb[n] = truncate_u8(c)
+    g[G_NINCB] = n + 1
+  }
+  return 0
+}
+
+fn list_header(name: i64, n: i64) -> i64 {
+  mk_key(name, n)
+  if smap::get(listed, key) == 1 {
+    return 0
+  }
+  smap::put(listed, key, 1)
+  var i = 0
+  while i < "W_INCOUT.len" {
+    inc_byte(dch("W_INCOUT.off" + i))
+    i += 1
+  }
+  i = 0
+  while i < n {
+    inc_byte(tch(name + i))
+    i += 1
+  }
+  inc_byte(62)
+  inc_byte(10)
+  return 0
+}
+
+fn include_file(name: i64, n: i64, quoted_form: i64) -> i64 {
+  let fd = find_include(name, n, quoted_form)
+  if 0 <= fd {
+    let po = g[G_MAINOFF]
+    let pl = g[G_MAINLEN]
+    mk_key(po, pl)
+    if smap::get(once, key) == 1 {
+      sys_close(fd)
+      return 0
+    }
+    return enter(fd, po, pl)
+  }
+  if quoted_form == 1 {
+    die("E_INCL.off", "E_INCL.len")
+  }
+  return list_header(name, n)
+}
+
+fn do_include() -> i64 {
+  var t = line_next()
+  if t < 0 {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  if kind(t) == K_STR {
+    skip_line()
+    return include_file(toff(t) + 1, tlen(t) - 2, 1)
+  }
+  if is_punc(t, "W_LT.off", "W_LT.len") == 1 || (tlen(t) == 2 && tch(toff(t)) == 60) {
+    var e = line_next()
+    while 0 <= e && is_punc(e, "W_GT.off", "W_GT.len") == 0 {
+      e = line_next()
+    }
+    if e < 0 {
+      die("E_DIR.off", "E_DIR.len")
+    }
+    skip_line()
+    return include_file(toff(t) + 1, toff(e) - toff(t) - 1, 0)
+  }
+  die("E_DIR.off", "E_DIR.len")
+  return 0
+}
+
+# ---- other directives
+
+fn do_line(d: i64) -> i64 {
+  let t = line_next()
+  if t < 0 {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  number(t)
+  let delta = g[G_EV] - (line_of(d) + 1)
+  let f = line_next()
+  skip_line()
+  let s = g[G_NINC] - 1
+  if 0 <= s && s < 201 {
+    var i = inc[s].cur
+    while i < inc[s].end {
+      if 0 <= i && i < 1048576 {
+        tk[i].line = tk[i].line + delta
+        if 0 <= f && f < 1048576 {
+          tk[i].foff = tk[f].off + 1
+          tk[i].flen = tk[f].len - 2
+        }
+      }
+      i += 1
+    }
+  }
+  return 0
+}
+
+fn do_pragma(hash: i64) -> i64 {
+  var t = line_next()
+  if t < 0 {
+    return 0 - 1
+  }
+  if tok_is(t, "W_ONCE.off", "W_ONCE.len") == 1 {
+    let d = g[G_NINC] - 1
+    if 0 <= d && d < 201 {
+      mk_key(inc[d].poff, inc[d].plen)
+      smap::put(once, key, 1)
+    }
+    skip_line()
+    return 0 - 1
+  }
+  let s = g[G_NTEXT]
+  const_text("W_PRAGMAOUT.off", "W_PRAGMAOUT.len")
+  var first = 1
+  while 0 <= t {
+    if first == 0 && (flags(t) & F_SP) != 0 {
+      put_text(32)
+    }
+    copy_text(toff(t), tlen(t))
+    first = 0
+    t = line_next()
+  }
+  let r = copy_tok(hash)
+  set_text(r, K_PRAGMA, s, g[G_NTEXT] - s)
+  return r
+}
+
+# directive(): the `#` has been read. The result is a token for the output, -1 when the line gives none.
+fn directive() -> i64 {
+  let hash = src_cur() - 1
+  let d = line_next()
+  if d < 0 {
+    return 0 - 1
+  }
+  if kind(d) != K_ID {
+    skip_line()
+    return 0 - 1
+  }
+  let w = cond_word(d)
+  if 0 < w {
+    if w <= 3 {
+      top_cond(1)
+      var take = 0
+      if w == 1 {
+        take = eval_line()
+      } else if w == 2 {
+        take = defined_line(1)
+      } else {
+        take = defined_line(0)
+      }
+      if take == 0 {
+        skip_group(0)
+      }
+    } else if w == 8 {
+      skip_line()
+      top_cond(0 - 1)
+    } else {
+      skip_line()
+      skip_group(1)
+    }
+  } else if tok_is(d, "W_DEFINE.off", "W_DEFINE.len") == 1 {
+    do_define()
+    g[G_PERSIST] = g[G_NTOK]
+  } else if tok_is(d, "W_UNDEF.off", "W_UNDEF.len") == 1 {
+    let n = line_next()
+    if 0 <= n {
+      undef(toff(n), tlen(n))
+    }
+    skip_line()
+  } else if tok_is(d, "W_INCLUDE.off", "W_INCLUDE.len") == 1 {
+    do_include()
+  } else if tok_is(d, "W_PRAGMA.off", "W_PRAGMA.len") == 1 {
+    return do_pragma(hash)
+  } else if tok_is(d, "W_LINE.off", "W_LINE.len") == 1 {
+    do_line(d)
+  } else if tok_is(d, "W_ERROR.off", "W_ERROR.len") == 1 {
+    die("E_ERROR.off", "E_ERROR.len")
+  } else if tok_is(d, "W_WARNING.off", "W_WARNING.len") == 1 {
+    skip_line()
+  } else {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  return 0 - 1
+}
+
+# ---- output
+
+fn emit(c: i64) -> i64 {
+  let n = g[G_NOUT]
+  if 0 <= n && n < 16777216 {
+    out[n] = truncate_u8(c)
+    g[G_NOUT] = n + 1
+    return 0
+  }
+  die("E_OUT.off", "E_OUT.len")
+  return 0
+}
+
+fn emit_dec(v: i64) -> i64 {
+  if 10 <= v {
+    emit_dec(v / 10)
+  }
+  var d = v % 10
+  if d < 0 {
+    d = 0
+  }
+  emit(48 + d)
+  return 0
+}
+
+fn newline() -> i64 {
+  emit(10)
+  g[G_LSTART] = 1
+  return 0
+}
+
+# `# line "file"`
+fn line_marker(line: i64, off: i64, n: i64) -> i64 {
+  emit(35)
+  emit(32)
+  emit_dec(line)
+  emit(32)
+  emit(34)
+  var i = 0
+  while i < n {
+    let c = tch(off + i)
+    if c == 34 || c == 92 {
+      emit(92)
+    }
+    emit(c)
+    i += 1
+  }
+  emit(34)
+  newline()
+  return 0
+}
+
+fn word_char(c: i64) -> bool {
+  return is_idc(c)
+}
+
+# would the text of t run into the last token written
+fn would_join(t: i64) -> i64 {
+  let x = g[G_PLAST]
+  let y = tch(toff(t))
+  let pk = g[G_PKIND]
+  if word_char(x) && word_char(y) {
+    return 1
+  }
+  if pk == K_NUM {
+    if y == 46 || ((y == 43 || y == 45) && (x == 101 || x == 69 || x == 112 || x == 80)) {
+      return 1
+    }
+  }
+  if x == 46 && is_digit(y) {
+    return 1
+  }
+  if (x == 34 || x == 39) && word_char(y) {
+    return 1
+  }
+  if pk == K_ID && (y == 34 || y == 39) {
+    return 1
+  }
+  var p = 0
+  while p < "JOIN.len" {
+    if dch("JOIN.off" + p) == x && dch("JOIN.off" + p + 1) == y {
+      return 1
+    }
+    p += 2
+  }
+  return 0
+}
+
+fn put_tok_text(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n {
+    let c = tch(off + i)
+    emit(c)
+    if c == 10 {
+      g[G_CURLINE] = g[G_CURLINE] + 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+fn write_tok(t: i64) -> i64 {
+  if t < 0 || 1048576 <= t {
+    return 0
+  }
+  if tk[t].k == K_PRAGMA {
+    if g[G_LSTART] == 0 {
+      newline()
+    }
+    let save = g[G_CURLINE]
+    put_tok_text(tk[t].off, tk[t].len)
+    g[G_CURLINE] = save
+    newline()
+    g[G_RESYNC] = 1
+    g[G_HASPREV] = 0
+    return 0
+  }
+  let foff = tk[t].foff
+  let flen = tk[t].flen
+  let line = tk[t].line
+  let col = tk[t].col
+  let f = tk[t].fl
+  let same_file = text_eq(foff, flen, g[G_CUROFF], g[G_CURLEN])
+  if g[G_RESYNC] == 1 || same_file == 0 || line < g[G_CURLINE] || g[G_CURLINE] + 8 < line {
+    if g[G_LSTART] == 0 {
+      newline()
+    }
+    line_marker(line, foff, flen)
+    g[G_CUROFF] = foff
+    g[G_CURLEN] = flen
+    g[G_CURLINE] = line
+    g[G_RESYNC] = 0
+  }
+  while g[G_CURLINE] < line {
+    newline()
+    g[G_CURLINE] = g[G_CURLINE] + 1
+  }
+  if g[G_HAVEFIRST] == 0 {
+    g[G_HAVEFIRST] = 1
+    g[G_FIRSTLINE] = line
+    g[G_FIRSTOFF] = foff
+    g[G_FIRSTLEN] = flen
+    g[G_PREV_PFLEN] = g[G_NOUT]
+  }
+  if g[G_LSTART] == 1 {
+    var indent = col - 1
+    if indent < 0 {
+      indent = 0
+    }
+    if 120 < indent {
+      indent = 120
+    }
+    if indent == 0 && is_hash(t) == 1 {
+      indent = 1
+    }
+    var i = 0
+    while i < indent {
+      emit(32)
+      i += 1
+    }
+  } else if g[G_HASPREV] == 1 {
+    let moved = i64(line != g[G_PLINE]) | i64(col != g[G_PCOL]) | i64(foff != g[G_PFOFF])
+    let gap = i64((f & F_SP) != 0) | (moved & i64((f & F_BL) != 0))
+    if gap == 1 || would_join(t) == 1 {
+      emit(32)
+    }
+  }
+  put_tok_text(tk[t].off, tk[t].len)
+  g[G_LSTART] = 0
+  g[G_HASPREV] = 1
+  g[G_PKIND] = tk[t].k
+  g[G_PFOFF] = foff
+  g[G_PLINE] = line
+  g[G_PCOL] = col
+  g[G_PLAST] = tch(tk[t].off + tk[t].len - 1)
+  return 0
+}
+
+fn write_all(from: i64, to: i64) -> i64 {
+  var i = from
+  while i < to {
+    var n = to - i
+    if 65536 < n {
+      n = 65536
+    }
+    var w = 0
+    if 0 <= i {
+      if i <= 16777216 {
+        if 0 <= n {
+          if n <= 16777216 - i {
+            w = sys_write(1, out, i, n)
+          }
+        }
+      }
+    }
+    if w <= 0 {
+      sys_exit(1)
+    }
+    i += w
+  }
+  return 0
+}
+
+# the header is made after the body: the #include lines are known only then
+fn flush(name: i64, n: i64) -> i64 {
+  if g[G_LSTART] == 0 {
+    newline()
+  }
+  let body = g[G_NOUT]
+  line_marker(1, name, n)
+  var from = 0
+  if 0 < g[G_NINCB] {
+    var i = 0
+    while i < g[G_NINCB] && i < 1048576 {
+      emit(i64(incb[i]))
+      i += 1
+    }
+    if g[G_HAVEFIRST] == 1 {
+      line_marker(g[G_FIRSTLINE], g[G_FIRSTOFF], g[G_FIRSTLEN])
+      from = g[G_PREV_PFLEN]
+    }
+  }
+  write_all(body, g[G_NOUT])
+  write_all(from, body)
+  return 0
+}
+
+# ---- the program
+
+# run(): read the pushed input to its end; its tokens are written unless g[G_QUIET] says not to
+fn run(write: i64) -> i64 {
+  var t = next_token()
+  while 0 <= t {
+    if write == 1 {
+      write_tok(t)
+    }
+    # tokens made by expansion are not needed once nothing is pending
+    if g[G_PEND] < 0 {
+      g[G_NTOK] = g[G_PERSIST]
+    }
+    t = next_token()
+  }
+  return 0
+}
+
+# the argument i as a text span, packed off * 65536 + len
+fn argument(i: i64) -> i64 {
+  let n = sys_argv(i, path, 0, 4096)
+  if n < 0 || 4096 < n {
+    die("E_NAME.off", "E_NAME.len")
+  }
+  let s = g[G_NTEXT]
+  var j = 0
+  while j < n {
+    if 0 <= j && j < 8192 {
+      put_text(i64(path[j]))
+    }
+    j += 1
+  }
+  return s * 65536 + n
+}
+
+fn open_or_die(off: i64, n: i64) -> i64 {
+  let fd = open_path(off, n)
+  if fd < 0 {
+    die("E_OPEN.off", "E_OPEN.len")
+  }
+  return fd
+}
+
+fn add_dir(off: i64, n: i64) -> i64 {
+  let d = g[G_NDIR]
+  set_dir(2 * d, off)
+  set_dir(2 * d + 1, n)
+  g[G_NDIR] = d + 1
+  return 0
+}
+
+# the place of the first `=` in the text span, its length when there is none
+fn first_eq(off: i64, n: i64) -> i64 {
+  var j = 0
+  while j < n {
+    if tch(off + j) == 61 {
+      return j
+    }
+    j += 1
+  }
+  return n
+}
+
+# the line `#define NAME VALUE` for the option -D NAME[=VALUE]
+fn define_option(a: i64) -> i64 {
+  let off = a / 65536
+  let n = a % 65536
+  let eq = first_eq(off, n)
+  put_text(35)
+  const_text("W_DEFINE.off", "W_DEFINE.len")
+  put_text(32)
+  copy_text(off, eq)
+  put_text(32)
+  if eq < n {
+    copy_text(off + eq + 1, n - eq - 1)
+  } else {
+    const_text("W_ONE.off", "W_ONE.len")
+  }
+  put_text(10)
+  return 0
+}
+
+entry fn main() -> i64 {
+  g[G_PEND] = 0 - 1
+  g[G_LSTART] = 1
+  builtin("W_LINEM.off", "W_LINEM.len", B_LINE)
+  builtin("W_FILEM.off", "W_FILEM.len", B_FILE)
+  builtin("W_COUNTER.off", "W_COUNTER.len", B_COUNTER)
+  builtin("W_LEVEL.off", "W_LEVEL.len", B_LEVEL)
+  builtin("W_DEFINED.off", "W_DEFINED.len", B_DEFINED)
+  builtin("W_HASINC.off", "W_HASINC.len", B_HAS_INCLUDE)
+  let argc = sys_argc()
+  var i = 0
+  var file = 0 - 1
+  var predef = 0 - 1
+  var ndef = 0
+  while i < argc {
+    let a = argument(i)
+    let off = a / 65536
+    let n = a % 65536
+    if is_word(off, n, "O_PREDEF.off", "O_PREDEF.len") == 1 {
+      i += 1
+      predef = argument(i)
+    } else if 2 <= n && is_word(off, 2, "O_I.off", "O_I.len") == 1 {
+      if n == 2 {
+        i += 1
+        let v = argument(i)
+        add_dir(v / 65536, v % 65536)
+      } else {
+        add_dir(off + 2, n - 2)
+      }
+    } else if 2 <= n && is_word(off, 2, "O_D.off", "O_D.len") == 1 {
+      if n == 2 {
+        i += 1
+        seq_set(ndef, argument(i))
+      } else {
+        seq_set(ndef, (off + 2) * 65536 + n - 2)
+      }
+      ndef += 1
+    } else {
+      file = a
+    }
+    i += 1
+  }
+  if file < 0 {
+    die("E_USAGE.off", "E_USAGE.len")
+  }
+  if 0 <= predef {
+    let fd = open_or_die(predef / 65536, predef % 65536)
+    enter(fd, predef / 65536, predef % 65536)
+    run(0)
+  }
+  # -D NAME[=VALUE] is the line `#define NAME VALUE`
+  if 0 < ndef {
+    let s = g[G_NTEXT]
+    var k = 0
+    while k < ndef {
+      define_option(seq_at(k))
+      k += 1
+    }
+    enter_text(s, s, 0)
+    run(0)
+  }
+  let name = file / 65536
+  let len_name = file % 65536
+  g[G_CUROFF] = name
+  g[G_CURLEN] = len_name
+  g[G_CURLINE] = 1
+  let fd = open_or_die(name, len_name)
+  enter(fd, name, len_name)
+  run(1)
+  flush(name, len_name)
+  sys_exit(0)
+}
