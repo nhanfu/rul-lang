@@ -9,8 +9,8 @@ The port is in these modules:
 | `rux.zmath` | `rux/zmath.rux` | binary64 bits held in an i64, as `rux/softf64.rux` | `rux/tests/rux/zmath.rux`, expectations from `rux/tests/rux/zigref/zmath.zig` |
 
 The binary64 modules are not in `stdlib/`: their arithmetic goes through `softf64` and is not proved, and `stdlib/` modules
-must pass `rux/check_modules.sh`. Generators are in `rux/tests/rux/zigref/` (run them to regenerate the reference and the
-tests; they need Zig 0.14, `ZIG=path`).
+must pass `rux/check_modules.sh`. The Zig reference programs and their generators (`rux/tests/rux/zigref/`) were removed
+from the tree; the expected values in the tests stay, and the removed files are in git history before the removal commit.
 
 Rule of the port: each Zig function is ported with the same operation order (Zig does not contract `a*b+c` into an FMA
 unless asked), so the results are the bits Zig gives. Errors that Zig returns become `std::panic()` in `zig.math`.
