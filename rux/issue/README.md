@@ -1,5 +1,7 @@
 # rux/issue: `rul report-issue` in Rux (WP-issue)
 
+Note: the Rust toolchain (`src/issue_report.rs`, `target/release/rul`) and `rux/golden/issue/regen.sh` are not in this tree. The check below compares against the goldens recorded earlier. The sections describe the port as it was made.
+
 Rux port of the Rust `report-issue` command (`src/issue_report.rs`), first written in Rul and
 translated part by part (the Rul parts are removed; the translation kept their behaviour).
 

@@ -1,8 +1,10 @@
 # Golden outputs of the Rust oracle
 
 Frozen outputs of the Rust toolchain (`target/release/rul`, rul 1.3.1 at commit `4d72640`,
-from `git rev-parse --short HEAD`) so that the selfhost checks can run without Rust.
-Produced by `rux/golden/regen.sh`; a second run gives identical files.
+from `git rev-parse --short HEAD`) so that the selfhost checks can run without Rust. The Rust
+toolchain is no longer in the tree, so these files are not regenerated here; `FROZEN.md` says how
+to change one. The table below records each set as it was made (the counts are those of that time).
+The regeneration script `regen.sh` was removed; it is in git history.
 
 | Set | Files | What it is |
 |-----|-------|------------|
@@ -19,8 +21,7 @@ Each set has a `SHA256SUMS` manifest. Total size is about 5.5 MB, mostly the ima
 
 ## Tools
 
-- `regen.sh`: rebuilds everything from the Rust oracle (needs `target/release/rul`, about 15 s).
-  Scratch files go under `target/golden-tmp` (override with `GOLDEN_TMP`).
+- `regen.sh` (removed; in git history): rebuilt everything from the Rust oracle. Not runnable in this tree.
 - `check.sh`: compare-only, never runs `rul`. `check.sh` checks the manifests; `check.sh DIR`
   compares every golden file with `DIR/<same path>`. Passes with `PATH=/usr/bin:/bin`.
 - `mutate.sh SRC DST SEED`: POSIX sh mutator. Same mutation kinds and FNV rehash as

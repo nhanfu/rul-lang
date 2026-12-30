@@ -19,7 +19,7 @@ backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Te
   `cases.txt` (verdict of `rul check`; exit code and stdout/stderr of the `rul build` binary
   run with empty stdin) and `red_cases.txt` (divergences, with the reason, from `red.txt`).
 - Gate: `rux/check_conv.py` runs the same programs through `asm`, `vfy` and `x64` (no Rust)
-  and compares verdict, exit code, stdout and stderr. It is part of the gate for each commit.
+  and compares verdict, exit code, stdout and stderr. (At the time of this record it was part of the gate for each commit. It is not part of `rux/check_all.sh` now; see `rux/README.md`.)
 - A divergence is recorded red first (`red.txt`), not in `cases.txt`, so the gate stays green
   until the Rul side is fixed. `python3 -I rux/check_conv.py --red` shows each red row.
 - Not converted: test assertions that are not about program results (timing, ulimit, fuzz
