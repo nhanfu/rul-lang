@@ -17,5 +17,8 @@ if [ $# -eq 2 ]; then one "$1" "$2"; exit 0; fi
 } | xargs -0 -n 2 -P "${JOBS:-$(($(nproc) / 2 + 1))}" "$0" > "$W/all"
 grep '^FAIL' "$W/all" | sort
 pass=$(grep -c '^ok' "$W/all"); fail=$(grep -c '^FAIL' "$W/all")
+# ruxc checks a module with its parts, never a part alone (a part has no arenas of its own)
+if "$B/ruxc" "$R/rux/tests/rux/pt_record.rux" "$W/pt" > /dev/null 2> "$W/pt.err"; then pass=$((pass + 1))
+else echo "FAIL ruxc on a module with a part: $(head -n 1 "$W/pt.err")"; fail=$((fail + 1)); fi
 echo "modules on their own: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

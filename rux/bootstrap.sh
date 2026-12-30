@@ -244,6 +244,9 @@ case $1 in
       ( if generate --oblig "$1" "$O" "$O.g"; then echo proved; else echo none; fi > "$O.s" ) &
       if [ -n "$MF" ] || grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; then
         rux "$1" --units < "$1" > "$O.u"
+        # a part of a module (`part DIR.FILE`) is not checked alone, where it has no arenas: it is checked with its module
+        PT=$(while read -r m f; do sed -n 's/^part  *\([A-Za-z0-9_]*\)\.\([A-Za-z0-9_]*\).*/\1\/\2.rux/p' "${f##* }"; done < "$O.u" | tr '\n' ' ')
+        awk -v P="$PT" '{ n = split(P, a, " "); for (i = 1; i <= n; i++) if ($NF == a[i] || substr($NF, length($NF) - length(a[i])) == "/" a[i]) next; print }' "$O.u" > "$O.w" && mv "$O.w" "$O.u"
         I=0
         while read -r m f; do
           unit
