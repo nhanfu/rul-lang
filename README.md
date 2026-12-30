@@ -50,7 +50,7 @@ The `rul` built from `rux/cli.rux` supports these subcommands (each checked by r
 - `doc/ROADMAP.md`, `doc/CHANGELOG.md`, `doc/rul_spec_v1.md`, `doc/design/`: records of the earlier Rust-era Rul product and its binary format. They are not updated to the current tree; `doc/CHANGELOG.md` is the history of changes.
 - `tools/editors/README.md`: editor support for `.rux` and `.rul` files and the `ruxc` errors on save.
 
-`install.sh` at the top level installs the released Rust-era `rul` binaries from GitHub, not the toolchain in this tree.
+`sh install.sh` builds the toolchain of this checkout and puts the `rul` and `ruxc` commands in `~/.local/bin` (Linux x86_64; `RUX_HOME` and `RUL_INSTALL_DIR` change the places). Run without a checkout, it clones the `develop` branch first.
 
 ## Name and license
 
