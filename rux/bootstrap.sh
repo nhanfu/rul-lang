@@ -10,7 +10,10 @@
 # seeds; rux/seed can then be refreshed from rux/build). The tools land in
 # rux/build. `rux/build/rulc prog.rul out` then compiles a program:
 # asm | vfy | x64 (the fourth tool, rux, is the Rux compiler: rux < x.rux > x.rul). rux/build/rul is the `rul` command itself (rux/cli.rux).
-# Usage: rux/bootstrap.sh [seed_dir]
+# Usage: rux/bootstrap.sh [--quick] [seed_dir]
+# What does not depend on each other is built at the same time.
+# --quick: for work on the compiler or its tools. The tools already in rux/build build the new ones, in one stage:
+# no seeds, and no check that two stages give the same bytes. Run the full bootstrap before a commit.
 #
 # On Windows (Git Bash, MSYS, Cygwin) the seeds cannot run: they are x86_64 Linux programs. The script
 # then runs itself in the default WSL distribution (wsl.exe) and leaves the results in rux/build of this
@@ -22,16 +25,26 @@ case $(uname -s) in
       R=$(cd "$(dirname "$0")/.." && pwd)
       WR=$(wsl.exe -e wslpath -a "$(cygpath -w "$R")" | tr -d '\r')
       WA=
+      Q=
+      if [ "${1-}" = --quick ]; then Q=--quick; shift; fi
       if [ $# -gt 0 ]; then WA=$(wsl.exe -e wslpath -a "$(cygpath -w "$1")" | tr -d '\r'); fi
-      exec wsl.exe -e env RUX_BOOTSTRAP_IN_WSL=1 bash -c "cd '$WR' && exec bash rux/bootstrap.sh '$WA'"
+      exec wsl.exe -e env RUX_BOOTSTRAP_IN_WSL=1 bash -c "cd '$WR' && exec bash rux/bootstrap.sh $Q '$WA'"
     fi
     ;;
 esac
 set -eu
+QUICK=0
+if [ "${1-}" = --quick ]; then QUICK=1; shift; fi
 S=$(cd "$(dirname "$0")" && pwd)
 SEED=${1:-$S/seed}
 O=$S/build
 mkdir -p "$O"
+# all PID...: wait for every job, then stop when one of them failed
+all() {
+  local p bad=0
+  for p in "$@"; do wait "$p" || bad=1; done
+  [ $bad = 0 ] || exit 1
+}
 src_of() { # the source of tool $1: rux/<name>.rux when it exists (built through the rux of the same stage), else rux/<name>.rul
   case $1 in
     hdr) echo "$S/hdr/hdr.rux" ;;
@@ -41,15 +54,16 @@ src_of() { # the source of tool $1: rux/<name>.rux when it exists (built through
 # The sources of the compiler and its tools write their regions without `mut`: seed-rux, which lowers rux.rux in stage 1,
 # does not know the mark yet. Their one warning for it is left out here; every other line of stderr is kept.
 quiet_mut() {
-  rm -f "$O/failed"
-  { { "$@" 2>&1 >&3 3>&- || : > "$O/failed"; } | { grep -v 'warning: .* is written by the called function: write `mut' >&2 || true; }; } 3>&1
-  [ ! -e "$O/failed" ]
+  local failed=$O/failed.$BASHPID
+  rm -f "$failed"
+  { { "$@" 2>&1 >&3 3>&- || : > "$failed"; } | { grep -v 'warning: .* is written by the called function: write `mut' >&2 || true; }; } 3>&1
+  [ ! -e "$failed" ] || { rm -f "$failed"; return 1; }
 }
 step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifier)
   src=$(src_of "$4")
   case $src in
     *.rux) if [ "$4" = rux ]; then
-             case $5 in s1) RUXC=$S/seed-rux/rux ;; s2) RUXC=$O/rux.s1 ;; *) RUXC=$O/rux.s2 ;; esac
+             case $5 in q) RUXC=$O/rux ;; s1) RUXC=$S/seed-rux/rux ;; s2) RUXC=$O/rux.s1 ;; *) RUXC=$O/rux.s2 ;; esac
            else RUXC=$O/rux.$5; fi
            quiet_mut "$RUXC" "$4.rux" "--lib=$S/../stdlib" "--lib=$S" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
            "$1" < "$O/$4.lowered.rul" > "$O/$4.rl"; rm -f "$O/$4.lowered.rul" ;;
@@ -62,13 +76,26 @@ step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifie
   "$3" < "$O/$4.rl" > "$O/$4.$5"
   chmod +x "$O/$4.$5"
 }
-for t in rux asm vfy x64 hdr; do step "$SEED/asm" - "$SEED/x64" $t s1; done
-for t in rux asm vfy x64 hdr; do step "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" $t s2; done
-for t in rux asm vfy x64 hdr; do step "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" $t s3; done
-for t in asm vfy x64 hdr rux; do
-  cmp -s "$O/$t.s2" "$O/$t.s3" || { echo "bootstrap: $t stage 2 and stage 3 differ"; exit 1; }
-done
-for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
+# stage ASM VFY X64 NAME: every tool built with those three; rux first, the other sources are lowered by it
+stage() {
+  local t pids=()
+  step "$1" "$2" "$3" rux "$4"
+  for t in asm vfy x64 hdr; do step "$1" "$2" "$3" $t "$4" & pids+=($!); done
+  all "${pids[@]}"
+}
+if [ $QUICK = 1 ]; then
+  for t in rux asm vfy x64; do [ -x "$O/$t" ] || { echo "bootstrap: --quick needs rux/build/$t: run a full bootstrap first"; exit 1; }; done
+  stage "$O/asm" "$O/vfy" "$O/x64" q
+  for t in asm vfy x64 hdr rux; do mv "$O/$t.q" "$O/$t"; rm -f "$O/$t.rl"; done
+else
+  stage "$SEED/asm" - "$SEED/x64" s1
+  stage "$O/asm.s1" "$O/vfy.s1" "$O/x64.s1" s2
+  stage "$O/asm.s2" "$O/vfy.s2" "$O/x64.s2" s3
+  for t in asm vfy x64 hdr rux; do
+    cmp -s "$O/$t.s2" "$O/$t.s3" || { echo "bootstrap: $t stage 2 and stage 3 differ"; exit 1; }
+  done
+  for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
+fi
 cat > "$O/rulc" <<'SH'
 #!/bin/sh
 # rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
@@ -311,18 +338,22 @@ sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux
 sed 's/^const TARGET_DARWIN = 0$/const TARGET_DARWIN = 1/' "$S/aarch64.rux" > "$O/aarch64_macos.rux"
 # report-issue: its parts (rux/issue/parts/*.rux, in name order) are joined into one program here (not committed)
 cat "$S"/issue/parts/*.rux > "$O/report_issue.rux"
+pids=()
 for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "opt $S/opt/opt.rux" \
     "tier0 $S/tier0/tier0.rux" "tier2 $S/tier2/tier2.rux" "decompile $S/tools/decompile/decompile.rux" \
     "report_issue $O/report_issue.rux" \
     "link $S/tools/link/link.rux" "diag $S/tools/diag/diag.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
-  quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }
+  { quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }; } &
+  pids+=($!)
 done
-rm -f "$O/x64w.rux" "$O/aarch64_macos.rux"
 # the `rul` command driver
-quiet_mut "$O/rulc" --no-kernel "$S/cli.rux" "$O/rul"
+{ quiet_mut "$O/rulc" --no-kernel "$S/cli.rux" "$O/rul" || { echo "bootstrap: rul does not build"; exit 1; }; } &
+pids+=($!)
 # rul-bench: the same driver with BENCH = 1 (the bench functions of rux/cli.rux)
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rux" > "$O/bench.rux"
-quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }
-rm -f "$O/bench.rux"
-echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, stage 2 == stage 3"
+{ quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }; } &
+pids+=($!)
+all "${pids[@]}"
+rm -f "$O/x64w.rux" "$O/aarch64_macos.rux" "$O/bench.rux"
+echo "bootstrap: ok, asm $(wc -c < "$O/asm") bytes, vfy $(wc -c < "$O/vfy") bytes, x64 $(wc -c < "$O/x64") bytes, $([ $QUICK = 1 ] && echo "--quick: one stage, not compared" || echo "stage 2 == stage 3")"
