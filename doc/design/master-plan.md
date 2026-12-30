@@ -21,7 +21,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Data-dependent cost (T6) | `cost-t6.md` | NOT STARTED | its plan document |
 | Sorting and join examples | `examples/sort`, `examples/join` | DONE | none |
 | Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1, Q2 DONE; rest of P4, Q3 to Q8 PLANNED | next phase |
-| Allocation errors and `try` (N5) | `error-handling.md` 12 | PLANNED | E10 to E15; then Q9a, Q9b |
+| Allocation errors and `try` (N5) | `error-handling.md` 12 | DECIDED 2026-12-30 (E10 to E15 take the recommendations in `roadmap.md` 8); Q9a `try` BUILT on branch `claude/n5-try` when its agent finishes; Q9b, Q9c after | Q9a merge, then Q9b |
 | Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | IN PROGRESS: P0, P1 for 72, 73, 74 and `!=`, P3 for Linux x86_64, P3b Q1 and Q2 done | decide 78 and `@bound`, P2 (`mem <N>`), P3 for the other backends |
 | Kernel proof gap: `!=` on integers in contracts | `rux-proof.md` | NOT STARTED as of 2026-12-27 (D-P104 has since added `!=` guards; check what is left) | a small red test first |
 | Editor support | `tooling-plan.md` | E0 to E2 DONE; E3 to E7 PLANNED; not published until the licence is decided (U5, T8) | E3 |
@@ -33,10 +33,10 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 DONE (merged into `develop`, for example `packages/verify`, `rux/check_verify.sh`); UI (D), GPU (G, now N8) and the rest proposed | see that document |
 | N1. Intro site and wasm fixes | `rux-site.md` | PLANNED | D-S1, D-S2; W1, W4 |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
-| N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | PLANNED; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | D-C1; A1 to A6, B1, B2 |
+| N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | BUILT on branches, not merged: A1, A5 (`claude/n3-measure`), B1, B2 (`claude/n3-report`); A2, A3 on `claude/n3-nodemap`; B3 per tool on `claude/b3-*`; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | D-C1; A1 to A6, B1, B2 |
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |
 | N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | PLANNED (future) | L0 any time; D-L1 to D-L6 |
-| N7. One memory concept `arena`, `ArrowIPC`, vector lanes | `arena-arrow-lanes.md` | PLANNED; decided by the owner | rename (R1 to R4) first after the merges; D-R, D-V, D-AW |
+| N7. One memory concept `arena`, `ArrowIPC`, vector lanes | `arena-arrow-lanes.md` | DONE for the rename (R1 to R5: `StrPool<T>` as decided, `arena` keyword, `region` refused with a hint), on `develop`; lanes and ArrowIPC (V, A parts) PLANNED | V1 and A1 after the merges; D-V, D-AW |
 | N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md` | PLANNED | after N7 V1 and N5 Q9a; D-G1 to D-G12 |
 
 ## Colours
