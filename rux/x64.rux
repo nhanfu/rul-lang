@@ -27,7 +27,7 @@
 # x6/rt.rux (runtime routines, FFI, channels), x6/pe.rux (Windows PE, entry and ELF), x6/colf.rux; x6/defs.rux holds
 # the global slots they share with this file. TARGET_WIN stays here: the modules read it from the slot G_PE.
 
-cap STDIO|DIVERGE
+cap STDIO|FS_WRITE|DIVERGE
 
 use rul.opcode
 use x6.defs
@@ -53,12 +53,13 @@ use x6.oopt
 use x6.oloop
 use x6.ora
 use x6.ostatic
+use x6.nmap
 use x6.pe
 use x6.rt
 
 arena r_image: u8 slot 0 min 0 max 268435456 input
 arena r_out: u8 slot 1 min 0 max 67108864
-arena r_globals: i64 slot 2 min 100 max 100
+arena r_globals: i64 slot 2 min 104 max 104
 arena r_funcs: i64 slot 3 min 0 max 196608
 arena r_patches: i64 slot 4 min 0 max 4194304
 arena r_ctl: i64 slot 5 min 0 max 393216
@@ -70,6 +71,10 @@ arena r_10: i64 slot 10 min 0 max 8388608
 arena r_11: i64 slot 11 min 0 max 4194304
 arena r_12: i64 slot 12 min 0 max 8388608
 arena r_13: u8 slot 13 min 16 max 16
+# --map=PATH (x6/nmap): the marks (position, label per mark), the text of the map, the file name
+arena r_map: i64 slot 46 min 0 max 4194304
+arena r_mapt: u8 slot 47 min 0 max 67108864
+arena r_mapp: u8 slot 48 min 4096 max 4096
 # the optimizing generator (x6/ocom): instructions, vreg facts, labels, fixups, operand lists, open
 # structures, function facts, blocks and End matches, live registers
 arena r_ir: i64 slot 14 min 0 max 4194304
@@ -253,7 +258,7 @@ entry fn cg::main() -> i64 {
   var fm_v = 6
   var rs_v = 8
   var w_v = 7
-  dyn::argmode(r_globals, r_err, r_13)
+  dyn::argmode(r_globals, r_err, r_13, r_mapp)
   let len_v = len(r_image)
   let short = (len_v < 64)
   if short {
@@ -343,6 +348,12 @@ entry fn cg::main() -> i64 {
   let shc = (shp && colm)
   if shc {
     base::bad_shape(r_globals, r_err, 42)
+  }
+  # --map: the marks of the node by node generator; not for a shared object, a Windows target or a columnar program
+  let mapon = (r_globals[defs::G_MAPON] == 1)
+  let mapbad = mapon && (shp || pe_m || colm)
+  if mapbad {
+    nmap::refuse(r_globals, r_err)
   }
   if colm {
     col2::c_main(r_image, r_out, r_globals, r_err, r_9, r_12)
@@ -456,6 +467,10 @@ entry fn cg::main() -> i64 {
       }
     }
   }
+  # the optimizing generator's instructions are not one node each: --map runs the node by node generator
+  if mapon {
+    opt = 0
+  }
   r_globals[ocom::G_CHECKS] = opt
   if opt == 1 {
     ostatic::place_statics(r_globals, r_regdecl)
@@ -463,6 +478,9 @@ entry fn cg::main() -> i64 {
     r_globals[ocom::G_STATIC] = 0
   }
   if shnot {
+    if mapon {
+      nmap::mark(r_globals, r_map, nmap::M_ENTRY)
+    }
     if pe_m {
       pe::start_win(r_image, r_out, r_globals, r_regdecl, r_err, r_12)
     } else {
@@ -481,6 +499,9 @@ entry fn cg::main() -> i64 {
       w_v = 255
     }
     r_globals[defs::G_PLEN] = w_v
+    if mapon {
+      nmap::mark(r_globals, r_map, nmap::M_PRO)
+    }
     base::prologue(r_out, r_globals, r_12, nn_v)
   }
   if opt == 1 {
@@ -528,17 +549,31 @@ entry fn cg::main() -> i64 {
       if taken == 1 {
         continue
       }
+      if mapon {
+        nmap::mark(r_globals, r_map, i_v)
+      }
+      let mi = i_v
       i_v = dyn::step(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, i_v)
+      # a columnar function is one step over all its nodes: they have no ranges of their own
+      if mapon && (mi + 1 < i_v) {
+        nmap::refuse(r_globals, r_err)
+      }
       continue
     }
   if shp {
     dyn::sh_emit(r_image, r_out, r_globals, r_patches, r_regdecl, r_err, r_12)
   }
   if plain {
+    if mapon {
+      nmap::mark(r_globals, r_map, nmap::M_EPI)
+    }
     base::ldn(r_out, r_globals, defs::RAX, out)
     base::epilogue(r_out, r_globals)
   }
   code_end_v = base::pos(r_globals)
+  if mapon {
+    nmap::mark(r_globals, r_map, nmap::M_END)
+  }
   let has_cd = (0 < cl_v)
   if has_cd {
     pe::pad(r_out, r_globals, 4096)
@@ -565,6 +600,10 @@ entry fn cg::main() -> i64 {
   }
   if shp {
     dyn::finish_so(r_image, r_out, r_globals, r_funcs, r_patches, r_10, r_12, ro_v)
+  }
+  # the map is written first: a file that cannot be written stops the run before the executable goes out
+  if mapon {
+    nmap::write(r_globals, r_map, r_mapt, r_mapp, r_err)
   }
   let total = base::pos(r_globals)
   sys_write(1, r_out, 0, total)
