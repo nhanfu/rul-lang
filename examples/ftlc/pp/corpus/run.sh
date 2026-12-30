@@ -34,14 +34,18 @@ export FTLC_NOCACHE=1
 : > "$W/e.c"; : > "$W/e.cpp"
 "$F" -E -dM "$W/e.c" > "$W/predef.c" || exit 2
 "$F" -E -dM "$W/e.cpp" > "$W/predef.cpp" || exit 2
+# the intrinsic macros of an x86 unit (see check.sh)
+printf '#include <immintrin.h>\n' > "$W/i.c"; printf '#include <immintrin.h>\n' > "$W/i.cpp"
+"$F" -E -dM "$W/i.c" | grep -vxF -f "$W/predef.c" > "$W/intr.c" || exit 2
+"$F" -E -dM "$W/i.cpp" | grep -vxF -f "$W/predef.cpp" > "$W/intr.cpp" || exit 2
 
 # one file: $1 = file, $2 = the -I list (words); prints the kind on stdout
 check_one() {
   f=$1; shift
-  case $f in *.c | *.h) pre=$W/predef.c ;; *) pre=$W/predef.cpp ;; esac
+  case $f in *.c | *.h) pre=$W/predef.c intr=$W/intr.c ;; *) pre=$W/predef.cpp intr=$W/intr.cpp ;; esac
   rm -f "$W/want" "$W/got"
   timeout 20 "$F" -E "$@" "$f" > "$W/want" 2> /dev/null; fr=$?
-  timeout 20 "$P" --predef "$pre" "$@" "$f" > "$W/got" 2> "$W/err"; pr=$?
+  timeout 20 "$P" --predef "$pre" --intrinsics "$intr" --cwd "$PWD" "$@" "$f" > "$W/got" 2> "$W/err"; pr=$?
   if [ $fr != 0 ] && [ $pr != 0 ]; then echo both-error
   elif [ $fr != 0 ]; then echo ftlc-error
   elif [ $pr != 0 ]; then echo pp-error

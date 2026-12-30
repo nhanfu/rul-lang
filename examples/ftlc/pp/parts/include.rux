@@ -30,15 +30,29 @@ fn set_dir(i: i64, v: i64) -> i64 {
   return 0
 }
 
-# find_include(name, n, quoted): an open descriptor of the header, or -1; its path is left in g[G_MAINOFF..]
+# find_include(name, n, quoted): an open descriptor of the header, or -1; its path is left in g[G_MAINOFF..]. The
+# directory of the -I list it was found in is left in g[G_FOUNDDIR] (-1 for none). With g[G_NEXT] set (#include_next)
+# the search starts after the directory the current file was found in, and the current directory is not searched; a
+# file that was not found in the -I list searches as #include does.
 fn find_include(name: i64, n: i64, quoted_form: i64) -> i64 {
+  g[G_FOUNDDIR] = 0 - 1
   if tch(name) == 47 {
     g[G_MAINOFF] = name
     g[G_MAINLEN] = n
     return open_path(name, n)
   }
   let d = g[G_NINC] - 1
-  if quoted_form == 1 && 0 <= d && d < 201 {
+  var start = 0
+  var quoted_here = quoted_form
+  if g[G_NEXT] == 1 {
+    if 0 <= d && d < 201 {
+      if 0 <= inc[d].dirix {
+        start = inc[d].dirix + 1
+        quoted_here = 0
+      }
+    }
+  }
+  if quoted_here == 1 && 0 <= d && d < 201 {
     let s = g[G_NTEXT]
     copy_text(inc[d].poff, dir_len(inc[d].poff, inc[d].plen))
     copy_text(name, n)
@@ -49,8 +63,8 @@ fn find_include(name: i64, n: i64, quoted_form: i64) -> i64 {
       return fd
     }
   }
-  var i = 0
-  while i < g[G_NDIR] {
+  var i = start
+  while i < g[G_NDIR] && i < 128 {
     let s = g[G_NTEXT]
     copy_text(dir_at(2 * i), dir_at(2 * i + 1))
     put_text(47)
@@ -59,6 +73,7 @@ fn find_include(name: i64, n: i64, quoted_form: i64) -> i64 {
     if 0 <= fd {
       g[G_MAINOFF] = s
       g[G_MAINLEN] = g[G_NTEXT] - s
+      g[G_FOUNDDIR] = i
       return fd
     }
     i += 1
@@ -109,6 +124,7 @@ fn include_file(name: i64, n: i64, quoted_form: i64) -> i64 {
       return 0
     }
     g[G_NEWFILE] = id
+    g[G_NEWDIR] = g[G_FOUNDDIR]
     return enter(fd, po, pl)
   }
   if quoted_form == 1 {
@@ -352,29 +368,102 @@ fn list_all(root: i64) -> i64 {
 
 # ---- other directives
 
-fn do_line(d: i64) -> i64 {
-  let t = line_next()
-  if t < 0 {
+# the rest of the directive line, macro-expanded: its tokens are seq[h .. g[G_NSEQ]) for the h returned
+fn expand_line() -> i64 {
+  let h = g[G_NSEQ]
+  seq_push(0 - 1)
+  seq_push(0 - 1)
+  g[G_NSEQ] = h
+  var t = line_next()
+  while 0 <= t {
+    chain_add(h, copy_tok(t))
+    t = line_next()
+  }
+  let bar = marker(K_BAR, 0)
+  set_next(bar, g[G_PEND])
+  g[G_PEND] = bar
+  if 0 <= seq_at(h) {
+    push_pending(seq_at(h), seq_at(h + 1))
+  }
+  let saved = g[G_CARRY]
+  var x = next_token()
+  while 0 <= x {
+    seq_push(x)
+    x = next_token()
+  }
+  g[G_CARRY] = saved
+  return h
+}
+
+# the string literal t as a file name of a line directive: its escapes are read, the name is kept in the text
+fn unescaped_name(t: i64) -> i64 {
+  let s = g[G_NTEXT]
+  var i = toff(t) + 1
+  let e = toff(t) + tlen(t) - 1
+  while i < e && i < toff(t) + 4096 {
+    if tch(i) == 92 && i + 1 < e {
+      put_text(tch(i + 1))
+      i += 2
+    } else {
+      put_text(tch(i))
+      i += 1
+    }
+  }
+  return s * 65536 + g[G_NTEXT] - s
+}
+
+# the line number t and the file name f (a string token, or -1) of a line directive of the line of d
+fn line_apply(t: i64, f: i64, d: i64) -> i64 {
+  if kind(t) != K_NUM {
     die("E_DIR.off", "E_DIR.len")
   }
   number(t)
   let delta = g[G_EV] - (line_of(d) + 1)
-  let f = line_next()
-  skip_line()
+  var fo = 0 - 1
+  var fl = 0
+  if 0 <= f && kind(f) == K_STR {
+    let name = unescaped_name(f)
+    fo = name / 65536
+    fl = name % 65536
+  }
   let s = g[G_NINC] - 1
   if 0 <= s && s < 201 {
     var i = inc[s].cur
     while i < inc[s].end {
       if 0 <= i && i < 1048576 {
         tk[i].line = tk[i].line + delta
-        if 0 <= f && f < 1048576 {
-          tk[i].foff = tk[f].off + 1
-          tk[i].flen = tk[f].len - 2
+        if 0 <= fo {
+          tk[i].foff = fo
+          tk[i].flen = fl
         }
       }
       i += 1
     }
   }
+  return 0
+}
+
+# #line: the operands are read after macro expansion
+fn do_line(d: i64) -> i64 {
+  let h = expand_line()
+  let cnt = g[G_NSEQ] - h
+  if cnt < 1 {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  var f = 0 - 1
+  if 2 <= cnt {
+    f = seq_at(h + 1)
+  }
+  line_apply(seq_at(h), f, d)
+  g[G_NSEQ] = h
+  return 0
+}
+
+# the GNU line marker `# N "file"`: the number t has been read as the directive
+fn do_marker(t: i64) -> i64 {
+  let f = line_next()
+  skip_line()
+  line_apply(t, f, t)
   return 0
 }
 
@@ -413,6 +502,10 @@ fn directive() -> i64 {
   let hash = src_cur() - 1
   let d = line_next()
   if d < 0 {
+    return 0 - 1
+  }
+  if kind(d) == K_NUM {
+    do_marker(d)
     return 0 - 1
   }
   if kind(d) != K_ID {
@@ -454,6 +547,10 @@ fn directive() -> i64 {
     skip_line()
   } else if tok_is(d, "W_INCLUDE.off", "W_INCLUDE.len") == 1 {
     do_include()
+  } else if tok_is(d, "W_INCNEXT.off", "W_INCNEXT.len") == 1 {
+    g[G_NEXT] = 1
+    do_include()
+    g[G_NEXT] = 0
   } else if tok_is(d, "W_PRAGMA.off", "W_PRAGMA.len") == 1 {
     return do_pragma(hash)
   } else if tok_is(d, "W_LINE.off", "W_LINE.len") == 1 {
