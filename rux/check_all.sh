@@ -1,7 +1,7 @@
 #!/bin/sh
 # rux/check_all.sh [--all] [--quick] [-j N]: the checks of a change in one command, side by side.
 # Default: the bootstrap, rul test on rux/tests/rux (one file a job), the small gates and the proof gate.
-# --all    every gate script of the tree in place of the small ones (some need cc, python3, node or zig)
+# --all    every gate script of the tree in place of the small ones (some need cc, python3 or node)
 # --quick  bootstrap --quick (for work in progress; run without it before a commit)
 # -j N     jobs at a time (default: the number of processors)
 # SKIP_BOOTSTRAP=1 uses rux/build as it is. GATE_TIMEOUT: seconds for one gate (default 900). Exit 0 when all passed.

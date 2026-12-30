@@ -2,7 +2,7 @@
 # rux/tests/case_set.sh FILE SECTION < TEXT: put TEXT as a section (stdout, stderr, ...) of the `# case` block at the end of
 # FILE, in place of the text it held (doc/design/rux-test.md, section 6.2). The section must be in the block already, so
 # that the order of the block stays the one of `rul test --bless`. TEXT must end with a line end (`noeol` is not set here).
-# For scripts that make an expected text with another tool, such as rux/tests/rux/zigref/gen.sh; case_part.sh reads one.
+# For scripts that make an expected text with another tool; case_part.sh reads one.
 f=$1; s=$2
 T=$(mktemp)
 trap 'rm -f "$T" "$T.new"' EXIT
