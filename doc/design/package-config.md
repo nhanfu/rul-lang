@@ -41,7 +41,7 @@ Phases:
 
 ### 0.1 What phase 1 built
 
-The compiler (`rux/rux.rux`) reads the files; `rulc` (`rux/bootstrap.sh`) proves each package alone, as it does each module.
+The compiler (`rux/rux.rux`) reads the files; `ruxc` (`rux/bootstrap.sh`) proves each package alone, as it does each module.
 
 **The program manifest is `rux.toml`, in the folder of the program.** `rul new` writes a `rul.toml` with a `[project]` table for `.rul` programs, and nothing reads that file. Using its name would make `[project]` an unknown key, or change what `rul new` prints. `rux.toml` belongs to `.rux` programs and fits the planned `rux.lock`.
 - `entry` is the name of the program file. Compiling another program of the same folder is an error, so a manifest is never skipped in silence.
@@ -91,7 +91,7 @@ What these checks do NOT guarantee:
 - A module file `DIRECTORY/FILE.rux` whose DIRECTORY is the path of a dependency is part of that package: no unit may use it as a module, the package itself included (C1; `use_unknown/in_dep_folder`, `from_program`, `own_folder`).
 - A `rux.toml` that is a symbolic link to no file is refused; it is not taken as no manifest (C4; `manifest/dangling_link`).
 - A manifest does not cover units linked with `import fn` and `rul link`.
-- `rulc --no-kernel`, `--dev` and `--allow-unverified` work with packages too. The rules of the table still hold, the proof does not.
+- `ruxc --no-kernel`, `--dev` and `--allow-unverified` work with packages too. The rules of the table still hold, the proof does not.
 
 ### 0.2 Open
 

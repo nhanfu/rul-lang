@@ -28,11 +28,11 @@ def main():
         builds = [("gcc -O2", ["gcc", "-O2", src + ".c"]), ("gcc -O3", ["gcc", "-O3", src + ".c"]),
                   ("clang -O2", ["clang", "-O2", src + ".c"])]
         for name, d in [("rux", build)] + extra:
-            builds.append((name, [os.path.join(os.path.abspath(d), "rulc"), "--dev", src + ".rux"]))
+            builds.append((name, [os.path.join(os.path.abspath(d), "ruxc"), "--dev", src + ".rux"]))
         times, outputs = {}, {}
         for name, cmd in builds:
             exe = os.path.join(out, n + "." + "".join(c if c.isalnum() else "_" for c in name))
-            cmd = cmd + ([exe] if cmd[0].endswith("rulc") else ["-o", exe])
+            cmd = cmd + ([exe] if cmd[0].endswith("ruxc") else ["-o", exe])
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0:
                 sys.exit(f"{n}: {name} does not build:\n{r.stdout}{r.stderr}"[:2000])

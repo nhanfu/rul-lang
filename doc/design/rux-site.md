@@ -58,7 +58,7 @@ Kiểm ngày 2026-12-28 trên `2b9af35`, máy có node 22:
 | W4 | Host cho trình duyệt | `run.js` hôm nay chỉ chạy trong node. Viết `rux/wasm/web/host.js`: WASI tối thiểu trong trình duyệt, hệ file trong bộ nhớ (stdlib, file của người dùng), stdin là ô soạn code | cùng ca của `check_wasm` chạy trong một trình duyệt không đầu (headless) cho cùng kết quả |
 | W5 | Byte kết quả khi `main` trả về bình thường (khác biệt đã ghi trong README) | ca `cap STDIO` trả về bình thường | giống native |
 | W6 | Channel và task trên wasm: một thread, lịch tất định | ca channel của `rux/tests` | cùng kết quả với native. Dùng chung thiết kế với bộ lập lịch tất định X4 của `rux-test.md` |
-| W7 | Compiler trong trình duyệt: `rux`, `asm`, `vfy`, `wasm` đều là wasm; trang dịch code người dùng gõ rồi chạy | | thời gian dịch một ví dụ 50 dòng trên trang dưới 2 giây (đo); kết quả giống `rulc` native |
+| W7 | Compiler trong trình duyệt: `rux`, `asm`, `vfy`, `wasm` đều là wasm; trang dịch code người dùng gõ rồi chạy | | thời gian dịch một ví dụ 50 dòng trên trang dưới 2 giây (đo); kết quả giống `ruxc` native |
 
 Chưa làm trong mục này: cột và SIMD trên wasm, socket, FFI, thư viện chia sẻ. Proof kernel (`oblig`) trong trình duyệt cũng chưa: v2 có thể dịch ở chế độ `--dev` trong trình duyệt và ghi rõ "chưa chứng minh", hoặc đưa cả kernel sang wasm (quyết định D-S2).
 

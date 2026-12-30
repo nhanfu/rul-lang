@@ -16,14 +16,14 @@ refuse() {
     { print }
     END { exit !done }' "$A/$file" > "$D/$file" || { echo "FAIL $name: $fn does not have the text: $old"; return; }
   cd "$D" || return
-  if "$B/rulc" employee.rux exe > /dev/null 2> err || [ -e exe ]; then echo "FAIL $name: accepted"; return; fi
+  if "$B/ruxc" employee.rux exe > /dev/null 2> err || [ -e exe ]; then echo "FAIL $name: accepted"; return; fi
   "$B/rux" employee.rux --oblig-data "--lib=$R/stdlib" "--lib=$R/rux/rux" "--lib=$R" < employee.rux 2> err | "$B/oblig" > /dev/null 2> refused
   grep -qxF "   | cannot show $want" <(sed 's/ for this argument$//' refused) || { echo "FAIL $name: another refusal: $(head -n 1 err) $(grep -m 1 'cannot show' refused)"; return; }
   echo "PASS $name"
 }
 export -f refuse
 {
-  if "$B/rulc" "$A/employee.rux" "$W/exe" > /dev/null 2> "$W/err" && ! grep -q 'NOT VERIFIED' "$W/err"; then echo "PASS employee_is_proved"
+  if "$B/ruxc" "$A/employee.rux" "$W/exe" > /dev/null 2> "$W/err" && ! grep -q 'NOT VERIFIED' "$W/err"; then echo "PASS employee_is_proved"
   else echo "FAIL employee_is_proved: $(head -n 1 "$W/err")"; fi
   cat "$T"/*.tsv | tr '\n' '\0' | xargs -0 -P "${JOBS:-4}" -I{} bash -c 'refuse "$1"' _ {}
 } > "$W/log"

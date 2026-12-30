@@ -24,7 +24,7 @@ if python3 -I "$R/tools/docs/gen.py" --check --root "$W/t"; then ok "the copy of
 mutant "a changed message makes the diagnostics stale" rux/rx/linear.rux 's/a linear value is used after it was moved:/a moved value is used:/'
 mutant "a changed header makes the stdlib page stale" stdlib/base64.rux 's/fn base64::encode_url(in_off: i64/fn base64::encode_url(from: i64/'
 mutant "a changed card makes rul guide stale" doc/guide/test.md 's/A `test/One `test/'
-mutant "a page over its budget fails" tools/docs/budget.tsv 's/\t36000$/\t100/'
+mutant "a page over its budget fails" tools/docs/budget.tsv 's/\t38000$/\t100/'
 # the Rux code of the cards builds (with the proof), and their tests pass
 python3 -I - "$R/doc/guide" "$W" <<'PY'
 import re, sys
@@ -38,7 +38,7 @@ for f in "$W"/card_*.rux; do
   if grep -q '^test "' "$f"; then
     if (cd "$W" && "$R/rux/build/rul" test "$n.rux") > "$W/card.out" 2>&1; then ok "$n passes its tests"; else bad "$n: $(head -n 3 "$W/card.out")"; fi
   else
-    if (cd "$W" && "$R/rux/build/rulc" "$n.rux" "$n.bin") > "$W/card.out" 2>&1; then ok "$n builds"; else bad "$n: $(head -n 3 "$W/card.out")"; fi
+    if (cd "$W" && "$R/rux/build/ruxc" "$n.rux" "$n.bin") > "$W/card.out" 2>&1; then ok "$n builds"; else bad "$n: $(head -n 3 "$W/card.out")"; fi
   fi
 done
 echo "docs: pass=$pass fail=$fail"

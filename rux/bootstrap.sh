@@ -8,7 +8,7 @@
 # and stage 3 does the same with the stage 2 tools. Stage 2 and stage 3 must be byte for
 # byte the same (stage 1 can differ when the sources generate different code than the
 # seeds; rux/seed can then be refreshed from rux/build). The tools land in
-# rux/build. `rux/build/rulc prog.rul out` then compiles a program:
+# rux/build. `rux/build/ruxc prog.rul out` then compiles a program:
 # asm | vfy | x64 (the fourth tool, rux, is the Rux compiler: rux < x.rux > x.rul). rux/build/rul is the `rul` command itself (rux/cli.rux).
 # Usage: rux/bootstrap.sh [--quick] [seed_dir]
 # What does not depend on each other is built at the same time.
@@ -96,15 +96,22 @@ else
   done
   for t in asm vfy x64 hdr rux; do mv "$O/$t.s3" "$O/$t"; rm -f "$O/$t.s1" "$O/$t.s2" "$O/$t.rl"; done
 fi
-cat > "$O/rulc" <<'SH'
+cat > "$O/ruxc" <<'SH'
 #!/bin/sh
-# rulc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# ruxc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--spirv=FILE] [--gpu=wgpu|vulkan] [--gpu-order=..] [--gpu-fail=..] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --ir writes the verified image to out instead, for another backend (rux/wasm).
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
 # --report-all (a .rux file only) lists every refused obligation and every obligation the front end did not write, grouped by
 # file and by kind (rux/report_all.awk), on stdout; it writes no program, and exits 0 only when nothing is refused or unwritten.
+# --wgsl=FILE also writes the WGSL of the gpu kernels of a .rux program, only when the program is proved;
+# --spirv=FILE writes their SPIR-V module for Vulkan the same way.
+# --gpu-order=reverse|interleave runs the simulator's invocations in another order; --gpu-fail=noadapter|lost@N|oom@N
+# makes gpu_open fail, or the Nth GPU operation (and, for lost, every later one), to test the Err branches.
+# --gpu=wgpu builds gpu_open and the other calls against librux_gpu.so (rux/gpu/host) instead of the CPU simulator;
+# the program must be proved, and it needs that library at run time (LD_LIBRARY_PATH). --gpu=vulkan is the same with the
+# kernels as SPIR-V, run directly on Vulkan by the librux_gpu.so of rux/gpu/host/build_vk.sh.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
 # comments that rux writes before each statement.
 set -e
@@ -118,17 +125,21 @@ SH=
 NK=
 DEV=
 AU=
+WG=
+SPV=
+GPU=
+SIM=
 IR=
 RA=
 L=
 NL='
 '
-rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
+rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $GPU $SIM $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
 sum() { sha256sum | cut -c1-64; }
 key() {
   rux "$1" $MK --units "--lib=$2" < "$3" > "$P.d" 2> /dev/null || return 1
   ! grep -q '^package ' "$P.d" || return 1
-  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2"; cat "$P.d"
+  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2" "$GPU" "$SIM"; cat "$P.d"
     { printf '%s\n' "$3"; sed 's/^[^ ]* //' "$P.d"; } | tr '\n' '\0' | xargs -0 sha256sum || echo failed; } > "$P.k"
   ! grep -qx failed "$P.k" || return 1
   sum < "$P.k"
@@ -224,16 +235,21 @@ while :; do
     --no-kernel) NK=1; shift ;;
     --dev) NK=1; DEV=1; shift ;;
     --allow-unverified) AU=1; shift ;;
+    --wgsl=*) WG=${1#--wgsl=}; shift ;;
+    --spirv=*) SPV=${1#--spirv=}; shift ;;
+    --gpu=wgpu|--gpu=vulkan) GPU=$1; shift ;;
+    --gpu-order=reverse|--gpu-order=interleave|--gpu-fail=noadapter|--gpu-fail=lost@[1-9]*|--gpu-fail=oom@[1-9]*) SIM="$SIM${SIM:+$NL}$1"; shift ;;
+    --gpu-order=*|--gpu-fail=*) echo "ruxc: unknown $1 (--gpu-order=reverse|interleave, --gpu-fail=noadapter|lost@N|oom@N)" >&2; exit 1 ;;
     --ir) IR=1; shift ;;
     --report-all) RA=1; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
 done
-[ -z "$DEV" ] || echo "rulc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
+[ -z "$DEV" ] || echo "ruxc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
 if [ -n "$RA" ]; then
-  case $1 in *.rux) ;; *) echo "rulc: --report-all: $1 is not a .rux program: only a .rux program has proof obligations" >&2; exit 2 ;; esac
-  [ -z "$NK" ] && [ -z "$SH" ] || { echo "rulc: --report-all reports the proof: drop --dev, --no-kernel and --shared" >&2; exit 2; }
+  case $1 in *.rux) ;; *) echo "ruxc: --report-all: $1 is not a .rux program: only a .rux program has proof obligations" >&2; exit 2 ;; esac
+  [ -z "$NK" ] && [ -z "$SH" ] || { echo "ruxc: --report-all reports the proof: drop --dev, --no-kernel and --shared" >&2; exit 2; }
 fi
 PR=
 NV=
@@ -243,7 +259,7 @@ case $1 in
   *.rux)
     if [ -z "$NK" ] && [ -n "$SH" ]; then NV="a --shared library gets no proof obligations"; fi
     if [ -z "$NK" ] && [ -z "$SH" ]; then
-      if [ ! -x "$D/oblig" ]; then echo "rulc: the proof kernel $D/oblig is missing (build it first, or pass --no-kernel)" >&2; exit 1; fi
+      if [ ! -x "$D/oblig" ]; then echo "ruxc: the proof kernel $D/oblig is missing (build it first, or pass --no-kernel)" >&2; exit 1; fi
       O=$(mktemp)
       trap 'rm -f "$T" "$V" "$X" "$E" "$O" "$O".*' EXIT
       C=${RUX_OBLIG_CACHE-${HOME:+$HOME/.cache/rux-oblig}}
@@ -267,9 +283,9 @@ case $1 in
           unit
           case $(cat "$O.$I.s") in
             proved) ;;
-            refused) echo "rulc: the $W $m is refused by the proof kernel" >&2; cat "$O.$I.e" >&2; exit 1 ;;
+            refused) echo "ruxc: the $W $m is refused by the proof kernel" >&2; cat "$O.$I.e" >&2; exit 1 ;;
             alone) rux "$m" $MK "--lib=$(dirname "$1")" < "$f" ;;
-            *) echo "rulc: the check of the $W $m did not finish" >&2; exit 1 ;;
+            *) echo "ruxc: the check of the $W $m did not finish" >&2; exit 1 ;;
           esac
         done < "$O.u"
       fi
@@ -306,12 +322,12 @@ case $1 in
     fi
     if ! rux "$1" $PR --mark-narrowing < "$1" > "$X" 2> "$E"; then
       cat "$E" >&2
-      if [ -n "$NV" ] && grep -q ' needs a proved program$' "$E"; then echo "rulc: NOT VERIFIED: $1: $NV" >&2; fi
+      if [ -n "$NV" ] && grep -q ' needs a proved program$' "$E"; then echo "ruxc: NOT VERIFIED: $1: $NV" >&2; fi
       exit 1
     fi
     cat "$E" >&2
     if [ -z "$NK" ] && [ -z "$PR" ] && grep -q '^# sized integers:' "$X"; then
-      echo "rulc: $1 uses a sized integer type and must be proved" >&2
+      echo "ruxc: $1 uses a sized integer type and must be proved" >&2
       [ -z "$SH" ] && cat "$O.g" >&2
       exit 1
     fi
@@ -354,18 +370,28 @@ if ! "$D/vfy" $SH < "$T" > "$V" 2> "$E"; then
 fi
 if [ -n "$NV" ]; then
   if [ -z "$AU" ]; then
-    echo "rulc: NOT VERIFIED: $1: $NV" >&2
-    echo "rulc: nothing is written; --allow-unverified builds it without a proof; the code has no run-time checks" >&2
+    echo "ruxc: NOT VERIFIED: $1: $NV" >&2
+    echo "ruxc: nothing is written; --allow-unverified builds it without a proof; the code has no run-time checks" >&2
     exit 1
   fi
-  echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
+  echo "ruxc: warning: NOT VERIFIED: $1: $NV" >&2
 fi
 if [ -n "$IR" ]; then cat "$V" > "$2"; exit 0; fi
+if [ -n "$GPU" ] && [ -n "$SIM" ]; then
+  echo "ruxc: --gpu-order and --gpu-fail are for the CPU simulator, not $GPU" >&2
+  exit 1
+fi
+if [ -n "$WG$SPV$GPU" ] && [ -z "$PR" ]; then
+  echo "ruxc: --wgsl, --spirv and --gpu need a proved .rux program: the GPU does not check an index" >&2
+  exit 1
+fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
+if [ -n "$WG" ]; then rux "$1" --wgsl < "$1" > "$WG" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
+if [ -n "$SPV" ]; then rux "$1" --spirv < "$1" > "$SPV" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
 SH
 cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$S/report_all.awk" "$O/"
-chmod +x "$O/rulc"
+chmod +x "$O/ruxc"
 cp "$S/rewrite.sh" "$O/rul-rewrite" && chmod +x "$O/rul-rewrite"
 # the other backends and tools, which the `rul` command driver runs from its own directory
 sed 's/^const TARGET_WIN = 0$/const TARGET_WIN = 1/' "$S/x64.rux" > "$O/x64w.rux"
@@ -378,15 +404,15 @@ for t in "x64w $O/x64w.rux" "a64 $S/aarch64.rux" "a64m $O/aarch64_macos.rux" "op
     "report_issue $O/report_issue.rux" \
     "link $S/tools/link/link.rux" "diag $S/tools/diag/diag.rux" "rl_reader $S/rl_reader.rux" "oblig $S/proof/oblig.rux"; do
   set -- $t
-  { quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }; } &
+  { quiet_mut "$O/ruxc" --no-kernel "--lib=$S" "$2" "$O/$1" || { echo "bootstrap: $1 does not build"; exit 1; }; } &
   pids+=($!)
 done
 # the `rul` command driver
-{ quiet_mut "$O/rulc" --no-kernel "$S/cli.rux" "$O/rul" || { echo "bootstrap: rul does not build"; exit 1; }; } &
+{ quiet_mut "$O/ruxc" --no-kernel "$S/cli.rux" "$O/rul" || { echo "bootstrap: rul does not build"; exit 1; }; } &
 pids+=($!)
 # rul-bench: the same driver with BENCH = 1 (the bench functions of rux/cli.rux)
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$S/cli.rux" > "$O/bench.rux"
-{ quiet_mut "$O/rulc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }; } &
+{ quiet_mut "$O/ruxc" --no-kernel "--lib=$S" "$O/bench.rux" "$O/rul-bench" || { echo "bootstrap: rul-bench does not build"; exit 1; }; } &
 pids+=($!)
 all "${pids[@]}"
 rm -f "$O/x64w.rux" "$O/aarch64_macos.rux" "$O/bench.rux"

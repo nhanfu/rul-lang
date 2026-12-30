@@ -34,11 +34,11 @@ wall time from fork to wait4, and the child's peak RSS (`tools/perf/measure.py`)
 The fixed set: 5 small programs (`tools/perf/v0_5_exit/{fib,sha256,brainfuck,sieve,quicksort}.rux`), the examples
 (`examples/sort/{insertion,selection,bubble,counting}.rux`, `examples/join/nested.rux`), and the compiler's own tools
 (`rux/asm.rux`, `rux/vfy.rux`, `rux/x64.rux`, `rux/opt/opt.rux`, `rux/rux.rux`). `examples/employee` is left out: it is
-several modules, and `rulc` checks those one unit at a time, which this driver does not do.
+several modules, and `ruxc` checks those one unit at a time, which this driver does not do.
 
-Each tier runs in the order `rulc` uses: `oblig` (the obligation generator, `rux --oblig`, or `--oblig-jumps` /
-`--oblig-data` when `rulc` would use them), `kernel` (`rux/build/oblig` on those obligations), `rux` (front end; with
-`--proved` when the kernel accepted the obligations, which `rulc` also does), `asm`, `vfy`, `opt`, `x64`. Each tier has one
+Each tier runs in the order `ruxc` uses: `oblig` (the obligation generator, `rux --oblig`, or `--oblig-jumps` /
+`--oblig-data` when `ruxc` would use them), `kernel` (`rux/build/oblig` on those obligations), `rux` (front end; with
+`--proved` when the kernel accepted the obligations, which `ruxc` also does), `asm`, `vfy`, `opt`, `x64`. Each tier has one
 untimed warm-up run and 5 timed runs. Times are medians, in milliseconds. `-` means the tier was not run, because the
 program was refused before it or the kernel does not run on a refused obligation set.
 

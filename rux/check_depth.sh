@@ -24,7 +24,7 @@ traps() {
 printf 'cap STDIO\nfn down(n: i64) -> i64 @depth(10) {\n  if n <= 0 { return 0 }\n  return down(n - 1) + 1\n}\nentry fn main() -> i64 {\n  return down(10)\n}\n' > "$W/over.rux"
 printf 'fn f(x: i64) -> i64 @depth(3) {\n  return x + 1\n}\nentry fn main() -> i64 {\n  return f(1)\n}\n' > "$W/flat.rux"
 image over; image flat
-"$B/rulc" --no-kernel "$R/rux/wasm/wasm.rux" "$W/wasm" 2> "$W/e" || bad "wasm does not build: $(head -n 1 "$W/e")"
+"$B/ruxc" --no-kernel "$R/rux/wasm/wasm.rux" "$W/wasm" 2> "$W/e" || bad "wasm does not build: $(head -n 1 "$W/e")"
 : > "$W/data"
 for n in over flat; do
   refuses a64 $n "$B/a64"; named a64 $n aarch64

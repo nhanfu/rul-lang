@@ -1,6 +1,6 @@
 # start: a Rux program
 
-A program declares its capabilities, its memory (regions) and `entry fn main`. Build with `rulc prog.rux out`
+A program declares its capabilities, its memory (regions) and `entry fn main`. Build with `ruxc prog.rux out`
 (proved and verified), or check with `rul check prog.rux` (`--json` for a tool).
 
 ```rux

@@ -1,5 +1,8 @@
 # P11 WP-tests: conversion record of the Rust test files
 
+Record of the conversion (a history of what was done, as of its date). The Rust test files it names are no longer in the
+tree, and so is the Rust oracle. The current layout of the tests and the gates is in `rux/README.md`, section "Tests and gates".
+
 Scope (owner decision, PLAN.md): only tests that cover the compiler (front end, verifier, all
 backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Tests for tools
 (inspect, graph, trace, autotune, decompile, mcp, issue, bench) stay in place and are out of scope.
@@ -16,7 +19,7 @@ backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Te
   `cases.txt` (verdict of `rul check`; exit code and stdout/stderr of the `rul build` binary
   run with empty stdin) and `red_cases.txt` (divergences, with the reason, from `red.txt`).
 - Gate: `rux/check_conv.py` runs the same programs through `asm`, `vfy` and `x64` (no Rust)
-  and compares verdict, exit code, stdout and stderr. It is part of the gate for each commit.
+  and compares verdict, exit code, stdout and stderr. (At the time of this record it was part of the gate for each commit. It is not part of `rux/check_all.sh` now; see `rux/README.md`.)
 - A divergence is recorded red first (`red.txt`), not in `cases.txt`, so the gate stays green
   until the Rul side is fixed. `python3 -I rux/check_conv.py --red` shows each red row.
 - Not converted: test assertions that are not about program results (timing, ulimit, fuzz
@@ -57,7 +60,7 @@ Counts so far (batches 1-8): 483 programs green, 47 unsupported by the Rul toolc
 ## Shared-library mode (explicit)
 
 The mode is given by the command, as in the Rust oracle: `rul check --shared` and `rul build --shared`
-are `vfy --shared` and `x64 --shared` here, and `rulc --shared prog.rul out` passes the flag to both.
+are `vfy --shared` and `x64 --shared` here, and `ruxc --shared prog.rul out` passes the flag to both.
 Without the flag the image is a program (Executable): the entry rules apply (arity 0, non-void return,
 output is the entry) even when an export table is present, and the backend writes ET_EXEC. With the flag
 the image must carry an export table (vfy rejects it otherwise) and the entry rules are skipped; x64 writes

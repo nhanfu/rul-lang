@@ -14,7 +14,7 @@ Trap do runtime (mã đóng băng trong `doc/rul_spec_v1.md`, mục "ISA trap ex
 | 73 | Ép float sang int khi NaN hoặc ngoài khoảng | Chặn lúc biên dịch: `i64(x)` từ `f64` là lỗi compile, dùng `i64_sat(x)` (D-P106) |
 | 74 | Cấp phát hoặc tăng region vượt giới hạn; `mmap` của OS bị từ chối | **Có** cho phần của chương trình (D-P105): `new(r, n)` cần min <= n <= max, `grow(r, n)` cần 0 <= n và len + n <= max; `max` > 256 MiB bị từ chối. `mmap` của region chỉ xảy ra lúc khởi động (mục 3, lớp C) |
 | 75 | Chương trình bị chặn, không luồng nào tiến được | **Chưa kiểm chứng**: không có nghĩa vụ |
-| 76 | Chỉ số `CallIndirect` ngoài bảng | **Chưa kiểm chứng**: không có nghĩa vụ; `rulc` mặc định từ chối mọi chương trình có `call bảng[i]` |
+| 76 | Chỉ số `CallIndirect` ngoài bảng | **Chưa kiểm chứng**: không có nghĩa vụ; `ruxc` mặc định từ chối mọi chương trình có `call bảng[i]` |
 | 77 | `recv_val` khi chưa nhận được giá trị | **Chưa kiểm chứng**: không có nghĩa vụ |
 | 78 | Vượt độ sâu gọi hoặc ngân sách stack | Một phần: `@depth(N)` được chứng minh, nhưng tổng độ sâu và ngân sách stack của cả chương trình thì không |
 
@@ -47,7 +47,7 @@ Mã 128 trở lên chỉ do shell đặt cho process bị tín hiệu giết, kh
 
 ## 2. Đã kiểm chứng: compiler chặn gì
 
-Chạy `rux/build/rulc` trên các chương trình thử (thư mục `scratchpad/probe`):
+Chạy `rux/build/ruxc` trên các chương trình thử (thư mục `scratchpad/probe`):
 
 - `while` không có `@bound` và không có `cap DIVERGE`: **bị từ chối**.
 - `tab[k]` với `tab` dài 8 và `k` không chứng minh được trong khoảng: **bị từ chối**, có gợi ý `if k < 8` hoặc `requires`.
@@ -102,7 +102,7 @@ Hệ quả:
 ## 5. Các bước
 
 **P0. Đường cơ sở và bộ thử** (xong 2026-12-27)
-- `rux/tests/crash/`: mỗi ca một file `.rux` và một `.expect`. `run.sh` build từng ca bằng `rulc` mặc định (nghĩa vụ chứng minh và proof kernel), như người dùng build, rồi so với `.expect`: `refused TEXT` (rulc từ chối và stderr có TEXT) hoặc `value V` (build được và `main` trả V). Dòng thứ hai `dev exit N` build lại bằng `--dev` (kiểm tra lúc chạy, không chứng minh) để giữ trong tầm mắt crash mà lời từ chối ngăn được. Khác `rux/tests/attack/`: bộ đó chạy pipeline không có chứng minh.
+- `rux/tests/crash/`: mỗi ca một file `.rux` và một `.expect`. `run.sh` build từng ca bằng `ruxc` mặc định (nghĩa vụ chứng minh và proof kernel), như người dùng build, rồi so với `.expect`: `refused TEXT` (ruxc từ chối và stderr có TEXT) hoặc `value V` (build được và `main` trả V). Dòng thứ hai `dev exit N` build lại bằng `--dev` (kiểm tra lúc chạy, không chứng minh) để giữ trong tầm mắt crash mà lời từ chối ngăn được. Khác `rux/tests/attack/`: bộ đó chạy pipeline không có chứng minh.
 - Đường cơ sở trước P1 (commit `crash corpus`): 7 chương trình crash vẫn build được (chia cho số chưa chứng minh, MIN / -1, `new` vượt `max`), và 2 lời gọi có guard `if d != 0` / `if d == 0 { return }` bị từ chối. Sau P1: 18 ca, 18 đạt.
 
 **P1. Chặn lúc biên dịch các lỗi đã biết**
@@ -132,10 +132,10 @@ Hệ quả:
 
 **P4. Chứng minh** (bảng: xong ngày 2026-12-28, C7 của `chore-plan.md`)
 
-Mỗi dòng đã đối chiếu với code và chạy bằng một chương trình nhỏ trên Linux x86_64. "Đã chứng minh": `rulc` mặc định chỉ ghi file chạy khi nghĩa vụ đó được proof kernel nhận. "Chỉ lúc chạy": chương trình được nhận là đã chứng minh mà vẫn có thể thoát với mã đó. Ca thử ở `rux/tests/crash`: `c*` bị từ chối, `s*` được nhận và chạy đúng, `o*` được nhận mà vẫn dừng với mã đó (lỗ hổng còn mở hoặc chủ ý).
+Mỗi dòng đã đối chiếu với code và chạy bằng một chương trình nhỏ trên Linux x86_64. "Đã chứng minh": `ruxc` mặc định chỉ ghi file chạy khi nghĩa vụ đó được proof kernel nhận. "Chỉ lúc chạy": chương trình được nhận là đã chứng minh mà vẫn có thể thoát với mã đó. Ca thử ở `rux/tests/crash`: `c*` bị từ chối, `s*` được nhận và chạy đúng, `o*` được nhận mà vẫn dừng với mã đó (lỗ hổng còn mở hoặc chủ ý).
 
 <!-- trap-codes -->
-| Mã | Nguồn | Trạng thái với `rulc` mặc định | Ca thử |
+| Mã | Nguồn | Trạng thái với `ruxc` mặc định | Ca thử |
 |---|---|---|---|
 | 63 | `requires`, `ensures`, `invariant` sai lúc chạy | **Đã chứng minh**, gồm cả `requires` của `worker fn` ở nơi khởi động nó (D-P112). Dạng không mô hình được (ví dụ so sánh `f64`) thì chương trình bị từ chối. Bản đã chứng minh không còn kiểm tra này lúc chạy | `c63_ens_ne`, `c63_inv_ne`, `c63_worker_spawn`, `c63_worker_async`, `c63_worker_conc`, `c63_worker_group`, `s63_worker_start` |
 | 63 | `sys_exit(n)` với n > 63 | Không phải lỗi: mã của chương trình bị kẹp vào 0..63 nên không trùng mã trap, nhưng không phân biệt được với dòng trên | `o63_exit_clamp` |
@@ -145,7 +145,7 @@ Mỗi dòng đã đối chiếu với code và chạy bằng một chương trì
 | 70 | `assert_finite` của pipeline gặp NaN hoặc vô cực | **Không còn kiểm tra** (mã x86-64 không có kiểm tra lúc chạy): giá trị đến từ dữ liệu vào | — |
 | 71 | Đọc, ghi `region[i]` | **Đã chứng minh** | `c71_index_dev` |
 | 71 | Khoảng (vị trí, độ dài) của `sys_*`, `res_*`, `ro`/`mut`/`nul` của `extern`, `col`/`store_col` của `kernel fn` | **Đã chứng minh** | `c71_res_read_range`, `c71_res_write_range` |
-| 71 | Đọc khối `data`: `msg[i]` | **Không còn kiểm tra**: `rulc` nhận chương trình qua `rux --oblig-data`, chế độ này không ghi nghĩa vụ cho chỉ số `data`. Module cũng vậy | — |
+| 71 | Đọc khối `data`: `msg[i]` | **Không còn kiểm tra**: `ruxc` nhận chương trình qua `rux --oblig-data`, chế độ này không ghi nghĩa vụ cho chỉ số `data`. Module cũng vậy | — |
 | 71 | `nul(r, off, n)` không có byte 0 trong khoảng | **Không còn kiểm tra**: khoảng được chứng minh, byte 0 thì không | — |
 | 71 | Chỉ số của `gather` trong pipeline | **Không còn kiểm tra**: chỉ số đến từ dữ liệu vào | — |
 | 72 | `/`, `%` nguyên với số chia 0, hoặc i64 nhỏ nhất chia -1 | **Đã chứng minh** (D-P103) | `c72_div_param`, `c72_rem_param`, `c72_min_by_minus1`, `s72_div_guard_ne` |
@@ -162,7 +162,7 @@ Mỗi dòng đã đối chiếu với code và chạy bằng một chương trì
 
 `rux/tests/crash/run.sh` (chạy không có đối số) kiểm bảng này: mỗi mã trap trong `rux/x6/base.rux` phải có dòng, mỗi ca được nêu phải tồn tại, mỗi ca `o*` phải có trong bảng. Khi một lỗ hổng được vá, ca `o*` của nó thành đỏ: đổi nó thành `c*` và sửa dòng.
 
-Bảng chỉ đúng cho `rulc` mặc định. Các cách build khác:
+Bảng chỉ đúng cho `ruxc` mặc định. Các cách build khác:
 
 | Cách build | Khác gì |
 |---|---|
@@ -179,7 +179,7 @@ Việc còn mở theo bảng, xếp theo ích lợi:
 
 **Bảng P4: nghĩa vụ chưa chứng minh của mỗi tool (N3 B2, đo ngày 2026-12-28)**
 
-Số lấy từ `rulc --report-all` (N3 B1, `rux/bootstrap.sh`), chạy trên nguồn của từng tool với `--lib=rux`, ví dụ `rux/build/rulc --report-all --lib=rux rux/asm.rux`. "Chưa chứng minh" là số nghĩa vụ mà kernel `oblig` từ chối. Các cột 71, 72, 74 và `requires` là số lỗi theo loại; 0 nghĩa là đã đếm và không có lỗi loại đó. `—` nghĩa là bộ sinh nghĩa vụ không viết được nghĩa vụ nào, nên không có số; bộ sinh dừng ở lỗi đầu tiên, nên với các dòng này chỉ biết lỗi đầu tiên.
+Số lấy từ `ruxc --report-all` (N3 B1, `rux/bootstrap.sh`), chạy trên nguồn của từng tool với `--lib=rux`, ví dụ `rux/build/ruxc --report-all --lib=rux rux/asm.rux`. "Chưa chứng minh" là số nghĩa vụ mà kernel `oblig` từ chối. Các cột 71, 72, 74 và `requires` là số lỗi theo loại; 0 nghĩa là đã đếm và không có lỗi loại đó. `—` nghĩa là bộ sinh nghĩa vụ không viết được nghĩa vụ nào, nên không có số; bộ sinh dừng ở lỗi đầu tiên, nên với các dòng này chỉ biết lỗi đầu tiên.
 
 | Tool (nguồn) | Nghĩa vụ | 71 chỉ số, vùng | 72 chia cho 0 | 74 `grow` vượt `max` | `requires` | Chưa chứng minh | Lỗi đầu tiên của bộ sinh (dòng) |
 |---|---|---|---|---|---|---|---|
@@ -202,7 +202,7 @@ Số lấy từ `rulc --report-all` (N3 B1, `rux/bootstrap.sh`), chạy trên ng
 Đọc bảng:
 - Năm tool có `cap` (x64, tier0, tier2, cli, aarch64) không có nghĩa vụ nào, vì lát chứng minh chưa nhận khai báo `cap`. Số thật chỉ biết sau khi có `cap` trong lát, vì bộ sinh dừng ở lỗi đầu.
 - `oblig` và `rux` hết chỗ của lát chứng minh: đây là việc của B4.
-- `bootstrap.sh` build các tool này bằng `rulc --no-kernel` (hoặc bằng seed và `rux`, không qua kernel), nên không tool nào trong bảng được chứng minh hôm nay.
+- `bootstrap.sh` build các tool này bằng `ruxc --no-kernel` (hoặc bằng seed và `rux`, không qua kernel), nên không tool nào trong bảng được chứng minh hôm nay.
 - Kiểm lại: với asm, vfy, wasm, opt, link, decompile, rl_reader và hdr, kernel `oblig` chạy trực tiếp trên cùng file nghĩa vụ báo đúng số lỗi trong bảng; mỗi báo cáo chạy hai lần cho danh sách giống hệt nhau.
 - `requires` bằng 0 ở mọi tool: không có lời gọi nào bị từ chối vì `requires` (lớp 70 theo mục 1.1 nếu gặp).
 

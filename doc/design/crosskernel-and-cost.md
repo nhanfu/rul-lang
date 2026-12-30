@@ -66,7 +66,7 @@ code and no compiler are unlikely to have the same mistake by accident. They can
 - The facts that the generator writes are covered only by the bridge checks of section A.5, and only as far as that section says.
 - Agreement is evidence, not proof. Both may be wrong in the same way when the rule text is wrong.
 - It trusts the Python interpreter, the operating system and its own code.
-- It does not replace the Rux kernel. `rulc` keeps using the Rux kernel; the cross-checker runs in a gate.
+- It does not replace the Rux kernel. `ruxc` keeps using the Rux kernel; the cross-checker runs in a gate.
 
 ## A.3 Language
 
@@ -147,7 +147,7 @@ files. Measured:
 | different contents: accepted, refused | 466, 817 |
 
 Many refusals are intended: the programs in `rux/tests/attack` are wrong on purpose. Library certificates of a `use` header were not merged in
-this measurement, so a program that needs one counts as refused here. P2 must merge them with `rux/proof/merge_use.sh`, as `rulc` does, and count
+this measurement, so a program that needs one counts as refused here. P2 must merge them with `rux/proof/merge_use.sh`, as `ruxc` does, and count
 again.
 
 So P2 compares the 167 tracked files and all generated files. Making and checking the generated files with the Rux tools took 17 seconds with 8
@@ -764,7 +764,7 @@ Part B. That is checked on all generated files of P2.
 
 2. May ghost functions appear in the `ensures` of a public function? Recommendation: yes, for a program that is proved. The caller gets the fact as
    from any `ensures`. Two conditions: the build is refused when the function is not proved, because a ghost part has no run-time check; and a
-   function exported from a `--shared` library may not have one, because `rulc` writes no obligations for such a library and the caller may be code
+   function exported from a `--shared` library may not have one, because `ruxc` writes no obligations for such a library and the caller may be code
    that the kernel never saw.
 
 3. How to treat calls through a function table in a cost? Recommendation: refuse in the first version. Later take the largest clause over all members,

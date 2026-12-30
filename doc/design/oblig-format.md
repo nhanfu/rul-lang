@@ -19,7 +19,7 @@ this text and the kernel proves nothing. The independent check is the disagreeme
 | plan | `doc/design/crosskernel-and-cost.md` | the purpose, the four verdicts |
 | kernel | `rux/proof/oblig.rux` at commit 739d1f92, read and run | the decisions of section 11, the limits of section 9, the findings of section 13 |
 
-The kernel that was run was built with `rulc` from that source. It is the same file, byte for byte, as `rux/build/oblig`.
+The kernel that was run was built with `ruxc` from that source. It is the same file, byte for byte, as `rux/build/oblig`.
 
 ### 0.2 Marks
 

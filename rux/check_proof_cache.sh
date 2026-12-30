@@ -15,7 +15,7 @@ pass=0; fail=0
 ok() { pass=$((pass+1)); }
 bad() { echo "FAIL $1"; fail=$((fail+1)); }
 build() { # dir file cache out tag
-  (cd "$1" && RUX_OBLIG_CACHE=$3 "$B/rulc" "$2" "$4") > /dev/null 2> "$5"
+  (cd "$1" && RUX_OBLIG_CACHE=$3 "$B/ruxc" "$2" "$4") > /dev/null 2> "$5"
   echo "rc=$?" >> "$5"
   if [ -f "$4" ]; then sha256sum < "$4" >> "$5"; fi
 }

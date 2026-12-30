@@ -4,7 +4,7 @@
 # Enum members keep their dotted form (hex.last, Mode.busy), and a dot after an enum name resolves to the region when a
 # region of that name is declared.
 #   dotted.rux  the program with dotted region names; plain.rux is the same program with `.` replaced by `_`
-#   both must compile (rux | asm | vfy), build with rulc, and exit with 26 (sys_exit)
+#   both must compile (rux | asm | vfy), build with ruxc, and exit with 26 (sys_exit)
 #   link_lib.rux / link_app.rux: an exported and an imported dotted region; rul link + rul run must print Output_i64=15
 R=$(cd "$(dirname "$0")/../../.." && pwd)
 B=$R/rux/build
@@ -16,7 +16,7 @@ bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
 for n in dotted plain; do
   if ! "$B/rux" < "$D/$n.rux" > "$W/$n.rul" 2> "$W/$n.err"; then bad "$n" "rux: $(head -n 1 "$W/$n.err")"; continue; fi
   "$B/asm" < "$W/$n.rul" > "$W/$n.rl" && "$B/vfy" < "$W/$n.rl" > /dev/null 2> "$W/$n.err" || { bad "$n" "asm/vfy: $(head -n 1 "$W/$n.err")"; continue; }
-  if ! "$B/rulc" --allow-unverified "$D/$n.rux" "$W/$n.exe" 2> "$W/$n.err"; then bad "$n" "rulc: $(head -n 1 "$W/$n.err")"; continue; fi
+  if ! "$B/ruxc" --allow-unverified "$D/$n.rux" "$W/$n.exe" 2> "$W/$n.err"; then bad "$n" "ruxc: $(head -n 1 "$W/$n.err")"; continue; fi
   "$W/$n.exe" > /dev/null 2>&1; code=$?
   if [ "$code" = 26 ]; then pass=$((pass+1)); else bad "$n" "exit code $code, want 26"; fi
 done

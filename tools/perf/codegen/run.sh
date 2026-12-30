@@ -29,7 +29,7 @@ M=$R/tools/perf/measure.py
 S=$R/tools/perf/stats.py
 REPS=${1:-30}
 OUT=${2:-$R/tools/perf/results/codegen-$(date +%Y%m%d-%H%M%S)}
-for t in rux rulc asm; do
+for t in rux ruxc asm; do
   [ -x "$B/$t" ] || { echo "codegen/run.sh: $B/$t is missing: run rux/bootstrap.sh first" >&2; exit 1; }
 done
 command -v cc > /dev/null || { echo "codegen/run.sh: no C compiler (cc)" >&2; exit 1; }
@@ -56,7 +56,7 @@ PY
 # builds: a failing build is reported and its cases are skipped
 build() { # NAME: a Rul program to $BIN/NAME, from the sources given after it
   local name=$1; shift
-  if "$B/rulc" "$@" "$BIN/$name" > "$OUT/build.$name.log" 2>&1; then
+  if "$B/ruxc" "$@" "$BIN/$name" > "$OUT/build.$name.log" 2>&1; then
     echo "build $name: ok" >> "$CHECKS"
   else
     echo "build $name: FAILED (see build.$name.log)" >> "$CHECKS"

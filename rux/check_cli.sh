@@ -1,7 +1,7 @@
 #!/bin/sh
 # rux/check_cli.sh: check the Rul command dispatcher (rux/cli.rux) against the Rust `rul`
-# oracle in rux/golden/cli. The dispatcher is compiled from the current source with rulc
-# (rux/build/rulc, from rux/bootstrap.sh), so no Rust is needed. The source must also pass `rux --check`.
+# oracle in rux/golden/cli. The dispatcher is compiled from the current source with ruxc
+# (rux/build/ruxc, from rux/bootstrap.sh), so no Rust is needed. The source must also pass `rux --check`.
 # The driver runs the other selfhost tools (asm, vfy, ...) from its own directory, so it is
 # compiled next to them as rux/build/rul.
 # Each case in cases.txt runs in a scratch directory holding fixtures/*.rul, like regen.sh.
@@ -11,13 +11,13 @@
 # succeed silently. Prints `cases: N same, M different, K unsupported`; exits 1 if M > 0.
 R=$(cd "$(dirname "$0")/.." && pwd)
 G=$R/rux/golden/cli
-RULC=${RULC:-$R/rux/build/rulc}
+RUXC=${RUXC:-$R/rux/build/ruxc}
 T=$(mktemp -d "${TMPDIR:-/tmp}/checkcli.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 CLI=${CLI:-$R/rux/build/rul}
 CLI_SRC=${CLI_SRC:-$R/rux/cli.rux}
 "$R/rux/build/rux" --check cli.rul "--lib=$R/stdlib" "--lib=$R" "--lib=$R/rux" < "$CLI_SRC" > /dev/null || { echo "check_cli: rux --check rejects $CLI_SRC"; exit 1; }
-"$RULC" --allow-unverified "$CLI_SRC" "$CLI" || { echo "check_cli: rulc failed on $CLI_SRC"; exit 1; }
+"$RUXC" --allow-unverified "$CLI_SRC" "$CLI" || { echo "check_cli: ruxc failed on $CLI_SRC"; exit 1; }
 norm() { sed -e 's/Time=[0-9]* ns/Time=N ns/g' -e 's/"\([a-z_]*_ns\)":[0-9]*/"\1":N/g' \
   -e 's/[0-9][0-9.]* \(ns\|us\|ms\)\b/N \1/g' -e 's/[0-9][0-9.]* GB\/s/N GB\/s/g' \
   -e 's/\(verify_ns\|tier2_exec_ns\)=[0-9]*/\1=N/g' -e 's/\(bw\|reward\)=[0-9.]*/\1=N/g'; }

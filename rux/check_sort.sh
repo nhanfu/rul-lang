@@ -6,7 +6,7 @@ export PYTHONDONTWRITEBYTECODE=1
 pass=0; fail=0
 bad() { echo "FAIL $name: $1"; ok=0; }
 finish() { if [ $ok = 1 ]; then echo "PASS $name"; pass=$((pass+1)); else fail=$((fail+1)); fi; }
-build() { "$R/rux/build/rulc" "$1" "$W/exe" > "$W/build" 2>&1 && [ ! -s "$W/build" ] || bad "$2: $(head -n 1 "$W/build")"; }
+build() { "$R/rux/build/ruxc" "$1" "$W/exe" > "$W/build" 2>&1 && [ ! -s "$W/build" ] || bad "$2: $(head -n 1 "$W/build")"; }
 run() {
   timeout 10 "$W/exe" < /dev/null > "$W/out" 2> "$W/err"; code=$?
   got=$(od -An -v -t d8 "$W/out" | tr -d ' \n')
@@ -37,7 +37,7 @@ while read -r name want; do
     program=$name
     name=${program}_cost_one_less
     sed 's/^  cost .*$/& - 1/' "$file" > "$W/less.rux"
-    if "$R/rux/build/rulc" "$W/less.rux" "$W/exe" > "$W/build" 2>&1; then bad "builds"; fi
+    if "$R/rux/build/ruxc" "$W/less.rux" "$W/exe" > "$W/build" 2>&1; then bad "builds"; fi
     grep -q "error: the cost of \`$program\` may be higher than its clause" "$W/build" || bad "another message: $(head -n 1 "$W/build")"
     finish
     name=$program

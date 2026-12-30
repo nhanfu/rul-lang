@@ -111,7 +111,7 @@ class Gen:
 
 
 def run(build, path, exe):
-    c = subprocess.run([os.path.join(build, "rulc"), "--dev", path, exe], capture_output=True, timeout=300)
+    c = subprocess.run([os.path.join(build, "ruxc"), "--dev", path, exe], capture_output=True, timeout=300)
     if c.returncode:
         return ("compile", c.returncode, c.stderr[-300:])
     p = subprocess.run([exe], capture_output=True, timeout=60)

@@ -83,7 +83,7 @@ def one(seed):
     s=gen(seed)
     with tempfile.TemporaryDirectory() as d:
         open(d+'/p.rux','w').write(s)
-        p=subprocess.run([B+'/rulc','p.rux','p.exe'],cwd=d,capture_output=True,text=True)
+        p=subprocess.run([B+'/ruxc','p.rux','p.exe'],cwd=d,capture_output=True,text=True)
         if p.returncode:
             e=next((l for l in p.stderr.split('\n') if l and 'warning:' not in l),'')
             return ('refused' if 'proof kernel refuses' in e or e.startswith('error') else 'other',seed,e)

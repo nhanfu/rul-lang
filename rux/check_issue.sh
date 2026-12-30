@@ -2,7 +2,7 @@
 # Usage: bash rux/check_issue.sh, or rux/check_issue.sh (bash, not sh: it uses bash syntax).
 # rux/check_issue.sh: compare the Rux port of `rul report-issue` (rux/issue/parts/*.rux, joined)
 # with the Rust oracle recorded in rux/golden/issue (see rux/golden/issue/regen.sh).
-# The port is built with rux/build/rulc (no Rust). A missing toolchain or port exits 1 or 2.
+# The port is built with rux/build/ruxc (no Rust). A missing toolchain or port exits 1 or 2.
 # Each case in cases.txt is run with the same stub `gh` (golden/issue/gh_stub.sh, never the network),
 # the same @GH= stub mode and the same synthetic fixture (@ORIGIN= for a case's own origin) as the
 # golden capture. Output: NAME.out and NAME.code must both match. A case the port cannot run prints
@@ -10,7 +10,7 @@
 # VIA_RUL=1 runs every case through the driver (rux/build/rul report-issue ...) instead.
 # Exit status: 1 if any case differs, else 0. UNSUPPORTED alone does not fail the check.
 R=$(cd "$(dirname "$0")/.." && pwd)
-RULC=${RULC:-$R/rux/build/rulc}   # Rul toolchain from rux/bootstrap.sh: no Rust
+RUXC=${RUXC:-$R/rux/build/ruxc}   # Rul toolchain from rux/bootstrap.sh: no Rust
 G=$R/rux/golden/issue
 W=$(mktemp -d "${TMPDIR:-/tmp}/issue-check.XXXXXX")
 trap 'rm -rf "$W"' EXIT
@@ -30,11 +30,11 @@ truncate -s 17000000 "$W/fixture/huge.rl"
 export PATH="$W/bin:$PATH" RUL_GH_STUB_DIR="$G/gh"
 unset RUL_GH_STUB
 same=0; diff=0; unsup=0
-if [ ! -x "$RULC" ]; then echo "check_issue: no $RULC (run rux/bootstrap.sh first)"; exit 2; fi
+if [ ! -x "$RUXC" ]; then echo "check_issue: no $RUXC (run rux/bootstrap.sh first)"; exit 2; fi
 # built as rux/bootstrap.sh builds build/report_issue (--no-kernel): the port is not proved yet (313 obligations, mostly
-# indexes of heap and outbuf; doc/design/crash-proof-plan.md, P4), and since 2cdc5b06 rulc refuses an unproved program
-# that narrows to u8, so a plain rulc build no longer gives the binary that this check is about
-if [ ! -f "$PORT" ] || ! "$RULC" --no-kernel "$PORT" "$W/port" >/dev/null 2>&1 || [ ! -x "$W/port" ]; then
+# indexes of heap and outbuf; doc/design/crash-proof-plan.md, P4), and since 2cdc5b06 ruxc refuses an unproved program
+# that narrows to u8, so a plain ruxc build no longer gives the binary that this check is about
+if [ ! -f "$PORT" ] || ! "$RUXC" --no-kernel "$PORT" "$W/port" >/dev/null 2>&1 || [ ! -x "$W/port" ]; then
   echo "port does not build: $PORT"; exit 1
 fi
 # --file runs the Rul driver and assembler that sit next to the port (rul inspect, decompile, check; asm)

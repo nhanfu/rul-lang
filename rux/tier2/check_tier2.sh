@@ -22,7 +22,7 @@ B=$S/build
 G=$S/golden/tier2
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
-"$B/rulc" --allow-unverified "$S/tier2/tier2.rux" "$W/tier2"
+"$B/ruxc" --allow-unverified "$S/tier2/tier2.rux" "$W/tier2"
 mkdir -p "$W/noskip/t2"
 cp "$S/tier2/tier2.rux" "$W/noskip/tier2.rux"
 cp "$S"/tier2/t2/*.rux "$W/noskip/t2/"
@@ -30,7 +30,7 @@ sed '/^    if base::gget(r_g, 4) == 1 {$/{N;s/^    if base::gget(r_g, 4) == 1 {\
 if [ "$(diff -r "$S/tier2/t2" "$W/noskip/t2" | grep -c '^>')" != 1 ]; then
   echo "check_tier2: the tile-skip switch-off edit did not apply exactly once"; exit 1
 fi
-"$B/rulc" --allow-unverified "$W/noskip/tier2.rux" "$W/tier2_plain"
+"$B/ruxc" --allow-unverified "$W/noskip/tier2.rux" "$W/tier2_plain"
 same=0
 tolc=0
 nd=0

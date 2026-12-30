@@ -1,7 +1,7 @@
 #!/bin/bash
 # tools/perf/compile/run.sh [REPS] [OUT]: wall time and peak memory of each compiler tier, N3 step A1.
 #
-# Tiers, in the order of the pipeline that rux/rulc runs for one program:
+# Tiers, in the order of the pipeline that rux/ruxc runs for one program:
 #   oblig   rux FILE --oblig                    the proof obligations of the program (generator)
 #   kernel  rux/build/oblig                     the proof kernel on those obligations
 #   rux     rux FILE [--proved] --mark-narrowing  the front end: Rux source to .rul text
@@ -10,12 +10,12 @@
 #   opt     rux/build/opt                       single-pass optimizer of a verified image
 #   x64     rux/build/x64                       .rl image to x86_64 ELF
 # A program is `proved` when the obligations and the kernel are both accepted (exit 0); then rux runs
-# with --proved, as rux/build/rulc does. Otherwise it is `plain`. Each tier gets one untimed warm-up run,
+# with --proved, as rux/build/ruxc does. Otherwise it is `plain`. Each tier gets one untimed warm-up run,
 # then REPS timed runs (default 5). Each tier reads the output of the tier before it, made once outside
 # the timing. A tier whose input could not be made is not timed.
 #
 # Fixed set: 5 small programs (tools/perf/v0_5_exit), the examples (examples/sort and examples/join;
-# examples/employee is left out: it is several modules, and rulc checks those one unit at a time), and 5 compiler tools (rux/asm.rux, rux/vfy.rux, rux/x64.rux, rux/opt/opt.rux,
+# examples/employee is left out: it is several modules, and ruxc checks those one unit at a time), and 5 compiler tools (rux/asm.rux, rux/vfy.rux, rux/x64.rux, rux/opt/opt.rux,
 # rux/rux.rux). Run it from anywhere; it needs rux/build (rux/bootstrap.sh).
 #
 # Output: OUT/samples.tsv (one line per run: case, stage, rep, wall, rss_kib, exit), OUT/modes.tsv
@@ -80,13 +80,13 @@ while read -r case src; do
   LIBS=("--lib=$R/stdlib" "--lib=$R/rux" "--lib=$R" "--lib=$(dirname "$P")")
   echo "run.sh: $case" >&2
 
-  # the obligations, in the mode rux/build/rulc picks: --oblig; when that fails, --oblig-jumps for a
+  # the obligations, in the mode rux/build/ruxc picks: --oblig; when that fails, --oblig-jumps for a
   # `# proof_index` file and --oblig-data for the rest
   OBLF=--oblig
   if ! "$B/rux" "$P" --oblig "${LIBS[@]}" < "$P" > /dev/null 2>&1; then
     if [ "$(head -n 1 "$P")" = "# proof_index" ]; then OBLF=--oblig-jumps; else OBLF=--oblig-data; fi
   fi
-  # the mode, as rux/build/rulc decides it: proved when the obligations and the kernel are accepted
+  # the mode, as rux/build/ruxc decides it: proved when the obligations and the kernel are accepted
   stage "$case" oblig "$P" "$W/obl" "$B/rux" "$P" "$OBLF" "${LIBS[@]}"
   OBL=$STAGE_EXIT
   KER=skipped

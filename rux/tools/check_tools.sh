@@ -8,11 +8,11 @@
 # ERR line) is counted as "not ported" with its reason, not as different.
 set -u
 S=$(cd "$(dirname "$0")/.." && pwd)
-RULC=$S/build/rulc
+RUXC=$S/build/ruxc
 G=$S/golden/tools
 W=${KEEP_LOG:-$(mktemp -d)}; mkdir -p "$W"
 [ -n "${KEEP_LOG:-}" ] || trap 'rm -rf "$W"' EXIT
-[ -x "$RULC" ] || { echo "check_tools: no $RULC (run rux/bootstrap.sh first)"; exit 2; }
+[ -x "$RUXC" ] || { echo "check_tools: no $RUXC (run rux/bootstrap.sh first)"; exit 2; }
 # inspect, graph, trace and autotune were removed (f2ee4b36); decompile is the one tool left.
 [ $# -gt 0 ] || set -- decompile
 
@@ -34,7 +34,7 @@ build_tool() { # tool -> $W/tool-<tool>, from rux/tools/<tool>/<tool>.rux (or .r
   src=$S/tools/$1/$1.rux
   [ -f "$src" ] || src=$S/tools/$1/$1.rul
   [ -f "$src" ] || { echo "check_tools: $1: no source $src"; return 1; }
-  "$RULC" --allow-unverified "$src" "$W/tool-$1" || { echo "check_tools: $1: does not compile"; return 1; }
+  "$RUXC" --allow-unverified "$src" "$W/tool-$1" || { echo "check_tools: $1: does not compile"; return 1; }
 }
 
 fail=0

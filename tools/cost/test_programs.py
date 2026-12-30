@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(ROOT, "rux", "build")
-RULC = os.path.join(BUILD, "rulc")
+RUXC = os.path.join(BUILD, "ruxc")
 CHECK = os.path.join(ROOT, "tools", "crosskernel", "check.py")
 GHOST = re.compile(r"imath::(min|max|ilog2|pow2)\(")
 ERASED = re.compile(r"imath::|^use |^\s+cost(_min)? |\biterations\b", re.M)
@@ -50,7 +50,7 @@ def erased(text):
 def build(work, name, *flags):
     out = os.path.join(work, name.replace("/", "_") + "".join(flags))
     path = os.path.join(HERE, name + ".rux")
-    done = run([RULC, *flags, path, out])
+    done = run([RUXC, *flags, path, out])
     return done, out
 
 

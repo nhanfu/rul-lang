@@ -169,7 +169,7 @@ Luật chung theo `roadmap.md` mục 9.1 và 9.4: mỗi agent một worktree, m�
 
 ## 9. Chương trình tái hiện
 
-Build bằng `rux/build/rulc --lib=stdlib X.rux X`.
+Build bằng `rux/build/ruxc --lib=stdlib X.rux X`.
 
 ```rux
 # B1: build được, chạy thoát 63

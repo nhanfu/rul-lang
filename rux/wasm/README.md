@@ -1,5 +1,7 @@
 # WebAssembly backend (`wasm.rux`)
 
+Note: the Rust toolchain that recorded the goldens in `rux/golden/wasm` is not in this tree, and `regen.sh` is no longer in the tree (it is in git history). The sections below describe the port as it was made.
+
 Status: new track, not part of the first self-hosting plan (`doc/PLAN.md` put wasm out of scope).
 Added on request. W1 (scalar core) and W2 (fixed-size regions, SysWrite, SysExit) are done.
 

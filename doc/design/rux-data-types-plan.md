@@ -434,7 +434,7 @@ only what it uses, and `ord_asc`, `ord_desc` or `auto_key` when it needs that or
 - D-D46. `Random` has no entropy source and no `floatNorm`, `floatExp`, `weightedIndex`. `float` equals Zig for each bit. Consequence example: the
   seed is always given by the caller, so a program gives the same numbers each time.
 - D-D47. Tests. A `.proved` file asks for the proof and for the build without checks. Outputs in `.out` are
-  written by `zigref/gen.sh` from Zig programs. Reason: `rulc` builds a program with run-time checks, without a word, when the proof does not cover
+  written by `zigref/gen.sh` from Zig programs. Reason: `ruxc` builds a program with run-time checks, without a word, when the proof does not cover
   it, so a passing run does not show a proof. Consequence example: a `break` in a library would remove the proof, and only `.proved` sees it.
 
 ### Limits a user meets
@@ -544,7 +544,7 @@ as `files[i].name[j]` (a region of records) or `f.name[j]` (a record value).
 ### Limits
 
 - `ps[i].big[j]` on an `i64` array with both indexes variable is proved up to 46340 elements (measured; the search for a certificate stops there), and a region up to 2^24
-  cells. A larger one is refused by `rulc` with "index may be out of range", although it is correct. A `u8` array has no such limit below 65536.
+  cells. A larger one is refused by `ruxc` with "index may be out of range", although it is correct. A `u8` array has no such limit below 65536.
 - `r.c[j] += u8(1)` is refused, as for a module-level `u8` array: arithmetic is on `i64` and `f64`.
 
 ### Implementation notes

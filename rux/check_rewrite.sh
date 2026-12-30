@@ -46,7 +46,7 @@ entry fn main() -> i64 {
 EOM
 sed 's/return set(r)$/return set(mut r)/' "$W/a/m.rux" > "$W/want/a/m.rux"
 sed 's/m::twice(v)/m::twice(mut v)/; s/copy(v, w)/copy(v, mut w)/' "$W/main.rux" > "$W/want/main.rux"
-build() { (cd "$W" && "$B/rulc" main.rux "$W/exe") > /dev/null 2> "$W/err" && { timeout 10 "$W/exe"; echo $?; }; }
+build() { (cd "$W" && "$B/ruxc" main.rux "$W/exe") > /dev/null 2> "$W/err" && { timeout 10 "$W/exe"; echo $?; }; }
 before=$(build)
 grep -q 'warning' "$W/err" && ok || bad "no warning before the rewrite"
 cp "$W/main.rux" "$W/main.was"

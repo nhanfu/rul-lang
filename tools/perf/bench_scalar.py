@@ -163,7 +163,7 @@ int main(void) {{
 
 def compile_rux(d, src, exe):
     if src.endswith(".rux"):
-        p = subprocess.run([os.path.join(d, "rulc"), "--dev", src, exe], capture_output=True, text=True)
+        p = subprocess.run([os.path.join(d, "ruxc"), "--dev", src, exe], capture_output=True, text=True)
         return None if p.returncode == 0 else p.stderr[-200:] + p.stdout[-200:]
     data = open(src, "rb").read()
     for tool in ("asm", "vfy", "x64"):

@@ -27,7 +27,7 @@ Theo vòng của `rux-anything` (A0 đến A9): profile thật trước, rồi m
 Gate của mỗi unit sqlite (thêm vào gate chung ở mục 4 của `rux-anything.md`):
 - bộ test TCL của sqlite có chạm tới unit đó, và `sqllogictest`, cho cùng kết quả với unit bật;
 - `speedtest1` toàn bộ không chậm hơn bản gốc; thời gian của riêng unit (qua `rul prof` của N3 A3) ghi lại;
-- code Rux build bằng `rulc` mặc định (đã chứng minh);
+- code Rux build bằng `ruxc` mặc định (đã chứng minh);
 - fuzz input của unit (ví dụ bản ghi hỏng, varint dài) không làm trap; dữ liệu hỏng trả lỗi như sqlite gốc trả `SQLITE_CORRUPT`.
 
 Điều được kiểm chứng ở cuối: (1) tốc độ của Rux sau N3 trên code thật, không phải kernel tự viết; (2) code thật viết được trong giới hạn của Rux (region, không callback); (3) chứng minh lúc compile bắt được lỗi trên dữ liệu hỏng mà C chỉ kiểm lúc chạy.

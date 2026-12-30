@@ -31,7 +31,7 @@ entry fn main() -> i64 {
 | `math::ilog2` | `n: i64` | `1 <= n` | `n <= 9223372036854775807` | - | 0 and negative numbers are refused |
 | `math::pow2` | `k: i64` | `0 <= k and k <= 62` | - | `pow2(k)` | negative numbers and numbers from 63 are refused |
 
-- Domain: the `requires` of the function. An argument outside it gives no value. `rulc` refuses a program when the proof kernel cannot show that the argument is in the
+- Domain: the `requires` of the function. An argument outside it gives no value. `ruxc` refuses a program when the proof kernel cannot show that the argument is in the
   domain. A program built with `--no-kernel` stops with exit code 63 at the call.
 - Largest value: a limit that the type gives, so the contract does not repeat it. `pow2` ends at 62 because 2 to the power 63 is not an `i64`.
 - Value: what the result is equal to, when a contract can say it. A contract can name `pow2`, as the `spec fn power` of the library.
@@ -103,7 +103,7 @@ The proof kernel accepts the whole module: every `ensures` holds for every argum
 ## Decisions
 
 - D-ML1. The library is a module `math/math.rux` below `rux`, used with `--lib=rux`. Reason: the names `math::min` and so on need a file `math.rux`, and the work was limited
-  to `rux/math`. Other choice: a directory below `stdlib`, which `rulc` finds without an option. Consequence example: without the option,
+  to `rux/math`. Other choice: a directory below `stdlib`, which `ruxc` finds without an option. Consequence example: without the option,
   `use math.math` gives "no file for this module".
 - D-ML2. `P => R` with a call in R is written `R || not P` in a contract. Reason: Rux has no implication, and the generator proves a disjunction when the equality is on the left.
   Other choice: `result == a || result == b`, which the generator cannot prove at `return b`. Consequence example: `min_eq_left` is `result == a || b < a`.

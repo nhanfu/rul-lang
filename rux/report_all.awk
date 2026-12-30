@@ -1,4 +1,4 @@
-# rux/report_all.awk: the report of `rulc --report-all` (the rulc wrapper of rux/bootstrap.sh calls it).
+# rux/report_all.awk: the report of `ruxc --report-all` (the ruxc wrapper of rux/bootstrap.sh calls it).
 #
 # mode rows (default): reads $O.ra, the stderr of the front end and of the proof kernel, and writes one row per item,
 # TAB-separated: FILE, KIND, LINE, COL, HEADLINE.

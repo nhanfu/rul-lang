@@ -1,0 +1,138 @@
+# Float literals, a negated f64(i), else-if chains with `break`, `%` of a negative number and an early return: the
+# cases where the two shader writers (WGSL and SPIR-V) could differ from the simulator.
+cap auto
+
+arena out: f32 on gpu slot 0 min 0 max 4096
+arena host: f32 slot 1 min 0 max 4096
+
+gpu kernel fn edge(n: i64, k: f32) {
+  let i = gpu_id()
+  if i >= n || 4 * i + 3 >= len(out) {
+    return
+  }
+  var acc = f32(0.0)
+  var j = 0
+  while j < 5 @bound(5) {
+    if j == 2 {
+      if i % 2 == 0 {
+        break
+      } else if i % 3 == 0 {
+        acc += f32(100.0)
+      } else {
+        acc -= f32(1.0)
+      }
+    }
+    acc = acc + f32(f64(j)) * k
+    j += 1
+  }
+  let neg = 0 - i
+  let q = neg / 3
+  let r = neg % 3
+  if i > 1 && i < 6 || !(i != 7) {
+    out[4 * i] = f32(-f64(i))
+  } else {
+    out[4 * i] = -f32(-f64(i))
+  }
+  out[4 * i + 1] = f32(-2.0) + f32(0.1) * f32(1.5) + f32(16777217.0) / f32(8388608.0)
+  out[4 * i + 2] = acc + f32(f64(q * 100 + r))
+  out[4 * i + 3] = f32(3.0e38) / f32(1.0e38) + f32(12345.678901234567) + f32(2.5e-3)
+}
+
+
+# ---- printing, for rux/check_gpu.sh: `run KERNEL COUNT PARAMS`, `in ARRAY ..`, `out ARRAY ..`; an f32 is printed times 65536
+arena txt: u8 slot 20 len 262144
+arena pos: i64 slot 21 len 1
+
+fn put(c: i64) -> i64 {
+  let n = pos[0]
+  if 0 <= n && n < len(txt) {
+    txt[n] = truncate_u8(c)
+    pos[0] = n + 1
+  }
+  return 0
+}
+
+fn num(v: i64) -> i64 {
+  put(32)
+  var x = v
+  if x < 0 {
+    put(45)
+    x = 0 - x
+  }
+  if x < 0 { return 0 }
+  var d = 1
+  var k = 0
+  while k < 19 @bound(19) {
+    if 0 < d && d <= x / 10 { d = d * 10 }
+    k += 1
+  }
+  var j = 0
+  while j < 19 @bound(19) {
+    if 0 < d {
+      let q = x / d % 10
+      if 0 <= q && q <= 9 { put(48 + q) }
+      d = d / 10
+    }
+    j += 1
+  }
+  return 0
+}
+
+# an f32 in the printed output: its digits and an f, so the check of the gpu gate gives it a tolerance
+fn numf(v: i64) -> i64 {
+  num(v)
+  put(102)
+  return 0
+}
+
+fn word(a: i64, b: i64, c: i64) -> i64 {
+  put(a)
+  put(b)
+  if 0 <= c { put(c) }
+  return 0
+}
+
+fn flush() -> i64 {
+  let n = pos[0]
+  if 0 <= n && n <= len(txt) {
+    sys_write(1, txt, 0, n)
+  }
+  pos[0] = 0
+  return 0
+}
+
+entry fn main() -> i64 {
+  grow(out, 160)
+  grow(host, 160)
+  let o = gpu_open()
+  var g = 0
+  switch o {
+    SysResult.Ok(h) => { g = h }
+    SysResult.Err(e) => { sys_exit(2) }
+  }
+  let r4 = gpu_run(g, edge, 40, 40, f32(0.375))
+  switch r4 {
+    SysResult.Ok(v4) => { }
+    SysResult.Err(e4) => { sys_exit(4) }
+  }
+  let r5 = gpu_download(g, host, out)
+  switch r5 {
+    SysResult.Ok(v5) => { }
+    SysResult.Err(e5) => { sys_exit(5) }
+  }
+  word(111, 117, 116)
+  put(32)
+  put(111)
+  put(117)
+  put(116)
+  var i = 0
+  while i < 160 @bound(160) invariant 0 <= i {
+    if i < len(host) { numf(i64_sat(f64(host[i]) * 65536.0)) }
+    i += 1
+  }
+  put(10)
+  gpu_close(g)
+  flush()
+  sys_exit(0)
+  return 0
+}

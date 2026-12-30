@@ -1,5 +1,7 @@
 # Tier 2 goldens (sequential path)
 
+Note: the Rust toolchain that recorded these goldens is not in this tree, and its build steps below cannot be run here. The goldens are frozen (see `rux/golden/FROZEN.md`).
+
 Stored results of the Rust Tier 2 path, bit-exact, for the Tier 2 items: the stage 2 elementwise and mask
 ops, the L1 tile plan (several reductions, post-reduce scalars), the 1024-element tile fusion, and the
 ArenaZoneMap tile skip. Sequential path only (D-T2). Multicore is not covered here (D-T3).

@@ -29,7 +29,7 @@ Từ dùng trong tài liệu:
 
 ## 2. Hiện trạng đã đo
 
-Các chương trình thử được dịch bằng `rux/build/rulc` có sẵn trong cây này. Chúng nằm ở thư mục tạm, không đưa vào kho mã.
+Các chương trình thử được dịch bằng `rux/build/ruxc` có sẵn trong cây này. Chúng nằm ở thư mục tạm, không đưa vào kho mã.
 
 | Thử, đo ở bản đầu | Kết quả hôm nay |
 |---|---|
@@ -40,7 +40,7 @@ Các chương trình thử được dịch bằng `rux/build/rulc` có sẵn tro
 | Hai kho cùng kiểu A, dùng lẫn thẻ | Dịch được, `proved 86` |
 | Hàm `worker` gọi hàm đọc một struct có tham số kiểu trong vùng nhớ | Dịch được, `proved 45`, chạy thì dừng với mã 71 |
 | Chặn biên một trường, gọi một hàm, rồi dùng lại trường đó làm chỉ số | Bị từ chối (D-D68). Chép trường vào `let` trước khi gọi thì chứng minh được |
-| `rulc --shared` với chỉ số không có chặn biên | Dịch được, không báo gì: `rulc` bỏ qua nhân khi có `--shared` |
+| `ruxc --shared` với chỉ số không có chặn biên | Dịch được, không báo gì: `ruxc` bỏ qua nhân khi có `--shared` |
 | Kho 64 khối, mỗi khối 1024 byte, có danh sách khối trống | Nhân chấp nhận cả module (`proved 146`) và chương trình dùng nó (`proved 268`) |
 
 | Thử, đo thêm cho bản này | Kết quả hôm nay |
@@ -289,7 +289,7 @@ Dạng vòng lặp chép đã được nhân chấp nhận, với `a` là vị t
 
 Dạng này được chấp nhận, còn dạng `data[d + i] = data[a + i]` thì không (mục 2). Không có phép kiểm nào ở từng byte.
 
-Nếu bộ sinh không viết được nghĩa vụ cho một chương trình, hoặc khi dùng `--shared` hay `--no-kernel`, `rulc` không chạy nhân và giữ các phép kiểm lúc chạy.
+Nếu bộ sinh không viết được nghĩa vụ cho một chương trình, hoặc khi dùng `--shared` hay `--no-kernel`, `ruxc` không chạy nhân và giữ các phép kiểm lúc chạy.
 Khi đó truy cập sai giới hạn làm chương trình dừng với mã 71, chứ không được chứng minh là không xảy ra. Vì vậy mỗi test chạy có tệp `.proved`.
 
 **"Không hai khối nào chồng nhau" không phải là nghĩa vụ của nhân.** Nó nói về mọi cặp hàng trong bảng, mà nhân không giữ sự kiện nào về số đọc từ bảng.
@@ -385,7 +385,7 @@ Không được nói: "mã thư viện đã được chứng minh trong Lean".
 - (1) Vị trí cũ vẫn được nhân chấp nhận. **Cách giải:** D-A18: vị trí không ra khỏi bảng. D-A20: thẻ mượn hết hiệu lực sau `compact`. **Còn lại:** Trường hợp 8, 13, 15.
 - (2) Giới hạn thay đổi lúc chạy, nhân mất sự kiện. **Cách giải:** D-A2 và D-A12: giới hạn là hằng số, giữ trong `let`. **Còn lại:** Vài phép so ở mỗi lần truy cập.
 - (3) Không theo dõi ai sở hữu một phần của kho. **Cách giải:** D-A6, D-A11, D-A19; định lý `fixed_partition` và `seg_row_unique`. **Còn lại:** Mã thư viện khớp mô hình.
-- (4) Luồng và `--shared`. **Cách giải:** D-A14 và D-A15. **Còn lại:** `rulc --shared` không chạy nhân (câu hỏi 3).
+- (4) Luồng và `--shared`. **Cách giải:** D-A14 và D-A15. **Còn lại:** `ruxc --shared` không chạy nhân (câu hỏi 3).
 
 ## 9. Các giai đoạn
 
@@ -488,7 +488,7 @@ Không sửa kết quả mong đợi cũ để cho qua một cổng. Chương tr
 
 1. **Cỡ kho?** Đề xuất: 64 KB cho cả hai giai đoạn; giai đoạn 1 chia thành 64 khối, mỗi khối 1024 byte. Một tên 1000 byte vừa một khối. Cái giá: ở giai đoạn 1 một tên 10 byte cũng chiếm 1024 byte. Rux chưa có tham số kiểu là số, nên cỡ nằm trong module.
 2. **Có thêm bốn từ `opaque`, `unique`, `own`, `moves` vào ngôn ngữ không?** Đề xuất: có. Thiếu `opaque`, `unique` hoặc `own` thì giả thiết của chứng minh Lean không còn đúng. Thiếu `moves` thì không từ chối được thẻ mượn từ trước `compact`. Tên các từ có thể đổi.
-3. **Có cho `rulc --shared` chạy nhân kiểm chứng không?** Đề xuất: có, làm thành một việc riêng trước khi thư viện `--shared` nào dùng kho. Hôm nay nó bỏ qua nhân mà không báo.
+3. **Có cho `ruxc --shared` chạy nhân kiểm chứng không?** Đề xuất: có, làm thành một việc riêng trước khi thư viện `--shared` nào dùng kho. Hôm nay nó bỏ qua nhân mà không báo.
 4. **Có đổi ví dụ nhân viên sang `Text` ngay ở giai đoạn 1 không?** Đề xuất: có, làm bước cuối, giữ giới hạn 1000 và 500 byte. Đó là phép thử thật duy nhất cho yêu cầu ban đầu.
 5. **Khi nào sửa `store.rux`?** Đề xuất: sau giai đoạn 2. Từ nay đến đó, lỗi `store::give` ở mục 2 vẫn còn, và 13 module dùng nó không có bảo đảm của kế hoạch này.
 6. **Có cần chứng minh mã thư viện khớp với mô hình Lean không?** Đề xuất: có, nhưng sau giai đoạn 2, khi mã đã ổn định. Trước đó mã thư viện nằm trong phần phải tin và được kiểm bằng test ngẫu nhiên. Nếu bạn muốn nó là điều kiện của giai đoạn 1, giai đoạn 1 sẽ lớn hơn nhiều, vì L0 chưa có byte và struct.
