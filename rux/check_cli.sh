@@ -1,7 +1,7 @@
 #!/bin/sh
 # rux/check_cli.sh: check the Rul command dispatcher (rux/cli.rux) against the Rust `rul`
 # oracle in rux/golden/cli. The dispatcher is compiled from the current source with rulc
-# (rux/build/rulc, from rux/bootstrap.sh), so no Rust is needed.
+# (rux/build/rulc, from rux/bootstrap.sh), so no Rust is needed. The source must also pass `rux --check`.
 # The driver runs the other selfhost tools (asm, vfy, ...) from its own directory, so it is
 # compiled next to them as rux/build/rul.
 # Each case in cases.txt runs in a scratch directory holding fixtures/*.rul, like regen.sh.
@@ -16,6 +16,7 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/checkcli.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 CLI=${CLI:-$R/rux/build/rul}
 CLI_SRC=${CLI_SRC:-$R/rux/cli.rux}
+"$R/rux/build/rux" --check cli.rul "--lib=$R/stdlib" "--lib=$R" "--lib=$R/rux" < "$CLI_SRC" > /dev/null || { echo "check_cli: rux --check rejects $CLI_SRC"; exit 1; }
 "$RULC" --allow-unverified "$CLI_SRC" "$CLI" || { echo "check_cli: rulc failed on $CLI_SRC"; exit 1; }
 norm() { sed -e 's/Time=[0-9]* ns/Time=N ns/g' -e 's/"\([a-z_]*_ns\)":[0-9]*/"\1":N/g' \
   -e 's/[0-9][0-9.]* \(ns\|us\|ms\)\b/N \1/g' -e 's/[0-9][0-9.]* GB\/s/N GB\/s/g' \
