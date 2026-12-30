@@ -321,7 +321,7 @@ fi
 if [ -n "$NV" ]; then
   if [ -z "$AU" ]; then
     echo "rulc: NOT VERIFIED: $1: $NV" >&2
-    echo "rulc: nothing is written; --allow-unverified builds it with the run-time checks and without a proof" >&2
+    echo "rulc: nothing is written; --allow-unverified builds it without a proof; the code has no run-time checks" >&2
     exit 1
   fi
   echo "rulc: warning: NOT VERIFIED: $1: $NV" >&2
