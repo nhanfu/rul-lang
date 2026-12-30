@@ -81,7 +81,11 @@ universal character name ends an identifier. The macros are read from the file g
 Not compared or not done:
 
 - Error messages and warnings. The port stops at the first error with a short message.
-- Options of FTLC other than `-I`, `-D` and `--predef`, such as `-U`, `-include` and `-std=`.
+- Options of FTLC: `-U`, `-include`, `-std=` and `-ansi` are done, with these limits. `-include NAME` as a relative name
+  needs `--cwd DIR` (the program cannot ask the system for its directory) and is not searched in `-I` dirs. `-std=`
+  sets `__STDC_VERSION__`, `__cplusplus` (C++26), `__STRICT_ANSI__`, `restrict` for C89, and the C macros of
+  `stdalign.h`, `threads.h`, `iso646.h` and `stdbool.h` before C23; every other macro that depends on the standard
+  comes from `--predef`, which `check.sh` makes with the same `-std=`. Other FTLC options are not done.
 - `#embed`, `#include_next`, modules, and trigraphs.
 - A standard header that FTLC does not know is not refused. In a skipped group, only the C headers named in `W_CHDRS`
   and names without `.` and `/` are listed.

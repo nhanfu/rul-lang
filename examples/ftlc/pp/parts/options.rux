@@ -1,0 +1,286 @@
+# examples/ftlc/pp/parts/options.rux: a part of pp.rux, the options that change the text of the unit: -U, -include,
+# --cwd and -std=, and the macros that the standard headers give under some standards.
+#
+# A standard is the C version (g[G_CVER], 0 for none), the strict bits (bit 0 for C, bit 1 for C++, as FTLC's
+# strict_ansi), and whether it is C++26. The macros of the predefined text come from --predef, made by ftlc -E -dM with
+# the same -std=; this part adds the ones that depend on the standard and on the headers of the unit.
+
+# ---- the language and the standard
+
+# 1 when the text at the span ends with the constant at c, cn
+fn ends_with(off: i64, n: i64, c: i64, cn: i64) -> i64 {
+  if n < cn {
+    return 0
+  }
+  return is_word(off + n - cn, cn, c, cn)
+}
+
+# 1 when the text at the span starts with the constant at c, cn
+fn starts_with(off: i64, n: i64, c: i64, cn: i64) -> i64 {
+  if n < cn {
+    return 0
+  }
+  return is_word(off, cn, c, cn)
+}
+
+# 1 when the input is C (a .c or .h file); FTLC reads every other file as C++
+fn is_c_input(off: i64, n: i64) -> i64 {
+  if ends_with(off, n, "X_DOTC.off", "X_DOTC.len") == 1 {
+    return 1
+  }
+  if ends_with(off, n, "X_DOTH.off", "X_DOTH.len") == 1 {
+    return 1
+  }
+  return 0
+}
+
+# the number of the entry key `key` in the table at the constant span (entries `key=value`, separated by spaces),
+# -1 when there is none
+fn table_find(off: i64, n: i64, t: i64, tn: i64) -> i64 {
+  var i = 0
+  while i < tn && i < 1024 {
+    var j = i
+    while j < tn && dch(t + j) != 61 {
+      j += 1
+    }
+    var e = j + 1
+    while e < tn && dch(t + e) != 32 {
+      e += 1
+    }
+    if j - i == n && is_word(off, n, t + i, j - i) == 1 {
+      return num_of(t + j + 1, e - j - 1)
+    }
+    i = e + 1
+  }
+  return 0 - 1
+}
+
+# the decimal number of the constant span
+fn num_of(c: i64, cn: i64) -> i64 {
+  var v = 0
+  var i = 0
+  while i < cn && i < 9 {
+    v = v * 10 + dch(c + i) - 48
+    i += 1
+  }
+  return v
+}
+
+# the standard named by the text after `-std=`: its number (C version, or C++ year), -1 when it is unknown
+fn std_version(off: i64, n: i64) -> i64 {
+  if starts_with(off, n, "X_ISO.off", "X_ISO.len") == 1 {
+    return table_find(off + "X_ISO.len", n - "X_ISO.len", "T_ISO.off", "T_ISO.len")
+  }
+  if starts_with(off, n, "X_CXX.off", "X_CXX.len") == 1 {
+    return table_find(off + 3, n - 3, "T_CXX.off", "T_CXX.len")
+  }
+  if starts_with(off, n, "X_GNUXX.off", "X_GNUXX.len") == 1 {
+    return table_find(off + 5, n - 5, "T_CXX.off", "T_CXX.len")
+  }
+  if starts_with(off, n, "X_GNU.off", "X_GNU.len") == 1 {
+    return table_find(off + 3, n - 3, "T_C.off", "T_C.len")
+  }
+  if starts_with(off, n, "X_C.off", "X_C.len") == 1 {
+    return table_find(off + 1, n - 1, "T_C.off", "T_C.len")
+  }
+  return 0 - 1
+}
+
+# the option `-std=VALUE` at the span (its text includes `-std=`): sets the standard
+fn set_std(off: i64, n: i64) -> i64 {
+  let v = std_version(off + 5, n - 5)
+  if v < 0 {
+    die("E_STD.off", "E_STD.len")
+  }
+  var cxx = 0
+  var i = 0
+  while i + 1 < n && i < 4096 {
+    if tch(off + i) == 43 && tch(off + i + 1) == 43 {
+      cxx = 1
+    }
+    i += 1
+  }
+  let strict = 1 - starts_with(off, n, "X_STDGNU.off", "X_STDGNU.len")
+  if cxx == 1 {
+    g[G_STRICT] = g[G_STRICT] % 2 + 2 * strict
+    g[G_CXX26] = i64(v >= 2026)
+  } else {
+    g[G_STRICT] = g[G_STRICT] / 2 * 2 + strict
+    g[G_CVER] = v
+  }
+  g[G_CBEFORE] = i64(g[G_CVER] < 202311)
+  return 0
+}
+
+# the option -ansi: C89 for C and C++ strictly
+fn set_ansi() -> i64 {
+  g[G_STRICT] = 3
+  g[G_CVER] = 0
+  g[G_CBEFORE] = 1
+  return 0
+}
+
+# the constant line of the data at (off, n), then a newline
+fn put_line(off: i64, n: i64) -> i64 {
+  const_text(off, n)
+  put_text(10)
+  return 0
+}
+
+# the lines of the standard that the predefined text does not give for it: __STRICT_ANSI__, __STDC_VERSION__ and
+# restrict for C, __cplusplus for C++26. They are written to the text (they are directives).
+fn std_lines(cxx: i64) -> i64 {
+  var strict = g[G_STRICT] % 2
+  if cxx == 1 {
+    strict = g[G_STRICT] / 2 % 2
+  }
+  if strict == 1 {
+    put_line("D_STRICT.off", "D_STRICT.len")
+  }
+  if cxx == 0 {
+    if g[G_CVER] != 202311 {
+      put_line("U_STDVER.off", "U_STDVER.len")
+      if g[G_CVER] != 0 {
+        const_text("D_STDVER.off", "D_STDVER.len")
+        put_dec(g[G_CVER])
+        put_text(76)
+        put_text(10)
+      }
+      if g[G_CVER] < 199901 {
+        put_line("U_RESTRICT.off", "U_RESTRICT.len")
+      }
+    }
+  } else {
+    if g[G_CXX26] == 1 {
+      put_line("U_CPLUS.off", "U_CPLUS.len")
+      put_line("D_CPLUS.off", "D_CPLUS.len")
+    }
+  }
+  return 0
+}
+
+# the macros of the standard headers that are in the unit (flags as intrinsic_unit gives them): the C alternative
+# tokens of iso646.h, and under C before C23 those of stdalign.h and threads.h. They are written as directives.
+fn unit_lines(flags: i64, cxx: i64) -> i64 {
+  if cxx == 1 {
+    return 0
+  }
+  if flag_on(flags, 8) == 1 {
+    put_line("A1.off", "A1.len")
+    put_line("A2.off", "A2.len")
+    put_line("A3.off", "A3.len")
+    put_line("A4.off", "A4.len")
+    put_line("A5.off", "A5.len")
+    put_line("A6.off", "A6.len")
+    put_line("A7.off", "A7.len")
+    put_line("A8.off", "A8.len")
+    put_line("A9.off", "A9.len")
+    put_line("A10.off", "A10.len")
+    put_line("A11.off", "A11.len")
+  }
+  if g[G_CBEFORE] == 1 {
+    if flag_on(flags, 2) == 1 {
+      put_line("X_AL1.off", "X_AL1.len")
+      put_line("X_AL2.off", "X_AL2.len")
+      put_line("X_AL3.off", "X_AL3.len")
+      put_line("X_AL4.off", "X_AL4.len")
+    }
+    if flag_on(flags, 4) == 1 {
+      put_line("X_TH1.off", "X_TH1.len")
+    }
+  }
+  return 0
+}
+
+# 1 when bit b (a power of two) is set in the flags
+fn flag_on(flags: i64, b: i64) -> i64 {
+  if 0 < b {
+    return i64(flags / b % 2 == 1)
+  }
+  return 0
+}
+
+# the text of stdbool.h under C before C23, when the header is included: bool, true and false
+fn stdbool_lines() -> i64 {
+  put_line("X_SB1.off", "X_SB1.len")
+  put_line("X_SB2.off", "X_SB2.len")
+  put_line("X_SB3.off", "X_SB3.len")
+  return 0
+}
+
+# the header `name` is included as a system header: its macros (FTLC's header_identity_macros) are pushed as text
+# that is read before the rest of the file
+fn header_macros(name: i64, n: i64, cxx: i64) -> i64 {
+  if cxx == 1 || g[G_CBEFORE] == 0 {
+    return 0
+  }
+  if is_word(name, n, "H_STDBOOL.off", "H_STDBOOL.len") == 1 {
+    let s = g[G_NTEXT]
+    stdbool_lines()
+    enter_text(s, s, 0)
+  }
+  return 0
+}
+
+# ---- -U, -D and -include
+
+# the line `#undef NAME` for the option -U NAME
+fn undef_option(a: i64) -> i64 {
+  put_text(35)
+  const_text("W_UNDEF.off", "W_UNDEF.len")
+  put_text(32)
+  copy_text(a / 65536, a % 65536)
+  put_text(10)
+  return 0
+}
+
+# the path of a -include file: as given when absolute, else in the directory of --cwd (no search, unlike FTLC)
+# a span of the path in text, packed
+fn include_path(a: i64) -> i64 {
+  let o = a / 65536
+  let n = a % 65536
+  if tch(o) == 47 {
+    return a
+  }
+  if g[G_CWD] < 0 {
+    die("E_CWD.off", "E_CWD.len")
+  }
+  var skip = 0
+  if starts_with(o, n, "X_DOTSLASH.off", "X_DOTSLASH.len") == 1 {
+    skip = 2
+  }
+  let s = g[G_NTEXT]
+  copy_text(g[G_CWD] / 65536, g[G_CWD] % 65536)
+  put_text(47)
+  copy_text(o + skip, n - skip)
+  let len = g[G_NTEXT] - s
+  let fd = open_path(s, len)
+  if fd < 0 {
+    die("E_FORCED.off", "E_FORCED.len")
+  }
+  sys_close(fd)
+  return s * 65536 + len
+}
+
+# the `#include "PATH"` lines of the -include options, read on top of the main file (after the predefined text)
+fn forced_lines() -> i64 {
+  var k = 0
+  while 0 <= k && k < g[G_NFORC] && k < 64 {
+    forced[k] = include_path(forced[k])
+    k += 1
+  }
+  let s = g[G_NTEXT]
+  k = 0
+  while 0 <= k && k < g[G_NFORC] && k < 64 {
+    let p = forced[k]
+    put_text(35)
+    const_text("W_INCLUDE.off", "W_INCLUDE.len")
+    put_text(32)
+    put_text(34)
+    copy_text(p / 65536, p % 65536)
+    put_text(34)
+    put_text(10)
+    k += 1
+  }
+  return s
+}
