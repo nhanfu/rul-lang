@@ -1,6 +1,9 @@
 # values: types and operators
 
 `i64`, `u8`, `f64`, `bool`; `i8 i16 i32 u16 u32 u64 usize isize` are 64-bit values whose range is proved.
+An arena element may be any integer type (`arena r: i32 slot 1 len 8`, also as a parameter `r: arena i32`); a cell of
+a sized type takes 8 bytes, and `r[i] += v` is not supported on it (write `r[i] = r[i] + v`). Record fields, channel
+elements and generic type arguments take no sized type.
 `let x = e` cannot change, `var x = e` can. A function takes at most 4 parameters that are not regions.
 
 - Conversions are calls: `u8(x)`, `i64(x)`, `f64(x)`. `u8(x)` needs a proof that x is in 0..255; `truncate_u8(x)` keeps

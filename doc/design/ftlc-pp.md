@@ -25,18 +25,17 @@ So no new vector, string or map module is needed to start. `StringMap` also serv
 names: `get_or_put` returns the index of the key, and that index does not move while nothing is removed
 (`swap_remove` and `ordered_remove` move entries, so an undefined macro must be marked in its value, not removed).
 
-## What is missing
+## What was missing
 
-### Sized integers as arena elements
+### Sized integers as arena elements (added)
 
-`i8 i16 i32 u16 u32 u64` work as values (64-bit values whose range is proved), but an arena or channel element
-cannot have one of these types: `sz_no_elem` in `rux/rx/size.rux` refuses it. A record field that is read or written
-must be `i64` or `u8`.
+`i8 i16 i32 u16 u32 u64` now work as arena elements, in arena declarations and parameters. The front end stores such an
+arena as `i64` cells and narrows the value after every load, so `.rul`, the verifier and the backend are unchanged and a
+cell takes 8 bytes, not the size of the C++ type. `op=` on such an element is refused.
 
-A preprocessor does not need this to work: token kinds fit `u8`, and offsets and lengths fit `i64`. It is needed
-because the port should have the same types as the C++ code. It is a change to the compiler, not to the library.
-Still to be read before designing it: how the element width reaches `.rul`, the assembler, the verifier and `x64`,
-and what the proof obligations say about a value loaded from such an arena (it must be known to be in range).
+Still without sized types: channel elements, record fields (`i64` or `u8`) and generic type arguments, so there is no
+`ArrayList<i32>`. A vector of sized values is an `ArrayList<i64>` whose values are converted with `i64(x)` and
+`truncate_i32(v)`.
 
 ### Whole files and long output
 
@@ -53,11 +52,8 @@ reported as an error, not cut: `bytes::push` returns 0 and drops the byte when t
 
 ## Order of work
 
-1. Sized arena elements, with tests in `rux/tests/rux/`.
-2. Preprocessor: read a file, split it into preprocessing tokens, print them as FTLC does.
-3. Object-like and function-like macros, `#` and `##`.
-4. Conditionals and `#if` expressions.
-5. `#include` with search paths and include guards.
-6. System headers and predefined macros.
-
-The preprocessor does not wait for the first item.
+1. Preprocessor: read a file, split it into preprocessing tokens, print them as FTLC does.
+2. Object-like and function-like macros, `#` and `##`.
+3. Conditionals and `#if` expressions.
+4. `#include` with search paths and include guards.
+5. System headers and predefined macros.
