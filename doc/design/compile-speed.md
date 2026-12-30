@@ -79,3 +79,40 @@ A change that shows no gain is dropped.
   other work runs on the machine.
 
 No proof rule changes, and no check is made weaker.
+
+## Result
+
+Old tools (the branch before this plan) and new tools compiling the same frozen sources, alternating, 5 runs each,
+load average 2 to 4, proof cache off. Medians.
+
+| whole `ruxc` run | before | after |
+|---|---|---|
+| `rux/rux.rux` (ends NOT VERIFIED, as before) | 31.3 s | 2.33 s |
+| `rux/x64.rux` (ends NOT VERIFIED, as before) | 1.78 s | 0.47 s |
+| `rux/cli.rux` (ends NOT VERIFIED, as before) | 1.80 s | 0.45 s |
+| `rux/vfy.rux` | 0.89 s | 0.43 s |
+| `examples/ftlc/lexer/lexer.rux` | 0.10 s | 0.09 s |
+| `examples/sort/bubble.rux` | 0.04 s | 0.04 s |
+
+| one compiler process | before | after |
+|---|---|---|
+| front end on `rux.rux` | 2.66 s | 0.31 s |
+| `--oblig-data` on `rux.rux` | 4.11 s | 0.38 s |
+| `rx/ob7.rux --module --oblig` | 1.55 s | 0.11 s |
+| `rx/ob8.rux --module` | 0.66 s | 0.11 s |
+
+With a filled cache (the default for a user, 3 runs): `rux.rux` 31.5 s to 2.74 s, `vfy.rux` 0.65 s to 0.40 s.
+
+Where the plan was wrong:
+
+- The slow part of `emit_prelude` was not the look back over earlier tokens. It was trying every built-in name for
+  every identifier. A "seen" table was written, showed no gain and was dropped; a test of the first byte replaced it.
+- Starting the whole-program obligations early was not done: after the lookup changes that pass takes 0.4 s, and only
+  a program too big for the kernel reaches it with time to save.
+
+Left over:
+
+- On `rux.rux` the filled cache is slower than no cache (2.74 s against 2.33 s). Most of its modules have no
+  obligations, failures are not cached, and the cache key costs one more parse of each module.
+- The largest costs that remain inside one run are names still compared one by one (region names, `find_fn` while
+  parsing), `rp_copy` and `linear::writes_of`, each a small share.
