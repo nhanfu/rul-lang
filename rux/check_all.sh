@@ -33,7 +33,7 @@ done
 if [ $ALL = 1 ]; then
   gates=$(ls rux/check_*.sh rux/*/check_*.sh tools/bench/rul50/check_rul50.sh rux/tests/shared/run.sh rux/tests/crash/run.sh rux/tests/lines/run.sh 2> /dev/null | grep -v '^rux/check_all\.sh$')
 else
-  gates="rux/check_x64.sh rux/check_traps.sh rux/check_depth.sh rux/check_jumps.sh rux/check_modules.sh rux/check_lines.sh rux/check_proof.sh rux/tests/shared/run.sh"
+  gates="rux/check_x64.sh rux/check_x64_checked.sh rux/check_traps.sh rux/check_depth.sh rux/check_jumps.sh rux/check_modules.sh rux/check_lines.sh rux/check_proof.sh rux/tests/shared/run.sh"
 fi
 # these gates build rux/build/rul again, which other gates run: they go alone, after the rest
 alone=; rest=
