@@ -1,6 +1,7 @@
 #!/bin/sh
-# rux/check_ui.sh: packages/ui (learn-from-blood D, step U0): its tests (rux/check_libs.sh ui), and the screens of examples/checklist, in a terminal and, when node is installed, as WebAssembly through the web page's host
-# code (step U1). Every program is built by rulc with the proof, the `cost` clauses of a frame included.
+# rux/check_ui.sh: packages/ui (learn-from-blood D, step U0): its tests (rux/check_libs.sh ui), and the screens of
+# examples/checklist, in a terminal and, when node is installed, as WebAssembly through the web page's host code (step
+# U1). The checklist is built by rulc with the proof, the `cost` clauses of a frame included.
 R=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
