@@ -38,7 +38,7 @@ for f in "$W"/card_*.rux; do
   if grep -q '^test "' "$f"; then
     if (cd "$W" && "$R/rux/build/rul" test "$n.rux") > "$W/card.out" 2>&1; then ok "$n passes its tests"; else bad "$n: $(head -n 3 "$W/card.out")"; fi
   else
-    if (cd "$W" && "$R/rux/build/rulc" "$n.rux" "$n.bin") > "$W/card.out" 2>&1; then ok "$n builds"; else bad "$n: $(head -n 3 "$W/card.out")"; fi
+    if (cd "$W" && "$R/rux/build/ruxc" "$n.rux" "$n.bin") > "$W/card.out" 2>&1; then ok "$n builds"; else bad "$n: $(head -n 3 "$W/card.out")"; fi
   fi
 done
 echo "docs: pass=$pass fail=$fail"

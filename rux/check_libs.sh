@@ -5,7 +5,7 @@
 # each file is copied to a folder of its own, beside a copy of the package and a rux.toml that is written here.
 # A package with `cost` clauses (ui) cannot be in a test build, which is made without the proof: its tests run on a
 # copy of the package without those lines (they add no code), and its proof is the program tests/NAME_proof.rux,
-# which rulc builds with the package as it is.
+# which ruxc builds with the package as it is.
 R=$(cd "$(dirname "$0")/.." && pwd)
 B=$R/rux/build
 W=$(mktemp -d)
@@ -41,7 +41,7 @@ for n in $names; do
   if [ -f "$R/packages/$n/tests/${n}_proof.rux" ]; then
     P=$W/$n-proof
     stage "$n" "$P" "${n}_proof.rux"
-    if ! (cd "$P" && "$B/rulc" "${n}_proof.rux" proof) > /dev/null 2> "$P/err"; then
+    if ! (cd "$P" && "$B/ruxc" "${n}_proof.rux" proof) > /dev/null 2> "$P/err"; then
       echo "FAIL $n: not proved: $(head -n 4 "$P/err")"; ok=0
     elif ! "$P/proof" > /dev/null; then
       echo "FAIL $n: ${n}_proof.rux does not end with 0"; ok=0

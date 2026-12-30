@@ -11,7 +11,7 @@ is() { printf "$2" > want; cmp -s "$1" want || bad "$1 differs: $(head -n 2 "$1"
 staff() {
   awk -v n="$1" 'BEGIN { print "["; for (i = 1; i <= n; i++) printf "  {\"id\": %d, \"name\": \"Name %d\", \"role\": \"role%d\", \"salary\": %d}%s\n", i, i, i % 3, i * 10, i < n ? "," : ""; print "]" }'
 }
-"$R/rux/build/rulc" "$R/examples/employee/employee.rux" "$W/employee" 2> "$W/build.err" || echo "the app does not build: $(head -n 1 "$W/build.err")"
+"$R/rux/build/ruxc" "$R/examples/employee/employee.rux" "$W/employee" 2> "$W/build.err" || echo "the app does not build: $(head -n 1 "$W/build.err")"
 
 names="$names app_add_list"
 (

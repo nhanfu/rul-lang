@@ -34,7 +34,7 @@ File đã đọc: `rux/check_rux.sh`, `doc/design/rux-guide.md`, `rux-modules.md
 
 Đếm theo loại file: `.err` 323, `.out` 312, `.code` 264, `.proved` 167, `.rul` 139, `.rl` 135, `.verr` 52, `.nocheck` 21, `.hand` 12, `.gold` 11, `.module` 7, `.conv` 4, `.link` 3, `.absent` 3, `.runargs` 3, `.args` 2, `.in` 1, `.ast` 1. Không còn file `.skip` nào. 10 file `.out` không kết thúc bằng xuống dòng.
 
-Ngoài `check_rux.sh`, các file sau đọc thẳng vào `rux/tests/rux`: `check_arena.sh`, `check_depth.sh`, `check_proof.sh` (`gen_desc_mutant.rux`), `check_rulc_src.sh`, `check_rux_coverage.sh` (bảng của `rux-coverage.md` trỏ tới `tests/rux/NAME.rul`), `tools/editors/tests/test_diagnostics.py`. Hướng dẫn `rux-guide.md` và D-N16 của `rux-modules.md` cũng nhắc tới cách test này.
+Ngoài `check_rux.sh`, các file sau đọc thẳng vào `rux/tests/rux`: `check_arena.sh`, `check_depth.sh`, `check_proof.sh` (`gen_desc_mutant.rux`), `check_ruxc_src.sh`, `check_rux_coverage.sh` (bảng của `rux-coverage.md` trỏ tới `tests/rux/NAME.rul`), `tools/editors/tests/test_diagnostics.py`. Hướng dẫn `rux-guide.md` và D-N16 của `rux-modules.md` cũng nhắc tới cách test này.
 
 Các thư mục test khác (`tests/proof`, `tests/attack`, `tests/asm`, `tests/x64`, `tests/conv`, ...) và `rux/golden` có script riêng. Thiết kế này nhắm `rux/tests/rux` trước; mở rộng sang chỗ khác là quyết định T8.
 
@@ -448,7 +448,7 @@ Mỗi bước một hoặc vài commit, trên một nhánh, revert được riê
 | S3 | Case: đọc khối `# case`, mọi khoá của mục 6.2, `--bless` | với mỗi khoá, một case chuyển từ test cũ, và một bản sửa một byte kỳ vọng phải sai | mỗi tổ hợp file đi kèm của mục 1 có ít nhất một case qua; bảng "sửa một byte thì sai" được ghi vào tài liệu này |
 | S4 | Chuyển máy mọi test có file đi kèm thành case, cùng tên, cùng thư mục | | (a) tách khối `# case` ra lại cho đúng byte các file đi kèm cũ, cho cả 731; (b) `rul test` và `check_rux.sh` cùng qua trên cùng compiler; (c) cổng đột biến bên dưới |
 | S5 | 180 test chỉ so mã thoát thành khối `test` (và theo T3, chuyển vào module hoặc file test theo chủ đề) | | như S4 (b) và (c); số `expect` được chạy không ít hơn số mã thoát được so |
-| S6 | Đổi mọi chỗ khác dùng `tests/rux`: `check_rux_coverage.sh` và `rux-coverage.md` (trỏ tới case có phần `rul`), `check_rulc_src.sh`, `check_arena.sh`, `check_depth.sh`, `check_proof.sh`, `test_diagnostics.py`, `rux/README.md`, `rux-guide.md`, D-N16 của `rux-modules.md`. 14 tài liệu design nhắc `check_rux.sh` (`git grep`); tài liệu hướng dẫn được sửa, ghi chép lịch sử như `rux-progress.md` giữ nguyên | | toàn bộ danh sách "Full check" của `rux-guide.md` qua, với `rul test` thay `check_rux.sh` |
+| S6 | Đổi mọi chỗ khác dùng `tests/rux`: `check_rux_coverage.sh` và `rux-coverage.md` (trỏ tới case có phần `rul`), `check_ruxc_src.sh`, `check_arena.sh`, `check_depth.sh`, `check_proof.sh`, `test_diagnostics.py`, `rux/README.md`, `rux-guide.md`, D-N16 của `rux-modules.md`. 14 tài liệu design nhắc `check_rux.sh` (`git grep`); tài liệu hướng dẫn được sửa, ghi chép lịch sử như `rux-progress.md` giữ nguyên | | toàn bộ danh sách "Full check" của `rux-guide.md` qua, với `rul test` thay `check_rux.sh` |
 | S7 | Xoá: `check_rux.sh`, mọi file đi kèm, script chuyển của S0 và S4, `MIGRATION.tsv` | | `find rux/tests/rux -type f` không còn đuôi nào của mục 6.2 trừ `.hand.rul`; không script hay tài liệu hướng dẫn nào còn gọi `check_rux.sh`; Full check qua; số test và case `rul test` chạy không ít hơn 731 |
 
 ### 11.1 Cổng đột biến

@@ -125,7 +125,7 @@ it has no value, and a branch that ends in such a call ends the path. The only l
 `loop @bound(1) { }` has no way out, its bound stops the program (trap 70). Narrowing and widening are
 explicit calls: `u8(x)`, `i64(x)`, `f64(x)`. `bool` and `i64` never convert implicitly; the
 compiler inserts the `Cast` that `.rul` needs only when the source writes `i64(b)`.
-`T(x)` into a narrower type, `u8` included, is refused unless the value is proved to fit; `rulc` checks it, the plain
+`T(x)` into a narrower type, `u8` included, is refused unless the value is proved to fit; `ruxc` checks it, the plain
 `rux | asm | vfy` pipeline does not. The same rule holds where an `i64` flows into a `u8` without a call: a `let` or
 `var` declared `u8`, and a `u8` field of a struct (assignment, literal and compound assignment). An in-range literal or
 constant, `x & m` with `m` in 0..255, `a \| b` of two such values and `i64(b)` of a `u8` need no proof, and neither does
@@ -288,7 +288,7 @@ raw      = op_Name(args) | un_Name(..) | st_Name(..) | nd_Name("lane", "k=v", ..
 
 ## Loops, recursion and `DIVERGE`
 
-A program without `cap DIVERGE` always ends. It has two ways to say where a repetition stops. `rulc` proves both (a number that it cannot show is a compile error), and both are also checked while the program runs, which matters for `--dev` and `--allow-unverified`:
+A program without `cap DIVERGE` always ends. It has two ways to say where a repetition stops. `ruxc` proves both (a number that it cannot show is a compile error), and both are also checked while the program runs, which matters for `--dev` and `--allow-unverified`:
 
 - `while c @bound(N)`, `loop @bound(N)`: the loop goes back to its test at most N times; once more exits with code 70. The proof takes a measure from the test of the loop, from a `break if` or a leaving `if` at the top of the body, or from a variable that the body steps, and shows that it falls at each way back. So the limit of the loop needs a number: a `requires n <= N`, a guard before the loop, or a counter of the tries that the loop tests. For another measure write `iterations K <= E` with an invariant (`cost-clauses.md`).
 - `fn f(..) @depth(N)`, N from 1 to 4096: from the entry of `f` at most N frames, `f` included, are on the call stack; one more exits with code 70. The proof needs a `requires` with both limits of an argument (or of the distance of two) that moves one way at each call round the circle. Every call cycle needs `@depth` on one of its functions. A chain of calls outside cycles that is already deeper than N is refused at compile time (only without `DIVERGE`). `@depth` does not cover recursion through a `fntable`, which needs `DIVERGE`.

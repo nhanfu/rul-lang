@@ -1,6 +1,6 @@
 # Rux guide
 
-Rux is the readable source language of the selfhost tools. `rux < x.rux > x.rul` writes Rul text; `asm`, `vfy` and `x64` do the rest (`build/rulc x.rux out` runs all four). The compiler is `rux.rux`; the language is in the last section of `highlevel.md`, every decision in `rux-open-questions.md`, the opcode, directive and proof table in `rux-coverage.md`, the messages in `rux-diagnostics.md`, and the history in `rux-progress.md`.
+Rux is the readable source language of the selfhost tools. `rux < x.rux > x.rul` writes Rul text; `asm`, `vfy` and `x64` do the rest (`build/ruxc x.rux out` runs all four). The compiler is `rux.rux`; the language is in the last section of `highlevel.md`, every decision in `rux-open-questions.md`, the opcode, directive and proof table in `rux-coverage.md`, the messages in `rux-diagnostics.md`, and the history in `rux-progress.md`.
 
 ## Before and after (`vf::putc` of the verifier)
 
@@ -64,7 +64,7 @@ in `error-handling.md`, section 2.3. The other file, network, channel and task c
 ```sh
 sh rux/bootstrap.sh                 # rux, asm, vfy, x64, hdr in three stages, then the other tools and `rul`
 rux/build/rux name < x.rux > x.rul  # lower one file; --check (default), --no-check, --ast, --tokens, --target=any
-rux/build/rulc x.rux out            # rux, asm, vfy, x64
+rux/build/ruxc x.rux out            # rux, asm, vfy, x64
 ```
 
 Full check:

@@ -9,7 +9,7 @@ questions. R7' is built on the branch `claude/master-plan-issues` (section 11); 
 Files read: `doc/rul_isa_card_v1.md` (sections 4 to 6 and the shared library note), `doc/rul_spec_v1.md` (by search), `doc/design/rux-io.md`, `rux-types.md`,
 `rux-data-types-plan.md`, `highlevel.md` (parts), `rux-proof.md` (D-M16, D-P65 notes, D-P86 to D-P102, parts), `cost-coverage.md`, `cost-clauses.md`, `cost-format.md`,
 `crosskernel-and-cost.md`, `rux-diagnostics.md` (part), `stdlib/zig/result.rux`, `stdlib/zig/option.rux`, `examples/employee/employee.rux`, `rux/rux.rux` (the union switch check,
-the future checks, the message table, by search), `rux/build/rulc` (the script), `rux/tests/rux/enum_payload_match.rux`, `enum_bad_arm.rux`.
+the future checks, the message table, by search), `rux/build/ruxc` (the script), `rux/tests/rux/enum_payload_match.rux`, `enum_bad_arm.rux`.
 
 ## 0. Summary
 
@@ -66,7 +66,7 @@ in the sense of this plan, and the name is taken (decision E1).
 - A value of such an enum exists only as an element of a region `arena R: NAME slot S len N` (U2). It cannot be a local, a parameter or a result. `fn f() -> Res` is refused
   with `unknown type` (probe).
 - Payload names are readable only inside their arm.
-- A `switch` without `else` that misses a member: `rux` itself accepts it; the proof refuses it (`the cases leave a gap and there is no else`), and `rulc --allow-unverified`
+- A `switch` without `else` that misses a member: `rux` itself accepts it; the proof refuses it (`the cases leave a gap and there is no else`), and `ruxc --allow-unverified`
   builds it, and the run takes no arm (probe: exit code 5, the value from before the `switch`). D-D5 asks for a compile error.
 - A region starts with zeros, so an element that was never written reads as the first member. With `Ok` first it would read as `Ok(0)`.
 
@@ -457,7 +457,7 @@ P7 grows: `open_file` of `examples/employee` with the command `add` recovers fro
 The list of C.3 in `crosskernel-and-cost.md`, plus the three gates of the certificates and of cost:
 
 bootstrap (stage 2 equals stage 3), `tests/attack/run.sh`, `tests/attack_div/run.sh`, `check_proof`, `check_vfy`, `check_x64`, `check_cli`, `check_m7`, `rul test rux/tests/rux`,
-`check_modules`, `check_employee`, `check_employee_rules`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_rulc_src`, `check_jumps`, `check_summary`,
+`check_modules`, `check_employee`, `check_employee_rules`, `check_arena`, `check_arena_grow`, `check_oblig_cache`, `check_ruxc_src`, `check_jumps`, `check_summary`,
 `check_rux_comments`, `check_tier0`, `check_wasm`, `tests/shared/run.sh`, `check_cost`, `check_crosskernel`, `tools/crosskernel/check_lean`.
 
 The counts in C.3 are older than the tree. The baseline at the start of P1 is to be run. No gate was run for this document. New tests raise the counts of `rul test rux/tests/rux` and

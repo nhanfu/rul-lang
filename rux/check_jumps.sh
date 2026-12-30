@@ -1,6 +1,6 @@
 #!/bin/sh
 R=$(cd "$(dirname "$0")/.." && pwd)
-RULC=${RULC:-$R/rux/build/rulc}
+RUXC=${RUXC:-$R/rux/build/ruxc}
 T=$R/rux/tests/jumps
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
@@ -10,7 +10,7 @@ bad() { echo "FAIL $1: $2"; fail=$((fail+1)); }
 for n in "$@"; do
   read -r kind want < "$T/$n.expect"
   rm -f "$W/exe"
-  (cd "$T" && "$RULC" "$n.rux" "$W/exe") > /dev/null 2> "$W/err"; code=$?
+  (cd "$T" && "$RUXC" "$n.rux" "$W/exe") > /dev/null 2> "$W/err"; code=$?
   first=$(head -n 1 "$W/err")
   case $kind in
     value|trap)
@@ -20,8 +20,8 @@ for n in "$@"; do
       [ "$got" = "$want" ] || { bad "$n" "$kind $got, not $want"; continue; } ;;
     refused)
       [ "$code" != 0 ] && [ ! -e "$W/exe" ] || { bad "$n" "accepted"; continue; }
-      grep -qF "rulc: NOT VERIFIED: $n.rux: $want" "$W/err" || { bad "$n" "another text: $first"; continue; }
-      (cd "$T" && "$RULC" --allow-unverified "$n.rux" "$W/exe") > /dev/null 2>&1 && [ -x "$W/exe" ] || { bad "$n" "--allow-unverified does not build it"; continue; } ;;
+      grep -qF "ruxc: NOT VERIFIED: $n.rux: $want" "$W/err" || { bad "$n" "another text: $first"; continue; }
+      (cd "$T" && "$RUXC" --allow-unverified "$n.rux" "$W/exe") > /dev/null 2>&1 && [ -x "$W/exe" ] || { bad "$n" "--allow-unverified does not build it"; continue; } ;;
     error)
       [ "$code" != 0 ] && [ ! -e "$W/exe" ] && grep -qF "$want" "$W/err" || { bad "$n" "another text: $first"; continue; } ;;
     *) bad "$n" "unknown expectation $kind"; continue ;;

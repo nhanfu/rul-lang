@@ -1,9 +1,9 @@
 #!/bin/sh
 # rux/check_proof.sh [NAME...]: the memory-safety proof pipeline (doc/design/rux-proof.md, D-P10, D-M1).
 #
-# The kernel rux/proof/oblig.rux is built with rulc. Then, for every rux/tests/proof/NAME.rux (or the NAMEs given):
+# The kernel rux/proof/oblig.rux is built with ruxc. Then, for every rux/tests/proof/NAME.rux (or the NAMEs given):
 #   NAME.rerr   plain `rux` must fail with exactly this stderr and an empty stdout
-#   otherwise   plain `rulc` must build the program; `rux NAME.rux --oblig` must write the obligations; the kernel must
+#   otherwise   plain `ruxc` must build the program; `rux NAME.rux --oblig` must write the obligations; the kernel must
 #               accept them: stdout = NAME.out, exit 0. With NAME.err the kernel must refuse them instead: stderr =
 #               NAME.err, stdout empty, exit 1. NAME.oblig (when it exists) must equal the obligations byte for byte.
 # For every rux/tests/proof/ir/NAME.oblig: `oblig --print` must reproduce the file byte for byte (IR round trip).
@@ -27,8 +27,8 @@ for n in "$1"; do
     continue
   fi
   nk=; [ -f "$T/$n.err" ] || [ -f "$T/$n.gerr" ] || [ -f "$T/$n.merr" ] && nk=--no-kernel
-  if ! (cd "$T" && "$B/rulc" $nk "$n.rux" "$W/$n.exe") > /dev/null 2> "$W/err"; then
-    bad "$n" "rulc rejects the program: $(head -n 1 "$W/err")"; continue
+  if ! (cd "$T" && "$B/ruxc" $nk "$n.rux" "$W/$n.exe") > /dev/null 2> "$W/err"; then
+    bad "$n" "ruxc rejects the program: $(head -n 1 "$W/err")"; continue
   fi
   if [ -f "$T/$n.gerr" ]; then
     # D-M31: the generator itself refuses the program (the proof_index switch): stdout empty, stderr = NAME.gerr
@@ -184,13 +184,13 @@ fi
 j_nosig() {
 # D-M32: the substitution of rule R2 inside products. A copy of the kernel whose xadd_sig never rewrites a monomial (its lookup
 # of the monomial is forced to -1; D-P76 replaced the function sig by xadd_sig) must refuse accept/sum_exit.oblig, which needs that renaming; the real kernel accepts it
-# (accept/ check above). The copy is compiled by rulc, the kernel's own compiler.
+# (accept/ check above). The copy is compiled by ruxc, the kernel's own compiler.
 M3=$W/kern_nosig
 mkdir -p "$M3"
 sed '/^fn ob::xadd_sig(/,/^}/ s/  let m = ob::mono_index(ni)/  let m = -1/' "$R/rux/proof/oblig.rux" > "$M3/oblig.rux"
 if cmp -s "$M3/oblig.rux" "$R/rux/proof/oblig.rux"; then
   bad "nosig" "the mutation did not apply to rux/proof/oblig.rux"
-elif ! "$B/rulc" --allow-unverified "--lib=$R/rux" "$M3/oblig.rux" "$M3/oblig" > /dev/null 2> "$M3/err"; then
+elif ! "$B/ruxc" --allow-unverified "--lib=$R/rux" "$M3/oblig.rux" "$M3/oblig" > /dev/null 2> "$M3/err"; then
   bad "nosig" "the mutant kernel does not build: $(head -n 1 "$M3/err")"
 elif "$M3/oblig" < "$T/accept/sum_exit.oblig" > /dev/null 2> /dev/null; then
   bad "nosig" "the kernel without the monomial substitution accepted sum_exit"
@@ -401,7 +401,7 @@ mkdir -p "$W/kern_wrap"
 sed '/^fn ob::xprod(/,/^}/ s/if cp > 268435456 || cp < -268435456 {/if cp != cp {/' "$R/rux/proof/oblig.rux" > "$W/kern_wrap/oblig.rux"
 if cmp -s "$W/kern_wrap/oblig.rux" "$R/rux/proof/oblig.rux"; then
   bad "r12-wrap" "the mutation did not apply to rux/proof/oblig.rux"
-elif ! "$B/rulc" --allow-unverified "--lib=$R/rux" "$W/kern_wrap/oblig.rux" "$W/kern_wrap/oblig" > /dev/null 2> "$W/kern_wrap/err"; then
+elif ! "$B/ruxc" --allow-unverified "--lib=$R/rux" "$W/kern_wrap/oblig.rux" "$W/kern_wrap/oblig" > /dev/null 2> "$W/kern_wrap/err"; then
   bad "r12-wrap" "the mutant kernel does not build: $(head -n 1 "$W/kern_wrap/err")"
 elif "$W/kern_wrap/oblig" < "$T/mutants/r12_wrap.oblig" > /dev/null 2> /dev/null; then ok
 else bad "r12-wrap" "the kernel without the bound refuses r12_wrap"; fi
@@ -413,13 +413,13 @@ mkdir -p "$W/kern_r16"
 sed '/^fn ob::r1(/,/^}/ s/r_ob\[b + OB_BODY\] <= nh \&\& /r_ob[b + OB_BODY] <= nh + 1 \&\& /' "$R/rux/proof/oblig.rux" > "$W/kern_r16/oblig.rux"
 if cmp -s "$W/kern_r16/oblig.rux" "$R/rux/proof/oblig.rux"; then
   bad "r16-range" "the mutation did not apply to rux/proof/oblig.rux"
-elif ! "$B/rulc" --allow-unverified "--lib=$R/rux" "$W/kern_r16/oblig.rux" "$W/kern_r16/oblig" > /dev/null 2> "$W/kern_r16/err"; then
+elif ! "$B/ruxc" --allow-unverified "--lib=$R/rux" "$W/kern_r16/oblig.rux" "$W/kern_r16/oblig" > /dev/null 2> "$W/kern_r16/err"; then
   bad "r16-range" "the mutant kernel does not build: $(head -n 1 "$W/kern_r16/err")"
 elif "$W/kern_r16/oblig" < "$T/mutants/r16_goal_as_hyp.oblig" > /dev/null 2> /dev/null; then ok
 else bad "r16-range" "the kernel without the range check refuses r16_goal_as_hyp"; fi
 }
 j_kern() {
-# H3 (D-P68): the columns of a kernel fn. rux/tests/proof/kern/NAME.rux are programs that rulc does not build (a
+# H3 (D-P68): the columns of a kernel fn. rux/tests/proof/kern/NAME.rux are programs that ruxc does not build (a
 # requires in a columnar kernel fn is a branch, which vfy refuses; a whole-region `col(R)` traps in x64), so only the
 # generator and the kernel see them: NAME.out = accepted with this stdout, NAME.err = refused with this stderr.
 for f in "$T"/kern/*.rux; do
@@ -640,7 +640,7 @@ W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
 
-if ! "$B/rulc" --allow-unverified "--lib=$R/rux" "$R/rux/proof/oblig.rux" "$W/oblig" > /dev/null 2> "$W/kerr"; then
+if ! "$B/ruxc" --allow-unverified "--lib=$R/rux" "$R/rux/proof/oblig.rux" "$W/oblig" > /dev/null 2> "$W/kerr"; then
   echo "FAIL kernel: $(head -n 1 "$W/kerr")"
   echo "proof tests: pass=0 fail=1"
   exit 1

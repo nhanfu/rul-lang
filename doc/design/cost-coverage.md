@@ -488,7 +488,7 @@ Status: the plan as it was written. Written 2026-12-26 at head `256165fa`.
 
 Files read for this section: this file, `crosskernel-and-cost.md` (Part B, C.1 to C.3, the decisions), `cost-format.md`, `cost-clauses.md`, `rux-proof.md` (D-P100 to D-P102, by search),
 `../cost/cases.txt`, `../cost/interpret.py` (parts), `../cost/test_programs.py` (part), `../cost/log/ok_halve_log.rux`, `../cost/nested/ok_triangle.rux`, `../check_cost.sh`. The
-sorting probes were small programs in a temporary folder outside the repository, built with `rux/build/rulc` and run with `interpret.py`. They are not committed.
+sorting probes were small programs in a temporary folder outside the repository, built with `rux/build/ruxc` and run with `interpret.py`. They are not committed.
 
 ### L.1 The new clause
 

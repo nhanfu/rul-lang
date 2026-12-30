@@ -64,7 +64,7 @@ class Server:
 
     def built(self):
         build = self.home / "rux/build"
-        if not all((build / tool).exists() for tool in ("rulc", "rux", "oblig", "asm", "rul")):
+        if not all((build / tool).exists() for tool in ("ruxc", "rux", "oblig", "asm", "rul")):
             self.tell("build", f"No Rux compiler in {build}. Build it with: {COMMAND}", 1)
             return False
         for tool, source in SOURCES.items():

@@ -2307,7 +2307,7 @@ refuses columns with different length keys, and resizes, calls, branches and sca
   TCB: +0 kernel lines. New trusted item: this model of `col_bchk`.
 
 Tests: `ok_col`, `bad_col_{len,neg,param,second}` (.err); `kern/{ok_col_req,ok_col_whole,bad_col_req,bad_col_short,
-bad_col_long}` (generator and kernel only: rulc does not build them); mutant generators `col-all`, `col-later`,
+bad_col_long}` (generator and kernel only: ruxc does not build them); mutant generators `col-all`, `col-later`,
 `col-equal`.
 
 The 198 region files of section 36: 68 accept, 44 refuse, 86 outside before; 63, 49, 86 after. Five files changed from
@@ -2461,15 +2461,15 @@ Gates, before -> after: `check_vfy` corpus 217 same 0 diff -> 217 same 0 diff (t
 291 same 0 different -> 291 same 0 different. `check_cli` 115 same, 0 different, 15 unsupported -> unchanged.
 Bootstrap: stage 2 equals stage 3.
 
-## 47. D-P77: the build tool rulc runs the proof kernel (lead decision, option A)
+## 47. D-P77: the build tool ruxc runs the proof kernel (lead decision, option A)
 
 D-P76 is already taken by the substitution of rule R10 in the kernel (uncommitted work of another session), so this entry is D-P77.
 
 Problem: the kernel was a separate test step. A program whose safety depends on a `requires` (adversarial case `ok_02_param_req`: `fn f(n) requires 0 <= n && n < 8 { return tab[n] }`)
-was refused by `rulc`: the run-time check of the requires is `SysExit 63`, which needs the capability STDIO, although the kernel
+was refused by `ruxc`: the run-time check of the requires is `SysExit 63`, which needs the capability STDIO, although the kernel
 proves the requires at every call site.
 
-Design, all in the build tool (`rux/bootstrap.sh` writes `build/rulc`), in two passes before the build:
+Design, all in the build tool (`rux/bootstrap.sh` writes `build/ruxc`), in two passes before the build:
 1. Obligations and kernel. For a `.rux` program (not `--shared`): `rux NAME --oblig` writes the obligations; a `use` header is merged
    with the library certificates (`proof/merge_use.sh`, `packages/math`); `oblig` checks them. A refused obligation prints the kernel
    message and stops the build (exit 1). When the generator itself refuses, the build goes on as before (the program is outside the proof
@@ -2479,17 +2479,17 @@ Design, all in the build tool (`rux/bootstrap.sh` writes `build/rulc`), in two p
    stays: ensures, invariants, the region bounds trap of the backend (exit 71), loop bounds, and the vfy verification.
    `--shared` builds keep all checks, since an exported function can be called by code the kernel has not seen.
 
-`rulc --no-kernel` skips both passes. Used by `bootstrap.sh` for the toolchain itself (the kernel does not exist yet when it starts) and by
+`ruxc --no-kernel` skips both passes. Used by `bootstrap.sh` for the toolchain itself (the kernel does not exist yet when it starts) and by
 `check_proof.sh` only for the programs that must be refused by the kernel, the generator or the merge (`.err`, `.gerr`, `.merr`), whose
 expected text comes from those stages. `build/oblig` is now a bootstrap product; a missing kernel without `--no-kernel` is an error, not a skip.
 
 Trusted base: unchanged. `vfy` and the kernel `oblig.rux` are not touched; the code added is in the untrusted generator and driver
-(`rux.rux`: one flag, one skipped call; `rulc`: the shell steps). The kernel decides acceptance; a wrong `--proved` could only remove a
+(`rux.rux`: one flag, one skipped call; `ruxc`: the shell steps). The kernel decides acceptance; a wrong `--proved` could only remove a
 requires check that the kernel has already accepted at all call sites, and vfy plus the backend trap (71) still guard every access.
 
 Test first: `ok_02_param_req` was `REFUSED at vfy` (needs STDIO); after the change it is built and returns 0. New fixture
-`tests/proof/ok_param_req.rux` (+ `.out`) does the same through `check_proof.sh`. The adversarial runner now goes through `rulc`:
-all other cases keep their verdict (those refused by vfy or trapping are now refused by rulc earlier, still PASS).
+`tests/proof/ok_param_req.rux` (+ `.out`) does the same through `check_proof.sh`. The adversarial runner now goes through `ruxc`:
+all other cases keep their verdict (those refused by vfy or trapping are now refused by ruxc earlier, still PASS).
 
 ## 48. D-P76: R10, substitution under a product (rules R2 and R12 take the substitution A := L)
 
@@ -2536,7 +2536,7 @@ of the square that the producer above derives by cases, and the substitution und
 
 Gates, before -> after: `check_proof.sh` 306 pass, 0 fail -> 316 pass, 0 fail (new: 4 fixtures, 2 accept, 4 mutants; no golden changed).
 `check_vfy` corpus 217 same, 0 diff -> 217 same, 0 diff; mutants 684 same -> 684 same; rux mutants 7 same -> 7 same. `check_rux.sh` 240 pass.
-`rux` rebuilt by `rulc rux/rux.rux` is a fixpoint (a second build is byte for byte equal). `check_rux_comments.sh` fails in the same way
+`rux` rebuilt by `ruxc rux/rux.rux` is a fixpoint (a second build is byte for byte equal). `check_rux_comments.sh` fails in the same way
 before and after (one comment line of rux.rul, `fn_dense`), not caused by this change.
 
 ## 49. D-P78 to D-P84: the remaining algebraic operations
@@ -2644,7 +2644,7 @@ obligations are the same bytes. The search of the cheap mode (`ob_cert9`) is not
 - D-P88. The selector of a `switch` without `else` must be proved to lie in the range of the cases (obligation kind 11), and a gap in the cases is refused.
   Cases that name every member of one enum are accepted without it. An enum is not a type, so the path on which no arm runs still counts after the
   `switch` (`refuse_switch_enum_no_arm`). With `else` there is no such obligation: the jump table sends every other value to `else`.
-- D-P89. The four statements are in the second attempt of `rulc` (`--oblig-data`, `--oblig-jumps`), not in `--oblig`. A refusal by the kernel in the first
+- D-P89. The four statements are in the second attempt of `ruxc` (`--oblig-data`, `--oblig-jumps`), not in `--oblig`. A refusal by the kernel in the first
   attempt is final, so programs that build today with `--allow-unverified` would stop building. Cost: `check_proof.sh` uses `--oblig` and does not
   cover them; `check_jumps.sh` does. `--oblig` still writes the same bytes as before.
 - D-P90. The `invariant` is proved at the end of the body for the variables that it names, not for a `let` in the body with the same name. Before, the kernel
@@ -2693,7 +2693,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
 
 - D-P99 (generator fault, fixed). D-P81 refuses a comparison of `f64` in a `requires`. In an `ensures` or an `invariant` such a comparison was left out without a word when it stood
   next to a part that gives a fact, or alone in an invariant: `ensures result == 0 && x > 100.0` was `proved 2` and `f(0.5)` stopped with exit code 63. Now the generator refuses every `f64`
-  comparison there, so `rulc` stops, and `--allow-unverified` builds the program with its run-time checks. Tests: `tools/cost/f64/wrong_*.rux`. No other `.rux` file of the repository
+  comparison there, so `ruxc` stops, and `--allow-unverified` builds the program with its run-time checks. Tests: `tools/cost/f64/wrong_*.rux`. No other `.rux` file of the repository
   changes its output, in any of the modes. Other choice: assume them with a tag, as in D-P81.
 - Open, found with it. The same hole exists for `!=` on `i64`: `ensures result == 0 && x != 5` and `invariant 0 <= i && x != 5` get no obligation for the second part and are built as
   proved; the run-time check stops the program with exit code 63 for x = 5. Not changed here: the decision was about `f64` only. Fixed by D-P107.
@@ -2716,7 +2716,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
 
 ## Crash-proof plan P1: divisors, `!=` facts and region lengths (2026-12-27)
 
-`doc/design/crash-proof-plan.md`, P1. Tests: `rux/tests/crash` (built through `rulc`, as a user builds; `run.sh`).
+`doc/design/crash-proof-plan.md`, P1. Tests: `rux/tests/crash` (built through `ruxc`, as a user builds; `run.sh`).
 
 - D-P103 (trap 72). An integer `/` or `%` has an obligation that its divisor is not 0, proved on one side as for a `requires b != 0` (D-P81): b >= 1, else
   b <= -1 (kind 24, `the divisor of this division or remainder may be zero`). On the side b <= -1 the least i64 divided by -1 also stops the program with 72, so that side
@@ -2731,7 +2731,7 @@ and unions: no wrong bound proved. Expected outputs changed: files with a monomi
   RegionNew and RegionGrow in `rux/x6/gen.rux`. At the start of the entry function every region holds min elements (the program has just started), so its length
   is that constant and `grow` at the start of `main` is shown. A worker starts with fresh regions too, but it may also be called as a plain function, so it
   gets no such fact (since D-P111 it does when only `spawn` starts it).
-- Programs that change: over the 2623 `.rux` files of the repository (each built as `rulc` builds it, with the program's modules), 42 that the kernel accepted
+- Programs that change: over the 2623 `.rux` files of the repository (each built as `ruxc` builds it, with the program's modules), 42 that the kernel accepted
   are refused now. All are trap or refuse tests (`tests/attack`, `tests/attack_div`) or the new `tests/crash` cases, except `tests/rux/task_block_read` and
   `tests/attack_div/ok_thrspawnloop_02_churn` (a worker grows its region; neither is a proved test). Code that the proof could not see through was given the
   guard or the contract that it meant, with the same output:

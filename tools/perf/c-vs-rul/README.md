@@ -1,5 +1,7 @@
 # c-vs-rul-bench
 
+Note: this benchmark is written for the Rust `rul` binary. The Rust sources (`Cargo.toml`, `src/`) are not in this tree, so `bench.sh` cannot build `rul` here; it needs an existing `rul` on `PATH` or in `RUL_BIN`.
+
 Benchmark the same `f64` columnar kernel written in C and in Rul (`.rl`) - <https://github.com/rul-lang/rul>,
 with identical input data and comparable timing methodology on Linux and Apple Silicon macOS.
 

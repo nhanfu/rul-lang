@@ -12,8 +12,8 @@
 #     the arms of a switch).
 #   The oracle of an extra case is the .rul built now when the .rul is still there, else the line
 #   "NN key exit hex-of-stdout" in tools/bench/rul50/extra_oracle.txt (recorded with --record, from the .rul
-#   built with rux/build/rulc before the .rul was removed; the Rust oracle is not run on these).
-# A ported program (ref/RUL50-NN.rux present) is built with rux/build/rulc (rux, asm, vfy, x64)
+#   built with rux/build/ruxc before the .rul was removed; the Rust oracle is not run on these).
+# A ported program (ref/RUL50-NN.rux present) is built with rux/build/ruxc (rux, asm, vfy, x64)
 # and must match its oracle on every case. A program that is still a .rul only (ref/RUL50-NN.rul, no
 # .rux) is not expressed in Rux (its cause is in doc/design/port-rul50.md): counted unsupported.
 # A program with neither file is different.
@@ -27,7 +27,7 @@
 # Prints: cases: N same, G guarded, M different, K unsupported. Exit 1 when any case differs.
 set -u
 R=$(cd "$(dirname "$0")/../../.." && pwd)
-RULC=${RULC:-$R/rux/build/rulc}
+RUXC=${RUXC:-$R/rux/build/ruxc}
 D=$R/tools/bench/rul50/ref
 I=$R/tools/bench/rul50/inputs
 G=$R/rux/golden/x64
@@ -81,11 +81,11 @@ while [ "$n" -le 50 ]; do
     else diff=$((diff + 1)); echo "MISSING $stem"; fi
     continue
   fi
-  if ! "$RULC" --allow-unverified "$D/$stem.rux" "$T/$stem.x" > /dev/null 2> "$T/cerr"; then
+  if ! "$RUXC" --allow-unverified "$D/$stem.rux" "$T/$stem.x" > /dev/null 2> "$T/cerr"; then
     diff=$((diff + 1)); echo "BUILD $stem.rux: $(head -n 1 "$T/cerr")"; continue
   fi
   if [ -f "$D/$stem.rul" ]; then
-    if ! "$RULC" "$D/$stem.rul" "$T/$stem.r" > /dev/null 2> "$T/rerr"; then
+    if ! "$RUXC" "$D/$stem.rul" "$T/$stem.r" > /dev/null 2> "$T/rerr"; then
       diff=$((diff + 1)); echo "ORACLE $stem.rul does not build: $(head -n 1 "$T/rerr")"; continue
     fi
   fi

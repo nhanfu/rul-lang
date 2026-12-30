@@ -1,6 +1,6 @@
 #!/bin/sh
 # rux/check_bench.sh: check the Rul rul-bench (rux/cli.rux built with BENCH = 1) against the Rust `rul-bench` oracle in rux/golden/bench. The
-# driver is compiled from the current source with rulc (rux/build/rulc, from
+# driver is compiled from the current source with ruxc (rux/build/ruxc, from
 # rux/bootstrap.sh) next to the other selfhost tools as rux/build/rul-bench, so no Rust
 # is needed. Each case in cases.txt runs in a scratch directory set up like regen.sh does.
 # A case listed in ported.txt must match the golden stdout, stderr and exit code exactly (times
@@ -14,12 +14,12 @@
 # Prints `cases: N same, M different, K unsupported`; exits 1 if M > 0.
 R=$(cd "$(dirname "$0")/.." && pwd)
 G=$R/rux/golden/bench
-RULC=${RULC:-$R/rux/build/rulc}
+RUXC=${RUXC:-$R/rux/build/ruxc}
 T=$(mktemp -d "${TMPDIR:-/tmp}/checkbench.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 BENCH=${BENCH:-$R/rux/build/rul-bench}
 sed 's/^const BENCH = 0$/const BENCH = 1/' "$R/rux/cli.rux" > "$T/bench.rux"
-"$RULC" --allow-unverified "--lib=$R/rux" "$T/bench.rux" "$BENCH" || { echo "check_bench: rulc failed on rux/cli.rux (BENCH = 1)"; exit 1; }
+"$RUXC" --allow-unverified "--lib=$R/rux" "$T/bench.rux" "$BENCH" || { echo "check_bench: ruxc failed on rux/cli.rux (BENCH = 1)"; exit 1; }
 norm() { sed -e 's/[0-9][0-9]* ns/N ns/g' -e 's/Time=[0-9.]* us/Time=N us/' \
   -e 's/ELF64=[0-9]* B (MachineCode=[0-9]* B)/ELF64=N B (MachineCode=N B)/'; }
 setup() {

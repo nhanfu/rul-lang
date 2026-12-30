@@ -8,7 +8,7 @@ sh rux/bootstrap.sh
 python3 tools/perf/memops/run.py            # --runs=N, --only=name,name, --build=DIR
 ```
 
-The Rux side is built with `rulc --dev`: every run-time check stays, the proof step is skipped. The C side has no
+The Rux side is built with `ruxc --dev`: every run-time check stays, the proof step is skipped. The C side has no
 bounds checks unless the work itself needs one. `drop`, `free`, `move` and `grow1_*` put a memory barrier in the C
 loop, or gcc removes the work. `count_byte` and `find_byte3` are compared with byte loops (gcc vectorizes
 `count_byte` at -O3), `find_byte` with a byte loop and with glibc `memchr` (`find_byte_long_memchr`).

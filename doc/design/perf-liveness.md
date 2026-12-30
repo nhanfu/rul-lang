@@ -54,7 +54,7 @@ Lưu ý khi gộp:
 Trên bản đã gộp `42be2e40`:
 
 - `bootstrap.sh` (stage 2 == stage 3), `rul test rux/tests/rux` 859/0.
-- 40 gate: `x64`, `vfy`, `asm`, `cli`, `jumps`, `depth`, `modules`, `docs`, `lines`, `rux_comments`, `rux_coverage`, `summary`, `rul_test`, `test_drop`, `verify`, `rewrite`, `dev`, `unverified`, `rlerr`, `run_cache`, `sort`, `join`, `reader`, `proof`, `proof_cache`, `slots`, `diag`, `ratchet`, `traps`, `derive`, `libs`, `bench`, `cli_rux`, `rulc_src`, `m7`, `m8`, `crosskernel`, `ui`, `issue`, `employee_rules`.
+- 40 gate: `x64`, `vfy`, `asm`, `cli`, `jumps`, `depth`, `modules`, `docs`, `lines`, `rux_comments`, `rux_coverage`, `summary`, `rul_test`, `test_drop`, `verify`, `rewrite`, `dev`, `unverified`, `rlerr`, `run_cache`, `sort`, `join`, `reader`, `proof`, `proof_cache`, `slots`, `diag`, `ratchet`, `traps`, `derive`, `libs`, `bench`, `cli_rux`, `ruxc_src`, `m7`, `m8`, `crosskernel`, `ui`, `issue`, `employee_rules`.
 - `tools/perf/fuzz_x64.py` có thêm vòng lặp trên một hàng của arena `i64`, một phần trap. So với bộ sinh mã không tối ưu (`--v12`, `--resize`, `--io`): không khác. Trên bản trước khi gộp, thử làm `guard` lỏng đi một phần tử thì fuzz bắt được.
 
 Chưa chạy: `aarch64`, `windows`, `macos`, `tier0`, `arena`, `zig`, `editor`. Chưa làm mới seed.

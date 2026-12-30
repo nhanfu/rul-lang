@@ -1,6 +1,6 @@
 #!/bin/sh
 # rux/check_verify.sh: the model checker packages/verify and its models of the runtime protocols (learn-from-blood E).
-# Each model is PROVED as written, and VIOLATED (exit 2) with each known mutant. Every program is built by rulc with the
+# Each model is PROVED as written, and VIOLATED (exit 2) with each known mutant. Every program is built by ruxc with the
 # proof, the package included. Then, with gdb, the real runtime against a wake-up that nobody sent. The other rows are the
 # other strengths of an answer (BOUNDED, UNKNOWN) and a deadlock.
 R=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,7 +15,7 @@ project() { # dir: a project with the package and an empty main.rux
   printf 'name = "model"\nversion = "0.1.0"\nlanguage = "rux"\nentry = "main.rux"\n\n[dependencies.verify]\npath = "pkgs/verify"\n\n[permissions.root]\ncaps = ["STDIO"]\n\n[permissions.verify]\ncaps = ["STDIO"]\n' > "$1/rux.toml"
 }
 run() { # name exit-code first-word: the program is in $W/p/main.rux
-  if ! (cd "$W/p" && "$B/rulc" main.rux "$W/m") > /dev/null 2> "$W/err"; then
+  if ! (cd "$W/p" && "$B/ruxc" main.rux "$W/m") > /dev/null 2> "$W/err"; then
     echo "FAIL $1: not built: $(head -n 3 "$W/err")"; fail=$((fail+1)); return
   fi
   timeout 120 "$W/m" > "$W/out"; code=$?
@@ -29,7 +29,7 @@ run() { # name exit-code first-word: the program is in $W/p/main.rux
 }
 # the real rt_wait (rux/rt/sys.S): two threads sleep in it and wake without a wake while a third one still works
 if ! command -v gdb > /dev/null 2>&1 || [ "$(uname -m)" != x86_64 ]; then echo "  runtime, wake without a wake: SKIP (needs gdb on x86_64)"
-elif ! (cd "$R/rux/tests/spurious" && "$B/rulc" slow_send.rux "$W/slow") > /dev/null 2> "$W/err"; then
+elif ! (cd "$R/rux/tests/spurious" && "$B/ruxc" slow_send.rux "$W/slow") > /dev/null 2> "$W/err"; then
   echo "FAIL runtime: not built: $(head -n 3 "$W/err")"; fail=$((fail+1))
 else
   got=$(timeout 120 gdb -q -nx -batch -x "$R/rux/tests/spurious/wake.gdb" "$W/slow" 2> /dev/null | grep -E '^(woken|exit) ' | tr '\n' ' ')
@@ -125,7 +125,7 @@ entry fn main() -> i64 {
   return 0
 }
 EOM
-  if ! (cd "$W/p" && "$B/rulc" main.rux "$W/m") > /dev/null 2> "$W/err"; then
+  if ! (cd "$W/p" && "$B/ruxc" main.rux "$W/m") > /dev/null 2> "$W/err"; then
     echo "FAIL live: not built: $(head -n 3 "$W/err")"; fail=$((fail+1)); return
   fi
   timeout 120 "$W/m" > "$W/out"; code=$?

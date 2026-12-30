@@ -11,4 +11,4 @@ trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/pkgs/ui"
 cp "$R/examples/checklist/checklist.rux" "$R/examples/checklist/rux.toml" "$W/"
 cp "$R/packages/ui/ui.rux" "$R/packages/ui/package.toml" "$W/pkgs/ui/"
-cd "$W" && "$R/rux/build/rulc" $IR checklist.rux "$out"
+cd "$W" && "$R/rux/build/ruxc" $IR checklist.rux "$out"

@@ -50,7 +50,7 @@ Atomic và rào bộ nhớ là câu hỏi lớn nhất về sau: chúng trái v�
 
 1. **Test của kernel:** KUnit hoặc selftest của phần đó qua với bản Rux bật, chạy trong QEMU (`tools/testing/kunit/kunit.py run`) với cùng cấu hình.
 2. **Output giống từng byte:** trên input của test và input ngẫu nhiên (kiểu held-out của rux-anything), bản Rux và bản C cho cùng output; với CRC, hash, nén là so byte.
-3. **Chứng minh:** code Rux qua `rulc` mặc định ở chế độ `--freestanding`, không `--allow-unverified`.
+3. **Chứng minh:** code Rux qua `ruxc` mặc định ở chế độ `--freestanding`, không `--allow-unverified`.
 4. **Tốc độ:** micro-benchmark của chính phần đó (bản C so với bản Rux, cùng máy, có khoá đo như N4) không chậm hơn bản C dùng trong kernel; nếu kernel có bản tối ưu riêng cho kiến trúc (ví dụ CRC bằng lệnh `crc32` hay PCLMUL) thì so với bản đó và ghi rõ.
 5. **Tích hợp:** kernel build với `objtool` không cảnh báo mới, khởi động được trong QEMU, và tắt tuỳ chọn `Kconfig` thì trở lại bản C.
 

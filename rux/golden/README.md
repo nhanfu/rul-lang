@@ -1,8 +1,10 @@
 # Golden outputs of the Rust oracle
 
 Frozen outputs of the Rust toolchain (`target/release/rul`, rul 1.3.1 at commit `4d72640`,
-from `git rev-parse --short HEAD`) so that the selfhost checks can run without Rust.
-Produced by `rux/golden/regen.sh`; a second run gives identical files.
+from `git rev-parse --short HEAD`) so that the selfhost checks can run without Rust. The Rust
+toolchain is no longer in the tree, so these files are not regenerated here; `FROZEN.md` says how
+to change one. The table below records each set as it was made (the counts are those of that time).
+The regeneration script `regen.sh` was removed; it is in git history.
 
 | Set | Files | What it is |
 |-----|-------|------------|
@@ -19,8 +21,7 @@ Each set has a `SHA256SUMS` manifest. Total size is about 5.5 MB, mostly the ima
 
 ## Tools
 
-- `regen.sh`: rebuilds everything from the Rust oracle (needs `target/release/rul`, about 15 s).
-  Scratch files go under `target/golden-tmp` (override with `GOLDEN_TMP`).
+- `regen.sh` (removed; in git history): rebuilt everything from the Rust oracle. Not runnable in this tree.
 - `check.sh`: compare-only, never runs `rul`. `check.sh` checks the manifests; `check.sh DIR`
   compares every golden file with `DIR/<same path>`. Passes with `PATH=/usr/bin:/bin`.
 - `mutate.sh SRC DST SEED`: POSIX sh mutator. Same mutation kinds and FNV rehash as
@@ -170,7 +171,7 @@ SysEpollCtl, SysEpollWait; the generic CallArg-pending check at the start of eac
 output of `rux/vfy.rul` is byte-identical to it. `asm/SHA256SUMS` line for `./rux/vfy.rl` updated
 (sha256 `9d90a4f9...` -> `432a1050...`).
 Reader row `reader/cases.txt` `asm/rux/vfy.rl`: `763f8a0b...` -> `b5087079...`. This value is the output of the
-selfhost reader (`rux/rl_reader.rux`, built with `rulc`), not of the Rust dumper: no Rust build was run for this
+selfhost reader (`rux/rl_reader.rux`, built with `ruxc`), not of the Rust dumper: no Rust build was run for this
 row. The selfhost reader gives the frozen Rust dump on the other 479 rows, so the value is expected to match the Rust
 dump; re-run the Rust dumper once to confirm. `reader/SHA256SUMS` updated for `cases.txt`.
 Corpus and mutant verdicts are unchanged (they are Rust verdicts): RUL50-38 and RUL50-39 and their mutants now match.

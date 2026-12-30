@@ -36,7 +36,7 @@ def _not_verified(lines, i, main):
     place = _place(reason[spots[0]:], main) if spots else None
     file, line, column, _ = place or (main, 1, 0, "")
     i += 1
-    if i < len(lines) and lines[i].startswith("rulc: nothing is written"):
+    if i < len(lines) and lines[i].startswith("ruxc: nothing is written"):
         text += "\n" + lines[i]
         i += 1
     return Report(file, line, column, text, ERROR), i
@@ -51,7 +51,7 @@ def parse(output, main):
             report, i = _kernel(lines, i, main)
             found.append(report)
             continue
-        if line.startswith("rulc: NOT VERIFIED: "):
+        if line.startswith("ruxc: NOT VERIFIED: "):
             report, i = _not_verified(lines, i, main)
             found.append(report)
             continue
@@ -60,7 +60,7 @@ def parse(output, main):
             text = text[2:]
             warning = text.startswith("warning: ")
             found.append(Report(file, row, column, text[9:] if warning else text, WARNING if warning else ERROR))
-        elif re.match(r"rulc: the module .* is refused by the proof kernel$", line):
+        elif re.match(r"ruxc: the module .* is refused by the proof kernel$", line):
             headings.append(line)
         elif line.strip():
             other.append(line)
