@@ -40,6 +40,8 @@ A `.rux` program is proved or `ruxc` fails. When the obligations of the program 
 
 `check_arena.sh`, `check_arena_grow.sh` and `check_proof.sh` keep slow results in `$HOME/.cache/rux-gate`, or the directory that `RUX_GATE_CACHE` names; an empty `RUX_GATE_CACHE` turns it off. The result of the Lean theorem check is named by the hash of the Lean sources and build files; a program run (the Lean model, the library driver, each wrong library) by the hash of the program's bytes and of its input. Only passing theorem checks and runs that end with 0 or 61 without stderr are kept. `check_proof.sh` keeps each changed copy of the compiler that it builds, named by the hash of the four tools, the copy and the library files it uses. `check_run_cache.sh` tests the cache.
 
+`ruxc --report-all prog.rux` lists every obligation the proof refuses and every one the front end did not write, on stdout, grouped by file and by kind (trap code 71, 72 or 74, `requires`, or not written); it writes no program. It checks the whole program at once, not the modules side by side, so the list is the one that decides the proof. Its exit code is 0 only when nothing is refused or unwritten. `doc/design/crash-proof-plan.md` (P4) has the count for each compiler tool.
+
 ## The `rul` command
 
 `cli.rux` is the `rul` command written in Rux. `bootstrap.sh` compiles it to `rux/build/rul`. Each subcommand that the tree supports was run to confirm it:

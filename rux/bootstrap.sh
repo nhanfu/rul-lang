@@ -103,6 +103,8 @@ cat > "$O/ruxc" <<'SH'
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --ir writes the verified image to out instead, for another backend (rux/wasm).
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
+# --report-all (a .rux file only) lists every refused obligation and every obligation the front end did not write, grouped by
+# file and by kind (rux/report_all.awk), on stdout; it writes no program, and exits 0 only when nothing is refused or unwritten.
 # --wgsl=FILE also writes the WGSL of the gpu kernels of a .rux program, only when the program is proved;
 # --spirv=FILE writes their SPIR-V module for Vulkan the same way.
 # --gpu-order=reverse|interleave runs the simulator's invocations in another order; --gpu-fail=noadapter|lost@N|oom@N
@@ -128,6 +130,7 @@ SPV=
 GPU=
 SIM=
 IR=
+RA=
 L=
 NL='
 '
@@ -151,6 +154,23 @@ obligations() {
   if [ -n "$K" ] && [ "$K" = "$(key "$1" "$2" "$3")" ] && mkdir -p "$C" 2> /dev/null; then
     cp "$P.n" "$C/tmp.$$.$I" 2> /dev/null && mv "$C/tmp.$$.$I" "$C/$K" 2> /dev/null || rm -f "$C/tmp.$$.$I"
   fi
+}
+# ra_report SRC OBLIGATIONS: the report of --report-all for SRC. The stderr of the front end and of the kernel is in $O.ra;
+# it is grouped by file and kind (rux/report_all.awk). The report goes to stdout. Exits 1 when an obligation is refused or
+# not written, 0 otherwise (all proved).
+ra_report() {
+  s=$1
+  T=$(cat "$2" 2> /dev/null | grep -c '^obligation ' || :)
+  [ -e "$O.ra" ] || : > "$O.ra"
+  TAB=$(printf '\t')
+  awk -v mode=rows -f "$D/report_all.awk" "$O.ra" | LC_ALL=C sort -t "$TAB" -k1,1 -k2,2 -k3,3n -k4,4n > "$O.rows"
+  if [ -s "$O.rows" ]; then
+    awk -v mode=group -v SRC="$s" -v T="$T" -F "$TAB" -f "$D/report_all.awk" "$O.rows"
+    exit 1
+  fi
+  if [ -s "$O.ra" ]; then cat "$O.ra"; exit 1; fi
+  echo "--report-all: $s: $T obligations, all proved; no program is written"
+  exit 0
 }
 # store SRC NAME: put a copy of the file SRC in the cache of the whole program (beside the module cache), atomically
 store() {
@@ -221,11 +241,16 @@ while :; do
     --gpu-order=reverse|--gpu-order=interleave|--gpu-fail=noadapter|--gpu-fail=lost@[1-9]*|--gpu-fail=oom@[1-9]*) SIM="$SIM${SIM:+$NL}$1"; shift ;;
     --gpu-order=*|--gpu-fail=*) echo "ruxc: unknown $1 (--gpu-order=reverse|interleave, --gpu-fail=noadapter|lost@N|oom@N)" >&2; exit 1 ;;
     --ir) IR=1; shift ;;
+    --report-all) RA=1; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
 done
 [ -z "$DEV" ] || echo "ruxc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
+if [ -n "$RA" ]; then
+  case $1 in *.rux) ;; *) echo "ruxc: --report-all: $1 is not a .rux program: only a .rux program has proof obligations" >&2; exit 2 ;; esac
+  [ -z "$NK" ] && [ -z "$SH" ] || { echo "ruxc: --report-all reports the proof: drop --dev, --no-kernel and --shared" >&2; exit 2; }
+fi
 PR=
 NV=
 MF=
@@ -242,7 +267,8 @@ case $1 in
       PC=
       if [ -n "$C" ]; then PC=$C-program; RH=$(sum < "$D/rux"); KH=$(sum < "$D/oblig"); fi
       ( if generate --oblig "$1" "$O" "$O.g"; then echo proved; else echo none; fi > "$O.s" ) &
-      if [ -n "$MF" ] || grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; then
+      # --report-all checks the whole program only (the report is the whole program's refusals, not one module at a time)
+      if [ -z "$RA" ] && { [ -n "$MF" ] || grep -q 'use  *[A-Za-z_][A-Za-z0-9_]*\.' "$1"; }; then
         rux "$1" --units < "$1" > "$O.u"
         # a part of a module (`part DIR.FILE`) is not checked alone, where it has no arenas: it is checked with its module
         PT=$(while read -r m f; do sed -n 's/^part  *\([A-Za-z0-9_]*\)\.\([A-Za-z0-9_]*\).*/\1\/\2.rux/p' "${f##* }"; done < "$O.u" | tr '\n' ' ')
@@ -269,11 +295,11 @@ case $1 in
       wait
       if [ "$(cat "$O.s")" = proved ]; then
         if ! merged "$1"; then cat "$E" >&2; exit 1; fi
-        if ! kernel "$O" "$E"; then cat "$E" >&2; holes "$1"; exit 1; fi
+        if ! kernel "$O" "$E"; then [ -z "$RA" ] || { cat "$E" >> "$O.ra"; ra_report "$1" "$O"; }; cat "$E" >&2; holes "$1"; exit 1; fi
         PR=--proved
       elif [ "$(head -n 1 "$1")" = "# proof_index" ]; then
         if ! generate --oblig-jumps "$1" "$O" "$O.g"; then cat "$O.g" >&2; exit 1; fi
-        if ! merged "$1" || ! kernel "$O" "$E"; then cat "$E" >&2; exit 1; fi
+        if ! merged "$1" || ! kernel "$O" "$E"; then [ -z "$RA" ] || { cat "$E" >> "$O.ra"; ra_report "$1" "$O"; }; cat "$E" >&2; exit 1; fi
         PR=--proved
       else
         NV="the proof obligations cannot be written"
@@ -287,6 +313,14 @@ case $1 in
           cp "$E" "$O.g"
           NV="the proof kernel refuses the obligations: $(head -n 1 "$E"), $(sed -n 's/^ *--> //p' "$E" | head -n 1)"
         fi
+      fi
+      if [ -n "$RA" ]; then
+        if [ -n "$NV" ]; then
+          grep -v '^warning:' "$O.g" >> "$O.ra" 2> /dev/null || :
+          [ -s "$O.ra" ] || printf '%s:0:0: %s\n' "$1" "$NV" >> "$O.ra"
+          ra_report "$1" "$O"
+        fi
+        ra_report "$1" "$O"
       fi
     fi
     if ! rux "$1" $PR --mark-narrowing < "$1" > "$X" 2> "$E"; then
@@ -359,7 +393,7 @@ chmod +x "$2"
 if [ -n "$WG" ]; then rux "$1" --wgsl < "$1" > "$WG" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
 if [ -n "$SPV" ]; then rux "$1" --spirv < "$1" > "$SPV" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
 SH
-cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$O/"
+cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$S/report_all.awk" "$O/"
 chmod +x "$O/ruxc"
 cp "$S/rewrite.sh" "$O/rul-rewrite" && chmod +x "$O/rul-rewrite"
 # the other backends and tools, which the `rul` command driver runs from its own directory

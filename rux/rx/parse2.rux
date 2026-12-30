@@ -78,6 +78,8 @@ K_SR_NAME = "this name belongs to the language:"
 K_SR_TWICE = "a SysResult was already matched or returned:"
 K_SR_BLOCK = "a SysResult must be matched or returned in the block that bound it:"
 K_SR_NOT = "a switch with the arms of a SysResult needs a SysResult:"
+K_TRY = "try"
+K_TRY_NOT = "`try` takes a call that gives a SysResult:"
 K_SR_FALL = "the Err arm must look at its error (in a condition, as an argument of a call or in a return) or end in sys_exit, in a call of a noreturn function or in `return SysResult.Err(..)`:"
 K_SR_PATH = "this leaves the Err arm before it looks at its error, without an exit and without `return SysResult.Err(..)`:"
 K_SR_RET = "a function with the result SysResult returns `SysResult.Ok(..)`, `SysResult.Err(..)` or a SysResult:"
@@ -141,10 +143,61 @@ fn parse_block(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: ar
       first = parse1::list_add(r_globals, r_ast, first, last, refine::td_let(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, td, x))
       last = r_globals[defs::G_RV]
     }
+    if r_globals[defs::G_TRY] != 0 {
+      let tx = r_globals[defs::G_TRYX]
+      let tn = parse_try(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, st)
+      first = parse1::list_add(r_globals, r_ast, first, last, tn)
+      last = r_globals[defs::G_RV]
+      if tx == 0 - 2 {
+        first = parse1::list_add(r_globals, r_ast, first, last, parse_try_ok(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, st))
+        last = r_globals[defs::G_RV]
+      } else if 0 <= tx {
+        first = parse1::list_add(r_globals, r_ast, first, last, parse_try_bind(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, st, tx))
+        last = r_globals[defs::G_RV]
+      }
+    }
   }
   base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_RBRACE, "K_S40.off", "K_S40.len")
   r_ob[defs::OB_TDVN] = tdv
   return first
+}
+
+# parse_try(ts): the test of a `try` whose call is the S_LET ts (error-handling.md section 12.2, T5). It is the switch on a
+# SysResult in its lowest form, `if r < 0 { let try = r; return try }` (the Err arm, `return SysResult.Err(e)`): the statements
+# after it are not nested, so the function still ends with its own `return`. The Ok value is then bound by parse_try_bind, or
+# returned by parse_try_ok (the form `return try f(..)`). The flag G_TRYX gives which: -1 none, -2 return, else the name token.
+fn parse_try(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ts: i64) -> i64 {
+  let p = r_ast[(ts << 3) + defs::A_TOK]
+  r_globals[defs::G_TRY] = 0
+  let ret = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::S_RET, p)
+  r_ast[(ret << 3) + defs::A_A] = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::E_IDENT, p)
+  r_ast[(ret << 3) + defs::A_E] = defs::SR_ERR
+  let bad = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::S_LET, p)
+  r_ast[(bad << 3) + defs::A_A] = parse1::sr_ident(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, p)
+  r_ast[(bad << 3) + defs::A_NEXT] = ret
+  let cond = size::gn_bin(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::T_LT, parse1::sr_ident(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, p), size::gn_int(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, 0, p))
+  let n = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::S_IF, p)
+  r_ast[(n << 3) + defs::A_A] = cond
+  r_ast[(n << 3) + defs::A_B] = bad
+  r_ast[(n << 3) + defs::A_D] = p
+  return n
+}
+
+# parse_try_bind(ts, x): `let x = r`, the Ok value of the `try` ts, after its test
+fn parse_try_bind(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ts: i64, x: i64) -> i64 {
+  let p = r_ast[(ts << 3) + defs::A_TOK]
+  let bx = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::S_LET, x)
+  r_ast[(bx << 3) + defs::A_A] = parse1::sr_ident(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, p)
+  return bx
+}
+
+# parse_try_ok(ts): `return r` with the code of the Ok value, after the test of the `try` ts (`return try f(..)`)
+fn parse_try_ok(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ts: i64) -> i64 {
+  let p = r_ast[(ts << 3) + defs::A_TOK]
+  let ok = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::S_RET, p)
+  r_ast[(ok << 3) + defs::A_A] = parse1::sr_ident(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, p)
+  r_ast[(ok << 3) + defs::A_E] = defs::SR_OK
+  return ok
 }
 
 fn it_of(r_ob: arena i64, node: i64) -> i64 {
@@ -186,6 +239,10 @@ fn parse_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: are
     return ln
   }
   if id {
+    if base::kw(r_src, r_globals, r_toks, "K_TRY.off", "K_TRY.len") == 1 {
+      let tp = base::adv(r_globals, r_toks)
+      return parse1::try_begin(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tp, -1)
+    }
     if base::kw(r_src, r_globals, r_toks, "K_S51.off", "K_S51.len") == 1 {
       return parse_switch(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
     }
@@ -282,6 +339,10 @@ fn parse_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: are
     }
     if base::kw(r_src, r_globals, r_toks, "K_S59.off", "K_S59.len") == 1 {
       base::adv(r_globals, r_toks)
+      if base::kw(r_src, r_globals, r_toks, "K_TRY.off", "K_TRY.len") == 1 {
+        let tp = base::adv(r_globals, r_toks)
+        return parse1::try_begin(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tp, -2)
+      }
       let n__10 = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::S_RET, p)
       if r_ob[defs::G_NRP] == 1 {
         base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_NR_RET.off", "K_NR_RET.len")
@@ -396,6 +457,9 @@ fn sr_take(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena 
     return base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_SR_NOT.off", "K_SR_NOT.len")
   }
   if r_vars[(e << 3) + defs::V_TYPE] != defs::Y_SYSR {
+    if base::tkeq(r_src, r_toks, t, "K_TRY.off", "K_TRY.len") == 1 {
+      return base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_TRY_NOT.off", "K_TRY_NOT.len")
+    }
     return base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_SR_NOT.off", "K_SR_NOT.len")
   }
   let st = r_vars[(e << 3) + defs::V_LIN]

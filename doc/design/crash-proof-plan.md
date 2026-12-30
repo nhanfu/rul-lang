@@ -177,6 +177,35 @@ Việc còn mở theo bảng, xếp theo ích lợi:
 - 71 của `data`: ghi nghĩa vụ `0 <= i < len(data)`; độ dài là hằng.
 - 77: sự kiện "`recv` vừa trả 1" còn đúng tại `recv_val`. 75 cần mô hình cả chương trình (`packages/verify`), chưa thiết kế.
 
+**Bảng P4: nghĩa vụ chưa chứng minh của mỗi tool (N3 B2, đo ngày 2026-12-28)**
+
+Số lấy từ `ruxc --report-all` (N3 B1, `rux/bootstrap.sh`), chạy trên nguồn của từng tool với `--lib=rux`, ví dụ `rux/build/ruxc --report-all --lib=rux rux/asm.rux`. "Chưa chứng minh" là số nghĩa vụ mà kernel `oblig` từ chối. Các cột 71, 72, 74 và `requires` là số lỗi theo loại; 0 nghĩa là đã đếm và không có lỗi loại đó. `—` nghĩa là bộ sinh nghĩa vụ không viết được nghĩa vụ nào, nên không có số; bộ sinh dừng ở lỗi đầu tiên, nên với các dòng này chỉ biết lỗi đầu tiên.
+
+| Tool (nguồn) | Nghĩa vụ | 71 chỉ số, vùng | 72 chia cho 0 | 74 `grow` vượt `max` | `requires` | Chưa chứng minh | Lỗi đầu tiên của bộ sinh (dòng) |
+|---|---|---|---|---|---|---|---|
+| asm (`rux/asm.rux`) | 1390 | 231 | 3 | 16 | 0 | 250 | |
+| vfy (`rux/vfy.rux`) | 1931 | 316 | 2 | 26 | 0 | 344 | |
+| x64 (`rux/x64.rux`) | — | — | — | — | — | không đếm | `cap` (30) |
+| wasm (`rux/wasm/wasm.rux`) | 311 | 85 | 0 | 5 | 0 | 90 | |
+| opt (`rux/opt/opt.rux`) | 245 | 72 | 1 | 5 | 0 | 78 | |
+| tier0 (`rux/tier0/tier0.rux`) | — | — | — | — | — | không đếm | `cap` (48) |
+| tier2 (`rux/tier2/tier2.rux`) | — | — | — | — | — | không đếm | `cap` (53) |
+| link (`rux/tools/link/link.rux`) | 389 | 166 | 0 | 8 | 0 | 174 | |
+| decompile (`rux/tools/decompile/decompile.rux`) | 430 | 82 | 0 | 2 | 0 | 84 | |
+| cli (`rux/cli.rux`) | — | — | — | — | — | không đếm | `cap` (25) |
+| aarch64 (`rux/aarch64.rux`) | — | — | — | — | — | không đếm | `cap` (26) |
+| rl_reader (`rux/rl_reader.rux`) | 42 | 9 | 0 | 0 | 0 | 9 | |
+| hdr (`rux/hdr/hdr.rux`) | 40 | 10 | 0 | 1 | 0 | 11 | |
+| oblig (`rux/proof/oblig.rux`) | — | — | — | — | — | không đếm | hết chỗ của lát chứng minh (17) |
+| rux (`rux/rux.rux`) | — | — | — | — | — | không đếm | hết chỗ của lát chứng minh (22) |
+
+Đọc bảng:
+- Năm tool có `cap` (x64, tier0, tier2, cli, aarch64) không có nghĩa vụ nào, vì lát chứng minh chưa nhận khai báo `cap`. Số thật chỉ biết sau khi có `cap` trong lát, vì bộ sinh dừng ở lỗi đầu.
+- `oblig` và `rux` hết chỗ của lát chứng minh: đây là việc của B4.
+- `bootstrap.sh` build các tool này bằng `ruxc --no-kernel` (hoặc bằng seed và `rux`, không qua kernel), nên không tool nào trong bảng được chứng minh hôm nay.
+- Kiểm lại: với asm, vfy, wasm, opt, link, decompile, rl_reader và hdr, kernel `oblig` chạy trực tiếp trên cùng file nghĩa vụ báo đúng số lỗi trong bảng; mỗi báo cáo chạy hai lần cho danh sách giống hệt nhau.
+- `requires` bằng 0 ở mọi tool: không có lời gọi nào bị từ chối vì `requires` (lớp 70 theo mục 1.1 nếu gặp).
+
 ## 6. Rủi ro và câu hỏi mở
 
 - ~~Thay đổi P1 có thể làm nhiều chương trình hiện có bị từ chối.~~ Đã đo cho 72, `!=` và 74 (mục 5, P1). ~~Còn một hạn chế: `std::panic()` của `stdlib/zig` được bộ sinh nghĩa vụ coi là lời gọi có trở về~~ (xong, D-P108: `panic` là `noreturn`, thân là vòng lặp rỗng `loop @bound(1) { }`). Một worker bắt đầu với region mới nhưng cũng có thể được gọi như hàm thường: chỉ worker mà cả chương trình chỉ dùng qua `spawn` mới có sự kiện độ dài 0 lúc bắt đầu (D-P111); ở chỗ khác dùng `new` thay cho `grow`.

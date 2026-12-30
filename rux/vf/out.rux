@@ -9,6 +9,12 @@ const G_DRA = 251
 const G_DRB = 252
 
 data d0 {
+K_CLOSE = " }"
+K_N_RIOOB = "RegionIndexOutOfBounds { slot: "
+K_F_IDX = ", index: "
+K_F_MAXL = ", max_len: "
+K_N_RGROW = "RegionGrowPastMax { slot: "
+K_F_NEED = ", need: "
 K_F64 = "F64"
 K_I64 = "I64"
 K_BOOLMASK = "BoolMask"
@@ -145,11 +151,18 @@ fn offv(p0: i64) -> i64 {
 
 fn putc(r_msg: arena u8, r_globals: arena i64, c: i64) -> i64 {
   let n = r_globals[defs::G_ERRL]
+  if n < 0 {
+    return 0
+  }
   if 60000 < n {
     return 0
   }
-  grow(r_msg, 1)
-  r_msg[n] = truncate_u8(c)
+  if n < len(r_msg) {
+    r_msg[n] = truncate_u8(c)
+  } else {
+    grow(r_msg, (n + 1) - len(r_msg))
+    r_msg[n] = truncate_u8(c)
+  }
   r_globals[defs::G_ERRL] = n + 1
   return 0
 }
@@ -170,7 +183,7 @@ fn putin(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, off: i64, len
   var i = 0
   loop {
     break if !(i < len)
-    putc(r_msg, r_globals, b8(r_image, off + i))
+    putc(r_msg, r_globals, b8(r_msg, r_globals, r_image, off + i))
     i = i + 1
   }
   return 0
@@ -214,7 +227,15 @@ fn elem(r_msg: arena u8, r_globals: arena i64, e: i64) -> i64 {
 
 # flush(fd): write the message buffer to `fd` and empty it
 fn flush(r_msg: arena u8, r_globals: arena i64, fd: i64) -> i64 {
-  sys_write(fd, r_msg, 0, r_globals[defs::G_ERRL])
+  let n = r_globals[defs::G_ERRL]
+  if n < 0 {
+    return 0
+  }
+  if n <= len(r_msg) {
+    sys_write(fd, r_msg, 0, n)
+  } else {
+    sys_write(fd, r_msg, 0, len(r_msg))
+  }
   r_globals[defs::G_ERRL] = 0
   return 0
 }
@@ -241,6 +262,89 @@ fn malformed(r_msg: arena u8, r_globals: arena i64) -> i64 {
   return 0
 }
 
+# oob(slot, index, max_len): RegionIndexOutOfBounds at the current node, printed on stderr; exit 1. The error of an
+# arena access that aget / aset / agetb check first: the input gives the index. It does not go through errs::ee, which
+# needs the diag regions, so the diag text of these errors is the plain line.
+fn oob(r_msg: arena u8, r_globals: arena i64, slot: i64, index: i64, max_len: i64) -> i64 {
+  eb(r_msg, r_globals, r_globals[defs::G_NODE])
+  puts(r_msg, r_globals, "K_N_RIOOB.off", "K_N_RIOOB.len")
+  dec(r_msg, r_globals, slot)
+  puts(r_msg, r_globals, "K_F_IDX.off", "K_F_IDX.len")
+  dec(r_msg, r_globals, index)
+  puts(r_msg, r_globals, "K_F_MAXL.off", "K_F_MAXL.len")
+  dec(r_msg, r_globals, max_len)
+  puts(r_msg, r_globals, "K_CLOSE.off", "K_CLOSE.len")
+  putc(r_msg, r_globals, 10)
+  flush(r_msg, r_globals, 2)
+  sys_exit(1)
+  return 0
+}
+
+# ogrow(slot, need, max_len): RegionGrowPastMax at the current node, printed on stderr; exit 1. The error of a grow
+# that would pass the max of its arena (see grow sites in the verifier): the input gives the size.
+fn ogrow(r_msg: arena u8, r_globals: arena i64, slot: i64, need: i64, max_len: i64) -> i64 {
+  eb(r_msg, r_globals, r_globals[defs::G_NODE])
+  puts(r_msg, r_globals, "K_N_RGROW.off", "K_N_RGROW.len")
+  dec(r_msg, r_globals, slot)
+  puts(r_msg, r_globals, "K_F_NEED.off", "K_F_NEED.len")
+  dec(r_msg, r_globals, need)
+  puts(r_msg, r_globals, "K_F_MAXL.off", "K_F_MAXL.len")
+  dec(r_msg, r_globals, max_len)
+  puts(r_msg, r_globals, "K_CLOSE.off", "K_CLOSE.len")
+  putc(r_msg, r_globals, 10)
+  flush(r_msg, r_globals, 2)
+  sys_exit(1)
+  return 0
+}
+
+# aget(slot, r, i) / aset(slot, r, i, v): r[i] of an i64 arena (region `slot`), checked first: 0 <= i < len(r)
+fn aget(r_msg: arena u8, r_globals: arena i64, slot: i64, r: arena i64, i: i64) -> i64 {
+  if i < 0 {
+    oob(r_msg, r_globals, slot, i, len(r))
+    sys_exit(1)
+  } else {
+    if i >= len(r) {
+      oob(r_msg, r_globals, slot, i, len(r))
+      sys_exit(1)
+    } else {
+      return r[i]
+    }
+  }
+  return 0
+}
+
+fn aset(r_msg: arena u8, r_globals: arena i64, slot: i64, r: arena i64, i: i64, v: i64) -> i64 {
+  if i < 0 {
+    oob(r_msg, r_globals, slot, i, len(r))
+    sys_exit(1)
+  } else {
+    if i >= len(r) {
+      oob(r_msg, r_globals, slot, i, len(r))
+      sys_exit(1)
+    } else {
+      r[i] = v
+      return 0
+    }
+  }
+  return 0
+}
+
+# agetb(slot, r, i): r[i] of a u8 arena (the input or the message), checked first
+fn agetb(r_msg: arena u8, r_globals: arena i64, slot: i64, r: arena u8, i: i64) -> i64 {
+  if i < 0 {
+    oob(r_msg, r_globals, slot, i, len(r))
+    sys_exit(1)
+  } else {
+    if i >= len(r) {
+      oob(r_msg, r_globals, slot, i, len(r))
+      sys_exit(1)
+    } else {
+      return i64(r[i])
+    }
+  }
+  return 0
+}
+
 # eb(node): start `verify error at node #<node>: `
 fn eb(r_msg: arena u8, r_globals: arena i64, node: i64) -> i64 {
   puts(r_msg, r_globals, "K_VERR.off", "K_VERR.len")
@@ -250,52 +354,52 @@ fn eb(r_msg: arena u8, r_globals: arena i64, node: i64) -> i64 {
 }
 
 # b8(i): input byte `i`
-fn b8(r_image: arena u8, i: i64) -> i64 {
-  return i64(r_image[i])
+fn b8(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, i: i64) -> i64 {
+  return agetb(r_msg, r_globals, 0, r_image, i)
 }
 
 # u16(i): little-endian u16 at input offset `i`
-fn u16(r_image: arena u8, i: i64) -> i64 {
-  let a = b8(r_image, i)
-  return a | (b8(r_image, i + 1) << 8)
+fn u16(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, i: i64) -> i64 {
+  let a = b8(r_msg, r_globals, r_image, i)
+  return a | (b8(r_msg, r_globals, r_image, i + 1) << 8)
 }
 
 # u32(i): little-endian u32 at input offset `i`
-fn u32(r_image: arena u8, i: i64) -> i64 {
-  let a = u16(r_image, i)
-  return a | (u16(r_image, i + 2) << 16)
+fn u32(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, i: i64) -> i64 {
+  let a = u16(r_msg, r_globals, r_image, i)
+  return a | (u16(r_msg, r_globals, r_image, i + 2) << 16)
 }
 
 # Proof `p` (0-based table index) fields
-fn p_rule(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+fn p_rule(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, p0: i64) -> i64 {
   let base = r_globals[defs::G_POFF]
-  return u16(r_image, base + (p0 * 16))
+  return u16(r_msg, r_globals, r_image, base + (p0 * 16))
 }
 
-fn p_target(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+fn p_target(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, p0: i64) -> i64 {
   let base = r_globals[defs::G_POFF]
-  return u16(r_image, (base + (p0 * 16)) + 2)
+  return u16(r_msg, r_globals, r_image, (base + (p0 * 16)) + 2)
 }
 
-fn p_lo(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+fn p_lo(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, p0: i64) -> i64 {
   let base = r_globals[defs::G_POFF]
-  return u32(r_image, (base + (p0 * 16)) + 4)
+  return u32(r_msg, r_globals, r_image, (base + (p0 * 16)) + 4)
 }
 
-fn p_hi(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+fn p_hi(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, p0: i64) -> i64 {
   let base = r_globals[defs::G_POFF]
-  return u32(r_image, (base + (p0 * 16)) + 8)
+  return u32(r_msg, r_globals, r_image, (base + (p0 * 16)) + 8)
 }
 
-fn p_wit(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+fn p_wit(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, p0: i64) -> i64 {
   let base = r_globals[defs::G_POFF]
-  return u32(r_image, (base + (p0 * 16)) + 12)
+  return u32(r_msg, r_globals, r_image, (base + (p0 * 16)) + 12)
 }
 
 # n_op(i): opcode of node `i`
-fn n_op(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
+fn n_op(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, i: i64) -> i64 {
   let base = r_globals[defs::G_NOFF]
-  return b8(r_image, base + (i * 16))
+  return b8(r_msg, r_globals, r_image, base + (i * 16))
 }
 
 # valid_elem(e): 1 when `e` is an ElemType tag (F64, I64, BoolMask, U8)
@@ -309,13 +413,13 @@ fn valid_elem(e: i64) -> i64 {
 }
 
 # sig_ok(i): 1 when FuncSig proof `i` decodes (`ProofEntry::decode_func_sig`)
-fn sig_ok(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
+fn sig_ok(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, i: i64) -> i64 {
   var k = 0
-  let ar = p_lo(r_image, r_globals, i)
+  let ar = p_lo(r_msg, r_globals, r_image, i)
   if 4 < ar {
     return 0
   }
-  let hi = p_hi(r_image, r_globals, i)
+  let hi = p_hi(r_msg, r_globals, r_image, i)
   if 0 < (hi >> (ar * 4)) {
     return 0
   }
@@ -326,7 +430,7 @@ fn sig_ok(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
     }
     k = k + 1
   }
-  let w = p_wit(r_image, r_globals, i)
+  let w = p_wit(r_msg, r_globals, r_image, i)
   if w == 0 {
     return 1
   }
@@ -338,18 +442,18 @@ fn sig_ok(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
 
 # lk_get(e, field) / lk_set(e, field, v): entry fields 0 direction, 1 kind, 2 local id,
 # 3 name (absolute input offset << 8 | length)
-fn lk_get(r_linkmeta: arena i64, e: i64, field: i64) -> i64 {
-  return r_linkmeta[(e * 4) + field]
+fn lk_get(r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, e: i64, field: i64) -> i64 {
+  return aget(r_msg, r_globals, 9, r_linkmeta, (e * 4) + field)
 }
 
 # dg_b(i): byte `i` of the message buffer
-fn dg_b(r_msg: arena u8, i: i64) -> i64 {
-  return i64(r_msg[i])
+fn dg_b(r_msg: arena u8, r_globals: arena i64, i: i64) -> i64 {
+  return agetb(r_msg, r_globals, 1, r_msg, i)
 }
 
 # dg_findr(from, to, off, len): the first index >= from where the constant bytes [off, off + len)
 # occur in the message and end at or before `to`; -1 when there is none
-fn dg_findr(r_msg: arena u8, from: i64, to: i64, off: i64, len: i64) -> i64 {
+fn dg_findr(r_msg: arena u8, r_globals: arena i64, from: i64, to: i64, off: i64, len: i64) -> i64 {
   var i = 0
   var j = 0
   i = from + 0
@@ -358,7 +462,7 @@ fn dg_findr(r_msg: arena u8, from: i64, to: i64, off: i64, len: i64) -> i64 {
     j = 0 + 0
     loop {
       break if !(j < len)
-      let c = dg_b(r_msg, i + j)
+      let c = dg_b(r_msg, r_globals, i + j)
       break if !(c == i64(d0[off + j]))
       j = j + 1
     }
@@ -372,7 +476,7 @@ fn dg_findr(r_msg: arena u8, from: i64, to: i64, off: i64, len: i64) -> i64 {
 
 # dg_find(from, off, len): dg_findr up to the end of the error line
 fn dg_find(r_msg: arena u8, r_globals: arena i64, from: i64, off: i64, len: i64) -> i64 {
-  return dg_findr(r_msg, from, r_globals[defs::G_DL], off, len)
+  return dg_findr(r_msg, r_globals, from, r_globals[defs::G_DL], off, len)
 }
 
 # dg_fld(off, len): the index just after the field name `off, len` (like "slot: ") in the kind; -1
@@ -394,12 +498,12 @@ fn dg_num(r_msg: arena u8, r_globals: arena i64, p0: i64) -> i64 {
   let l = r_globals[defs::G_DL]
   loop {
     break if !(i < l)
-    break if !(dg_b(r_msg, i) == 32)
+    break if !(dg_b(r_msg, r_globals, i) == 32)
     i = i + 1
   }
   loop {
     break if !(i < l)
-    let d = dg_b(r_msg, i)
+    let d = dg_b(r_msg, r_globals, i)
     let lo = d < 48
     break if lo || (57 < d)
     let dv = d - 48
@@ -426,14 +530,14 @@ fn dg_kis(r_msg: arena u8, r_globals: arena i64, off: i64, len: i64) -> i64 {
   if !((ke - k) == len) {
     return 0
   }
-  return i64(dg_findr(r_msg, k, ke, off, len) == k)
+  return i64(dg_findr(r_msg, r_globals, k, ke, off, len) == k)
 }
 
 # dg_reason(): the reason text of the kind into G_DRA..G_DRB: `Kind("<r>")` or `Kind { .., reason: "<r>" }`
 fn dg_reason(r_msg: arena u8, r_globals: arena i64) -> i64 {
   let ke = r_globals[defs::G_DKE]
   let l = r_globals[defs::G_DL]
-  if dg_b(r_msg, ke) == 40 {
+  if dg_b(r_msg, r_globals, ke) == 40 {
     let a = ke + 2
     let b = l - 2
     r_globals[G_DRA] = a
@@ -451,7 +555,7 @@ fn dg_reason(r_msg: arena u8, r_globals: arena i64) -> i64 {
 fn dg_rhas(r_msg: arena u8, r_globals: arena i64, off: i64, len: i64) -> i64 {
   dg_reason(r_msg, r_globals)
   let a = r_globals[G_DRA]
-  return i64((-1) < dg_findr(r_msg, a, r_globals[G_DRB], off, len))
+  return i64((-1) < dg_findr(r_msg, r_globals, a, r_globals[G_DRB], off, len))
 }
 
 # dg_set(k, type, a, b): value slot k (1..8). Types: 0 decimal a, 1 message bytes [a, b), 2 constant
@@ -459,23 +563,23 @@ fn dg_rhas(r_msg: arena u8, r_globals: arena i64, off: i64, len: i64) -> i64 {
 # name a, 7 scalar lane of elem a, 8 Debug name of elem a, 9 symbolic cap mask a, 10 slot list of
 # mask a, 11 typestate summary (owned a, leased b, focus G_DIFF), 12 slot state a, 13 lane of the
 # RegionDecl of slot a, 14 params of FuncSig proof a, 15 params of FFI import a
-fn dg_set(r_globals: arena i64, k: i64, type: i64, a: i64, b: i64) -> i64 {
+fn dg_set(r_msg: arena u8, r_globals: arena i64, k: i64, type: i64, a: i64, b: i64) -> i64 {
   let o = (k * 3) + 224
-  r_globals[o] = type
-  r_globals[o + 1] = a
-  r_globals[o + 2] = b
+  aset(r_msg, r_globals, 2, r_globals, o, type)
+  aset(r_msg, r_globals, 2, r_globals, o + 1, a)
+  aset(r_msg, r_globals, 2, r_globals, o + 2, b)
   return 0
 }
 
 # dg_sf(k, off, len): slot k = the number of field `off, len`
 fn dg_sf(r_msg: arena u8, r_globals: arena i64, k: i64, off: i64, len: i64) -> i64 {
-  dg_set(r_globals, k, 0, dg_fnum(r_msg, r_globals, off, len), 0)
+  dg_set(r_msg, r_globals, k, 0, dg_fnum(r_msg, r_globals, off, len), 0)
   return 0
 }
 
 # dg_st(k): slot k = the number in `Kind(<n>)`
 fn dg_st(r_msg: arena u8, r_globals: arena i64, k: i64) -> i64 {
-  dg_set(r_globals, k, 0, dg_num(r_msg, r_globals, r_globals[defs::G_DKE] + 1), 0)
+  dg_set(r_msg, r_globals, k, 0, dg_num(r_msg, r_globals, r_globals[defs::G_DKE] + 1), 0)
   return 0
 }
 
@@ -483,25 +587,25 @@ fn dg_st(r_msg: arena u8, r_globals: arena i64, k: i64) -> i64 {
 fn dg_sr(r_msg: arena u8, r_globals: arena i64, k: i64) -> i64 {
   dg_reason(r_msg, r_globals)
   let a = r_globals[G_DRA]
-  dg_set(r_globals, k, 1, a, r_globals[G_DRB])
+  dg_set(r_msg, r_globals, k, 1, a, r_globals[G_DRB])
   return 0
 }
 
 # dg_sp(k): slot k = the next proof id (proof count + 1)
-fn dg_sp(r_globals: arena i64, k: i64) -> i64 {
-  dg_set(r_globals, k, 0, r_globals[defs::G_NP] + 1, 0)
+fn dg_sp(r_msg: arena u8, r_globals: arena i64, k: i64) -> i64 {
+  dg_set(r_msg, r_globals, k, 0, r_globals[defs::G_NP] + 1, 0)
   return 0
 }
 
 # dg_sn(k): slot k = the node index of the error
-fn dg_sn(r_globals: arena i64, k: i64) -> i64 {
-  dg_set(r_globals, k, 0, r_globals[defs::G_DNODE], 0)
+fn dg_sn(r_msg: arena u8, r_globals: arena i64, k: i64) -> i64 {
+  dg_set(r_msg, r_globals, k, 0, r_globals[defs::G_DNODE], 0)
   return 0
 }
 
 # dg_sv(k): the value of slot k (its `a` word)
-fn dg_sv(r_globals: arena i64, k: i64) -> i64 {
-  return r_globals[(k * 3) + 225]
+fn dg_sv(r_msg: arena u8, r_globals: arena i64, k: i64) -> i64 {
+  return aget(r_msg, r_globals, 2, r_globals, (k * 3) + 225)
 }
 
 # dg_hx(v): v in lower-case hex digits (unsigned)
@@ -533,7 +637,7 @@ fn dg_copy(r_msg: arena u8, r_globals: arena i64, a: i64, b: i64) -> i64 {
   i = a + 0
   loop {
     break if !(i < b)
-    putc(r_msg, r_globals, dg_b(r_msg, i))
+    putc(r_msg, r_globals, dg_b(r_msg, r_globals, i))
     i = i + 1
   }
   return 0
@@ -564,8 +668,8 @@ fn dg_lane(r_msg: arena u8, r_globals: arena i64, p0: i64) -> i64 {
 }
 
 # dg_elemat(i): the ElemType whose Debug name starts at message index `i`
-fn dg_elemat(r_msg: arena u8, p0: i64) -> i64 {
-  let c = dg_b(r_msg, p0)
+fn dg_elemat(r_msg: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  let c = dg_b(r_msg, r_globals, p0)
   if c == 70 {
     return defs::E_F64
   }
@@ -736,13 +840,13 @@ fn dg_tsum(r_msg: arena u8, r_globals: arena i64, owned: i64, leased: i64, focus
 
 # dg_lname(kind, id): the first link_meta entry of `kind` (0 func, 1 region, 2 chan) with local id
 # `id`, or -1
-fn dg_lname(r_globals: arena i64, r_linkmeta: arena i64, kind: i64, id: i64) -> i64 {
+fn dg_lname(r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, kind: i64, id: i64) -> i64 {
   var e = 0
   let n = r_globals[defs::G_NLK]
   loop {
     break if !(e < n)
-    let k = lk_get(r_linkmeta, e, 1)
-    let l = lk_get(r_linkmeta, e, 2)
+    let k = lk_get(r_msg, r_globals, r_linkmeta, e, 1)
+    let l = lk_get(r_msg, r_globals, r_linkmeta, e, 2)
     let ks = k == kind
     if ks && (l == id) {
       return e
@@ -754,7 +858,7 @@ fn dg_lname(r_globals: arena i64, r_linkmeta: arena i64, kind: i64, id: i64) -> 
 
 # dg_putname(e): the name of link_meta entry `e`
 fn dg_putname(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, e: i64) -> i64 {
-  let nm = lk_get(r_linkmeta, e, 3)
+  let nm = lk_get(r_msg, r_globals, r_linkmeta, e, 3)
   let no = nm >> 8
   putin(r_image, r_msg, r_globals, no, nm & 255)
   return 0
@@ -764,7 +868,7 @@ fn dg_putname(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkme
 fn dg_label(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, slot: i64) -> i64 {
   puts(r_msg, r_globals, "K_S349.off", "K_S349.len")
   dec(r_msg, r_globals, slot)
-  let e = dg_lname(r_globals, r_linkmeta, 1, slot)
+  let e = dg_lname(r_msg, r_globals, r_linkmeta, 1, slot)
   if (-1) < e {
     puts(r_msg, r_globals, "K_S350.off", "K_S350.len")
     dg_putname(r_image, r_msg, r_globals, r_linkmeta, e)
@@ -779,11 +883,11 @@ fn dg_rlane(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, slot: i64)
   let np = r_globals[defs::G_NP]
   loop {
     break if !(i < np)
-    let rule = p_rule(r_image, r_globals, i)
-    let t = p_target(r_image, r_globals, i)
+    let rule = p_rule(r_msg, r_globals, r_image, i)
+    let t = p_target(r_msg, r_globals, r_image, i)
     let isr = rule == defs::R_REGIONDECL
     if isr && (t == slot) {
-      let w = p_wit(r_image, r_globals, i)
+      let w = p_wit(r_msg, r_globals, r_image, i)
       let hz = (w >> 16) == 0
       let el = w & 255
       let vok = valid_elem(el) == 1
@@ -800,14 +904,14 @@ fn dg_rlane(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, slot: i64)
 }
 
 # dg_sig(fid): the index of the first decodable FuncSig proof for `fid`, or -1
-fn dg_sig(r_image: arena u8, r_globals: arena i64, fid: i64) -> i64 {
+fn dg_sig(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, fid: i64) -> i64 {
   var i = 0
   let np = r_globals[defs::G_NP]
   loop {
     break if !(i < np)
-    if p_rule(r_image, r_globals, i) == defs::R_FUNCSIG {
-      let ok = sig_ok(r_image, r_globals, i)
-      let ist = p_target(r_image, r_globals, i) == fid
+    if p_rule(r_msg, r_globals, r_image, i) == defs::R_FUNCSIG {
+      let ok = sig_ok(r_msg, r_globals, r_image, i)
+      let ist = p_target(r_msg, r_globals, r_image, i) == fid
       if (ok == 1) && ist {
         return i
       }
@@ -820,8 +924,8 @@ fn dg_sig(r_image: arena u8, r_globals: arena i64, fid: i64) -> i64 {
 # dg_sigparams(p): the param elem names of FuncSig proof `p`, joined by ", "
 fn dg_sigparams(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, p: i64) -> i64 {
   var k = 0
-  let ar = p_lo(r_image, r_globals, p)
-  let hi = p_hi(r_image, r_globals, p)
+  let ar = p_lo(r_msg, r_globals, r_image, p)
+  let hi = p_hi(r_msg, r_globals, r_image, p)
   loop {
     break if !(k < ar)
     if 0 < k {
@@ -854,20 +958,20 @@ fn dg_fpname(r_msg: arena u8, r_globals: arena i64, kind: i64) -> i64 {
 }
 
 # dg_ffw(i, w): word `w` of FFI import record `i` (region 16)
-fn dg_ffw(r_ffi0: arena i64, i: i64, w: i64) -> i64 {
-  return r_ffi0[(i * 12) + w]
+fn dg_ffw(r_msg: arena u8, r_globals: arena i64, r_ffi0: arena i64, i: i64, w: i64) -> i64 {
+  return aget(r_msg, r_globals, 16, r_ffi0, (i * 12) + w)
 }
 
 # dg_ffparams(i): the params of FFI import `i`, joined by ", "
 fn dg_ffparams(r_msg: arena u8, r_globals: arena i64, r_ffi0: arena i64, i: i64) -> i64 {
   var k = 0
-  let ar = dg_ffw(r_ffi0, i, 0)
+  let ar = dg_ffw(r_msg, r_globals, r_ffi0, i, 0)
   loop {
     break if !(k < ar)
     if 0 < k {
       puts(r_msg, r_globals, "K_S340.off", "K_S340.len")
     }
-    dg_fpname(r_msg, r_globals, dg_ffw(r_ffi0, i, k + 4))
+    dg_fpname(r_msg, r_globals, dg_ffw(r_msg, r_globals, r_ffi0, i, k + 4))
     k = k + 1
   }
   return 0
@@ -876,9 +980,9 @@ fn dg_ffparams(r_msg: arena u8, r_globals: arena i64, r_ffi0: arena i64, i: i64)
 # dg_slot(k): print value slot k
 fn dg_slot(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, k: i64) -> i64 {
   let o = (k * 3) + 224
-  let t = r_globals[o]
-  let a = r_globals[o + 1]
-  let b = r_globals[o + 2]
+  let t = aget(r_msg, r_globals, 2, r_globals, o)
+  let a = aget(r_msg, r_globals, 2, r_globals, o + 1)
+  let b = aget(r_msg, r_globals, 2, r_globals, o + 2)
   if t == 0 {
     dec(r_msg, r_globals, a)
     return 0
@@ -968,14 +1072,14 @@ fn dg_t(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: ar
 }
 
 # dg_nw(i, off): little-endian u32 at byte `off` of node `i`
-fn dg_nw(r_image: arena u8, r_globals: arena i64, i: i64, off: i64) -> i64 {
+fn dg_nw(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, i: i64, off: i64) -> i64 {
   let base = r_globals[defs::G_NOFF]
-  return u32(r_image, (base + (i * 16)) + off)
+  return u32(r_msg, r_globals, r_image, (base + (i * 16)) + off)
 }
 
 # dg_encl(target): find_enclosing_func: the func id (or -1) into G_DFID, the start node (or -1)
 # into G_DFS
-fn dg_encl(r_image: arena u8, r_globals: arena i64, target: i64) -> i64 {
+fn dg_encl(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, target: i64) -> i64 {
   var i = 0
   var cur = 0
   var start = 0
@@ -987,11 +1091,11 @@ fn dg_encl(r_image: arena u8, r_globals: arena i64, target: i64) -> i64 {
   let nn = r_globals[defs::G_NN]
   loop {
     break if !(i < nn)
-    let op = n_op(r_image, r_globals, i)
+    let op = n_op(r_msg, r_globals, r_image, i)
     let at = i == target
     if op == opcode::FUNC {
       if depth == 0 {
-        let ia = dg_nw(r_image, r_globals, i, 8)
+        let ia = dg_nw(r_msg, r_globals, r_image, i, 8)
         cur = ia + 0
         if 65535 < ia {
           cur = 0 - 1
@@ -1042,7 +1146,7 @@ fn dg_isverr(r_msg: arena u8, r_globals: arena i64) -> i64 {
   }
   loop {
     break if !(i < "K_VERR.len")
-    let a = dg_b(r_msg, i)
+    let a = dg_b(r_msg, r_globals, i)
     if !(a == i64(d0[K_VERR.off + i])) {
       return 0
     }
@@ -1068,7 +1172,7 @@ fn dgk_0(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: a
   if n0 {
     nn_v = (1 + 0)
   }
-  dg_set(r_globals, 2, 0, nn_v, 0)
+  dg_set(r_msg, r_globals, 2, 0, nn_v, 0)
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S400.off", "K_S400.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S401.off", "K_S401.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S402.off", "K_S402.len")
@@ -1082,7 +1186,7 @@ fn dgk_1(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: a
   }
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S405.off", "K_S405.len")
   dg_sf(r_msg, r_globals, 1, "K_S406.off", "K_S406.len")
-  dg_sn(r_globals, 2)
+  dg_sn(r_msg, r_globals, 2)
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S407.off", "K_S407.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S408.off", "K_S408.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S409.off", "K_S409.len")
@@ -1119,9 +1223,9 @@ fn dgk_11(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: 
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S479.off", "K_S479.len")
   dg_sf(r_msg, r_globals, 1, "K_S480.off", "K_S480.len")
   let aa = dg_fld(r_msg, r_globals, "K_S481.off", "K_S481.len")
-  dg_set(r_globals, 2, 1, aa, r_globals[defs::G_DL] - 2)
-  dg_set(r_globals, 3, 0, dg_num(r_msg, r_globals, aa + 5), 0)
-  dg_sp(r_globals, 4)
+  dg_set(r_msg, r_globals, 2, 1, aa, r_globals[defs::G_DL] - 2)
+  dg_set(r_msg, r_globals, 3, 0, dg_num(r_msg, r_globals, aa + 5), 0)
+  dg_sp(r_msg, r_globals, 4)
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S482.off", "K_S482.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S483.off", "K_S483.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S484.off", "K_S484.len")
@@ -1136,7 +1240,7 @@ fn dgk_12(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: 
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S487.off", "K_S487.len")
   dg_sf(r_msg, r_globals, 1, "K_S488.off", "K_S488.len")
   dg_sf(r_msg, r_globals, 2, "K_S489.off", "K_S489.len")
-  dg_sp(r_globals, 3)
+  dg_sp(r_msg, r_globals, 3)
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S490.off", "K_S490.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S491.off", "K_S491.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S492.off", "K_S492.len")
@@ -1151,15 +1255,15 @@ fn dgk_13(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: 
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S495.off", "K_S495.len")
   dg_sf(r_msg, r_globals, 1, "K_S496.off", "K_S496.len")
   dg_sf(r_msg, r_globals, 2, "K_S497.off", "K_S497.len")
-  let rq = dg_sv(r_globals, 1)
-  let ac = dg_sv(r_globals, 2)
+  let rq = dg_sv(r_msg, r_globals, 1)
+  let ac = dg_sv(r_msg, r_globals, 2)
   let mi = rq & (ac ^ (-1))
   let cm = ac | rq
-  dg_set(r_globals, 3, 9, mi, 0)
-  dg_set(r_globals, 4, 9, cm, 0)
-  dg_set(r_globals, 5, 9, ac, 0)
-  dg_set(r_globals, 6, 3, rq, 0)
-  dg_set(r_globals, 7, 3, ac, 0)
+  dg_set(r_msg, r_globals, 3, 9, mi, 0)
+  dg_set(r_msg, r_globals, 4, 9, cm, 0)
+  dg_set(r_msg, r_globals, 5, 9, ac, 0)
+  dg_set(r_msg, r_globals, 6, 3, rq, 0)
+  dg_set(r_msg, r_globals, 7, 3, ac, 0)
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S498.off", "K_S498.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S499.off", "K_S499.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S500.off", "K_S500.len")
@@ -1174,16 +1278,16 @@ fn dgk_14(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: 
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S503.off", "K_S503.len")
   dg_sf(r_msg, r_globals, 1, "K_S496.off", "K_S496.len")
   dg_sf(r_msg, r_globals, 2, "K_S454.off", "K_S454.len")
-  let rq = dg_sv(r_globals, 1)
-  let ac = dg_sv(r_globals, 2)
+  let rq = dg_sv(r_msg, r_globals, 1)
+  let ac = dg_sv(r_msg, r_globals, 2)
   let mi = rq & (ac ^ (-1))
   let cm = ac | rq
-  dg_set(r_globals, 3, 9, mi, 0)
-  dg_set(r_globals, 4, 9, cm, 0)
-  dg_set(r_globals, 5, 9, ac, 0)
-  dg_set(r_globals, 6, 3, rq, 0)
-  dg_set(r_globals, 7, 3, ac, 0)
-  dg_sp(r_globals, 8)
+  dg_set(r_msg, r_globals, 3, 9, mi, 0)
+  dg_set(r_msg, r_globals, 4, 9, cm, 0)
+  dg_set(r_msg, r_globals, 5, 9, ac, 0)
+  dg_set(r_msg, r_globals, 6, 3, rq, 0)
+  dg_set(r_msg, r_globals, 7, 3, ac, 0)
+  dg_sp(r_msg, r_globals, 8)
   let il = r_globals[defs::G_DOP] == opcode::LOOP
   if il && (rq == defs::CAP_DIVERGE) {
     dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S504.off", "K_S504.len")
@@ -1231,13 +1335,13 @@ fn dgk_17(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: 
   }
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S523.off", "K_S523.len")
   dg_sf(r_msg, r_globals, 1, "K_S511.off", "K_S511.len")
-  let ee = dg_elemat(r_msg, dg_fld(r_msg, r_globals, "K_S453.off", "K_S453.len"))
-  let ae = dg_elemat(r_msg, dg_fld(r_msg, r_globals, "K_S454.off", "K_S454.len"))
-  dg_set(r_globals, 2, 8, ee, 0)
-  dg_set(r_globals, 3, 7, ee, 0)
-  dg_set(r_globals, 4, 6, ee, 0)
-  dg_set(r_globals, 5, 8, ae, 0)
-  dg_set(r_globals, 6, 6, ae, 0)
+  let ee = dg_elemat(r_msg, r_globals, dg_fld(r_msg, r_globals, "K_S453.off", "K_S453.len"))
+  let ae = dg_elemat(r_msg, r_globals, dg_fld(r_msg, r_globals, "K_S454.off", "K_S454.len"))
+  dg_set(r_msg, r_globals, 2, 8, ee, 0)
+  dg_set(r_msg, r_globals, 3, 7, ee, 0)
+  dg_set(r_msg, r_globals, 4, 6, ee, 0)
+  dg_set(r_msg, r_globals, 5, 8, ae, 0)
+  dg_set(r_msg, r_globals, 6, 6, ae, 0)
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S524.off", "K_S524.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S525.off", "K_S525.len")
   dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S526.off", "K_S526.len")
