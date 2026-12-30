@@ -16,7 +16,7 @@
 | `stdlib/`, `packages/`, `examples/` | unchanged: they are part of the language | |
 | root | `README.md`, licences, `NOTICE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `TRADEMARK.md`, `CITATION.cff`, `install.sh`, `.zenodo.json` | |
 
-The folder `tests/` is gone: its only file, a golden output, is now in `rux/golden/autotune_cost_model/`.
+The folder `tests/` is gone: its only file, a golden output, was moved to `rux/golden/` and later removed (no check read it).
 
 ## Choices that are not obvious
 
