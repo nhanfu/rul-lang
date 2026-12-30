@@ -35,12 +35,21 @@ if [ $ALL = 1 ]; then
 else
   gates="rux/check_x64.sh rux/check_traps.sh rux/check_depth.sh rux/check_jumps.sh rux/check_modules.sh rux/check_lines.sh rux/check_proof.sh rux/tests/shared/run.sh"
 fi
-printf '%s\n' $gates | W=$W xargs -P "$J" -I{} sh -c '
-  n=$(echo {} | tr / _)
-  case $(head -n 1 {}) in *bash*) sh=bash ;; *) sh=sh ;; esac
-  s=$(date +%s)
-  timeout "${GATE_TIMEOUT:-900}" $sh {} > "$W/g.$n" 2>&1
-  echo "$? $(($(date +%s) - s))" > "$W/r.$n"'
+# these gates build rux/build/rul again, which other gates run: they go alone, after the rest
+alone=; rest=
+for g in $gates; do
+  case $g in rux/check_cli.sh | rux/check_cli_rux.sh) alone="$alone $g" ;; *) rest="$rest $g" ;; esac
+done
+cat > "$W/gate.sh" <<'RUN'
+n=$(echo "$1" | tr / _)
+case $(head -n 1 "$1") in *bash*) sh=bash ;; *) sh=sh ;; esac
+s=$(date +%s)
+timeout "${GATE_TIMEOUT:-900}" $sh "$1" > "$W/g.$n" 2>&1
+echo "$? $(($(date +%s) - s))" > "$W/r.$n"
+RUN
+export W
+printf '%s\n' $rest | xargs -P "$J" -I{} sh "$W/gate.sh" {}
+for g in $alone; do sh "$W/gate.sh" "$g"; done
 for g in $gates; do
   n=$(echo "$g" | tr / _)
   read -r code secs < "$W/r.$n"
