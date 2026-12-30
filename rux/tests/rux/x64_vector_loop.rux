@@ -1,0 +1,219 @@
+# A loop `d[i + p] = d[i + p] op s[i + q]` on two arenas of i64 is done four elements at a time (x6/oloop). Every
+# operation, every count from none up to two vector steps and a tail, offsets and starts, is compared with the same
+# loop one element at a time (the call in it keeps it that way). `near` has the shape except that it reads the
+# arena it writes at another index, so its order matters and it must stay one element at a time.
+cap DIVERGE
+
+arena d: i64 slot 0 len 128
+arena s: i64 slot 1 len 128
+arena r: i64 slot 2 len 128
+
+fn id(x: i64, k: i64) -> i64 {
+  if 0 < k {
+    return id(x, k - 1)
+  }
+  return x
+}
+
+fn set_up(seed: i64) -> i64 {
+  var i = 0
+  var x = seed
+  while i < 128 @bound(128) {
+    x = x * 6364136223846793005 + 1442695040888963407
+    d[i] = x
+    r[i] = x
+    x = x * 6364136223846793005 + 1442695040888963407
+    s[i] = x
+    i += 1
+  }
+  return 0
+}
+
+# the number of places where d and r differ
+fn differ() -> i64 {
+  var i = 0
+  var n = 0
+  while i < 128 @bound(128) {
+    if d[i] != r[i] {
+      n += 1
+    }
+    i += 1
+  }
+  return n
+}
+
+fn add_at(from: i64, to: i64, p: i64, q: i64) -> i64 {
+  var i = from
+  while i < to @bound(128) {
+    d[i + p] = d[i + p] + s[i + q]
+    i += 1
+  }
+  return i
+}
+
+fn sub_at(from: i64, to: i64, p: i64, q: i64) -> i64 {
+  var i = from
+  while i < to @bound(128) {
+    d[i + p] = d[i + p] - s[i + q]
+    i += 1
+  }
+  return i
+}
+
+fn and_at(from: i64, to: i64, p: i64, q: i64) -> i64 {
+  var i = from
+  while i < to @bound(128) {
+    d[i + p] = s[i + q] & d[i + p]
+    i += 1
+  }
+  return i
+}
+
+fn or_at(from: i64, to: i64, p: i64, w: i64) -> i64 {
+  var i = from
+  while i < to @bound(128) {
+    d[p + i] = d[p + i] | s[w * 8 + i]
+    i += 1
+  }
+  return i
+}
+
+fn xor_at(from: i64, to: i64) -> i64 {
+  var i = from
+  while i < to @bound(128) {
+    d[i] ^= s[i]
+    i += 1
+  }
+  return i
+}
+
+# s[i] - d[i] is not d[i] op s[i]
+fn rsub_at(from: i64, to: i64) -> i64 {
+  var i = from
+  while i < to @bound(128) {
+    d[i] = s[i] - d[i]
+    i += 1
+  }
+  return i
+}
+
+# each element takes the one just written
+fn near(from: i64, to: i64) -> i64 {
+  var i = from
+  while i < to @bound(128) {
+    d[i + 1] = d[i + 1] + d[i]
+    i += 1
+  }
+  return i
+}
+
+# the offsets are pq = p * 1000 + q + 500
+fn by_one(kind: i64, from: i64, to: i64, pq: i64) -> i64 {
+  let p = (pq + 1000000) / 1000 - 1000
+  let q = (pq + 1000000) % 1000 - 500
+  var i = from
+  while i < to @bound(128) {
+    let at = id(i + p, 0)
+    if kind == 0 {
+      r[at] = r[at] + s[i + q]
+    } else if kind == 1 {
+      r[at] = r[at] - s[i + q]
+    } else if kind == 2 {
+      r[at] = r[at] & s[i + q]
+    } else if kind == 3 {
+      r[at] = r[at] | s[i + q]
+    } else if kind == 4 {
+      r[at] = r[at] ^ s[i + q]
+    } else if kind == 5 {
+      r[at] = s[i + q] - r[at]
+    } else {
+      r[at + 1] = r[at + 1] + r[at]
+    }
+    i += 1
+  }
+  return i
+}
+
+fn one(kind: i64, from: i64, n: i64, pq: i64) -> i64 {
+  let p = (pq + 1000000) / 1000 - 1000
+  let q = (pq + 1000000) % 1000 - 500
+  set_up(n * 1000 + from * 10 + kind)
+  let to = id(from + n, 1)
+  var end = 0
+  if kind == 0 {
+    end = add_at(from, to, p, q)
+  } else if kind == 1 {
+    end = sub_at(from, to, p, q)
+  } else if kind == 2 {
+    end = and_at(from, to, p, q)
+  } else if kind == 3 {
+    end = or_at(from, to, p, q)
+    by_one(kind, from, to, pq - q + q * 8)
+  } else if kind == 4 {
+    end = xor_at(from, to)
+  } else if kind == 5 {
+    end = rsub_at(from, to)
+  } else {
+    end = near(from, to)
+  }
+  if kind == 4 || 5 <= kind {
+    by_one(kind, from, to, 500)
+  } else if kind != 3 {
+    by_one(kind, from, to, pq)
+  }
+  var bad = differ()
+  # the counter stays where the loop one element at a time leaves it
+  var last = to
+  if to < from {
+    last = from
+  }
+  if end != last {
+    bad += 1
+  }
+  return bad
+}
+
+fn all(kind: i64) -> i64 {
+  var bad = 0
+  var n = 0
+  while n < 24 @bound(24) {
+    var from = 0
+    while from < 3 @bound(3) {
+      bad += one(kind, id(from, 1), id(n, 1), id(from * 2000 + 3 - from + 500, 1))
+      from += 1
+    }
+    bad += one(kind, id(20, 1), id(n, 1), id(-7000 + 2 + 500, 1))
+    n += 1
+  }
+  # an end below the start
+  bad += one(kind, id(9, 1), id(-4, 1), 500)
+  return bad
+}
+
+test "add" {
+  expect_eq(all(0), 0)
+}
+
+test "subtract" {
+  expect_eq(all(1), 0)
+}
+
+test "and, the operands swapped" {
+  expect_eq(all(2), 0)
+}
+
+test "or, the source at a multiple" {
+  expect_eq(all(3), 0)
+}
+
+test "xor in place" {
+  expect_eq(all(4), 0)
+}
+
+test "a reversed subtraction" {
+  expect_eq(all(5), 0)
+}
+
+test "an arena read at another index" {
+  expect_eq(all(6), 0)
+}

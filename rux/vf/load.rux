@@ -84,7 +84,7 @@ K_S62 = "non-canonical RLFF v2 payload with all-zero import_flags (must use RLFF
 K_S766 = "c_export "
 K_S767 = ": parameter "
 K_S768 = " buf_mut("
-K_S769 = "): refused in a --shared library: a writable caller buffer must not cross the call; use buf_ro, and let a getter or a read-back export return the result"
+K_S769 = "): refused in a --shared library whose program drops, moves, sends or receives the region, or starts a task: the call runs on a private copy of the buffer"
 K_OPV = "\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
 }
 
@@ -430,7 +430,7 @@ fn rlfx_rec(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta
         if 63 < slot {
           e_exp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, "K_S10.off", "K_S10.len")
         }
-        if (pk == 3) && (r_globals[defs::G_MODE] == 2) {
+        if (pk == 3) && (r_globals[defs::G_MODE] == 2) && (copy_freed(r_image, r_globals, slot) == 1) {
           e_bufmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, pos, k, slot)
         }
         let bit = 1 << slot
@@ -450,8 +450,28 @@ fn rlfx_rec(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta
   return 18 + sl
 }
 
+# copy_freed(slot): 1 when the program may free or hand away the region of `slot`, or starts a task. A --shared
+# library runs a buf_mut parameter on a copy on its own stack, which must stay mapped for the whole call.
+fn copy_freed(r_image: arena u8, r_globals: arena i64, slot: i64) -> i64 {
+  var i = 0
+  var found = 0
+  loop {
+    break if !(i < r_globals[defs::G_NN])
+    let op = out::n_op(r_image, r_globals, i)
+    let a = out::dg_nw(r_image, r_globals, i, 8)
+    let b = out::dg_nw(r_image, r_globals, i, 12)
+    let gone = (op == opcode::RDROP && a == slot) || (op == opcode::RMOVE && (a == slot || b == slot))
+    let chan = (opcode::CHANSEND <= op && op <= opcode::CHANTRYRECV) || op == opcode::CHANRECVRES || op == opcode::CHANTRYRECVRES
+    if gone || (chan && b == slot) || op == opcode::TASKSPAWN {
+      found = 1
+    }
+    i = i + 1
+  }
+  return found
+}
+
 # e_bufmut(pos, k, slot): parameter k (0-based) of the export record at `pos` is buf_mut(slot) in a
-# --shared library, which takes no writable caller buffer: the error names the symbol and the parameter
+# --shared library that may free the region or starts tasks: the error names the symbol and the parameter
 fn e_bufmut(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, pos: i64, k: i64, slot: i64) -> i64 {
   let sl = out::u16(r_image, pos + 16)
   out::eb(r_msg, r_globals, 0)

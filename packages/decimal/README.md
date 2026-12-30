@@ -10,8 +10,9 @@ A package (`package.toml`, no capability) for money and other values that must n
 - Text goes in one byte at a time (`parse_start`, `parse_byte`, `parse_end`) and comes out of `fmt` and `fmt_at`,
   because a package function cannot take a region of the program.
 
-`sh rux/check_libs.sh decimal` builds `tests/drive.rux` with the proof and compares about 35000 answers with
-Python's integers.
+`sh rux/check_libs.sh decimal` runs the tests of `tests/` with `rul test`: hand cases, tables of vectors that
+Python's integers gave once, every small quotient in every rounding mode, and one `@proved` test that has the proof
+kernel accept the package.
 
 ## Not done
 

@@ -1,5 +1,6 @@
 /* harness.c: loads a --shared library and calls the exports named on stdin, one call per line:
  *   SYMBOL ARG...     ARG = an integer, or b:N, a caller buffer of N i64 cells (1, 2, 3, ...), passed as pointer and bytes.
+ * o:N is a buffer as b:N whose cells are printed after the call.
  * 64 guard cells follow each buffer. Output per call: SYMBOL status=S value=V, then for each buffer "guard=ok" or
  * "guard=BROKEN" (the library wrote past the N cells). Usage: harness LIB < calls */
 #include <dlfcn.h>
@@ -20,11 +21,12 @@ int main(int argc, char **argv) {
     while (fgets(line, sizeof line, stdin)) {
         int64_t a[6] = {0}, *buf[3];
         long len[3];
-        int n = 0, nb = 0;
+        int n = 0, nb = 0, show[3] = {0};
         char *sym = strtok(line, " \n"), *t;
         if (!sym) continue;
         while ((t = strtok(NULL, " \n")) && n < 6) {
-            if (strncmp(t, "b:", 2) == 0 && nb < 3 && n < 5) {
+            if ((strncmp(t, "b:", 2) == 0 || strncmp(t, "o:", 2) == 0) && nb < 3 && n < 5) {
+                show[nb] = t[0] == 'o';
                 len[nb] = strtol(t + 2, NULL, 10);
                 buf[nb] = malloc((len[nb] + GUARD) * 8);
                 for (long i = 0; i < len[nb] + GUARD; i++) buf[nb][i] = i < len[nb] ? i + 1 : -77;
@@ -40,6 +42,7 @@ int main(int argc, char **argv) {
             int ok = 1;
             for (long i = len[k]; i < len[k] + GUARD; i++) ok &= buf[k][i] == -77;
             printf(" guard=%s", ok ? "ok" : "BROKEN");
+            for (long i = 0; show[k] && i < len[k]; i++) printf("%s%" PRId64, i ? "," : " data=", buf[k][i]);
             free(buf[k]);
         }
         printf("\n");

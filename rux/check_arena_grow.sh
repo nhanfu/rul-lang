@@ -1,4 +1,5 @@
 #!/bin/bash
+# Usage: bash rux/check_arena_grow.sh, or rux/check_arena_grow.sh (bash, not sh: it uses bash syntax).
 R=$(cd "$(dirname "$0")/.." && pwd)
 S=$R/rux
 T=$S/tests/arena

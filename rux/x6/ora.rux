@@ -432,7 +432,62 @@ fn ranges(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_lab: arena 
   return 0
 }
 
+# Ask for register k for vreg v, the k-th of rsi (1) and rdi (2) being where a call takes it, when no call lies
+# between its first and its last position and the call at position `at` is the last: elsewhere v would be stored
+# around every call, rsi and rdi being changed by each.
+fn pass(r_vi: arena i64, v: i64, k: i64, last: i64, at: i64) -> i64 {
+  if v < 0 {
+    return 0
+  }
+  if last < r_vi[v * 8 + ocom::V_START] && r_vi[v * 8 + ocom::V_END] <= at {
+    r_vi[v * 8 + ocom::V_CONST] = -2 - k
+  }
+  return 0
+}
+
+# the arguments of the calls (rdi, rsi) and the two first parameters, which arrive there
+fn passed(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
+  var last = -1
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    if op == ocom::I_CALL || op == ocom::I_CALLI {
+      if last == -1 {
+        # the parameters are vregs 0 and 1
+        if 0 < r_globals[ocom::G_NVR] {
+          if r_vi[ocom::V_START] == 0 {
+            pass(r_vi, 0, 2, -1, i * 2)
+          }
+        }
+        if 1 < r_globals[ocom::G_NVR] {
+          if r_vi[8 + ocom::V_START] == 0 {
+            pass(r_vi, 1, 1, -1, i * 2)
+          }
+        }
+      }
+      pass(r_vi, r_ir[i * 8 + 2], 2, last, i * 2)
+      pass(r_vi, r_ir[i * 8 + 3], 1, last, i * 2)
+      last = i * 2
+    }
+    i = i + 1
+  }
+  if last == -1 {
+    if 0 < r_globals[ocom::G_NVR] {
+      if r_vi[ocom::V_START] == 0 {
+        r_vi[ocom::V_CONST] = -4
+      }
+    }
+    if 1 < r_globals[ocom::G_NVR] {
+      if r_vi[8 + ocom::V_START] == 0 {
+        r_vi[8 + ocom::V_CONST] = -3
+      }
+    }
+  }
+  return 0
+}
+
 # the register wanted for v: V_CONST names the vreg it copies or starts from, V_USES the one that copies it
+# (-2 - k: register k itself)
 fn hints(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   var v = 0
   while v < r_globals[ocom::G_NVR] {
@@ -455,6 +510,7 @@ fn hints(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
     }
     i = i + 1
   }
+  passed(r_globals, r_ir, r_vi)
   return 0
 }
 
@@ -619,8 +675,11 @@ fn flip(r_vi: arena i64, r_log: arena i64, at: i64, v: i64) -> i64 {
   return 0
 }
 
-# the register of the vreg v names, or -1
+# the register of the vreg v names, or -1; register -2 - v when v is below -1
 fn wanted(r_vi: arena i64, v: i64) -> i64 {
+  if v < -1 {
+    return -2 - v
+  }
   if v < 0 {
     return -1
   }

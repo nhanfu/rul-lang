@@ -44,7 +44,8 @@ def main():
         if "ftlc" in opts:
             builds.append(("ftlc", [opts["ftlc"], "-std=c++23", "-O3", "-w"] + inc + [main_cpp]))
         src = os.path.join(d, m + ".rux")
-        builds.append(("rux", [os.path.join(build, "rulc"), "--dev", src]))
+        # the proved build; a port that the proof does not accept yet is built with --dev
+        builds.append(("rux", [os.path.join(build, "rulc"), src]))
         for name, dirname in extra:
             builds.append((name, [os.path.join(os.path.abspath(dirname), "rulc"), "--dev", src]))
         if ceiling:
@@ -62,6 +63,9 @@ def main():
             exe = os.path.join(out, m + "." + re.sub(r"[^A-Za-z0-9]", "_", name))
             cmd = cmd + ([exe] if cmd[0].endswith("rulc") else ["-o", exe])
             r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0 and name == "rux":
+                print(f"{m}: not proved, built with --dev", file=sys.stderr)
+                r = subprocess.run(cmd[:1] + ["--dev"] + cmd[1:], capture_output=True, text=True)
             if r.returncode != 0:
                 print(f"{m}: {name} does not build:\n{r.stdout}{r.stderr}"[:2000], file=sys.stderr)
                 continue

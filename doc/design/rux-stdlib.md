@@ -789,6 +789,40 @@ fn order(sec: i64, nsec: i64, sec2: i64, nsec2: i64) -> i64
 fn since(sec: i64, nsec: i64, sec2: i64, nsec2: i64) -> i64
 ```
 
+## zig.math
+
+```
+fn neg(x: i64) -> i64
+fn min_i64() -> i64
+fn clamp(val: i64, lower: i64, upper: i64) -> i64
+fn abs(x: i64) -> i64
+fn sign(x: i64) -> i64
+fn div_trunc(n: i64, d: i64) -> i64
+fn div_floor(n: i64, d: i64) -> i64
+fn div_ceil(n: i64, d: i64) -> i64
+fn rem(n: i64, d: i64) -> i64
+fn mod(n: i64, d: i64) -> i64
+fn is_power_of_two(x: i64) -> i64
+fn floor_power_of_two(x: i64) -> i64
+fn ceil_power_of_two(x: i64) -> i64
+fn log2_int(x: i64) -> i64
+fn log_int(base: i64, x: i64) -> i64
+fn log2_int_ceil(x: i64) -> i64
+fn add_ok(a: i64, b: i64) -> i64
+fn sub_ok(a: i64, b: i64) -> i64
+fn mul_ok(a: i64, b: i64) -> i64
+fn add(a: i64, b: i64) -> i64
+fn sub(a: i64, b: i64) -> i64
+fn mul(a: i64, b: i64) -> i64
+fn add_sat(a: i64, b: i64) -> i64
+fn sub_sat(a: i64, b: i64) -> i64
+fn mul_sat(a: i64, b: i64) -> i64
+fn powi(x: i64, y: i64) -> i64
+fn gcd(a: i64, b: i64) -> i64
+fn lcm(a: i64, b: i64) -> i64
+fn isqrt(x: i64) -> i64
+```
+
 ## zig.md5
 
 ```

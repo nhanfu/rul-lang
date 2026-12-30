@@ -11,6 +11,7 @@ use rx.ob4
 use rx.obc
 use rx.parse1
 use rx.parse2
+use rx.rng
 use rx.rec
 use rx.size
 
@@ -86,8 +87,6 @@ K_S122 = "record"
 K_SZ_SIG = "sized integers and f32 are not supported in a fntable, a c_export or a coroutine:"
 K_S148 = "record "
 K_S602 = "an Io or a future cannot be an arena type:"
-K_S678 = "buf_mut"
-K_S679 = "c_export "
 K_GN_SELF = "Self"
 K_GN_ENUM = "an enum is not an element type of a generic struct yet:"
 K_GN_MANY = "too many generic declarations or uses:"
@@ -96,9 +95,6 @@ K_GN_REC = "a generic function takes no record value, pass its fields:"
 K_GN_INFER = "the type parameter must be in the type of a parameter, a call takes it from there:"
 K_GN_3 = "a generic function takes at most 3 parameters (the type descriptor is the fourth):"
 K_GN_KIND = "a generic function or a function that takes a generic struct is an ordinary function without `effects`:"
-K_S680 = ": parameter "
-K_S681 = " "
-K_S682 = " is refused: a c_export takes no writable caller buffer (a --shared library must not take one); use buf_ro, and let a getter or a read-back export return the result"
 K_MOD_SLOT = "an arena of a module has no `slot`: the compiler gives it one that no other arena has"
 }
 
@@ -718,6 +714,7 @@ fn parse_region(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: a
   r_regs[(ri << 3) + defs::R_HI] = hi
   r_regs[(ri << 3) + defs::R_FLAGS] = fl
   r_ast[(r_regs[(ri << 3) + defs::R_NODE] << 3) + defs::A_D] = hi
+  rng::decl(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ri)
   return r_regs[(ri << 3) + defs::R_NODE]
 }
 
@@ -900,86 +897,6 @@ fn expect_str(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: are
     base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S97.off", "K_S97.len")
   }
   return base::adv(r_globals, r_toks) + 1
-}
-
-# bufmut_at(q, pe, off, len): 1 when the source bytes at q are the constant text at off, len and end before pe
-fn bufmut_at(r_src: arena u8, q: i64, pe: i64, off: i64, len: i64) -> i64 {
-  var i = 0
-  if !(q + len <= pe) {
-    return 0
-  }
-  loop {
-    break if !(i < len)
-    let a = i64(r_src[q + i])
-    if !(a == i64(d0[off + i])) {
-      return 0
-    }
-    i = i + 1
-  }
-  return 1
-}
-
-# refuse_bufmut(name, params): a c_export parameter `buf_mut(<n>)` is refused at build time, in every
-# build: a --shared library takes no writable caller buffer, so no writable memory of the caller
-# crosses the call. name and params are string tokens (their index + 1); the message names the
-# export and the parameter (1-based, in the order of params).
-fn refuse_bufmut(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, name: i64, params: i64) -> i64 {
-  var q = 0
-  var k = 0
-  var pst = 0
-  var hk = -1
-  var hs = 0
-  var he = 0
-  let ps = r_toks[((params - 1) << 2) + defs::TK_START]
-  let pe = r_toks[((params - 1) << 2) + defs::TK_END]
-  q = ps
-  pst = ps + 1
-  loop {
-    break if !(q < pe)
-    if hk < 0 {
-      if bufmut_at(r_src, q, pe - 1, "K_S678.off", "K_S678.len") == 1 {
-        hk = k
-        hs = pst
-        he = q
-        loop {
-          break if !(he < pe - 1)
-          break if i64(r_src[he]) == 44
-          he = he + 1
-        }
-      }
-    }
-    if i64(r_src[q]) == 44 {
-      k = k + 1
-      pst = q + 1
-    }
-    q = q + 1
-  }
-  if hk < 0 {
-    return 0
-  }
-  fail_bufmut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name, hs, he, hk)
-  return 0
-}
-
-# fail_bufmut(name, hs, he, hk): the refusal of refuse_bufmut, on stderr as `name:line:col: message`
-fn fail_bufmut(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, name: i64, hs: i64, he: i64, hk: i64) -> i64 {
-  var i = 0
-  r_globals[defs::G_DST] = 2
-  r_globals[defs::G_ML] = 1024
-  base::putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, name - 1)
-  base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COLON)
-  base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_SP)
-  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S679.off", "K_S679.len")
-  base::putr(r_src, r_hdr, r_body, r_globals, r_text, r_ob, r_toks[((name - 1) << 2) + defs::TK_START], r_toks[((name - 1) << 2) + defs::TK_END])
-  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S680.off", "K_S680.len")
-  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, hk + 1)
-  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S681.off", "K_S681.len")
-  base::putr(r_src, r_hdr, r_body, r_globals, r_text, r_ob, hs, he)
-  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S682.off", "K_S682.len")
-  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
-  sys_write(2, r_text, 1024, r_globals[defs::G_ML] - 1024)
-  sys_exit(1)
-  return 0
 }
 
 # lem_find(nt): the index of the lemma whose name token has the text of token nt, or -1 (D-P25)

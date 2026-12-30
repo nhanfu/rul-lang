@@ -324,3 +324,130 @@ Ngày 29/12/2026. Ba thay đổi ở backend x86_64:
 - Thử bỏ hết kiểm tra biên và kiểm tra độ sâu lời gọi: 309 ms còn 268 ms (13%). Phần còn lại là chất lượng mã: nạp địa chỉ arena, chép thanh ghi, lời gọi hàm.
 - Đã thử tăng ngưỡng inline: không nhanh hơn, không giữ.
 - Muốn giảm tiếp phải sửa sâu hơn: giữ địa chỉ arena trong thanh ghi suốt hàm và cách truyền đối số, giá trị trả về.
+
+## 14. Lời gọi hàm
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Đối số (và hai tham số đầu) mà không lời gọi nào chạy trong lúc nó còn sống thì được xếp ngay vào thanh ghi truyền (`rdi`, `rsi`) | `x6/ora` |
+| Kết quả được trả về ngay sau khi tính thì nằm luôn trong `rax` | `x6/oemit` |
+
+Đo bằng số chu kỳ, ghim một nhân hiệu năng (`taskset`), lấy nhỏ nhất của 40 lần:
+
+| Module | Lệnh máy trước | Lệnh máy sau | Chu kỳ trước | Chu kỳ sau | Chu kỳ ftlc |
+|---|---:|---:|---:|---:|---:|
+| interp | 3,21 tỉ | 3,10 tỉ | 787 triệu | 788 triệu | 446 triệu |
+| lvn | 1,30 tỉ | 1,29 tỉ | 467 triệu | 465 triệu | 380 triệu |
+| domtree | 0,54 tỉ | 0,54 tỉ | 328 triệu | 329 triệu | 274 triệu |
+
+Hai thay đổi này bớt lệnh và làm mã ngắn hơn, nhưng **không nhanh hơn**: CPU đổi tên thanh ghi nên các lệnh chép bị bớt gần như không tốn gì.
+
+Đã thử, không nhanh hơn, không giữ: kiểm tra ngăn xếp bằng `add [mem]` rồi `test byte [mem]` (bớt 3% lệnh, chu kỳ như cũ); tăng ngưỡng inline đến 300 node (chu kỳ như cũ).
+
+Vá thử ảnh để bỏ việc ghi bộ đếm ngăn xếp chỉ được khoảng 5%. `lvn` và `domtree` gần như không tốn gì cho lời gọi (dưới 2% số lệnh).
+
+Máy đo có hai loại nhân: cùng một chương trình chạy trên nhân tiết kiệm điện chậm gấp đôi. Khi so hai bản, phải ghim nhân.
+
+## 15. Chép khối, `mul_high_u`, hằng số trên stack
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Chép và điền khối tính số phần tử, đích và nguồn vào `rcx`, `rdx`, `rax` khi `rsi`, `rdi` còn giữ giá trị; chỉ cất `rsi`, `rdi` khi giá trị trong đó còn cần sau lệnh (trước đây luôn `push`, `pop`) | `x6/oemit` |
+| `mul_high_u` là một lệnh `mul` với toán hạng thứ hai đọc tại chỗ, kết quả lấy từ `rdx` | `x6/oemit` |
+| Hằng số không được thanh ghi và tạo trong vòng lặp được ghi vào ô stack một lần khi vào hàm; hằng khác trên stack ghi thẳng, không qua `rax` | `x6/oevict`, `x6/oemit` |
+
+Số đo bằng `perf stat`, ghim một nhân hiệu năng, lấy lượt ít chu kỳ nhất trong 25 lượt (Intel i7-1355U):
+
+| Module | Lệnh máy trước | Lệnh máy sau | Chu kỳ trước | Chu kỳ sau | Chu kỳ ftlc |
+|---|---:|---:|---:|---:|---:|
+| hasher | 675 triệu | 626 triệu | 259 triệu | 253 triệu | 207 triệu |
+| lexer | 667 triệu | 637 triệu | 337 triệu | 333 triệu | 279 triệu |
+
+Các module khác gần như không đổi số lệnh máy. Chu kỳ của `liveness` xê dịch 2-4% khi mã trước nó ngắn đi vài byte (vòng lặp trong chỉ 8 lệnh, nhạy với vị trí mã). Bớt lệnh ở đây gần như không làm nhanh hơn: phần bị bớt không nằm trên chuỗi phụ thuộc dài nhất.
+
+## 15. `interp`: chép hàm nằm trên vòng gọi
+
+Đo theo chu kỳ cho thấy `interp` không chậm vì cache (gần như mọi lần đọc trúng L1, không có lỗi chuyển tiếp store sang load, sai nhánh bằng bản C++) mà vì chuỗi phụ thuộc và số lời gọi: bản Rux gọi hàm 65 triệu lần, `ftlc` 37 triệu lần. Trong đó `operand` và `binary` nằm trên vòng gọi `eval` → `binary` → `operand` → `eval`, nên trước đây không bao giờ được chép vào nơi gọi, dù tăng ngưỡng inline.
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Hàm trên vòng gọi cũng được chép, miễn mỗi vòng còn giữ một hàm được gọi thật (bản chép không chứa lại chính nó) và mọi bản chép vẫn trong ngưỡng cũ. Số frame và đơn vị frame vẫn đếm như khi còn gọi, nên trap 78 và 70 xảy ra đúng chỗ cũ | `x6/oanal` |
+
+Trên cùng máy, ghim một nhân hiệu năng, nhỏ nhất của 20 đến 30 lần: từ 775 còn 728 triệu chu kỳ (`ftlc` 440 triệu), lệnh máy từ 2,89 còn 2,71 tỉ. Bản thử bỏ hết kiểm tra lúc chạy: từ 677 còn 602 triệu chu kỳ.
+
+Đã thử, không giữ: nâng ngưỡng inline lên 200 node và 4000 node cho mọi bản chép (khi còn kiểm tra: nhanh thêm khoảng 4%; khi bỏ kiểm tra: khoảng 1,5%; trình biên dịch to thêm 40%).
+
+Với kiểm tra còn bật, phần "chờ backend" gần như hoàn toàn do ô đếm ngăn xếp: mỗi lời gọi đọc rồi ghi cùng một ô nhớ lúc vào và lúc ra.
+
+## Kiểm tra lúc chạy đã bỏ (29/12/2026)
+
+Theo quyết định của chủ dự án, mã x86-64 không còn kiểm tra an toàn lúc chạy (chỉ số, độ dài vùng nhớ, độ sâu lời gọi, stack, giới hạn vòng lặp, bảng hàm), dù chương trình đã được chứng minh hay chưa. `x64 --checks` giữ lại các kiểm tra để so sánh. Lỗi mà phần chứng minh không bắt được sẽ đọc hoặc ghi sai bộ nhớ.
+
+## Lời gọi ở vị trí cuối thành lệnh nhảy
+
+Khi sau lời gọi chỉ còn các lệnh chép, nhảy và `return` chính kết quả đó, backend viết `leave; jmp` thay cho `call; leave; ret` (`jmp rax` với lời gọi qua bảng hàm). Điều kiện: phần kết hàm không phải trừ ô đếm ngăn xếp và không khôi phục `@depth(N)` (`x6/ocall::tails`).
+
+`interp`, ghim một nhân hiệu năng, ít chu kỳ nhất trong 30 lần: 577 còn 509 triệu chu kỳ (`ftlc` 446 triệu), số lời gọi từ 47 còn 26 triệu (`ftlc` 37 triệu), lệnh máy từ 1,76 còn 1,72 tỉ. Các module khác không đổi số lệnh máy.
+
+Đã thử, không giữ (chu kỳ không đổi hoặc trong nhiễu khoảng 3%): nâng `COPIES` lên 1200, 2000, 4000 để chép `wrap`; căn đầu hàm 16, 32, 64 byte; thay lệnh nhảy đến `return` bằng chính `return`; bỏ khung hàm khi hàm chỉ có lời gọi cuối.
+
+## Vòng lặp từng phần tử chạy bằng SSE2, đọc rộng ở địa chỉ tĩnh (29/12/2026)
+
+| Thay đổi | Ở đâu |
+|---|---|
+| `load_le32`, `load_le64`, `load_be32` của arena độ dài cố định đọc thẳng ở địa chỉ của arena, không nạp địa chỉ từ `r15` trước | `x6/oemit` |
+| Vòng `d[i + p] = d[i + p] op s[i + q]` (`op` là `+ - & \| ^`, hai arena 8 byte khác nhau) chạy 4 phần tử một bước bằng SSE2, phần dư từng phần tử. Với `--checks`, đoạn vượt arena vẫn chạy vòng cũ và trap đúng chỗ. Vị trí bù tính trong vòng từ giá trị không đổi (`x * W`) được đưa ra trước vòng, cả cho vòng chép | `x6/oloop`, `x6/intrin` |
+
+Đo ghim một nhân hiệu năng, nhỏ nhất của 40 lần chạy:
+
+| Module | ftlc | Rux trước | Rux sau | Lệnh máy trước → sau | Chu kỳ trước → sau |
+|---|---:|---:|---:|---:|---:|
+| liveness | 24,2 ms | 26,7 ms | 23,5 ms | 284 → 225 triệu | 106 → 92 triệu |
+
+Các module khác không đổi quá nhiễu đo.
+
+Đã thử, không giữ:
+
+- `scan`: nạp ba thanh ghi kim của `find_byte3` từ hằng số thay cho dãy `pshufd` mỗi lần gọi. Bớt 10 triệu lệnh máy, chu kỳ không giảm. Một số đo lẻ cho thấy giảm 10% không lặp lại được.
+- `lexer`: đổi chuỗi `if` theo lớp ký tự thành `switch` trong bản chuyển: số lần sai nhánh và chu kỳ như cũ.
+- `lexer`: tính độ dài tên không rẽ nhánh trong bản chuyển (FTLC dùng SSE2 ở đó): bớt 0,6 triệu lần sai nhánh, thêm 100 triệu lệnh máy, chu kỳ chỉ giảm 1%.
+
+## Tách khoảng sống ở vòng lặp (29/12/2026)
+
+| Thay đổi | Ở đâu |
+|---|---|
+| Sau lần cấp thanh ghi đầu, giá trị phải nằm trên stack mà một vòng lặp không gọi hàm có đọc hoặc ghi được một bản riêng cho vòng đó: chép vào trước vòng, ghi ngược sau mỗi lần gán nếu còn đọc sau vòng. Cấp thanh ghi lại; cặp nào cả hai bên đều không được thanh ghi thì nhập lại như cũ. Chỉ áp dụng cho vòng ngoài cùng không có lời gọi, không có node của bộ sinh mã cũ, chỉ vào từ đầu vòng | `x6/osplit` |
+
+Đo bằng `perf stat`, ghim một nhân hiệu năng, ít chu kỳ nhất trong 20 lần:
+
+| Module | Chu kỳ trước | Chu kỳ sau | Chu kỳ ftlc |
+|---|---:|---:|---:|
+| hasher | 231 triệu | 222 triệu | 207 triệu |
+| hashmap | 452 triệu | 440 triệu | 439 triệu |
+| regalloc | 407 triệu | 404 triệu | 375 triệu |
+| lexer | 336 triệu | 337 triệu | 279 triệu |
+| lvn | 429 triệu | 426 triệu | 379 triệu |
+| interp | 511 triệu | 512 triệu | 444 triệu |
+
+Mức tăng nhỏ: CPU đo (Raptor Lake) chuyển tiếp ghi rồi đọc trên stack gần như miễn phí, nên bỏ được ghi-đọc trong vòng lặp không bớt nhiều chu kỳ.
+
+Phần chênh còn lại, theo bộ đếm của CPU:
+
+- `interp`: số lệnh và số lần sai nhánh gần bằng bản của ftlc, chênh nằm ở phía nạp lệnh (front-end), tức cách xếp mã.
+- `lvn`: chênh nằm ở số micro-op phải chạy (nhiều hơn khoảng 30%), rải trên nhiều chỗ.
+- `lexer`: sai nhánh nhiều hơn (6,3 so với 4,5 triệu); ftlc phân lớp ký tự bằng bảng nhảy, bản Rux là chuỗi `if`.
+
+Đã thử, không giữ: thêm lượt tách thứ hai ở vòng lặp trong cùng (chu kỳ không đổi).
+
+## Xếp mã: đường lạnh ra cuối hàm, xoay vòng lặp (30/12/2026)
+
+| Thay đổi | Ở đâu |
+|---|---|
+| `if c { ...; return k }` không gọi hàm nào được coi là không chạy: thân chuyển ra cuối hàm, nhánh trước nó đảo lại, đường đi tiếp chạy thẳng | `x6/olayout::layout` |
+| Đầu vòng lặp chỉ gồm một nhánh thì lệnh nhảy ngược ở cuối vòng thành nhánh đảo về thân vòng | `x6/olayout::rotate` |
+
+`interp`: số nhánh được nhảy từ 228 còn 195 triệu (`ftlc` 196 triệu). Chu kỳ phụ thuộc mạnh vào vị trí mã (từ 514 đến 581 triệu khi chỉ thêm một hàm phía trước), nên đo ở sáu độ dịch mã: trung bình 547 còn 505 triệu. Gần hết phần này do đường lạnh. Xoay vòng cho `sha256`, `hashmap` và `domtree` thêm 1-2%.
+
+Đã thử, không giữ: chuyển cả thân kết thúc bằng lệnh nhảy (`return` của hàm đã được chép vào) thì `hasher` chậm 9% và `lvn` chạy thêm 4% số nhánh, vì nhiều thân như vậy chạy thường xuyên.
+
+`lexer` vẫn sai nhánh nhiều hơn (6,3 so với 4,6 triệu). Đo từng lệnh: chuỗi `if` theo lớp ký tự sai khoảng 2,5 triệu lần, bảng nhảy của `ftlc` 2,2 triệu; nhánh khoảng trắng hai bên như nhau; nhánh SWAR tính độ dài tên trong bản chuyển sai khoảng 0,55 triệu lần, phần còn lại rải ở nhiều nhánh nhỏ. Hai thay đổi trên không đổi số này.

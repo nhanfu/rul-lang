@@ -156,7 +156,7 @@ goals describe the program. Per kind of line:
 | hyp `ssa` | nothing; not listed | assignments, products as forms, sizes and lengths, facts of operators, joins of paths, `i <= n - 1` from `i <= n` and `i != n` |
 | goal, `at`, `what` | nothing | that every index, call, return and loop has its obligation, with the right form |
 
-`rulc` leaves out only the run-time checks of `requires` in a proved program (`--proved`); the bounds check of a region access and the
+`rulc` leaves out the run-time checks of `requires`, `ensures` and `invariant` in a proved program (`--proved`); the bounds check of a region access and the
 verifier (`vfy`) do not use the obligations.
 
 ## Kernel behaviour

@@ -25,14 +25,36 @@ fn k_word(i: i64) -> i64 effects(none) {
   return (i64(kt[p]) << 24) | (i64(kt[p + 1]) << 16) | (i64(kt[p + 2]) << 8) | i64(kt[p + 3])
 }
 
-fn block(src: arena u8, at: i64) -> i64 {
+# The first 16 words of the schedule. One function per arena: a contract cannot name the length of
+# an arena parameter.
+fn load_msg(at: i64) -> i64
+  requires 0 <= at && at <= 16777152
+{
   var i = 0
-  while i < 16 @bound(16) {
+  while i < 16 @bound(16) invariant 0 <= i && i <= 16 {
     let p = at + i * 4
-    w[i] = load_be32(src, p)
+    w[i] = load_be32(msg, p)
     i += 1
   }
-  while i < 64 @bound(48) {
+  return 0
+}
+
+fn load_tail(at: i64) -> i64
+  requires 0 <= at && at <= 64
+{
+  var i = 0
+  while i < 16 @bound(16) invariant 0 <= i && i <= 16 {
+    let p = at + i * 4
+    w[i] = load_be32(tail, p)
+    i += 1
+  }
+  return 0
+}
+
+# The block function on a loaded schedule.
+fn block() -> i64 {
+  var i = 16
+  while i < 64 @bound(48) invariant 16 <= i && i <= 64 {
     let a15 = w[i - 15]
     let a2 = w[i - 2]
     let s0 = rotr32(a15, 7) ^ rotr32(a15, 18) ^ (a15 >> 3)
@@ -41,18 +63,18 @@ fn block(src: arena u8, at: i64) -> i64 {
     i += 1
   }
   var j = 0
-  while j < 8 @bound(8) {
+  while j < 8 @bound(8) invariant 0 <= j {
     v[j] = h[j]
     j += 1
   }
   i = 0
-  while i < 64 @bound(64) {
+  while i < 64 @bound(64) invariant 0 <= i {
     let a = v[0]
     let e = v[4]
     let t = (v[7] + (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) + ((e & v[5]) ^ ((e ^ MASK32) & v[6])) + k[i] + w[i]) & MASK32
     let m = ((rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) + ((a & v[1]) ^ (a & v[2]) ^ (v[1] & v[2]))) & MASK32
     j = 7
-    while 0 < j @bound(8) {
+    while 0 < j @bound(8) invariant 0 <= j && j <= 7 {
       v[j] = v[j - 1]
       j -= 1
     }
@@ -61,14 +83,26 @@ fn block(src: arena u8, at: i64) -> i64 {
     i += 1
   }
   i = 0
-  while i < 8 @bound(8) {
+  while i < 8 @bound(8) invariant 0 <= i {
     h[i] = (h[i] + v[i]) & MASK32
     i += 1
   }
   return 0
 }
 
-fn sha256(len: i64) -> i64 {
+# The padded tail is one block or two.
+fn tail_len(rest: i64) -> i64
+  ensures 64 <= result && result <= 128
+{
+  if rest < 56 {
+    return 64
+  }
+  return 128
+}
+
+fn sha256(len: i64) -> i64
+  requires 0 <= len && len <= N
+{
   h[0] = 1779033703
   h[1] = 3144134277
   h[2] = 1013904242
@@ -78,36 +112,36 @@ fn sha256(len: i64) -> i64 {
   h[6] = 528734635
   h[7] = 1541459225
   var at = 0
-  while at + 64 <= len {
-    block(msg, at)
+  while at + 64 <= len invariant 0 <= at && at <= len {
+    load_msg(at)
+    block()
     at += 64
   }
   var i = 0
-  while i < 128 @bound(128) {
+  while i < 128 @bound(128) invariant 0 <= i {
     tail[i] = u8(0)
     i += 1
   }
   let rest = len - at
-  var end = 128
-  if rest < 56 {
-    end = 64
-  }
+  let end = tail_len(rest)
   i = 0
-  while i < rest @bound(64) {
+  while i < rest @bound(64) invariant 0 <= i && i <= rest && rest <= 63 {
     tail[i] = msg[at + i]
     i += 1
   }
   tail[rest] = u8(128)
   let bits = len * 8
   i = 0
-  while i < 8 @bound(8) {
+  while i < 8 @bound(8) invariant 0 <= i {
     tail[end - 8 + i] = u8((bits >> (56 - 8 * i)) & 255)
     i += 1
   }
-  i = 0
-  while i < end {
-    block(tail, i)
-    i += 64
+  # one or two blocks
+  load_tail(0)
+  block()
+  if end == 128 {
+    load_tail(64)
+    block()
   }
   return 0
 }
@@ -138,20 +172,20 @@ fn print_u(x: i64) -> i64 {
 entry fn main() -> i64 {
   # the table of the C++ side, static constexpr u32 k[64]
   var t = 0
-  while t < 64 @bound(64) {
+  while t < 64 @bound(64) invariant 0 <= t {
     k[t] = k_word(t)
     t += 1
   }
   var seed = 88172645463325252
   var i = 0
-  while i < N {
+  while i < N invariant 0 <= i {
     seed = next(seed)
     msg[i] = u8(seed & 255)
     i += 1
   }
   var r = 0
   var acc = 0
-  while r < ROUNDS {
+  while r < ROUNDS invariant 0 <= r && r <= ROUNDS {
     sha256(N - r)
     acc = acc ^ ((h[0] << 32) | h[1])
     msg[r] = u8(h[7] & 255)
