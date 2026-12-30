@@ -59,9 +59,10 @@ for t in "$S"/tests/*.rul; do
     *)
       "$NODE" "$S/run.js" "$d/p.wasm" -- $args < "$stdin" > "$d/node.out" 2> "$d/nerr"; got=$?
       want=$(cat "$G/$name.exit")
-      # a trap (70 to 77) says on stderr which one it is, with the line that the native binary writes
+      # a trap (70 to 77) says on stderr which one it is, with the line that the native binary writes when it
+      # keeps the run-time checks (x64 --checks; without it x86-64 code has none)
       case $got in 7[0-7])
-        "$B/x64" < "$d/p.vrl" > "$d/native" && chmod +x "$d/native" && "$d/native" $args < "$stdin" > /dev/null 2> "$d/nat.err"
+        "$B/x64" --checks < "$d/p.vrl" > "$d/native" && chmod +x "$d/native" && "$d/native" $args < "$stdin" > /dev/null 2> "$d/nat.err"
         if ! grep -q "^trap $got: " "$d/nerr" || ! cmp -s "$d/nat.err" "$d/nerr"; then
           diff=$((diff+1)); echo "DIFF $name: no line of trap $got: $(head -n 1 "$d/nerr")"; continue
         fi
