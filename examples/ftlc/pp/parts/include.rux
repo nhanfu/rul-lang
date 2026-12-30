@@ -143,6 +143,10 @@ fn do_include() -> i64 {
     skip_line()
     return include_file(toff(t) + 1, tlen(t) - 2, 1)
   }
+  if kind(t) == K_ID {
+    src_back()
+    return include_expanded()
+  }
   if is_punc(t, "W_LT.off", "W_LT.len") == 1 || (tlen(t) == 2 && tch(toff(t)) == 60) {
     var e = line_next()
     while 0 <= e && is_punc(e, "W_GT.off", "W_GT.len") == 0 {
@@ -153,6 +157,42 @@ fn do_include() -> i64 {
     }
     skip_line()
     return include_file(toff(t) + 1, toff(e) - toff(t) - 1, 0)
+  }
+  die("E_DIR.off", "E_DIR.len")
+  return 0
+}
+
+# #include NAME with a macro: the rest of the line is expanded; a string, or the tokens of <...>
+fn include_expanded() -> i64 {
+  let h = expand_line()
+  let cnt = g[G_NSEQ] - h
+  if cnt < 1 {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  let t0 = seq_at(h)
+  if kind(t0) == K_STR {
+    g[G_NSEQ] = h
+    return include_file(toff(t0) + 1, tlen(t0) - 2, 1)
+  }
+  if is_punc(t0, "W_LT.off", "W_LT.len") == 1 {
+    let s = g[G_NTEXT]
+    var k = h + 1
+    var closed = 0
+    while k < g[G_NSEQ] && k < h + 4096 && closed == 0 {
+      let u = seq_at(k)
+      if is_punc(u, "W_GT.off", "W_GT.len") == 1 {
+        closed = 1
+      } else {
+        copy_text(toff(u), tlen(u))
+      }
+      k += 1
+    }
+    let n = g[G_NTEXT] - s
+    g[G_NSEQ] = h
+    if closed == 0 {
+      die("E_DIR.off", "E_DIR.len")
+    }
+    return include_file(s, n, 0)
   }
   die("E_DIR.off", "E_DIR.len")
   return 0
@@ -467,6 +507,64 @@ fn do_marker(t: i64) -> i64 {
   return 0
 }
 
+# the name of the macro in push_macro("NAME") or pop_macro("NAME"), as a packed span of the text
+fn pragma_name() -> i64 {
+  let open = line_next()
+  let s = line_next()
+  if open < 0 || s < 0 || kind(s) != K_STR || is_punc(open, "W_LP.off", "W_LP.len") == 0 {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  return (toff(s) + 1) * 65536 + tlen(s) - 2
+}
+
+# #pragma push_macro("NAME"): the macro NAME as it is now (its index, -1 when it is not defined) is kept
+fn macro_push() -> i64 {
+  let a = pragma_name()
+  let off = a / 65536
+  let n = a % 65536
+  let idx = lookup(off, n)
+  let k = g[G_NPM]
+  if 0 <= k && k < 1024 {
+    let s0 = g[G_NTEXT]
+    copy_text(off, n)
+    pmac[2 * k] = s0 * 65536 + n
+    pmac[2 * k + 1] = idx
+    g[G_NPM] = k + 1
+  } else {
+    die("E_DEEP.off", "E_DEEP.len")
+  }
+  return 0
+}
+
+# #pragma pop_macro("NAME"): the last kept state of NAME comes back; a kept state is used once (-2 after)
+fn macro_pop() -> i64 {
+  let a = pragma_name()
+  let off = a / 65536
+  let n = a % 65536
+  var k = g[G_NPM] - 1
+  var found = 0 - 1
+  while 0 <= k && k < 1024 && found < 0 {
+    if 0 <= k && k < 1024 {
+      let e = pmac[2 * k]
+      if pmac[2 * k + 1] != 0 - 2 && text_eq(e / 65536, e % 65536, off, n) == 1 {
+        found = k
+      }
+    }
+    k -= 1
+  }
+  if 0 <= found && found < 1024 {
+    let idx = pmac[2 * found + 1]
+    pmac[2 * found + 1] = 0 - 2
+    mk_key(off, n)
+    if idx < 0 {
+      smap::put(macros, key, 0)
+    } else {
+      smap::put(macros, key, idx + 1)
+    }
+  }
+  return 0
+}
+
 fn do_pragma(hash: i64) -> i64 {
   var t = line_next()
   if t < 0 {
@@ -478,6 +576,16 @@ fn do_pragma(hash: i64) -> i64 {
       path_key(inc[d].poff, inc[d].plen)
       smap::put(once, key, 1)
     }
+    skip_line()
+    return 0 - 1
+  }
+  if tok_is(t, "W_PUSHM.off", "W_PUSHM.len") == 1 {
+    macro_push()
+    skip_line()
+    return 0 - 1
+  }
+  if tok_is(t, "W_POPM.off", "W_POPM.len") == 1 {
+    macro_pop()
     skip_line()
     return 0 - 1
   }
@@ -551,6 +659,8 @@ fn directive() -> i64 {
     g[G_NEXT] = 1
     do_include()
     g[G_NEXT] = 0
+  } else if tok_is(d, "W_IDENT.off", "W_IDENT.len") == 1 {
+    skip_line()
   } else if tok_is(d, "W_PRAGMA.off", "W_PRAGMA.len") == 1 {
     return do_pragma(hash)
   } else if tok_is(d, "W_LINE.off", "W_LINE.len") == 1 {
