@@ -1,0 +1,178 @@
+# gpu_min and gpu_max: the smallest and largest value of a gpu array, on the simulator and on the adapter alike. Sizes
+# around the block boundaries, the extremes at the first, a middle and the last element, and the error branches.
+cap auto
+
+arena xs: f32 on gpu slot 0 min 0 max 1000000
+arena host: f32 slot 2 min 0 max 1000000
+arena out: f32 slot 4 len 1
+arena opt: f32 slot 5 min 0 max 4
+
+arena txt: u8 slot 20 len 262144
+arena pos: i64 slot 21 len 1
+
+fn put(c: i64) -> i64 {
+  let n = pos[0]
+  if 0 <= n && n < len(txt) {
+    txt[n] = truncate_u8(c)
+    pos[0] = n + 1
+  }
+  return 0
+}
+
+fn num(v: i64) -> i64 {
+  put(32)
+  var x = v
+  if x < 0 {
+    put(45)
+    x = 0 - x
+  }
+  if x < 0 { return 0 }
+  var d = 1
+  var k = 0
+  while k < 19 @bound(19) {
+    if 0 < d && d <= x / 10 { d = d * 10 }
+    k += 1
+  }
+  var j = 0
+  while j < 19 @bound(19) {
+    if 0 < d {
+      let q = x / d % 10
+      if 0 <= q && q <= 9 { put(48 + q) }
+      d = d / 10
+    }
+    j += 1
+  }
+  return 0
+}
+
+# an f32 in the printed output: its digits and an f, so the check of the gpu gate gives it a tolerance
+fn numf(v: i64) -> i64 {
+  num(v)
+  put(102)
+  return 0
+}
+
+fn word(a: i64, b: i64, c: i64) -> i64 {
+  put(a)
+  put(b)
+  if 0 <= c { put(c) }
+  return 0
+}
+
+fn flush() -> i64 {
+  let n = pos[0]
+  if 0 <= n && n <= len(txt) {
+    sys_write(1, txt, 0, n)
+  }
+  pos[0] = 0
+  return 0
+}
+
+fn line(a: i64, b: i64, c: i64) -> i64 {
+  put(a)
+  put(b)
+  put(c)
+  return 0
+}
+
+# value(k): many equal values between the extremes
+fn value(k: i64) -> f32 requires 0 <= k && k <= 1000000 {
+  return f32(f64(k * 7919 % 1009 - 504)) * f32(0.25)
+}
+
+# one(g, n, p, q): n elements with 1000.5 at p and -1000.5 at q; print min and max, and compare them with a CPU loop
+fn one(g: i64, n: i64, p: i64, q: i64) -> i64 requires 0 < n && n <= 1000000 {
+  let have = len(host)
+  if have < n && have + (n - have) <= 1000000 {
+    grow(host, n - have)
+  }
+  var k = 0
+  while k < n @bound(1000000) invariant 0 <= k {
+    var v = value(k)
+    if k == p { v = f32(1000.5) }
+    if k == q { v = f32(-1000.5) }
+    if k < len(host) { host[k] = v }
+    k += 1
+  }
+  var lo = f32(0.0)
+  var hi = f32(0.0)
+  var j = 0
+  while j < n @bound(1000000) invariant 0 <= j {
+    if j < len(host) {
+      if j == 0 {
+        lo = host[j]
+        hi = host[j]
+      }
+      if host[j] < lo { lo = host[j] }
+      if hi < host[j] { hi = host[j] }
+    }
+    j += 1
+  }
+  let a = gpu_upload(g, xs, host)
+  switch a {
+    SysResult.Ok(v1) => { }
+    SysResult.Err(e1) => { sys_exit(3) }
+  }
+  let b = gpu_min(g, out, xs)
+  switch b {
+    SysResult.Ok(v2) => { if v2 != n { sys_exit(4) } }
+    SysResult.Err(e2) => { sys_exit(5) }
+  }
+  if out[0] != lo { sys_exit(6) }
+  line(109, 105, 110)
+  num(n)
+  numf(i64_sat(f64(out[0]) * 65536.0))
+  put(10)
+  let c = gpu_max(g, out, xs)
+  switch c {
+    SysResult.Ok(v3) => { if v3 != n { sys_exit(7) } }
+    SysResult.Err(e3) => { sys_exit(8) }
+  }
+  if out[0] != hi { sys_exit(9) }
+  line(109, 97, 120)
+  num(n)
+  numf(i64_sat(f64(out[0]) * 65536.0))
+  put(10)
+  flush()
+  return 0
+}
+
+entry fn main() -> i64 {
+  var g = 0
+  let o = gpu_open()
+  switch o {
+    SysResult.Ok(h) => { g = h }
+    SysResult.Err(e0) => { sys_exit(2) }
+  }
+  # an empty array has no smallest value: -22, and the destination is not touched
+  let a = gpu_min(g, opt, xs)
+  switch a {
+    SysResult.Ok(v1) => { sys_exit(10) }
+    SysResult.Err(e1) => { if e1 != -22 { sys_exit(11) } }
+  }
+  let b = gpu_max(g, opt, xs)
+  switch b {
+    SysResult.Ok(v2) => { sys_exit(12) }
+    SysResult.Err(e2) => { if e2 != -22 { sys_exit(13) } }
+  }
+  if len(opt) != 0 { sys_exit(14) }
+  let c = gpu_min(g + 7, out, xs)
+  switch c {
+    SysResult.Ok(v3) => { sys_exit(15) }
+    SysResult.Err(e3) => { if e3 != -9 { sys_exit(16) } }
+  }
+  one(g, 1, 0, 1)
+  one(g, 2, 0, 1)
+  one(g, 63, 62, 0)
+  one(g, 64, 0, 63)
+  one(g, 65, 64, 32)
+  one(g, 4095, 2000, 4094)
+  one(g, 4096, 4095, 0)
+  one(g, 4097, 63, 64)
+  one(g, 262145, 262144, 131072)
+  one(g, 1000000, 500000, 999999)
+  one(g, 1000000, -1, -1)
+  gpu_close(g)
+  sys_exit(0)
+  return 0
+}

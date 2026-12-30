@@ -1,0 +1,113 @@
+# rux/rx/gputext.rux: the text the GPU pass adds to a program (doc/design/gpu-rux.md): pieces of source written after
+# the end of the file and lexed as tokens, and the small helpers that both rux/rx/gpu.rux and rux/rx/gpustruct.rux use.
+
+use rx.defs
+use rx.base
+use rx.tst
+use rx.gpud
+use rx.wgsl
+
+data d0 {
+K_G_BIG = "the text added for the GPU does not fit"
+K_F_US = "_"
+K_N_WG = "__gpu_wg_"
+K_X_CHECK = "let __gpu_f = __gpu_fault() if __gpu_f < 0 { return SysResult.Err(__gpu_f) } "
+}
+
+# open(): start a piece of text after the end of the source; close(ln) lexes it as tokens of line ln
+fn open(r_src: arena u8, r_ob: arena i64, r_mod: arena i64) -> i64 {
+  let p = r_mod[defs::M_END]
+  r_src[p] = u8(32)
+  r_ob[gpud::HANDLE] = p
+  r_ob[gpud::BUILD] = p + 1
+  return 0
+}
+
+fn add(r_src: arena u8, r_ob: arena i64, c: i64) -> i64 {
+  let q = r_ob[gpud::BUILD]
+  if q < defs::SRC_CAP - 4 {
+    r_src[q] = truncate_u8(c)
+    r_ob[gpud::BUILD] = q + 1
+  }
+  return 0
+}
+
+fn s(r_src: arena u8, r_ob: arena i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    add(r_src, r_ob, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn tx(r_src: arena u8, r_toks: arena i64, r_ob: arena i64, t: i64) -> i64 {
+  var i = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  loop {
+    break if !(i < e)
+    add(r_src, r_ob, i64(r_src[i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn num(r_src: arena u8, r_ob: arena i64, v: i64) -> i64 {
+  var d = 1
+  loop {
+    break if v / d < 10
+    d = d * 10
+  }
+  loop {
+    break if d == 0
+    add(r_src, r_ob, 48 + (v / d) % 10)
+    d = d / 10
+  }
+  return 0
+}
+
+fn shut(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ln: i64) -> i64 {
+  let p = r_ob[gpud::HANDLE]
+  let q = r_ob[gpud::BUILD]
+  if !(q < defs::SRC_CAP - 4) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_G_BIG.off", "K_G_BIG.len")
+  }
+  r_mod[defs::M_END] = q
+  tst::lex_at(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, q, ln)
+  return 0
+}
+
+fn syn(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, off: i64, len: i64, ln: i64) -> i64 {
+  open(r_src, r_ob, r_mod)
+  s(r_src, r_ob, off, len)
+  shut(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln)
+  return 0
+}
+
+fn is_w(r_src: arena u8, r_toks: arena i64, t: i64, off: i64, len: i64) -> i64 {
+  if wgsl::tk(r_toks, t) != defs::T_IDENT {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, off, len)
+}
+fn fail(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64, off: i64, len: i64) -> i64 {
+  base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, off, len)
+  return 0
+}
+# wg_name(k, w): the region of the simulator for workgroup array w of kernel k, in the open piece of text
+fn wg_name(r_src: arena u8, r_toks: arena i64, r_ob: arena i64, w: i64) -> i64 {
+  s(r_src, r_ob, "K_N_WG.off", "K_N_WG.len")
+  num(r_src, r_ob, r_ob[gpud::WG + 8 * w])
+  s(r_src, r_ob, "K_F_US.off", "K_F_US.len")
+  tx(r_src, r_toks, r_ob, r_ob[gpud::WG + 8 * w + 1])
+  add(r_src, r_ob, 32)
+  return 0
+}
+# fault(): in the open piece of text, the check of an injected failure, on the simulator only
+fn fault(r_src: arena u8, r_ob: arena i64) -> i64 {
+  if 0 < r_ob[gpud::FAIL_AT] && r_ob[gpud::HOST] != 1 {
+    s(r_src, r_ob, "K_X_CHECK.off", "K_X_CHECK.len")
+  }
+  return 0
+}

@@ -1,0 +1,141 @@
+# fma: a * b + c with a product that needs 24 bits more than an f32 holds. With the product rounded (what the simulator
+# does, and what the Vulkan path does: SPIR-V NoContraction) the result is 2^-11 exactly; fused into one FMA it is
+# 2^-11 + 2^-24. The kernel scales the result by 2^20 so the difference shows at the print scale (times 65536).
+# The WGSL path cannot promise the unfused result (WGSL has no NoContraction; a driver may fuse), so its comparison
+# is skipped here; the SPIR-V path is compared with the simulator as usual.
+# wgsl-skip: WGSL has no NoContraction, so a driver may fuse a*b + c into an FMA
+cap auto
+
+arena xs: f32 on gpu slot 0 len 4
+arena host: f32 slot 1 len 4
+arena res: f32 on gpu slot 2 len 1
+arena out: f32 slot 3 len 1
+
+gpu kernel fn fma1() {
+  let i = gpu_id()
+  if i < len(res) {
+    res[i] = (xs[0] * xs[1] + xs[2]) * f32(1048576.0)
+  }
+}
+
+
+# ---- printing, for rux/check_gpu.sh: `run KERNEL COUNT PARAMS`, `in ARRAY ..`, `out ARRAY ..`; an f32 is printed times 65536 and an f
+arena txt: u8 slot 20 len 262144
+arena pos: i64 slot 21 len 1
+
+fn put(c: i64) -> i64 {
+  let n = pos[0]
+  if 0 <= n && n < len(txt) {
+    txt[n] = truncate_u8(c)
+    pos[0] = n + 1
+  }
+  return 0
+}
+
+fn num(v: i64) -> i64 {
+  put(32)
+  var x = v
+  if x < 0 {
+    put(45)
+    x = 0 - x
+  }
+  if x < 0 { return 0 }
+  var d = 1
+  var k = 0
+  while k < 19 @bound(19) {
+    if 0 < d && d <= x / 10 { d = d * 10 }
+    k += 1
+  }
+  var j = 0
+  while j < 19 @bound(19) {
+    if 0 < d {
+      let q = x / d % 10
+      if 0 <= q && q <= 9 { put(48 + q) }
+      d = d / 10
+    }
+    j += 1
+  }
+  return 0
+}
+
+fn numf(v: i64) -> i64 {
+  num(v)
+  put(102)
+  return 0
+}
+
+fn word(a: i64, b: i64, c: i64) -> i64 {
+  put(a)
+  put(b)
+  if 0 <= c { put(c) }
+  return 0
+}
+
+fn flush() -> i64 {
+  let n = pos[0]
+  if 0 <= n && n <= len(txt) {
+    sys_write(1, txt, 0, n)
+  }
+  pos[0] = 0
+  return 0
+}
+
+entry fn main() -> i64 {
+  host[0] = f32(1.000244140625)
+  host[1] = f32(1.000244140625)
+  host[2] = f32(-1.0)
+  let o = gpu_open()
+  var g = 0
+  switch o {
+    SysResult.Ok(h) => { g = h }
+    SysResult.Err(e) => { sys_exit(2) }
+  }
+  let r3 = gpu_upload(g, xs, host)
+  switch r3 {
+    SysResult.Ok(v3) => { }
+    SysResult.Err(e3) => { sys_exit(3) }
+  }
+  let r4 = gpu_run(g, fma1, 1)
+  switch r4 {
+    SysResult.Ok(v4) => { }
+    SysResult.Err(e4) => { sys_exit(4) }
+  }
+  let r5 = gpu_download(g, out, res)
+  switch r5 {
+    SysResult.Ok(v5) => { }
+    SysResult.Err(e5) => { sys_exit(5) }
+  }
+  word(114, 117, 110)
+  put(32)
+  put(102)
+  put(109)
+  put(97)
+  num(1)
+  num(0)
+  put(10)
+  word(105, 110, -1)
+  put(32)
+  put(120)
+  put(115)
+  var k_in = 0
+  while k_in < 4 @bound(4) invariant 0 <= k_in {
+    if k_in < len(host) { numf(i64_sat(f64(host[k_in]) * 65536.0)) }
+    k_in += 1
+  }
+  put(10)
+  word(111, 117, 116)
+  put(32)
+  put(114)
+  put(101)
+  put(115)
+  var k_out = 0
+  while k_out < 1 @bound(1) invariant 0 <= k_out {
+    if k_out < len(out) { numf(i64_sat(f64(out[k_out]) * 65536.0)) }
+    k_out += 1
+  }
+  put(10)
+  gpu_close(g)
+  flush()
+  sys_exit(0)
+  return 0
+}

@@ -98,11 +98,18 @@ else
 fi
 cat > "$O/ruxc" <<'SH'
 #!/bin/sh
-# ruxc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# ruxc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--spirv=FILE] [--gpu=wgpu|vulkan] [--gpu-order=..] [--gpu-fail=..] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --ir writes the verified image to out instead, for another backend (rux/wasm).
 # --dev is for quick edit loops: no obligations and no kernel check, and a warning that the program is not proved.
+# --wgsl=FILE also writes the WGSL of the gpu kernels of a .rux program, only when the program is proved;
+# --spirv=FILE writes their SPIR-V module for Vulkan the same way.
+# --gpu-order=reverse|interleave runs the simulator's invocations in another order; --gpu-fail=noadapter|lost@N|oom@N
+# makes gpu_open fail, or the Nth GPU operation (and, for lost, every later one), to test the Err branches.
+# --gpu=wgpu builds gpu_open and the other calls against librux_gpu.so (rux/gpu/host) instead of the CPU simulator;
+# the program must be proved, and it needs that library at run time (LD_LIBRARY_PATH). --gpu=vulkan is the same with the
+# kernels as SPIR-V, run directly on Vulkan by the librux_gpu.so of rux/gpu/host/build_vk.sh.
 # For a .rux file a verifier error `node #N` is reported as `prog.rux:LINE: ...`, using the `# prog.rux:LINE`
 # comments that rux writes before each statement.
 set -e
@@ -116,16 +123,20 @@ SH=
 NK=
 DEV=
 AU=
+WG=
+SPV=
+GPU=
+SIM=
 IR=
 L=
 NL='
 '
-rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
+rux() { (IFS=$NL; set -f; exec "$D/rux" "$@" $GPU $SIM $L "--lib=$D/../../stdlib" "--lib=$D/../rux" "--lib=$D/../.."); }
 sum() { sha256sum | cut -c1-64; }
 key() {
   rux "$1" $MK --units "--lib=$2" < "$3" > "$P.d" 2> /dev/null || return 1
   ! grep -q '^package ' "$P.d" || return 1
-  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2"; cat "$P.d"
+  { printf '%s\n' "$RH" "$D" "$L" "$1" "$2" "$GPU" "$SIM"; cat "$P.d"
     { printf '%s\n' "$3"; sed 's/^[^ ]* //' "$P.d"; } | tr '\n' '\0' | xargs -0 sha256sum || echo failed; } > "$P.k"
   ! grep -qx failed "$P.k" || return 1
   sum < "$P.k"
@@ -204,6 +215,11 @@ while :; do
     --no-kernel) NK=1; shift ;;
     --dev) NK=1; DEV=1; shift ;;
     --allow-unverified) AU=1; shift ;;
+    --wgsl=*) WG=${1#--wgsl=}; shift ;;
+    --spirv=*) SPV=${1#--spirv=}; shift ;;
+    --gpu=wgpu|--gpu=vulkan) GPU=$1; shift ;;
+    --gpu-order=reverse|--gpu-order=interleave|--gpu-fail=noadapter|--gpu-fail=lost@[1-9]*|--gpu-fail=oom@[1-9]*) SIM="$SIM${SIM:+$NL}$1"; shift ;;
+    --gpu-order=*|--gpu-fail=*) echo "ruxc: unknown $1 (--gpu-order=reverse|interleave, --gpu-fail=noadapter|lost@N|oom@N)" >&2; exit 1 ;;
     --ir) IR=1; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
@@ -327,8 +343,18 @@ if [ -n "$NV" ]; then
   echo "ruxc: warning: NOT VERIFIED: $1: $NV" >&2
 fi
 if [ -n "$IR" ]; then cat "$V" > "$2"; exit 0; fi
+if [ -n "$GPU" ] && [ -n "$SIM" ]; then
+  echo "ruxc: --gpu-order and --gpu-fail are for the CPU simulator, not $GPU" >&2
+  exit 1
+fi
+if [ -n "$WG$SPV$GPU" ] && [ -z "$PR" ]; then
+  echo "ruxc: --wgsl, --spirv and --gpu need a proved .rux program: the GPU does not check an index" >&2
+  exit 1
+fi
 "$D/x64" $SH < "$V" > "$2"
 chmod +x "$2"
+if [ -n "$WG" ]; then rux "$1" --wgsl < "$1" > "$WG" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
+if [ -n "$SPV" ]; then rux "$1" --spirv < "$1" > "$SPV" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
 SH
 cp "$S/verr_rux.sed" "$S/verr_rux_fn.awk" "$O/"
 chmod +x "$O/ruxc"
