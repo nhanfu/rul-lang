@@ -70,7 +70,7 @@ K_S765 = "FfiCall byte count bytes(k) is negative or larger than the length of b
 # be passed directly as an FfiCall argument)
 fn opnd(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, r_ffi1: arena i64, raw: i64) -> i64 {
   let a = tabs::opnd_raw(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, raw)
-  if 0 < tabs::ffi_flag(r_ffi1, a) {
+  if 0 < tabs::ffi_flag(r_msg, r_globals, r_ffi1, a) {
     errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S143.off", "K_S143.len")
   }
   return a
@@ -78,17 +78,17 @@ fn opnd(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena 
 
 # m_shape(i) / m_orgr(i): shape code of node `i` (0 scalar, n + 1 for n elements) and its origin
 # arena + 1 (0 none), from region 14
-fn m_shape(r_shape: arena i64, i: i64) -> i64 {
-  return r_shape[i * 2]
+fn m_shape(r_msg: arena u8, r_globals: arena i64, r_shape: arena i64, i: i64) -> i64 {
+  return out::aget(r_msg, r_globals, 14, r_shape, i * 2)
 }
 
-fn m_orgr(r_shape: arena i64, p0: i64) -> i64 {
-  return r_shape[(p0 * 2) + 1]
+fn m_orgr(r_msg: arena u8, r_globals: arena i64, r_shape: arena i64, p0: i64) -> i64 {
+  return out::aget(r_msg, r_globals, 14, r_shape, (p0 * 2) + 1)
 }
 
 # scalar_only(a): operand `a` must be a scalar; other shapes are not in the ported core
 fn scalar_only(r_msg: arena u8, r_globals: arena i64, r_shape: arena i64, a: i64) -> i64 {
-  if 0 < m_shape(r_shape, a) {
+  if 0 < m_shape(r_msg, r_globals, r_shape, a) {
     out::unsup(r_msg, r_globals, "K_S144.off", "K_S144.len", -1)
   }
   return 0
@@ -192,13 +192,13 @@ fn gv(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i6
 fn ge(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_linkmeta: arena i64, r_shape: arena i64, r_ffi0: arena i64, r_ffi1: arena i64, raw: i64) -> i64 {
   let a = opnd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, raw)
   scalar_only(r_msg, r_globals, r_shape, a)
-  return tabs::m_elem(r_meta, a)
+  return tabs::m_elem(r_msg, r_globals, r_meta, a)
 }
 
 # gx(raw, e): operand `raw` must have element type `e`; returns its absolute index
 fn gx(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_linkmeta: arena i64, r_shape: arena i64, r_ffi0: arena i64, r_ffi1: arena i64, raw: i64, p1: i64) -> i64 {
   let a = opnd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, raw)
-  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_meta, a), p1)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_msg, r_globals, r_meta, a), p1)
   scalar_only(r_msg, r_globals, r_shape, a)
   return a
 }
@@ -217,7 +217,7 @@ fn reach(r_globals: arena i64) -> i64 {
 # rdecl(slot): the region slot must be declared; returns the slot
 fn rdecl(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, slot: i64) -> i64 {
   if slot < 64 {
-    if errs::rd_get(r_regdecl, slot, 0) == 1 {
+    if errs::rd_get(r_msg, r_globals, r_regdecl, slot, 0) == 1 {
       return slot
     }
   }
@@ -229,7 +229,7 @@ fn rdecl(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_regdecl: ar
 fn foot(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, slot: i64) -> i64 {
   let cf = r_globals[defs::G_CURF]
   if 0 < cf {
-    let dom = errs::fn_get(r_funcs, cf - 1, defs::FN_DOM)
+    let dom = errs::fn_get(r_msg, r_globals, r_funcs, cf - 1, defs::FN_DOM)
     if (dom & errs::bit(slot)) == 0 {
       errs::e_slot(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), 5, slot)
     }
@@ -272,81 +272,92 @@ fn rmut(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: ar
 }
 
 # scope_push(i): record value node `i` in the innermost open block
-fn scope_push(r_globals: arena i64, r_scope: arena i64, i: i64) -> i64 {
+fn scope_push(r_msg: arena u8, r_globals: arena i64, r_scope: arena i64, i: i64) -> i64 {
   if r_globals[defs::G_CSP] == 0 {
     return 0
   }
   let s = r_globals[G_SSP]
-  r_scope[s] = i
+  out::aset(r_msg, r_globals, 4, r_scope, s, i)
   r_globals[G_SSP] = s + 1
   return 0
 }
 
 # seal(t): hide the values defined in frame `t` since it opened (or since its Else)
-fn seal(r_globals: arena i64, r_meta: arena i64, r_scope: arena i64, r_ctl: arena i64, t: i64) -> i64 {
+fn seal(r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_scope: arena i64, r_ctl: arena i64, t: i64) -> i64 {
   var j = 0
-  j = errs::cf_get(r_ctl, t, "F_SCOPE")
+  j = errs::cf_get(r_msg, r_globals, r_ctl, t, "F_SCOPE")
   let end = r_globals[G_SSP]
   loop {
     break if !(j < end)
-    let i = r_scope[j]
-    errs::m_set_flags(r_meta, i, errs::m_flags(r_meta, i) & (-9))
+    let i = out::aget(r_msg, r_globals, 4, r_scope, j)
+    errs::m_set_flags(r_msg, r_globals, r_meta, i, errs::m_flags(r_msg, r_globals, r_meta, i) & (-9))
     j = j + 1
   }
-  r_globals[G_SSP] = errs::cf_get(r_ctl, t, "F_SCOPE")
+  r_globals[G_SSP] = errs::cf_get(r_msg, r_globals, r_ctl, t, "F_SCOPE")
   return 0
 }
 
 # push_frame(kind): open a control frame at the current node; returns its stack index
-fn push_frame(r_globals: arena i64, r_ctl: arena i64, r_arenaver: arena i64, kind: i64) -> i64 {
+fn push_frame(r_msg: arena u8, r_globals: arena i64, r_ctl: arena i64, r_arenaver: arena i64, kind: i64) -> i64 {
   let t = r_globals[defs::G_CSP]
   let need = t + 1
   let words = need * defs::F_SIZE
   if len(r_ctl) < words {
-    grow(r_ctl, defs::F_SIZE)
+    let g_ctl = defs::F_SIZE
+    if g_ctl < 0 {
+      out::ogrow(r_msg, r_globals, 5, g_ctl, 1048576)
+      sys_exit(1)
+    } else {
+      if len(r_ctl) > 1048576 - g_ctl {
+        out::ogrow(r_msg, r_globals, 5, len(r_ctl) + g_ctl, 1048576)
+        sys_exit(1)
+      } else {
+        grow(r_ctl, g_ctl)
+      }
+    }
   }
   let n = tabs::node(r_globals)
-  errs::cf_set(r_ctl, t, defs::F_KIND, kind)
-  errs::cf_set(r_ctl, t, defs::F_HDR, n)
-  errs::cf_set(r_ctl, t, defs::F_RES, 0)
-  errs::cf_set(r_ctl, t, defs::F_RLANE, 0)
-  errs::cf_set(r_ctl, t, defs::F_EINIT, r_globals[defs::G_LINIT])
-  errs::cf_set(r_ctl, t, defs::F_EREACH, r_globals[defs::G_REACH])
-  errs::cf_set(r_ctl, t, defs::F_EOWN, r_globals[defs::G_ROWN])
-  errs::cf_set(r_ctl, t, defs::F_ELEASE, r_globals[defs::G_RLEASE])
-  errs::cf_set(r_ctl, t, defs::F_BRJOIN, 0)
-  errs::cf_set(r_ctl, t, defs::F_HASEXIT, 0)
-  errs::cf_set(r_ctl, t, defs::F_XINIT, 0)
-  errs::cf_set(r_ctl, t, defs::F_XOWN, 0)
-  errs::cf_set(r_ctl, t, defs::F_XLEASE, 0)
-  errs::cf_set(r_ctl, t, defs::F_PREVLOOP, r_globals[defs::G_INLOOP])
-  errs::cf_set(r_ctl, t, "F_SCOPE", r_globals[G_SSP])
-  errs::cf_set(r_ctl, t, defs::F_LOOPB, 0)
-  errs::cf_set(r_ctl, t, defs::F_DA, 0)
-  errs::cf_set(r_ctl, t, defs::F_DX, 0)
-  cost_open(r_globals, r_ctl, t, kind)
-  ar_save(r_globals, r_arenaver, t, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_KIND, kind)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_HDR, n)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_RES, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_RLANE, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_EINIT, r_globals[defs::G_LINIT])
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_EREACH, r_globals[defs::G_REACH])
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_EOWN, r_globals[defs::G_ROWN])
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_ELEASE, r_globals[defs::G_RLEASE])
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_BRJOIN, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_HASEXIT, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XINIT, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XOWN, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XLEASE, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_PREVLOOP, r_globals[defs::G_INLOOP])
+  errs::cf_set(r_msg, r_globals, r_ctl, t, "F_SCOPE", r_globals[G_SSP])
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_LOOPB, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_DA, 0)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_DX, 0)
+  cost_open(r_msg, r_globals, r_ctl, t, kind)
+  ar_save(r_msg, r_globals, r_arenaver, t, 0)
   r_globals[defs::G_CSP] = need
   return t
 }
 
 # join(t, init, own, lease): `join_control_exit` of frame `t` with the given state
 fn join(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, r_arenaver: arena i64, t: i64, init: i64, own: i64, p3: i64) -> i64 {
-  if 0 < errs::cf_get(r_ctl, t, defs::F_DA) {
+  if 0 < errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_DA) {
     join_delta(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t, init, own, p3)
     return 0
   }
-  if errs::cf_get(r_ctl, t, defs::F_HASEXIT) == 0 {
-    errs::cf_set(r_ctl, t, defs::F_HASEXIT, 1)
-    errs::cf_set(r_ctl, t, defs::F_XINIT, init)
-    errs::cf_set(r_ctl, t, defs::F_XOWN, own)
-    errs::cf_set(r_ctl, t, defs::F_XLEASE, p3)
-    ar_save(r_globals, r_arenaver, t, 64)
+  if errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_HASEXIT) == 0 {
+    errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_HASEXIT, 1)
+    errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XINIT, init)
+    errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XOWN, own)
+    errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XLEASE, p3)
+    ar_save(r_msg, r_globals, r_arenaver, t, 64)
     return 0
   }
-  errs::cf_set(r_ctl, t, defs::F_XINIT, errs::cf_get(r_ctl, t, defs::F_XINIT) & init)
-  let xo = errs::cf_get(r_ctl, t, defs::F_XOWN)
-  let xl = errs::cf_get(r_ctl, t, defs::F_XLEASE)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XINIT, errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_XINIT) & init)
+  let xo = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_XOWN)
+  let xl = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_XLEASE)
   let so = xo == own
   if !(so && (xl == p3)) {
     r_globals[defs::G_E1] = xo
@@ -365,24 +376,24 @@ fn join(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: arena i
 fn join_delta(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, r_arenaver: arena i64, t: i64, init: i64, own: i64, p3: i64) -> i64 {
   var i = 0
   var w = 0
-  let aid = errs::cf_get(r_ctl, t, defs::F_DA) - 1
-  let dx = errs::cf_get(r_ctl, t, defs::F_DX)
-  let has = errs::cf_get(r_ctl, t, defs::F_HASEXIT)
+  let aid = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_DA) - 1
+  let dx = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_DX)
+  let has = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_HASEXIT)
   let na = r_globals[defs::G_NA]
   let b0 = t * 128
   let hx = has == 1
   let eb = b0 + (i64(hx) * 64)
   # the arena of the delta first
-  let act = r_globals[aid + defs::G_AVER] & 65535
+  let act = out::aget(r_msg, r_globals, 2, r_globals, aid + defs::G_AVER) & 65535
   i = 0 + 0
   loop {
     break if !(i < na)
-    w = r_arenaver[eb + i]
+    w = out::aget(r_msg, r_globals, 20, r_arenaver, eb + i)
     let isd = i == aid
     if isd && (has == 0) {
       w = ((w >> 16) << 16) | dx
     }
-    let v = r_globals[i + defs::G_AVER]
+    let v = out::aget(r_msg, r_globals, 2, r_globals, i + defs::G_AVER)
     if !(v == w) {
       let n = tabs::node(r_globals)
       if !(act == dx) {
@@ -394,9 +405,9 @@ fn join_delta(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: a
     i = i + 1
   }
   if hx {
-    errs::cf_set(r_ctl, t, defs::F_XINIT, errs::cf_get(r_ctl, t, defs::F_XINIT) & init)
-    let xo = errs::cf_get(r_ctl, t, defs::F_XOWN)
-    let xl = errs::cf_get(r_ctl, t, defs::F_XLEASE)
+    errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XINIT, errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_XINIT) & init)
+    let xo = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_XOWN)
+    let xl = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_XLEASE)
     let so = xo == own
     if !(so && (xl == p3)) {
       r_globals[defs::G_E1] = xo
@@ -407,11 +418,11 @@ fn join_delta(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: a
     }
     return 0
   }
-  errs::cf_set(r_ctl, t, defs::F_HASEXIT, 1)
-  errs::cf_set(r_ctl, t, defs::F_XINIT, init)
-  errs::cf_set(r_ctl, t, defs::F_XOWN, own)
-  errs::cf_set(r_ctl, t, defs::F_XLEASE, p3)
-  ar_save(r_globals, r_arenaver, t, 64)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_HASEXIT, 1)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XINIT, init)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XOWN, own)
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_XLEASE, p3)
+  ar_save(r_msg, r_globals, r_arenaver, t, 64)
   return 0
 }
 
@@ -426,8 +437,8 @@ fn join_cur(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: are
 # loop_inv(t): the arena versions, then the region state, must match the loop entry of frame `t`
 fn loop_inv(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, r_arenaver: arena i64, t: i64) -> i64 {
   ar_check(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, r_arenaver, t, 0)
-  let eo = errs::cf_get(r_ctl, t, defs::F_EOWN)
-  let el = errs::cf_get(r_ctl, t, defs::F_ELEASE)
+  let eo = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_EOWN)
+  let el = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_ELEASE)
   let o = r_globals[defs::G_ROWN]
   let l = r_globals[defs::G_RLEASE]
   let so = eo == o
@@ -438,11 +449,11 @@ fn loop_inv(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: are
 }
 
 # restore(t): go back to the entry state of frame `t` (locals, regions)
-fn restore(r_globals: arena i64, r_ctl: arena i64, r_arenaver: arena i64, t: i64) -> i64 {
-  r_globals[defs::G_LINIT] = errs::cf_get(r_ctl, t, defs::F_EINIT)
-  r_globals[defs::G_ROWN] = errs::cf_get(r_ctl, t, defs::F_EOWN)
-  r_globals[defs::G_RLEASE] = errs::cf_get(r_ctl, t, defs::F_ELEASE)
-  ar_load(r_globals, r_arenaver, t, 0)
+fn restore(r_msg: arena u8, r_globals: arena i64, r_ctl: arena i64, r_arenaver: arena i64, t: i64) -> i64 {
+  r_globals[defs::G_LINIT] = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_EINIT)
+  r_globals[defs::G_ROWN] = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_EOWN)
+  r_globals[defs::G_RLEASE] = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_ELEASE)
+  ar_load(r_msg, r_globals, r_arenaver, t, 0)
   return 0
 }
 
@@ -451,8 +462,8 @@ fn post_check(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs:
   if reach(r_globals) == 0 {
     return 0
   }
-  let po = errs::fn_get(r_funcs, fid, defs::FN_POSTO)
-  let pl = errs::fn_get(r_funcs, fid, defs::FN_POSTL)
+  let po = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_POSTO)
+  let pl = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_POSTL)
   let o = r_globals[defs::G_ROWN]
   let l = r_globals[defs::G_RLEASE]
   let so = po == o
@@ -463,7 +474,7 @@ fn post_check(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs:
 }
 
 # ar_save(t, off): copy the live arena versions of frame `t` into its snapshot (off 0 entry, 64 exit)
-fn ar_save(r_globals: arena i64, r_arenaver: arena i64, t: i64, off: i64) -> i64 {
+fn ar_save(r_msg: arena u8, r_globals: arena i64, r_arenaver: arena i64, t: i64, off: i64) -> i64 {
   var i = 0
   let na = r_globals[defs::G_NA]
   if na == 0 {
@@ -473,26 +484,37 @@ fn ar_save(r_globals: arena i64, r_arenaver: arena i64, t: i64, off: i64) -> i64
   let need = b + 64
   let have = len(r_arenaver)
   if have < need {
-    grow(r_arenaver, need - have)
+    let g_arenaver = need - have
+    if g_arenaver < 0 {
+      out::ogrow(r_msg, r_globals, 20, g_arenaver, 4194304)
+      sys_exit(1)
+    } else {
+      if len(r_arenaver) > 4194304 - g_arenaver {
+        out::ogrow(r_msg, r_globals, 20, len(r_arenaver) + g_arenaver, 4194304)
+        sys_exit(1)
+      } else {
+        grow(r_arenaver, g_arenaver)
+      }
+    }
   }
   loop {
     break if !(i < na)
-    let v = r_globals[i + defs::G_AVER]
-    r_arenaver[b + i] = v
+    let v = out::aget(r_msg, r_globals, 2, r_globals, i + defs::G_AVER)
+    out::aset(r_msg, r_globals, 20, r_arenaver, b + i, v)
     i = i + 1
   }
   return 0
 }
 
 # ar_load(t, off): make the snapshot of frame `t` (off 0 entry, 64 exit) the live arena versions
-fn ar_load(r_globals: arena i64, r_arenaver: arena i64, t: i64, off: i64) -> i64 {
+fn ar_load(r_msg: arena u8, r_globals: arena i64, r_arenaver: arena i64, t: i64, off: i64) -> i64 {
   var i = 0
   let na = r_globals[defs::G_NA]
   let b = (t * 128) + off
   loop {
     break if !(i < na)
-    let v = r_arenaver[b + i]
-    r_globals[i + defs::G_AVER] = v
+    let v = out::aget(r_msg, r_globals, 20, r_arenaver, b + i)
+    out::aset(r_msg, r_globals, 2, r_globals, i + defs::G_AVER, v)
     i = i + 1
   }
   return 0
@@ -506,8 +528,8 @@ fn ar_check(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta
   let b = (t * 128) + off
   loop {
     break if !(i < na)
-    let w = r_arenaver[b + i]
-    let v = r_globals[i + defs::G_AVER]
+    let w = out::aget(r_msg, r_globals, 20, r_arenaver, b + i)
+    let v = out::aget(r_msg, r_globals, 2, r_globals, i + defs::G_AVER)
     if !(v == w) {
       let n = tabs::node(r_globals)
       let pv = v & 65535
@@ -532,7 +554,7 @@ fn chan(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: ar
   if !(s < 64) {
     errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_N_UCH.off", "K_N_UCH.len", s)
   }
-  if !(tabs::chan_get(r_chans, s, 0) == 1) {
+  if !(tabs::chan_get(r_msg, r_globals, r_chans, s, 0) == 1) {
     errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_N_UCH.off", "K_N_UCH.len", s)
   }
   return s
@@ -551,19 +573,19 @@ fn s_chsend(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: ar
   noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S154.off", "K_S154.len")
   tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
   let s = chan(r_image, r_msg, r_globals, r_linkmeta, r_chans, r_ffi0)
-  let ce = tabs::chan_get(r_chans, s, 2)
-  if tabs::chan_get(r_chans, s, 1) == 1 {
+  let ce = tabs::chan_get(r_msg, r_globals, r_chans, s, 2)
+  if tabs::chan_get(r_msg, r_globals, r_chans, s, 1) == 1 {
     let d = rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, inb(r_globals))
     foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, d)
-    if 0 < errs::rd_get(r_regdecl, d, 2) {
+    if 0 < errs::rd_get(r_msg, r_globals, r_regdecl, d, 2) {
       errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), d, "K_S155.off", "K_S155.len")
     }
-    if 0 < errs::rd_get(r_regdecl, d, 3) {
+    if 0 < errs::rd_get(r_msg, r_globals, r_regdecl, d, 3) {
       errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), d, "K_S156.off", "K_S156.len")
     }
-    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, d), ce)
-    let rm = errs::rd_max(r_regdecl, d)
-    if tabs::chan_get(r_chans, s, 4) < rm {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, d), ce)
+    let rm = errs::rd_max(r_msg, r_globals, r_regdecl, d)
+    if tabs::chan_get(r_msg, r_globals, r_chans, s, 4) < rm {
       errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), d, "K_S157.off", "K_S157.len")
     }
     if !(reach(r_globals) == 0) {
@@ -577,7 +599,7 @@ fn s_chsend(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: ar
       }
       if blk {
         r_globals[defs::G_ROWN] = o & (b ^ (-1))
-        bumpr(r_globals, r_ffi1, d)
+        bumpr(r_msg, r_globals, r_ffi1, d)
       }
     }
   } else {
@@ -600,19 +622,19 @@ fn s_chrecv(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: a
   noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S158.off", "K_S158.len")
   tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
   let s = chan(r_image, r_msg, r_globals, r_linkmeta, r_chans, r_ffi0)
-  let ce = tabs::chan_get(r_chans, s, 2)
-  if tabs::chan_get(r_chans, s, 1) == 1 {
+  let ce = tabs::chan_get(r_msg, r_globals, r_chans, s, 2)
+  if tabs::chan_get(r_msg, r_globals, r_chans, s, 1) == 1 {
     let d = rdecl(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0, inb(r_globals))
     foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, d)
-    if 0 < errs::rd_get(r_regdecl, d, 2) {
+    if 0 < errs::rd_get(r_msg, r_globals, r_regdecl, d, 2) {
       errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), d, "K_S159.off", "K_S159.len")
     }
-    if 0 < errs::rd_get(r_regdecl, d, 3) {
+    if 0 < errs::rd_get(r_msg, r_globals, r_regdecl, d, 3) {
       errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), d, "K_S160.off", "K_S160.len")
     }
-    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, d), ce)
-    let rm = errs::rd_max(r_regdecl, d)
-    if rm < tabs::chan_get(r_chans, s, 4) {
+    tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, d), ce)
+    let rm = errs::rd_max(r_msg, r_globals, r_regdecl, d)
+    if rm < tabs::chan_get(r_msg, r_globals, r_chans, s, 4) {
       errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), d, "K_S161.off", "K_S161.len")
     }
     if !(reach(r_globals) == 0) {
@@ -626,7 +648,7 @@ fn s_chrecv(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: a
         errs::ts4(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), 0, eo, el)
       }
       r_globals[defs::G_ROWN] = o | b
-      bumpr(r_globals, r_ffi1, d)
+      bumpr(r_msg, r_globals, r_ffi1, d)
     }
   } else {
     if 1 < w {
@@ -685,21 +707,21 @@ fn ffi_cap(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta:
 
 # bumpr(slot): bump the region epoch of `slot` when the point is reachable (every bump of
 # src/verifier.rs sits under `if state.reachable`)
-fn bumpr(r_globals: arena i64, r_ffi1: arena i64, slot: i64) -> i64 {
+fn bumpr(r_msg: arena u8, r_globals: arena i64, r_ffi1: arena i64, slot: i64) -> i64 {
   if reach(r_globals) == 0 {
     return 0
   }
-  bump(r_ffi1, slot)
+  bump(r_msg, r_globals, r_ffi1, slot)
   return 0
 }
 
 # bump_mask(m): bumpr for every slot of the mask `m` (a callee footprint: Call / CallIndirect)
-fn bump_mask(r_globals: arena i64, r_ffi1: arena i64, m: i64) -> i64 {
+fn bump_mask(r_msg: arena u8, r_globals: arena i64, r_ffi1: arena i64, m: i64) -> i64 {
   var s = 0
   loop {
     break if !(s < 64)
     if (m & errs::bit(s)) != 0 {
-      bumpr(r_globals, r_ffi1, s)
+      bumpr(r_msg, r_globals, r_ffi1, s)
     }
     s = s + 1
   }
@@ -707,8 +729,8 @@ fn bump_mask(r_globals: arena i64, r_ffi1: arena i64, m: i64) -> i64 {
 }
 
 # bump(slot): the region epoch of `slot` moves on (u32, wrapping), region 17 words 0..63
-fn bump(r_ffi1: arena i64, slot: i64) -> i64 {
-  r_ffi1[slot] = (r_ffi1[slot] + 1) & 4294967295
+fn bump(r_msg: arena u8, r_globals: arena i64, r_ffi1: arena i64, slot: i64) -> i64 {
+  out::aset(r_msg, r_globals, 17, r_ffi1, slot, (out::aget(r_msg, r_globals, 17, r_ffi1, slot) + 1) & 4294967295)
   return 0
 }
 
@@ -716,10 +738,10 @@ fn bump(r_ffi1: arena i64, slot: i64) -> i64 {
 # type; its shape must be scalar). get_prior_ffi_arg_info in src/verifier.rs
 fn ffi_arg(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_linkmeta: arena i64, r_shape: arena i64, r_ffi0: arena i64, r_ffi1: arena i64, raw: i64) -> i64 {
   let a = tabs::opnd_raw(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, raw)
-  if 0 < tabs::ffi_flag(r_ffi1, a) {
+  if 0 < tabs::ffi_flag(r_msg, r_globals, r_ffi1, a) {
     return a
   }
-  let sh = m_shape(r_shape, a)
+  let sh = m_shape(r_msg, r_globals, r_shape, a)
   if 0 < sh {
     errs::e_shape(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), 0, sh)
   }
@@ -728,8 +750,8 @@ fn ffi_arg(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: are
 
 # sc_i64(a): operand `a` (absolute) must be an I64 scalar: element type first, then shape
 fn sc_i64(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_linkmeta: arena i64, r_shape: arena i64, r_ffi0: arena i64, a: i64) -> i64 {
-  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_meta, a), defs::E_I64)
-  let sh = m_shape(r_shape, a)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::m_elem(r_msg, r_globals, r_meta, a), defs::E_I64)
+  let sh = m_shape(r_msg, r_globals, r_shape, a)
   if 0 < sh {
     errs::e_shape(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), 0, sh)
   }
@@ -786,8 +808,8 @@ fn s_ffibuf(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: ar
   foot(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, s)
   sc_i64(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, opnd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, offn))
   sc_i64(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, opnd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, lenn))
-  let role = errs::rd_get(r_regdecl, s, 2)
-  let e = relem(r_regdecl, s)
+  let role = errs::rd_get(r_msg, r_globals, r_regdecl, s, 2)
+  let e = relem(r_msg, r_globals, r_regdecl, s)
   if mode == 2 {
     if role == 1 {
       errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S168.off", "K_S168.len")
@@ -800,15 +822,15 @@ fn s_ffibuf(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: ar
     tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, e, defs::E_U8)
   }
   ffi_ts(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s, mode)
-  let ep = r_ffi1[s]
+  let ep = out::aget(r_msg, r_globals, 17, r_ffi1, s)
   let lp = r_globals[defs::G_INLOOP]
   let na = (tabs::node(r_globals) * 6) + 64
-  r_ffi1[na] = 1
-  r_ffi1[na + 1] = s
-  r_ffi1[na + 2] = mode
-  r_ffi1[na + 3] = ep
-  r_ffi1[na + 4] = lp
-  r_ffi1[na + 5] = opnd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, lenn)
+  out::aset(r_msg, r_globals, 17, r_ffi1, na, 1)
+  out::aset(r_msg, r_globals, 17, r_ffi1, na + 1, s)
+  out::aset(r_msg, r_globals, 17, r_ffi1, na + 2, mode)
+  out::aset(r_msg, r_globals, 17, r_ffi1, na + 3, ep)
+  out::aset(r_msg, r_globals, 17, r_ffi1, na + 4, lp)
+  out::aset(r_msg, r_globals, 17, r_ffi1, na + 5, opnd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1, lenn))
   return defs::E_I64
 }
 
@@ -817,12 +839,12 @@ fn s_ffibuf(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: ar
 # whole slot masks of the call are kept in G_FMUT / G_FALL (FfiAliasingViolation).
 fn ffi_chk(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, r_ffi1: arena i64, kind0: i64, a: i64) -> i64 {
   let kind = load::kbase(kind0)
-  let isbs = 0 < tabs::ffi_flag(r_ffi1, a)
+  let isbs = 0 < tabs::ffi_flag(r_msg, r_globals, r_ffi1, a)
   if kind < 2 {
     if isbs {
       errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S169.off", "K_S169.len")
     }
-    let e = tabs::m_elem(r_meta, a)
+    let e = tabs::m_elem(r_msg, r_globals, r_meta, a)
     if kind == 0 {
       tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, e, defs::E_I64)
     } else {
@@ -834,10 +856,10 @@ fn ffi_chk(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: are
     errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S170.off", "K_S170.len")
   }
   let bb = (a * 6) + 64
-  let slot = r_ffi1[bb + 1]
-  let mode = r_ffi1[bb + 2]
-  let epoch = r_ffi1[bb + 3]
-  let loop_x = r_ffi1[bb + 4]
+  let slot = out::aget(r_msg, r_globals, 17, r_ffi1, bb + 1)
+  let mode = out::aget(r_msg, r_globals, 17, r_ffi1, bb + 2)
+  let epoch = out::aget(r_msg, r_globals, 17, r_ffi1, bb + 3)
+  let loop_x = out::aget(r_msg, r_globals, 17, r_ffi1, bb + 4)
   if !((mode + 2) == kind) {
     errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S171.off", "K_S171.len")
   }
@@ -846,7 +868,7 @@ fn ffi_chk(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: are
   }
   ffi_ts(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, slot, mode)
   if reach(r_globals) == 1 {
-    if !(r_ffi1[slot] == epoch) {
+    if !(out::aget(r_msg, r_globals, 17, r_ffi1, slot) == epoch) {
       errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S173.off", "K_S173.len")
     }
   }
@@ -908,9 +930,9 @@ fn ca_ffi(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: aren
 }
 
 # bytes_lenof(a): the length node of the FfiBuf slice descriptor `a` (its word 5), or -1 when `a` is not one
-fn bytes_lenof(r_ffi1: arena i64, a: i64) -> i64 {
-  if 0 < tabs::ffi_flag(r_ffi1, a) {
-    return r_ffi1[(a * 6) + 69]
+fn bytes_lenof(r_msg: arena u8, r_globals: arena i64, r_ffi1: arena i64, a: i64) -> i64 {
+  if 0 < tabs::ffi_flag(r_msg, r_globals, r_ffi1, a) {
+    return out::aget(r_msg, r_globals, 17, r_ffi1, (a * 6) + 69)
   }
   return -1
 }
@@ -921,14 +943,14 @@ fn ffi_bytes(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: a
   if ln < 0 {
     return 0
   }
-  if !((errs::m_flags(r_meta, cnt) & defs::M_CONST) == defs::M_CONST) {
+  if !((errs::m_flags(r_msg, r_globals, r_meta, cnt) & defs::M_CONST) == defs::M_CONST) {
     return 0
   }
-  if !((errs::m_flags(r_meta, ln) & defs::M_CONST) == defs::M_CONST) {
+  if !((errs::m_flags(r_msg, r_globals, r_meta, ln) & defs::M_CONST) == defs::M_CONST) {
     return 0
   }
-  let c = errs::m_const(r_meta, cnt)
-  let l = errs::m_const(r_meta, ln)
+  let c = errs::m_const(r_msg, r_globals, r_meta, cnt)
+  let l = errs::m_const(r_msg, r_globals, r_meta, ln)
   if (c < 0) || (l < c) {
     errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), "K_S765.off", "K_S765.len")
   }
@@ -973,33 +995,33 @@ fn rbase(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: aren
 }
 
 # relem(slot): element type of region `slot`
-fn relem(r_regdecl: arena i64, slot: i64) -> i64 {
-  return errs::rd_get(r_regdecl, slot, 1)
+fn relem(r_msg: arena u8, r_globals: arena i64, r_regdecl: arena i64, slot: i64) -> i64 {
+  return errs::rd_get(r_msg, r_globals, r_regdecl, slot, 1)
 }
 
 # ridx_proof(slot, idx_node): RegionIndexInBounds proof check for Load / Store
 fn ridx_proof(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_funcs: arena i64, r_regdecl: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, slot: i64, idx_node: i64) -> i64 {
   let k = proof(r_globals)
   if k == 0 {
-    if (errs::m_flags(r_meta, idx_node) & defs::M_CONST) == defs::M_CONST {
-      let c = errs::m_const(r_meta, idx_node)
-      if !(c < errs::rd_max(r_regdecl, slot)) {
-        errs::e_rioob(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), slot, c, errs::rd_max(r_regdecl, slot))
+    if (errs::m_flags(r_msg, r_globals, r_meta, idx_node) & defs::M_CONST) == defs::M_CONST {
+      let c = errs::m_const(r_msg, r_globals, r_meta, idx_node)
+      if !(c < errs::rd_max(r_msg, r_globals, r_regdecl, slot)) {
+        errs::e_rioob(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), slot, c, errs::rd_max(r_msg, r_globals, r_regdecl, slot))
       }
     }
     return 0
   }
-  let min = errs::rd_get(r_regdecl, slot, 3)
+  let min = errs::rd_get(r_msg, r_globals, r_regdecl, slot, 3)
   let n = tabs::node(r_globals)
-  let pi = errs::rproof(r_globals, r_funcs, k)
+  let pi = errs::rproof(r_msg, r_globals, r_funcs, k)
   if pi < 0 {
     errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, 0, min)
   }
-  let hi = out::p_hi(r_image, r_globals, pi)
-  let rule = out::p_rule(r_image, r_globals, pi)
-  let tg = out::p_target(r_image, r_globals, pi)
-  let lo = out::p_lo(r_image, r_globals, pi)
-  let w = out::p_wit(r_image, r_globals, pi)
+  let hi = out::p_hi(r_msg, r_globals, r_image, pi)
+  let rule = out::p_rule(r_msg, r_globals, r_image, pi)
+  let tg = out::p_target(r_msg, r_globals, r_image, pi)
+  let lo = out::p_lo(r_msg, r_globals, r_image, pi)
+  let w = out::p_wit(r_msg, r_globals, r_image, pi)
   let c1 = rule == "R_RIDX"
   let c2 = tg == slot
   let c3 = (lo | w) == 0
@@ -1009,10 +1031,10 @@ fn ridx_proof(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: 
   if !((a1 && (c3 && c4)) && c5) {
     errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, min)
   }
-  if (errs::m_flags(r_meta, idx_node) & defs::M_UB) == 0 {
+  if (errs::m_flags(r_msg, r_globals, r_meta, idx_node) & defs::M_UB) == 0 {
     errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, min)
   }
-  if !(errs::m_ub(r_meta, idx_node) < hi) {
+  if !(errs::m_ub(r_msg, r_globals, r_meta, idx_node) < hi) {
     errs::e_rp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, k, hi, min)
   }
   return 0
@@ -1023,7 +1045,7 @@ fn s_rnew(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: aren
   noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S215.off", "K_S215.len")
   let s = rbase(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ina(r_globals))
   gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, inb(r_globals), defs::E_I64)
-  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, s))
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, s))
   if reach(r_globals) == 0 {
     return 0
   }
@@ -1035,12 +1057,12 @@ fn s_rnew(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: aren
   }
   let o = r_globals[defs::G_ROWN]
   if (o & b) == 0 {
-    if !(errs::rd_get(r_regdecl, s, 2) == 0) {
+    if !(errs::rd_get(r_msg, r_globals, r_regdecl, s, 2) == 0) {
       errs::e_slot(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, 4, s)
     }
     r_globals[defs::G_ROWN] = o | b
   }
-  bumpr(r_globals, r_ffi1, s)
+  bumpr(r_msg, r_globals, r_ffi1, s)
   return 0
 }
 
@@ -1051,7 +1073,7 @@ fn s_rgrow(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: are
   gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, inb(r_globals), defs::E_I64)
   tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
   rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
-  bumpr(r_globals, r_ffi1, s)
+  bumpr(r_msg, r_globals, r_ffi1, s)
   return defs::E_I64
 }
 
@@ -1068,7 +1090,7 @@ fn s_rload(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: are
   tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
   let s = rbase(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ina(r_globals))
   let ix = gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, inb(r_globals), defs::E_I64)
-  let e = relem(r_regdecl, s)
+  let e = relem(r_msg, r_globals, r_regdecl, s)
   tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, e)
   rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
   ridx_proof(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_ffi0, s, ix)
@@ -1081,7 +1103,7 @@ fn s_rwide(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: are
   noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S_WIDE.off", "K_S_WIDE.len")
   let s = rbase(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ina(r_globals))
   gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, inb(r_globals), defs::E_I64)
-  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, s), defs::E_U8)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, s), defs::E_U8)
   tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
   rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
   return defs::E_I64
@@ -1097,7 +1119,7 @@ fn s_rscan(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: are
   gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, a >> 16, defs::E_I64)
   gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, b & 65535, defs::E_I64)
   gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, b >> 16, defs::E_I64)
-  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, s), defs::E_U8)
+  tabs::need(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, s), defs::E_U8)
   tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, defs::E_I64)
   rread(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
   return defs::E_I64
@@ -1108,7 +1130,7 @@ fn s_rstore(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: ar
   let s = rbase(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ina(r_globals))
   let b = inb(r_globals)
   let ix = gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, b & 65535, defs::E_I64)
-  let e = relem(r_regdecl, s)
+  let e = relem(r_msg, r_globals, r_regdecl, s)
   gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, b >> 16, e)
   tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, e)
   rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
@@ -1120,12 +1142,12 @@ fn s_rfree(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: ar
   tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
   nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S218.off", "K_S218.len")
   let s = rbase(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ina(r_globals))
-  if 0 < errs::rd_get(r_regdecl, s, 3) {
+  if 0 < errs::rd_get(r_msg, r_globals, r_regdecl, s, 3) {
     errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), s, "K_S219.off", "K_S219.len")
   }
-  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, s))
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, s))
   rmut(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
-  bumpr(r_globals, r_ffi1, s)
+  bumpr(r_msg, r_globals, r_ffi1, s)
   return 0
 }
 
@@ -1133,7 +1155,7 @@ fn s_rlease(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: a
   tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
   nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S220.off", "K_S220.len")
   let s = rbase(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ina(r_globals))
-  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, s))
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, s))
   if reach(r_globals) == 0 {
     return 0
   }
@@ -1142,7 +1164,7 @@ fn s_rlease(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: a
   let nb = b ^ (-1)
   r_globals[defs::G_ROWN] = r_globals[defs::G_ROWN] & nb
   r_globals[defs::G_RLEASE] = r_globals[defs::G_RLEASE] | b
-  bumpr(r_globals, r_ffi1, s)
+  bumpr(r_msg, r_globals, r_ffi1, s)
   return 0
 }
 
@@ -1150,7 +1172,7 @@ fn s_rendlease(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs
   tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
   nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S221.off", "K_S221.len")
   let s = rbase(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ina(r_globals))
-  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, s))
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, s))
   if reach(r_globals) == 0 {
     return 0
   }
@@ -1169,7 +1191,7 @@ fn s_rendlease(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs
   }
   r_globals[defs::G_RLEASE] = l & nb
   r_globals[defs::G_ROWN] = o | b
-  bumpr(r_globals, r_ffi1, s)
+  bumpr(r_msg, r_globals, r_ffi1, s)
   return 0
 }
 
@@ -1184,22 +1206,22 @@ fn s_rmove(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: ar
   if s == d {
     tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S223.off", "K_S223.len")
   }
-  if !(errs::rd_get(r_regdecl, s, 2) == 0) {
+  if !(errs::rd_get(r_msg, r_globals, r_regdecl, s, 2) == 0) {
     errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, s, "K_S224.off", "K_S224.len")
   }
-  if !(errs::rd_get(r_regdecl, d, 2) == 0) {
+  if !(errs::rd_get(r_msg, r_globals, r_regdecl, d, 2) == 0) {
     errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, d, "K_S225.off", "K_S225.len")
   }
-  let es = relem(r_regdecl, s)
-  let ed = relem(r_regdecl, d)
+  let es = relem(r_msg, r_globals, r_regdecl, s)
+  let ed = relem(r_msg, r_globals, r_regdecl, d)
   if !(es == ed) {
     errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, es, ed)
   }
-  let ms = errs::rd_max(r_regdecl, s)
-  if errs::rd_max(r_regdecl, d) < ms {
+  let ms = errs::rd_max(r_msg, r_globals, r_regdecl, s)
+  if errs::rd_max(r_msg, r_globals, r_regdecl, d) < ms {
     errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, d, "K_S226.off", "K_S226.len")
   }
-  if 0 < errs::rd_get(r_regdecl, d, 3) {
+  if 0 < errs::rd_get(r_msg, r_globals, r_regdecl, d, 3) {
     errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, d, "K_S227.off", "K_S227.len")
   }
   tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, es)
@@ -1217,8 +1239,8 @@ fn s_rmove(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: ar
     errs::ts4(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, 0, o & (bd ^ (-1)), l)
   }
   r_globals[defs::G_ROWN] = (o & (errs::bit(s) ^ (-1))) | bd
-  bumpr(r_globals, r_ffi1, s)
-  bumpr(r_globals, r_ffi1, d)
+  bumpr(r_msg, r_globals, r_ffi1, s)
+  bumpr(r_msg, r_globals, r_ffi1, d)
   return 0
 }
 
@@ -1227,20 +1249,20 @@ fn s_rdrop(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: ar
   nobp(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S228.off", "K_S228.len")
   let s = rbase(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, ina(r_globals))
   let n = tabs::node(r_globals)
-  if !(errs::rd_get(r_regdecl, s, 2) == 0) {
+  if !(errs::rd_get(r_msg, r_globals, r_regdecl, s, 2) == 0) {
     errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, s, "K_S229.off", "K_S229.len")
   }
-  if 0 < errs::rd_get(r_regdecl, s, 3) {
+  if 0 < errs::rd_get(r_msg, r_globals, r_regdecl, s, 3) {
     errs::e_rdecl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, s, "K_S230.off", "K_S230.len")
   }
-  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_regdecl, s))
+  tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, relem(r_msg, r_globals, r_regdecl, s))
   if reach(r_globals) == 0 {
     return 0
   }
   mut_bits(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, s)
   let nb = errs::bit(s) ^ (-1)
   r_globals[defs::G_ROWN] = r_globals[defs::G_ROWN] & nb
-  bumpr(r_globals, r_ffi1, s)
+  bumpr(r_msg, r_globals, r_ffi1, s)
   return 0
 }
 
@@ -1254,12 +1276,12 @@ fn sadd(a: i64, b: i64) -> i64 {
 }
 
 # cost_open(t, kind): a Block / Loop / If header charges 1 when reachable and starts a body count
-fn cost_open(r_globals: arena i64, r_ctl: arena i64, t: i64, kind: i64) -> i64 {
+fn cost_open(r_msg: arena u8, r_globals: arena i64, r_ctl: arena i64, t: i64, kind: i64) -> i64 {
   if kind == defs::K_FUNC {
     return 0
   }
   let s0 = r_globals[defs::G_STEPS]
-  errs::cf_set(r_ctl, t, defs::F_PSTEPS, sadd(s0, i64(r_globals[defs::G_REACH] == 1)))
+  errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_PSTEPS, sadd(s0, i64(r_globals[defs::G_REACH] == 1)))
   r_globals[defs::G_STEPS] = 0
   return 0
 }
