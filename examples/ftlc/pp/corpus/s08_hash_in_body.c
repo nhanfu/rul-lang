@@ -1,0 +1,2 @@
+#define HASH #
+HASH define

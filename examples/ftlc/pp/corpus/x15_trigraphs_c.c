@@ -1,0 +1,2 @@
+??=define TRI 1
+TRI "??/"
