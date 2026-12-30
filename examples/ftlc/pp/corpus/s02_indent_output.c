@@ -1,2 +1,0 @@
-    indented
-  two   spaces

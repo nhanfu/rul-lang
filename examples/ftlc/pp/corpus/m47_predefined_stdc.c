@@ -1,1 +1,0 @@
-__STDC__ __STDC_VERSION__ __STDC_HOSTED__

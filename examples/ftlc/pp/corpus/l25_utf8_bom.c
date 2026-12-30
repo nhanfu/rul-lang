@@ -1,1 +1,0 @@
-\xef\xbb\xbfint bom;

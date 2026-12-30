@@ -1,1 +1,0 @@
-__cplusplus __STDC__ __STDC_HOSTED__

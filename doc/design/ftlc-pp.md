@@ -1,5 +1,7 @@
 # A C/C++ preprocessor in Rux: what exists and what is missing
 
+The code described here moved to the `rux-port` branch of https://github.com/nhanfu/ftlc, under `rux/pp/`; the paths below are the old ones.
+
 The preprocessor is written: `examples/ftlc/pp/pp.rux`, with the module `parts/core.rux` and its parts. `ruxc` proves it,
 so its indexes are checked at build time. It is a module because only a module has parts, and parts share arenas without
 passing them as parameters; one file would be over the limit of 2000 lines.

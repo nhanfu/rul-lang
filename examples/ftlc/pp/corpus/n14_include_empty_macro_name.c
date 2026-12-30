@@ -1,2 +1,0 @@
-#define EMPTYH
-#include EMPTYH

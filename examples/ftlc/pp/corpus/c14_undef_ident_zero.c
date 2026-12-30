@@ -1,3 +1,0 @@
-#if UNDEFINED_THING == 0 && !UNDEFINED_THING
-z14
-#endif
