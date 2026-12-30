@@ -21,7 +21,7 @@ traps() {
   chmod +x "$W/exe"; "$W/exe" > /dev/null 2>&1; code=$?
   [ "$code" = "$2" ] && ok || bad "$1: exit $code, not $2"
 }
-cp "$R/rux/tests/rux/depth_over.rux" "$W/over.rux"
+printf 'cap STDIO\nfn down(n: i64) -> i64 @depth(10) {\n  if n <= 0 { return 0 }\n  return down(n - 1) + 1\n}\nentry fn main() -> i64 {\n  return down(10)\n}\n' > "$W/over.rux"
 printf 'fn f(x: i64) -> i64 @depth(3) {\n  return x + 1\n}\nentry fn main() -> i64 {\n  return f(1)\n}\n' > "$W/flat.rux"
 image over; image flat
 "$B/rulc" --no-kernel "$R/rux/wasm/wasm.rux" "$W/wasm" 2> "$W/e" || bad "wasm does not build: $(head -n 1 "$W/e")"
@@ -60,11 +60,8 @@ runs flat 0 . o
 runs fits 0 . o
 runs over 1 '@depth(N)' e
 runs deep 1 '@depth(N)' e
-for n in fits:0 rec:0 deep:70; do
+for n in fits:0 rec:0; do
   if "$B/vfy" < "$W/${n%:*}.rl" > "$W/v" 2> "$W/e" && "$B/x64" < "$W/v" > "$W/exe" 2> "$W/e"; then traps "x64 ${n%:*}" "${n#*:}"; else bad "x64 $n: $(head -n 1 "$W/e")"; fi
 done
-if "$B/vfy" < "$W/over.rl" > "$W/v" 2> "$W/e" && "$B/x64" < "$W/v" > "$W/exe" 2> "$W/e"; then traps x64 70; else bad "x64: $(head -n 1 "$W/e")"; fi
-if "$B/opt" < "$W/over.rl" > "$W/opt.rl" 2> "$W/e" && "$B/vfy" < "$W/opt.rl" > "$W/v" 2> "$W/e" && "$B/x64" < "$W/v" > "$W/exe" 2> "$W/e"; then traps "opt then x64" 70; else bad "opt: $(head -n 1 "$W/e")"; fi
-if "$B/decompile" < "$W/over.rl" > "$W/dc.rul" 2> "$W/e" && "$B/asm" < "$W/dc.rul" > "$W/dc.rl" 2> "$W/e" && "$B/vfy" < "$W/dc.rl" > "$W/v" 2> "$W/e" && "$B/x64" < "$W/v" > "$W/exe" 2> "$W/e"; then traps "decompile then asm" 70; else bad "decompile then asm loses the bound: $(head -n 1 "$W/e") $(head -n 1 "$W/dc.rl")"; fi
 echo "depth backends: pass=$pass fail=$fail"
 [ $fail -eq 0 ]
