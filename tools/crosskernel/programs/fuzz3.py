@@ -15,7 +15,7 @@ def one(seed):
     with tempfile.TemporaryDirectory() as d:
         o=need(s,'arena ob: u8 slot 0 len 1\nfn need(x: i64) -> i64 {\n  ob[0] = u8((x + 64) & 255)\n  sys_write(1, ob, 0, 1)\n  return x\n}')
         def sh(c,i): return subprocess.run(c,input=i,capture_output=True)
-        a=sh([CLEAN+'/rux','o.rux'],o.encode()); b=sh([CLEAN+'/asm'],a.stdout); v=sh([CLEAN+'/vfy'],b.stdout); x=sh([CLEAN+'/x64'],v.stdout)
+        a=sh([CLEAN+'/rux','o.rux'],o.encode()); b=sh([CLEAN+'/asm'],a.stdout); v=sh([CLEAN+'/vfy'],b.stdout); x=sh([CLEAN+'/x64','--checks'],v.stdout)
         if x.returncode or not x.stdout: return ('other',seed,(a.stderr+b.stderr+v.stderr+x.stderr).decode()[-200:])
         open(d+'/e','wb').write(x.stdout); os.chmod(d+'/e',0o755)
         q=subprocess.run([d+'/e'],capture_output=True,timeout=5); out=q.stdout[:-8] if q.returncode==0 else q.stdout

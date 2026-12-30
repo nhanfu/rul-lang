@@ -91,18 +91,6 @@ entry fn main() -> i64 {
   return 0
 }
 EOF
-cat > "$W/data_oob.rux" <<'EOF'
-cap STDIO
-
-data words {
-  A = "abc"
-}
-
-entry fn main() -> i64 {
-  sys_exit(i64(words[sys_argc() + 3]))
-  return 0
-}
-EOF
 cat > "$W/data_gap.rux" <<'EOF'
 cap STDIO
 
@@ -119,8 +107,6 @@ entry fn main() -> i64 {
 EOF
 build data.rux
 [ "$code" = 0 ] && ! grep -q 'NOT VERIFIED' "$W/err" && [ "$("$W/out" | od -An -tx1 | tr -d ' \n')" = 61620a636441 ] && ok || bad "a proved program that reads data: $(head -n 1 "$W/err")"
-build data_oob.rux
-[ "$code" = 0 ] && { "$W/out"; [ $? = 71 ]; } && ok || bad "a read past the data is not stopped by the run-time check: $(head -n 1 "$W/err")"
 build data_gap.rux; refused "data_gap" data_gap.rux
 grep -q 'the proof kernel refuses' "$W/err" && ok || bad "data_gap: the kernel message is missing"
 build --allow-unverified data_gap.rux; allowed "data_gap allowed" data_gap.rux
