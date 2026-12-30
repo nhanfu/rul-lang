@@ -142,12 +142,12 @@ Mỗi dòng đã đối chiếu với code và chạy bằng một chương trì
 | 70 | Vòng lặp vượt `@bound(N)` | **Đã chứng minh** (D-P109, D-P115) | `c70_bound_small`, `c70_bound_free`, `s70_bound_forms`, `s70_bound_step`, `s70_bound_key` |
 | 70 | Đệ quy vượt `@depth(N)` | **Đã chứng minh** (D-P110) | `c70_depth_small`, `c70_depth_free`, `s70_depth_forms` |
 | 70 | Dừng do chương trình tự viết: `std::panic()`, `loop @bound(N) { }` rỗng | Chỉ lúc chạy, **chủ ý** (D-P108): không có nghĩa vụ rằng không tới được | `o70_panic` |
-| 70 | `assert_finite` của pipeline gặp NaN hoặc vô cực | Chỉ lúc chạy: giá trị đến từ dữ liệu vào | `o70_finite` |
+| 70 | `assert_finite` của pipeline gặp NaN hoặc vô cực | **Không còn kiểm tra** (mã x86-64 không có kiểm tra lúc chạy): giá trị đến từ dữ liệu vào | — |
 | 71 | Đọc, ghi `region[i]` | **Đã chứng minh** | `c71_index_dev` |
 | 71 | Khoảng (vị trí, độ dài) của `sys_*`, `res_*`, `ro`/`mut`/`nul` của `extern`, `col`/`store_col` của `kernel fn` | **Đã chứng minh** | `c71_res_read_range`, `c71_res_write_range` |
-| 71 | Đọc khối `data`: `msg[i]` | Chỉ lúc chạy: `rulc` nhận chương trình qua `rux --oblig-data`, chế độ này không ghi nghĩa vụ cho chỉ số `data`. Module cũng vậy | `o71_data` |
-| 71 | `nul(r, off, n)` không có byte 0 trong khoảng | Chỉ lúc chạy: khoảng được chứng minh, byte 0 thì không | `o71_nul` |
-| 71 | Chỉ số của `gather` trong pipeline | Chỉ lúc chạy: chỉ số đến từ dữ liệu vào | `o71_gather` |
+| 71 | Đọc khối `data`: `msg[i]` | **Không còn kiểm tra**: `rulc` nhận chương trình qua `rux --oblig-data`, chế độ này không ghi nghĩa vụ cho chỉ số `data`. Module cũng vậy | — |
+| 71 | `nul(r, off, n)` không có byte 0 trong khoảng | **Không còn kiểm tra**: khoảng được chứng minh, byte 0 thì không | — |
+| 71 | Chỉ số của `gather` trong pipeline | **Không còn kiểm tra**: chỉ số đến từ dữ liệu vào | — |
 | 72 | `/`, `%` nguyên với số chia 0, hoặc i64 nhỏ nhất chia -1 | **Đã chứng minh** (D-P103) | `c72_div_param`, `c72_rem_param`, `c72_min_by_minus1`, `s72_div_guard_ne` |
 | 73 | `i64(x)` từ `f64` | **Bị cấm**: luôn là lỗi compile (D-P106); `i64_sat(x)` không trap | `c73_cast_param`, `s73_sat` |
 | 74 | `new`, `grow` vượt min..max của region | **Đã chứng minh** (D-P105, D-P111) | `c74_new_param`, `c74_grow_param`, `s74_new_guard`, `s74_worker_spawned` |
@@ -155,7 +155,7 @@ Mỗi dòng đã đối chiếu với code và chạy bằng một chương trì
 | 75 | Mọi luồng đều chờ (`recv`, `send`, `join`) | **Chưa kiểm chứng**: không có nghĩa vụ, chỉ lúc chạy. `rux` chỉ từ chối `recv` trên channel mà cả chương trình không `send` | `o75_recv_empty`, `o75_send_full` |
 | 76 | `call bảng[i]` với `i` ngoài bảng | **Đã chứng minh** (D-P114): `0 <= i < số hàm của bảng`, như chỉ số region; đối số phải thỏa `requires` của mọi hàm trong bảng | `c76_index`, `c76_below`, `s76_guarded`, `c63_table_requires` |
 | 77 | `recv_val` khi chưa nhận được giá trị | **Chưa kiểm chứng**: không có nghĩa vụ, chỉ lúc chạy | `o77_no_recv` |
-| 78 | Đệ quy không có `@depth` | Chỉ lúc chạy, cần `DIVERGE` (`cap auto` tự thêm, không cảnh báo) | `o78_diverge` |
+| 78 | Đệ quy không có `@depth` | **Không còn kiểm tra**, cần `DIVERGE` (`cap auto` tự thêm, không cảnh báo): đệ quy quá sâu làm tràn stack | — |
 | 78 | Tổng độ sâu > 4096 khung dù mỗi `@depth` đều đúng | **Đã chứng minh** (D-P113): không có `DIVERGE` thì `vfy` từ chối chương trình có thể mở quá 4096 khung | `c78_depth_chain`, `s78_depth_full` |
 | 78 | Tổng khung > 1048576 đơn vị (mỗi khung = số nút của hàm + 72) | **Đã chứng minh** (D-P113): `vfy` tính cả kích thước khung, vòng đệ quy tính theo `@depth(N)` | `c78_frame_units`, `c78_wide_ring`, `s78_wide_leaf` |
 <!-- end trap-codes -->
