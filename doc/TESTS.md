@@ -1,5 +1,8 @@
 # P11 WP-tests: conversion record of the Rust test files
 
+Record of the conversion (a history of what was done, as of its date). The Rust test files it names are no longer in the
+tree, and so is the Rust oracle. The current layout of the tests and the gates is in `rux/README.md`, section "Tests and gates".
+
 Scope (owner decision, PLAN.md): only tests that cover the compiler (front end, verifier, all
 backends, runtime for compiled programs, Tier 0, optimizer, check/build/run). Tests for tools
 (inspect, graph, trace, autotune, decompile, mcp, issue, bench) stay in place and are out of scope.

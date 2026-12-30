@@ -215,8 +215,8 @@ We have completed a nine-milestone roadmap (see **[`ROADMAP.md`](./doc/ROADMAP.m
 # Install from prebuilt release tarball or source
 curl -fsSL https://raw.githubusercontent.com/rul-lang/rul/main/install.sh | sh
 
-# Or build and install with Cargo
-cargo install --git https://github.com/rul-lang/rul --bins --force
+# Or build from this repository without Rust: the tools land in rux/build (rux/build/rul, rux/build/ruxc)
+sh rux/bootstrap.sh
 
 # CLI workflow
 rul new my-ai-pipeline
@@ -238,9 +238,11 @@ rul-bench
 # Run the MCP server for AI agents
 rul-mcp
 
-# Run all unit, verifier, differential, and AOT tests
-cargo test
+# Bootstrap, then run the tests of rux/tests/rux and the default gates (see rux/README.md, "Tests and gates")
+sh rux/check_all.sh
 ```
+
+The Rust sources (`src/`, `Cargo.toml`) are not in this tree. The `rul` commands above are the earlier Rust CLI and were not checked against `rux/build/rul`; the commands that the tree has are in `rux/README.md`.
 
 ---
 

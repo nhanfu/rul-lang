@@ -65,20 +65,15 @@ Every Pull Request to `rul-lang/rul` must preserve the following invariants acro
    ```bash
    git checkout -b feat/your-feature-name
    ```
-3. **Run all mandatory quality gates before opening a Pull Request**:
+3. **Run the quality gates before opening a Pull Request**. The toolchain is built from `rux/seed` with no Rust:
    ```bash
-   # 1. Verify formatting
-   cargo fmt --all -- --check
+   # Bootstrap (rux/build), then the tests of rux/tests/rux and the default gates
+   sh rux/check_all.sh
 
-   # 2. Verify zero compiler or Clippy warnings across all targets
-   cargo clippy --all-targets -- -D warnings
-
-   # 3. Run all unit, verifier, differential, and AOT tests
-   cargo test --all-targets
-
-   # 4. Run the release 10-pipeline differential & AOT benchmark suite
-   cargo run --release --bin rul-bench
+   # Every gate script of the tree (some need cc, python3 or node)
+   sh rux/check_all.sh --all
    ```
+   See `rux/README.md`, section "Tests and gates".
 4. **Test Hygiene**:
    - Tests must return `Result<(), String>` (using `?`) or assert explicitly on expected results. Never write silent early returns (`let Ok(..) = .. else { return; }`) that allow a broken test to pass silently.
 
