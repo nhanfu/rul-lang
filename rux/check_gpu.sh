@@ -12,6 +12,8 @@
 #   G4  every program of G2, built with `--gpu=wgpu`, has the same exit status and output on the adapter as on the
 #       simulator (an f32 within 4 ulp; on a `sum` or `dot` line within 64 ulp, since a driver may reorder a sum). The host library is built from rux/gpu/host against wgpu-native, taken from
 #       $WGPU_NATIVE_DIR or else from the Python package wgpu. Without them G4 is SKIPPED, unless --need-host is given.
+#   A program with a `# wgsl-skip: REASON` line is not compared on the WGSL or the wgpu host (the reason says why, e.g. fma.rux:
+#       WGSL has no NoContraction); it is counted as wgsl_marked, not as a missing tool, and its SPIR-V still runs.
 #   G5  every program of G2 with a gpu kernel: its SPIR-V passes spirv-val (SPIRV-Tools), and built with --gpu=vulkan it
 #       has the same exit status and output on the Vulkan device as on the simulator (compared as in G4; the programs
 #       without a kernel run too, for gpu_sum, gpu_min and gpu_max). The host library is rux/gpu/host/rux_gpu_vk.c
@@ -63,7 +65,9 @@ ordered=0
 skipped=0
 onhost=0
 hostskipped=0
-# same FILE FILE: the same words, a number within 1 plus 4 ulp of an f32 (64 ulp on a `sum` or `dot` line)
+wskipped=0
+# same FILE FILE: the same words. An integer must be equal. An f32 is printed as its number times 65536 with an
+# `f` after it (the test programs use numf): within 1 plus 4 ulp of an f32 (64 ulp on a `sum` or `dot` line)
 same() {
   awk '
     NR == FNR { line[FNR] = $0; n = FNR; next }
@@ -73,9 +77,11 @@ same() {
       if (k != NF) { bad = 1; exit }
       for (i = 1; i <= NF; i++) {
         if ($i == a[i]) continue
-        if ($i !~ /^-?[0-9]+$/ || a[i] !~ /^-?[0-9]+$/) { bad = 1; exit }
-        d = $i - a[i]; if (d < 0) d = -d
-        v = a[i]; if (v < 0) v = -v
+        if ($i !~ /^-?[0-9]+f$/ || a[i] !~ /^-?[0-9]+f$/) { bad = 1; exit }
+        x = $i; sub(/f$/, "", x)
+        y = a[i]; sub(/f$/, "", y)
+        d = x - y; if (d < 0) d = -d
+        v = y; if (v < 0) v = -v
         if (d > 1 + v / (($1 == "sum" || $1 == "dot") ? 131072 : 2097152)) { bad = 1; exit }
       }
     }
@@ -100,6 +106,9 @@ for f in "$S"/tests/gpu/*.rux; do
       spv=
       grep -q '^gpu kernel' "$f" && wg=--wgsl=$W/$n.wgsl && spv=--spirv=$W/$n.spv
       flags=$(sed -n 's/^# rulc-flags: //p' "$f")
+      # `# wgsl-skip: REASON`: the WGSL and the wgpu host are not compared for this program (the reason says why);
+      # its SPIR-V and the Vulkan device still are
+      wskip=$(sed -n 's/^# wgsl-skip: //p' "$f")
       # shellcheck disable=SC2086
       if ! "$B/rulc" $flags ${wg:+"$wg"} ${spv:+"$spv"} "$f" "$W/$n" > "$W/$n.log" 2>&1; then
         bad "$n" "does not compile: $(head -n 3 "$W/$n.log")"
@@ -164,6 +173,8 @@ for f in "$S"/tests/gpu/*.rux; do
       fi
       if [ -n "$flags" ]; then
         continue  # the simulator options do not apply to the adapter
+      elif [ -n "$wskip" ]; then
+        wskipped=$((wskipped + 1))
       elif [ $host = 0 ]; then
         hostskipped=$((hostskipped + 1))
       elif ! "$B/rulc" --gpu=wgpu "$f" "$W/$n.host" > "$W/$n.log" 2>&1; then
@@ -190,7 +201,9 @@ for f in "$S"/tests/gpu/*.rux; do
         fi
       fi
       grep -q '^run ' "$W/$n.out" || continue
-      if [ $have = 0 ]; then
+      if [ -n "$wskip" ]; then
+        wskipped=$((wskipped + 1))
+      elif [ $have = 0 ]; then
         skipped=$((skipped + 1))
       elif "$PY" -I "$S/gpu/wgsl_check.py" "$W/$n.wgsl" "$W/$n.out" > "$W/$n.log" 2>&1; then
         echo "  wgsl $n: $(tail -n 1 "$W/$n.log")"
@@ -200,7 +213,7 @@ for f in "$S"/tests/gpu/*.rux; do
       fi ;;
   esac
 done
-echo "gpu: pass=$pass ordered=$ordered wgsl=$wgsl layout=$layout wgsl_skipped=$skipped host=$onhost host_skipped=$hostskipped spirv=$spirv vulkan=$onvk vulkan_skipped=$vkskipped fail=$fail"
+echo "gpu: pass=$pass ordered=$ordered wgsl=$wgsl layout=$layout wgsl_skipped=$skipped wgsl_marked=$wskipped host=$onhost host_skipped=$hostskipped spirv=$spirv vulkan=$onvk vulkan_skipped=$vkskipped fail=$fail"
 [ $need = 1 ] && [ $skipped != 0 ] && { echo "gpu: no adapter for the WGSL part"; exit 1; }
 [ $needhost = 1 ] && [ $hostskipped != 0 ] && { echo "gpu: no host library for the adapter part"; exit 1; }
 [ $needvk = 1 ] && [ $vkskipped != 0 ] && { echo "gpu: no spirv-val or no Vulkan host library for the SPIR-V part"; exit 1; }

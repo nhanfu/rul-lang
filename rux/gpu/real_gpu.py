@@ -23,6 +23,7 @@ import argparse
 import glob
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -116,7 +117,8 @@ def full(report):
     """Every check, on Linux."""
     build(report)
     print("running rux/check_gpu.sh (several minutes)...", flush=True)
-    done = command(["sh", os.path.join(REPO, "rux", "check_gpu.sh"), "--need-wgsl", "--need-host"],
+    # --need-vulkan: without spirv-val or the Vulkan headers the gate is FAIL, not PASS with SPIR-V skipped
+    done = command(["sh", os.path.join(REPO, "rux", "check_gpu.sh"), "--need-wgsl", "--need-host", "--need-vulkan"],
                    env=dict(os.environ, PYTHON=sys.executable))
     report.say(done.stdout.rstrip())
     ok = done.returncode == 0
@@ -239,11 +241,19 @@ def bundle(report, out):
                 continue
             wgsl = os.path.join(out, name + ".wgsl")
             program = os.path.join(work, name)
-            done = command([rulc, "--wgsl=" + wgsl, source, program])
+            # the same options as rux/check_gpu.sh gives the program (`# rulc-flags:`, e.g. a simulated failure)
+            flags = re.search(r"^# rulc-flags: (.*)$", text, re.M)
+            done = command([rulc] + (flags.group(1).split() if flags else []) + ["--wgsl=" + wgsl, source, program])
             if done.returncode != 0:
                 report.say("FAIL %s: does not compile\n%s" % (name, done.stdout[-2000:]))
                 return False
             sim = subprocess.run([program], stdout=subprocess.PIPE)
+            m = re.search(r"^# expect-exit: (-?[0-9]+)", text, re.M)
+            want = int(m.group(1)) if m else 0
+            if sim.returncode != want:
+                report.say("FAIL %s: the simulator exits %d, expected %d (the bundle would miss its runs)"
+                           % (name, sim.returncode, want))
+                return False
             with open(wgsl, "rb") as f:
                 structs = b"\n// leaf " in f.read()
             if not structs and not (b"\n" + sim.stdout).count(b"\nrun "):

@@ -44,9 +44,9 @@ def blocks(out):
         if not w:
             continue
         if w[0] == "run":
-            result.append({"kernel": w[1], "count": int(w[2]), "params": [int(x) for x in w[3:]], "in": {}, "out": {}})
+            result.append({"kernel": w[1], "count": int(w[2]), "params": [int(x.rstrip("f")) for x in w[3:]], "in": {}, "out": {}})
         elif w[0] in ("in", "out"):
-            result[-1][w[0]][w[1]] = [int(x) for x in w[2:]]
+            result[-1][w[0]][w[1]] = [int(x.rstrip("f")) for x in w[2:]]
     return result
 
 

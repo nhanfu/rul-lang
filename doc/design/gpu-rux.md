@@ -36,7 +36,7 @@ Chương trình dùng GPU khai báo quyền `GPU_DISPATCH` (`cap GPU_DISPATCH | 
 
 `gpu_sum` cộng theo một cây cố định: mỗi khối 64 phần tử cộng lần lượt từ 0, rồi các tổng đó lại cộng theo khối 64, đến khi còn một số. Trên adapter mỗi tầng là một lần dispatch (shader viết sẵn trong `rux_gpu.c`, không cần `on workgroup` hay `gpu_barrier`); bộ giả lập cộng đúng thứ tự đó bằng `f32`. Array rỗng cho 0. Tích vô hướng: một kernel nhân từng phần tử rồi `gpu_sum`.
 
-Về D-G3: đây là cây (cách b trong `gpu.md`), thứ tự ghi cố định. WGSL cho phép driver sắp xếp lại phép cộng, nên chỉ trên lavapipe là đã đo thấy khớp từng bit với bộ giả lập; GPU khác có thể lệch vài ULP. Kết quả không trùng `ReduceSum` `f64` của CPU.
+Về D-G3: đây là cây (cách b trong `gpu.md`), thứ tự ghi cố định. WGSL cho phép driver sắp xếp lại phép cộng, nên chỉ trên lavapipe là đã đo thấy khớp từng bit với bộ giả lập; GPU khác có thể lệch, và trên đường WGSL driver có thể gộp phép nhân và cộng thành FMA (không có `NoContraction`); xem "Chạy trên GPU thật". Kết quả không trùng `ReduceSum` `f64` của CPU.
 
 `gpu_min` và `gpu_max` dùng cùng cây, giữ giá trị gặp trước khi hai giá trị bằng nhau. Với số hữu hạn kết quả giống nhau từng bit trên mọi máy; với NaN thì WGSL không bảo đảm gì, nên kết quả không xác định.
 
@@ -183,7 +183,9 @@ Linux x86-64 mà Vulkan thấy GPU (cần thêm `bash`, `cc`):
 ~/rux-gpu/bin/python rux/gpu/real_gpu.py
 ```
 
-Script build lại toolchain, chạy `rux/check_gpu.sh --need-wgsl --need-host` và in adapter mà cầu nối C dùng. Có `libvulkan-dev` thì nó kiểm cả `--gpu=vulkan` (và `spirv-val` nếu máy có `spirv-tools`); `--bench` đo cả hai host.
+Script build lại toolchain, chạy `rux/check_gpu.sh --need-wgsl --need-host --need-vulkan` và in adapter mà cầu nối C dùng. `--need-vulkan` làm kết quả FAIL nếu thiếu `spirv-val` (gói `spirv-tools`) hoặc thiếu header Vulkan, nên PASS luôn nghĩa là SPIR-V cũng đã được kiểm. `--bench` đo cả hai host.
+
+Kết quả đã đo: ngày 2026-12-30 trên Intel Iris Xe (Mesa, Vulkan), gate chạy hết các phần wgpu và Vulkan với `fail=0`. Đường WGSL không có `NoContraction`: driver có thể gộp `a*b + c` thành FMA và cho kết quả khác simulator; trong vòng lặp hỗn loạn sai lệch 1 ULP có thể lớn thành hàng nghìn ULP. Vì vậy `tests/gpu/loop_escape.rux` dùng `z*0.5 + c` (không hỗn loạn), và chưa có test nào bảo vệ việc contraction trên đường WGSL.
 
 Đo tốc độ (gate chung 2 của `gpu-backends.md`):
 
@@ -224,11 +226,11 @@ Zig oracle (`rux/oracle/zig`) nhận `arena` kiểu `f32` nhưng chưa biết c�
 
 ## Test
 
-`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), ở ba thứ tự chạy, offset của `gpu struct` so với naga (`rux/gpu/layout_check.py`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này), và phần SPIR-V: module qua `spirv-val`, chương trình build với `--gpu=vulkan` cho cùng kết quả (`--need-vulkan` bắt buộc phần này). Ngày 2026-12-28 trên lavapipe: 11 module qua `spirv-val`, 14 chương trình chạy trên `--gpu=vulkan` như bộ giả lập; chạy thêm với lớp kiểm `VK_LAYER_KHRONOS_validation` (có kiểm đồng bộ) không báo lỗi nào. Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 8 chương trình chạy qua host cho kết quả như bộ giả lập. `tests/gpu/sum.rux` cộng 0 đến 1.000.000 phần tử quanh các mốc khối. Chưa chạy trên GPU thật, nơi phép `f32` có thể lệch vài ULP, và NaN, vô cực, số rất nhỏ có thể khác.
+`sh rux/check_gpu.sh` (sau `rux/bootstrap.sh`): các kernel phải bị từ chối, các chương trình chạy trên bộ giả lập, và WGSL của chúng chạy trên một adapter rồi so với bộ giả lập (`rux/gpu/wgsl_check.py`, cần gói Python `wgpu`), ở ba thứ tự chạy, offset của `gpu struct` so với naga (`rux/gpu/layout_check.py`), và chính các chương trình đó build với `--gpu=wgpu` cho cùng mã thoát và kết quả như bộ giả lập (`--need-host` bắt buộc phần này), và phần SPIR-V: module qua `spirv-val`, chương trình build với `--gpu=vulkan` cho cùng kết quả (`--need-vulkan` bắt buộc phần này). Ngày 2026-12-28 trên lavapipe: 11 module qua `spirv-val`, 14 chương trình chạy trên `--gpu=vulkan` như bộ giả lập; chạy thêm với lớp kiểm `VK_LAYER_KHRONOS_validation` (có kiểm đồng bộ) không báo lỗi nào. Không có GPU thì dùng lavapipe (`mesa-vulkan-drivers`). Đã đo ngày 2026-12-28 trên lavapipe: WGSL của 3 chương trình, 2412 giá trị, khớp cả; 8 chương trình chạy qua host cho kết quả như bộ giả lập. `tests/gpu/sum.rux` cộng 0 đến 1.000.000 phần tử quanh các mốc khối. Đã chạy trên GPU thật (Intel Iris Xe, xem "Chạy trên GPU thật"); NaN, vô cực và số rất nhỏ chưa được kiểm trên GPU thật. Trên đường WGSL, kết quả `f32` không bảo đảm khớp từng bit với simulator (xem mục đó).
 
 ## Việc còn lại
 
-1. Host: chạy `rux/gpu/real_gpu.py` trên GPU thật (chưa có kết quả nào); host C trên Windows, macOS và aarch64 (chưa có); chép cả khối thay vì từng phần tử.
+1. Host: đã chạy `rux/gpu/real_gpu.py` trên Intel Iris Xe; còn lại host C trên Windows, macOS và aarch64 (chưa có); chép cả khối thay vì từng phần tử. Cần một test bảo vệ việc contraction trên đường WGSL, và cách chặn FMA trong WGSL nếu có.
 2. Struct: field `u32`, `vec`/`mat`, array struct lồng trong struct; gộp `gpu struct` vào `struct` khi Rux có field `f32`.
 3. Phép ghi một ô cho mỗi nhóm; `C` là biến đếm trong chỉ số workgroup.
 4. Sau khi N7 và N5 vào `develop`: đổi sang `arena`, lane `f32` thật, `try`.
