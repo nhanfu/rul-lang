@@ -1,0 +1,301 @@
+# Rux port of FTLC src/front/intarith.h (function Ftl::int_op), with a differential driver.
+#
+# The C++ int_op returns {value, ub}. Rux has no struct values, so the value and the
+# undefined-behaviour flag are two functions with the same arguments:
+#   int_v(op, a, b, cfg)   -> value (the C++ .v)
+#   int_ub(op, a, b, cfg)  -> 1 when the C++ .ub is true, else 0
+# The op char of C++ ('+' '-' '*' '/' '%' 'l' 'r') is the integer code OP_* below.
+# A function takes at most 4 parameters, so the three C++ flags are packed in cfg:
+#   cfg = bits * 4 + neg * 2 + u      (u, neg: 0 or 1; bits: 8, 16, 32 or 64)
+# The C++ BitInt widths above 64 are not ported.
+#
+# Rux has i64 only (no u64). The unsigned operations are done on the same 64 bits:
+# the unsigned division is the builtin div_u, comparisons with <u, shifts with >> (logical) and >>s (arithmetic).
+cap STDIO
+
+arena outb: u8 slot 0 len 64
+
+const OP_ADD = 0
+const OP_SUB = 1
+const OP_MUL = 2
+const OP_DIV = 3
+const OP_REM = 4
+const OP_SHL = 5
+const OP_SHR = 6
+
+const SIGN_MIN = 0 - 9223372036854775807 - 1
+const N_CASES = 1000000
+
+# The smallest value of a signed type of the given width (INT64_MIN for 64).
+fn min_of(bits: i64) -> i64 {
+  if 64 <= bits {
+    return SIGN_MIN
+  }
+  return 0 - (1 << (bits - 1))
+}
+
+# The shift count mask of the C++ shift_count (targets.h) for widths up to 64.
+fn shift_mask(bits: i64) -> i64 {
+  if bits <= 32 {
+    return 31
+  }
+  return 63
+}
+
+# Signed overflow of a + b, where r = a + b (wrapped): the sign bit of (a ^ r) & (b ^ r).
+fn add_ovf(a: i64, b: i64, r: i64) -> i64 {
+  if ((a ^ r) & (b ^ r)) < 0 {
+    return 1
+  }
+  return 0
+}
+
+# Signed overflow of a - b, where r = a - b (wrapped).
+fn sub_ovf(a: i64, b: i64, r: i64) -> i64 {
+  if ((a ^ b) & (a ^ r)) < 0 {
+    return 1
+  }
+  return 0
+}
+
+# Signed overflow of a * b.
+fn mul_ovf(a: i64, b: i64) -> i64 {
+  if a == 0 {
+    return 0
+  }
+  if a == 0 - 1 {
+    if b == SIGN_MIN {
+      return 1
+    }
+    return 0
+  }
+  # a is 0 or -1 excluded above; the division by a is split by the sign of a, so the
+  # verifier sees a divisor that cannot be -1.
+  let r = a * b
+  if 0 < a {
+    if r / a != b {
+      return 1
+    }
+    return 0
+  }
+  if a < 0 - 1 {
+    if r / a != b {
+      return 1
+    }
+    return 0
+  }
+  return 0
+}
+
+# Signed a / b and a % b for b != 0. The C++ int_op checks b == -1 first; the split by the
+# sign of b keeps the -1 case out of the division for the verifier.
+fn sdiv(a: i64, b: i64) -> i64 {
+  if 0 < b {
+    return a / b
+  }
+  if b < 0 - 1 {
+    return a / b
+  }
+  return 0
+}
+
+fn srem(a: i64, b: i64) -> i64 {
+  if 0 < b {
+    return a % b
+  }
+  if b < 0 - 1 {
+    return a % b
+  }
+  return 0
+}
+
+# 1 when a signed value r does not fit in `bits` bits (only for bits below 64).
+fn narrow_bad(r: i64, bits: i64) -> i64 {
+  if bits >= 64 {
+    return 0
+  }
+  let hi = 1 << (bits - 1)
+  if r < 0 - hi || hi <= r {
+    return 1
+  }
+  return 0
+}
+
+# C++: { r, !u && (o || (bits < 64 && r does not fit)) } for + - *.
+fn sig_ub(o: i64, r: i64, u: i64, bits: i64) -> i64 {
+  if u != 0 {
+    return 0
+  }
+  if o != 0 {
+    return 1
+  }
+  return narrow_bad(r, bits)
+}
+
+fn int_v(op: i64, a: i64, b: i64, cfg: i64) -> i64 {
+  let u = cfg & 1
+  let neg = (cfg >> 1) & 1
+  let bits = cfg >> 2
+  if op == OP_ADD {
+    return a + b
+  }
+  if op == OP_SUB {
+    return a - b
+  }
+  if op == OP_MUL {
+    return a * b
+  }
+  if op == OP_DIV || op == OP_REM {
+    if b == 0 {
+      return 0
+    }
+    if u != 0 {
+      let q = div_u(a, b)
+      if op == OP_DIV {
+        return q
+      }
+      return a - q * b
+    }
+    if b == 0 - 1 {
+      if op == OP_DIV {
+        return 0 - a
+      }
+      return 0
+    }
+    if op == OP_DIV {
+      return sdiv(a, b)
+    }
+    return srem(a, b)
+  }
+  let n = b & shift_mask(bits)
+  if op == OP_SHL {
+    return a << n
+  }
+  if u != 0 {
+    return a >> n
+  }
+  return a >>s n
+}
+
+fn int_ub(op: i64, a: i64, b: i64, cfg: i64) -> i64 {
+  let u = cfg & 1
+  let neg = (cfg >> 1) & 1
+  let bits = cfg >> 2
+  if op == OP_ADD {
+    let r = a + b
+    return sig_ub(add_ovf(a, b, r), r, u, bits)
+  }
+  if op == OP_SUB {
+    let r = a - b
+    return sig_ub(sub_ovf(a, b, r), r, u, bits)
+  }
+  if op == OP_MUL {
+    return sig_ub(mul_ovf(a, b), a * b, u, bits)
+  }
+  if op == OP_DIV || op == OP_REM {
+    if b == 0 {
+      return 1
+    }
+    if u != 0 {
+      return 0
+    }
+    if b == 0 - 1 {
+      if a == min_of(bits) {
+        return 1
+      }
+    }
+    return 0
+  }
+  if neg != 0 {
+    return 1
+  }
+  if b < 0 || bits <= b {
+    return 1
+  }
+  return 0
+}
+
+# Test inputs: some edge values, else the random word itself.
+fn edge(r: i64, sel: i64) -> i64 {
+  if sel == 0 {
+    return 0
+  }
+  if sel == 1 {
+    return 1
+  }
+  if sel == 2 {
+    return 0 - 1
+  }
+  if sel == 3 {
+    return SIGN_MIN
+  }
+  if sel == 4 {
+    return 9223372036854775807
+  }
+  if sel == 5 {
+    return 2147483647
+  }
+  if sel == 6 {
+    return 0 - 2147483648
+  }
+  if sel == 7 {
+    return 255
+  }
+  return r
+}
+
+# xorshift64
+fn next(s: i64) -> i64 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+entry fn main() -> i64 {
+  var seed = 88172645463325252
+  var h = 1469598103934665603
+  var k = 0
+  while k < N_CASES @bound(1000000) {
+    seed = next(seed)
+    let ra = seed
+    seed = next(seed)
+    let rb = seed
+    seed = next(seed)
+    let rc = seed
+    let op = k % 7
+    let bits = 8 << ((rc >> 20) & 3)
+    let u = (rc >> 30) & 1
+    let neg = (rc >> 31) & 1
+    let cfg = bits * 4 + neg * 2 + u
+    let a = edge(ra, (ra >> 7) & 15)
+    let b = edge(rb, (rb >> 7) & 15)
+    let v = int_v(op, a, b, cfg)
+    let ub = int_ub(op, a, b, cfg)
+    h = (h ^ v) * 1099511628211
+    h = (h ^ ub) * 1099511628211
+    k += 1
+  }
+  # Print h & INT64_MAX in decimal, then a newline (the C++ harness prints the same).
+  # The 20 digits are written from the right (index 19 - i); the leading zeros are skipped after.
+  var m = h & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  var st = 0
+  while st < 19 @bound(19) invariant 0 <= st && st <= 19 {
+    if outb[st] != u8(48) {
+      break
+    }
+    st += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, st, 21 - st)
+  # sys_exit, not return: a native program that returns also writes its 8-byte result to stdout.
+  sys_exit(0)
+  return 0
+}

@@ -1,0 +1,730 @@
+# rux/x6/olow.rux: from the nodes of one function to the instructions of x6/ocom, with small callees copied
+# in. r_frames: 8 words per open Block, Loop or If: 0 kind (0 block, 1 loop, 2 if), 1 node, 2 label of the
+# loop header, 3 label past the End, 4 label of the Else part, 5 has an Else. r_use: operand lists of the
+# opaque instructions (count, then vregs).
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.ocom
+use x6.oanal
+use x6.ocall
+use x6.gen
+use x6.rt
+
+# a copy of a callee stops growing past this many vregs
+const MAX_VREGS = 40000
+# a BrTable of up to this many compares is a chain of them, not a jump table
+const MAX_CHAIN = 4
+
+fn label(r_globals: arena i64) -> i64 {
+  let l = r_globals[ocom::G_NLAB]
+  r_globals[ocom::G_NLAB] = l + 1
+  return l
+}
+
+fn push_use(r_globals: arena i64, r_use: arena i64, v: i64) -> i64 {
+  let n = r_globals[ocom::G_NUSE]
+  if len(r_use) <= n {
+    grow(r_use, n + 1 - len(r_use))
+  }
+  r_use[n] = v
+  r_globals[ocom::G_NUSE] = n + 1
+  return 0
+}
+
+# the operands node i may read, as vregs: every half of its two fields that names an earlier node. The old
+# generator takes them from their slots, so naming too many is harmless.
+fn candidates(r_image: arena u8, r_globals: arena i64, r_use: arena i64, i: i64) -> i64 {
+  let rel = i - r_globals[defs::G_FSTART]
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  var k = 0
+  while k < 6 {
+    var c = a
+    if k == 1 {
+      c = b
+    }
+    if k == 2 {
+      c = a & 0xFFFF
+    }
+    if k == 3 {
+      c = a >> 16
+    }
+    if k == 4 {
+      c = b & 0xFFFF
+    }
+    if k == 5 {
+      c = b >> 16
+    }
+    if 0 < c && c < rel {
+      push_use(r_globals, r_use, 64 + c)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+fn opaque(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_use: arena i64, i: i64) -> i64 {
+  let off = r_globals[ocom::G_NUSE]
+  push_use(r_globals, r_use, 0)
+  candidates(r_image, r_globals, r_use, i)
+  # the CallArg before an FFI call holds two of its arguments
+  if base::nop(r_image, r_globals, i - 1) == opcode::CALLARG {
+    candidates(r_image, r_globals, r_use, i - 1)
+  }
+  r_use[off] = r_globals[ocom::G_NUSE] - off - 1
+  let k = ocom::put(r_globals, r_ir, ocom::I_OPAQUE, 64 + (i - r_globals[defs::G_FSTART]))
+  ocom::set(r_ir, k, 3, off)
+  ocom::set(r_ir, k, 4, i)
+  ocom::set(r_ir, k, 5, ocom::F_IMM)
+  return 0
+}
+
+fn push_frame(r_globals: arena i64, r_frames: arena i64, kind: i64, node: i64) -> i64 {
+  let sp = r_globals[ocom::G_SP]
+  let need = (sp + 1) * 8
+  if len(r_frames) < need {
+    grow(r_frames, need - len(r_frames))
+  }
+  r_frames[sp * 8] = kind
+  r_frames[sp * 8 + 1] = node
+  r_frames[sp * 8 + 2] = -1
+  r_frames[sp * 8 + 3] = -1
+  r_frames[sp * 8 + 4] = -1
+  r_frames[sp * 8 + 5] = 0
+  r_globals[ocom::G_SP] = sp + 1
+  return sp
+}
+
+# Br to the frame `d` levels out; `fuel` is the vreg base of this instance
+fn branch(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_frames: arena i64, f: i64, fuel: i64, d: i64) -> i64 {
+  let at = r_globals[ocom::G_SP] - 1 - d
+  if r_frames[at * 8] == 1 {
+    let node = r_frames[at * 8 + 1]
+    if 0 < base::nproof(r_image, r_globals, node) && r_globals[defs::G_CHECKED] == 1 {
+      let v = fuel + 64 + (node - f)
+      let k = ocom::put(r_globals, r_ir, ocom::I_FUEL, v)
+      ocom::set(r_ir, k, 2, v)
+    }
+    ocom::put_l(r_globals, r_ir, ocom::I_JMP, r_frames[at * 8 + 2])
+  } else {
+    ocom::put_l(r_globals, r_ir, ocom::I_JMP, r_frames[at * 8 + 3])
+  }
+  return 0
+}
+
+# the label a BrIf can jump to at once: -1 when taking the branch costs fuel
+fn direct(r_image: arena u8, r_globals: arena i64, r_frames: arena i64, d: i64) -> i64 {
+  let at = r_globals[ocom::G_SP] - 1 - d
+  if r_frames[at * 8] == 1 {
+    if 0 < base::nproof(r_image, r_globals, r_frames[at * 8 + 1]) {
+      return -1
+    }
+    return r_frames[at * 8 + 2]
+  }
+  return r_frames[at * 8 + 3]
+}
+
+# `if sel cc at, go to label`, cc a setcc byte
+fn test(r_globals: arena i64, r_ir: arena i64, sel: i64, cc: i64, at: i64, to: i64) -> i64 {
+  let v = r_globals[ocom::G_NVR]
+  r_globals[ocom::G_NVR] = v + 2
+  let k = ocom::put(r_globals, r_ir, ocom::I_CONST, v)
+  ocom::set(r_ir, k, 4, at)
+  let c = ocom::put(r_globals, r_ir, ocom::I_CMP, v + 1)
+  ocom::set(r_ir, c, 2, sel)
+  ocom::set(r_ir, c, 3, v)
+  ocom::set(r_ir, c, 5, cc << 8)
+  let j = ocom::put(r_globals, r_ir, ocom::I_BRNZ, -1)
+  ocom::set(r_ir, j, 2, v + 1)
+  ocom::set(r_ir, j, 4, to)
+  return 0
+}
+
+# the BrTable at node i: entries that differ from the default one by one when they are few, else the runs of
+# equal entries from the first on when those are few, else a jump table. No target costs fuel (oanal::table_ok).
+fn table(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_frames: arena i64, i: i64, sel: i64) -> i64 {
+  let k = gen::brt_proof(r_image, r_globals, base::nb(r_image, r_globals, i))
+  let past = base::pf(r_image, r_globals, k, 1)
+  let cnt = base::pf(r_image, r_globals, k, 3)
+  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+  let other = direct(r_image, r_globals, r_frames, past)
+  var single = 0
+  var runs = 0
+  var j = 0
+  while j < cnt {
+    let d = base::in32(r_image, at + j * 4)
+    single = single + i64(d != past)
+    var next = past
+    if j + 1 < cnt {
+      next = base::in32(r_image, at + j * 4 + 4)
+    }
+    runs = runs + i64(d != next)
+    j = j + 1
+  }
+  let equal = single <= MAX_CHAIN && single <= runs
+  if !equal && MAX_CHAIN < runs {
+    let s = ocom::put(r_globals, r_ir, ocom::I_SWITCH, -1)
+    ocom::set(r_ir, s, 2, sel)
+    ocom::set(r_ir, s, 3, cnt)
+    ocom::set(r_ir, s, 4, other)
+    ocom::set(r_ir, s, 5, ocom::F_IMM)
+    j = 0
+    while j < cnt {
+      ocom::put_l(r_globals, r_ir, ocom::I_CASE, direct(r_image, r_globals, r_frames, base::in32(r_image, at + j * 4)))
+      j = j + 1
+    }
+    return 0
+  }
+  j = 0
+  while j < cnt {
+    let d = base::in32(r_image, at + j * 4)
+    var next = past
+    if j + 1 < cnt {
+      next = base::in32(r_image, at + j * 4 + 4)
+    }
+    if equal && d != past {
+      test(r_globals, r_ir, sel, 0x94, j, direct(r_image, r_globals, r_frames, d))
+    }
+    if !equal && d != next {
+      test(r_globals, r_ir, sel, 0x92, j + 1, direct(r_image, r_globals, r_frames, d))
+    }
+    j = j + 1
+  }
+  ocom::put_l(r_globals, r_ir, ocom::I_JMP, other)
+  return 0
+}
+
+# `d = 0` or `d = a`, the value an instance returns
+fn result(r_globals: arena i64, r_ir: arena i64, d: i64, a: i64) -> i64 {
+  if a < 0 {
+    ocom::put1(r_globals, r_ir, ocom::I_CONST, d)
+  } else {
+    ocom::mov(r_globals, r_ir, d, a)
+  }
+  return 0
+}
+
+fn binop(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base_v: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let d = base_v + 64 + (i - r_globals[defs::G_FSTART])
+  let a = base_v + 64 + base::na(r_image, r_globals, i)
+  let b = base_v + 64 + base::nb(r_image, r_globals, i)
+  if op == opcode::MASKNOT {
+    let k = ocom::put(r_globals, r_ir, ocom::I_NOT, d)
+    ocom::set(r_ir, k, 2, a)
+    return 0
+  }
+  var cc = 0
+  if op == opcode::CMPGT {
+    cc = 0x9F
+  }
+  if op == opcode::CMPLT {
+    cc = 0x9C
+  }
+  if op == opcode::CMPEQ {
+    cc = 0x94
+  }
+  if op == opcode::CMPLTU {
+    cc = 0x92
+  }
+  if cc != 0 {
+    let k = ocom::put(r_globals, r_ir, ocom::I_CMP, d)
+    ocom::set(r_ir, k, 2, a)
+    ocom::set(r_ir, k, 3, b)
+    ocom::set(r_ir, k, 5, cc << 8)
+    return 0
+  }
+  var flags = 0
+  if base::nelem(r_image, r_globals, i) == 5 {
+    flags = ocom::F_U8
+  }
+  # u8 values are zero-extended, so their and, or and xor need no cut to 8 bits
+  if op == opcode::BITAND || op == opcode::BITOR || op == opcode::BITXOR {
+    flags = 0
+  }
+  if op == opcode::DIV || op == opcode::REM {
+    let k = ocom::put(r_globals, r_ir, ocom::I_DIV, d)
+    ocom::set(r_ir, k, 2, a)
+    ocom::set(r_ir, k, 3, b)
+    ocom::set(r_ir, k, 4, i64(op == opcode::REM))
+    ocom::set(r_ir, k, 5, flags)
+    return 0
+  }
+  var kind = ocom::B_ADD
+  if op == opcode::SUB {
+    kind = ocom::B_SUB
+  }
+  if op == opcode::MUL {
+    kind = ocom::B_MUL
+  }
+  if op == opcode::BITAND || op == opcode::MASKAND {
+    kind = ocom::B_AND
+  }
+  if op == opcode::BITOR || op == opcode::MASKOR {
+    kind = ocom::B_OR
+  }
+  if op == opcode::BITXOR {
+    kind = ocom::B_XOR
+  }
+  if op == opcode::SHL {
+    kind = ocom::B_SHL
+  }
+  if op == opcode::SHRU {
+    kind = ocom::B_SHR
+  }
+  if op == opcode::SHRS {
+    kind = ocom::B_SAR
+  }
+  let k = ocom::put(r_globals, r_ir, ocom::I_BIN, d)
+  ocom::set(r_ir, k, 2, a)
+  ocom::set(r_ir, k, 3, b)
+  ocom::set(r_ir, k, 4, kind)
+  ocom::set(r_ir, k, 5, flags)
+  return 0
+}
+
+# Add, Sub, Mul, Div and the compares of f64 operands
+fn float_op(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base_v: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let d = base_v + 64 + (i - r_globals[defs::G_FSTART])
+  var a = base_v + 64 + base::na(r_image, r_globals, i)
+  var b = base_v + 64 + base::nb(r_image, r_globals, i)
+  if op == opcode::CMPGT || op == opcode::CMPLT || op == opcode::CMPEQ {
+    var kind = ocom::F_GT
+    var cc = 0x97
+    if op == opcode::CMPLT {
+      let t = a
+      a = b
+      b = t
+    }
+    if op == opcode::CMPEQ {
+      kind = ocom::F_EQ
+      cc = 0x94
+    }
+    let k = ocom::put(r_globals, r_ir, ocom::I_FCMP, d)
+    ocom::set(r_ir, k, 2, a)
+    ocom::set(r_ir, k, 3, b)
+    ocom::set(r_ir, k, 4, kind)
+    ocom::set(r_ir, k, 5, cc << 8)
+    return 0
+  }
+  let k = ocom::put(r_globals, r_ir, ocom::I_FBIN, d)
+  ocom::set(r_ir, k, 2, a)
+  ocom::set(r_ir, k, 3, b)
+  ocom::set(r_ir, k, 4, op)
+  return 0
+}
+
+# Cast from or to f64 (opaque() lets through only the lanes handled here)
+fn float_cast(r_globals: arena i64, r_ir: arena i64, d: i64, a: i64, se: i64, de: i64) -> i64 {
+  if se == 1 && de == 1 {
+    return ocom::mov(r_globals, r_ir, d, a)
+  }
+  var op = ocom::I_CVT
+  var kind = ocom::CV_I2F
+  if se == 1 {
+    op = ocom::I_CVTT
+    kind = ocom::CV_F2I
+    if de == 5 {
+      kind = ocom::CV_F2U8
+    }
+  }
+  let k = ocom::put(r_globals, r_ir, op, d)
+  ocom::set(r_ir, k, 2, a)
+  ocom::set(r_ir, k, 4, kind)
+  return 0
+}
+
+fn memory(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base_v: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let d = base_v + 64 + (i - r_globals[defs::G_FSTART])
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  if op == opcode::RLOAD {
+    let k = ocom::put(r_globals, r_ir, ocom::I_RLOAD, d)
+    ocom::set(r_ir, k, 2, base_v + 64 + b)
+    ocom::set(r_ir, k, 4, a)
+  }
+  if op == opcode::RSTORE {
+    let k = ocom::put(r_globals, r_ir, ocom::I_RSTORE, -1)
+    ocom::set(r_ir, k, 2, base_v + 64 + (b & 0xFFFF))
+    ocom::set(r_ir, k, 3, base_v + 64 + (b >> 16))
+    ocom::set(r_ir, k, 4, a)
+  }
+  if op == opcode::RLEN {
+    let k = ocom::put(r_globals, r_ir, ocom::I_RLEN, d)
+    ocom::set(r_ir, k, 4, a)
+  }
+  if op == opcode::RNEW {
+    let k = ocom::put(r_globals, r_ir, ocom::I_RNEW, -1)
+    ocom::set(r_ir, k, 2, base_v + 64 + b)
+    ocom::set(r_ir, k, 4, a)
+  }
+  if op == opcode::RGROW {
+    let k = ocom::put(r_globals, r_ir, ocom::I_RGROW, d)
+    ocom::set(r_ir, k, 2, base_v + 64 + b)
+    ocom::set(r_ir, k, 4, a)
+  }
+  if op == opcode::RFREE || op == opcode::RDROP {
+    let k = ocom::put(r_globals, r_ir, ocom::I_RZLEN, -1)
+    ocom::set(r_ir, k, 4, a)
+  }
+  if op == opcode::RMOVE {
+    let k = ocom::put(r_globals, r_ir, ocom::I_RMOVE, -1)
+    ocom::set(r_ir, k, 3, b)
+    ocom::set(r_ir, k, 4, a)
+    ocom::set(r_ir, k, 5, ocom::F_IMM)
+  }
+  if op == opcode::CDLEN {
+    let k = ocom::put(r_globals, r_ir, ocom::I_CONST, d)
+    ocom::set(r_ir, k, 4, base::seg(r_image, r_globals, a, 3))
+  }
+  if op == opcode::CDLOAD {
+    var es = 1
+    if base::nelem(r_image, r_globals, i) == 2 {
+      es = 8
+    }
+    let k = ocom::put(r_globals, r_ir, ocom::I_CDLOAD, d)
+    ocom::set(r_ir, k, 2, base_v + 64 + b)
+    ocom::set(r_ir, k, 4, a)
+    ocom::set(r_ir, k, 5, es << 8)
+  }
+  return 0
+}
+
+# the CallIndirect at node i
+fn call_table(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, r_fi: arena i64, i: i64, base_v: i64) -> i64 {
+  let d = base_v + 64 + (i - r_globals[defs::G_FSTART])
+  let ta = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let k = rt::ct_proof(r_image, r_globals, ta & 0xFFFF)
+  let cnt = base::pf(r_image, r_globals, k, 3)
+  let at = r_globals[defs::G_CDOFF] + base::pf(r_image, r_globals, k, 2)
+  # the registers a target may change (all of them for one that has no code yet) and whether one counts itself
+  var changes = 0
+  var track = 0
+  var j = 0
+  while j < cnt {
+    let g = base::in32(r_image, at + j * 4)
+    changes = changes | ocall::clobbers(r_fi, g)
+    track = track | ocall::flag(r_fi, g, ocall::F_TRACK)
+    j = j + 1
+  }
+  let t = ocom::put(r_globals, r_ir, ocom::I_TABIDX, -1)
+  ocom::set(r_ir, t, 2, base_v + 64 + (ta >> 16))
+  ocom::set(r_ir, t, 3, cnt)
+  ocom::set(r_ir, t, 4, at)
+  ocom::set(r_ir, t, 5, ocom::F_IMM)
+  let c = ocom::put(r_globals, r_ir, ocom::I_CALLI, d)
+  if (b & 0xFFFF) < 0xFFFF {
+    ocom::set(r_ir, c, 2, base_v + 64 + (b & 0xFFFF))
+  }
+  if (b >> 16) < 0xFFFF {
+    ocom::set(r_ir, c, 3, base_v + 64 + (b >> 16))
+  }
+  if base::nop(r_image, r_globals, i - 1) == opcode::CALLARG {
+    ocom::set(r_ir, c, 6, base_v + 64 + base::na(r_image, r_globals, i - 1))
+    let cb = base::nb(r_image, r_globals, i - 1)
+    if cb < 0xFFFF {
+      ocom::set(r_ir, c, 7, base_v + 64 + cb)
+    }
+  }
+  ocom::set(r_ir, c, 4, changes | (track << 10))
+  if track == 1 {
+    ocom::set(r_ir, c, 5, r_globals[ocom::G_INNER] << 8)
+  }
+  return 0
+}
+
+# the Call at node i: copy the callee in when it may be, else a call instruction
+fn call(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena i64, r_use: arena i64, r_frames: arena i64, r_match: arena i64, r_fi: arena i64, i: i64, base_v: i64) -> i64 {
+  let f = r_globals[defs::G_FSTART]
+  let d = base_v + 64 + (i - f)
+  let fid = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  var a0 = -1
+  var a1 = -1
+  var a2 = -1
+  var a3 = -1
+  if (b & 0xFFFF) < 0xFFFF {
+    a0 = base_v + 64 + (b & 0xFFFF)
+  }
+  if (b >> 16) < 0xFFFF {
+    a1 = base_v + 64 + (b >> 16)
+  }
+  if base::nop(r_image, r_globals, i - 1) == opcode::CALLARG {
+    a2 = base_v + 64 + base::na(r_image, r_globals, i - 1)
+    let cb = base::nb(r_image, r_globals, i - 1)
+    if cb < 0xFFFF {
+      a3 = base_v + 64 + cb
+    }
+  }
+  let around = r_globals[ocom::G_INNER]
+  if r_fi[fid * 8 + 1] == 1 && r_globals[ocom::G_NVR] < MAX_VREGS && ocall::room(r_image, r_globals, r_fi, fid) == 1 {
+    r_globals[ocom::G_INNER] = around + ocall::word(r_fi, fid)
+    if ocall::flag(r_fi, fid, ocall::F_NEED) == 1 {
+      let k = ocom::put(r_globals, r_ir, ocom::I_STACK, -1)
+      ocom::set(r_ir, k, 4, r_globals[ocom::G_INNER])
+    }
+    let inner = r_globals[ocom::G_NVR]
+    r_globals[ocom::G_NVR] = inner + 64 + r_fi[fid * 8 + 4]
+    if -1 < a0 {
+      ocom::mov(r_globals, r_ir, inner, a0)
+    }
+    if -1 < a1 {
+      ocom::mov(r_globals, r_ir, inner + 1, a1)
+    }
+    if -1 < a2 {
+      ocom::mov(r_globals, r_ir, inner + 2, a2)
+    }
+    if -1 < a3 {
+      ocom::mov(r_globals, r_ir, inner + 3, a3)
+    }
+    let done = label(r_globals)
+    let pbase = r_globals[defs::G_PBASE]
+    let plen = r_globals[defs::G_PLEN]
+    r_globals[defs::G_FSTART] = base::ft(r_funcs, fid, 0)
+    r_globals[defs::G_PBASE] = base::ft(r_funcs, fid, 3)
+    r_globals[defs::G_PLEN] = base::ft(r_funcs, fid, 4)
+    body(r_image, r_globals, r_funcs, r_ir, r_use, r_frames, r_match, r_fi, inner, d, done)
+    r_globals[defs::G_FSTART] = f
+    r_globals[defs::G_PBASE] = pbase
+    r_globals[defs::G_PLEN] = plen
+    r_globals[ocom::G_INNER] = around
+    ocom::put_l(r_globals, r_ir, ocom::I_LABEL, done)
+  } else {
+    let k = ocom::put(r_globals, r_ir, ocom::I_CALL, d)
+    ocom::set(r_ir, k, 2, a0)
+    ocom::set(r_ir, k, 3, a1)
+    ocom::set(r_ir, k, 6, a2)
+    ocom::set(r_ir, k, 7, a3)
+    ocom::set(r_ir, k, 4, fid)
+    if ocall::flag(r_fi, fid, ocall::F_TRACK) == 1 {
+      ocom::set(r_ir, k, 5, around << 8)
+    }
+  }
+  return 0
+}
+
+# the nodes of the function at G_FSTART, its vregs from base_v; ret >= 0 for a copy: the vreg of its result,
+# and `done` the label after it
+fn body(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena i64, r_use: arena i64, r_frames: arena i64, r_match: arena i64, r_fi: arena i64, base_v: i64, ret: i64, done: i64) -> i64 {
+  let f = r_globals[defs::G_FSTART]
+  let end = r_match[f]
+  let sp0 = r_globals[ocom::G_SP]
+  var i = f + 1
+  while i <= end {
+    let op = base::nop(r_image, r_globals, i)
+    let a = base::na(r_image, r_globals, i)
+    let b = base::nb(r_image, r_globals, i)
+    let d = base_v + 64 + (i - f)
+    var other = oanal::opaque(r_image, r_globals, i)
+    if other == 1 {
+      opaque(r_image, r_globals, r_ir, r_use, i)
+    }
+    if other == 0 && (op == opcode::CONSTI64 || op == opcode::CONSTF64) {
+      var v = a | (b << 32)
+      if op == opcode::CONSTI64 {
+        if base::nelem(r_image, r_globals, i) == 5 {
+          v = v & 255
+        }
+      }
+      let k = ocom::put(r_globals, r_ir, ocom::I_CONST, d)
+      ocom::set(r_ir, k, 4, v)
+    }
+    if op == opcode::LOCALGET {
+      ocom::mov(r_globals, r_ir, d, base_v + a)
+    }
+    if op == opcode::LOCALSET {
+      ocom::mov(r_globals, r_ir, base_v + a, base_v + 64 + b)
+      ocom::mov(r_globals, r_ir, d, base_v + 64 + b)
+    }
+    if other == 0 && ((0x0F < op && op < 0x15) || op == opcode::CMPLT || op == opcode::CMPEQ || op == opcode::MASKAND || op == opcode::MASKOR || op == opcode::MASKNOT || (0x29 < op && op < 0x30) || op == opcode::SHRS || op == opcode::CMPLTU) {
+      if op != opcode::MASKNOT && (base::nelem(r_image, r_globals, f + a) == 1 || base::nelem(r_image, r_globals, i) == 1) {
+        float_op(r_image, r_globals, r_ir, i, base_v)
+      } else {
+        binop(r_image, r_globals, r_ir, i, base_v)
+      }
+    }
+    if other == 0 && op == opcode::ROUNDF32 {
+      let k = ocom::put(r_globals, r_ir, ocom::I_CVT, d)
+      ocom::set(r_ir, k, 2, base_v + 64 + a)
+      ocom::set(r_ir, k, 4, ocom::CV_ROUND32)
+    }
+    var cast = i64(other == 0 && op == opcode::CAST)
+    if cast == 1 {
+      let se = base::nelem(r_image, r_globals, f + a)
+      let de = base::nelem(r_image, r_globals, i)
+      if se == 1 || de == 1 {
+        float_cast(r_globals, r_ir, d, base_v + 64 + a, se, de)
+        cast = 0
+      }
+    }
+    if cast == 1 {
+      let se = base::nelem(r_image, r_globals, f + a)
+      let de = base::nelem(r_image, r_globals, i)
+      var how = ocom::C_COPY
+      if se == 2 && de == 5 {
+        how = ocom::C_ZEXT8
+      }
+      if de == 3 && se != 3 {
+        how = ocom::C_BOOL
+      }
+      # a cast that keeps the bits is a copy, which the rewrites remove
+      if how == ocom::C_COPY {
+        ocom::mov(r_globals, r_ir, d, base_v + 64 + a)
+      } else {
+        let k = ocom::put(r_globals, r_ir, ocom::I_CAST, d)
+        ocom::set(r_ir, k, 2, base_v + 64 + a)
+        ocom::set(r_ir, k, 4, how)
+      }
+    }
+    let sized = op == opcode::RNEW || op == opcode::RGROW || op == opcode::RFREE || op == opcode::RDROP || op == opcode::RMOVE
+    if other == 0 && (sized || op == opcode::RLOAD || op == opcode::RSTORE || op == opcode::RLEN || op == opcode::CDLOAD || op == opcode::CDLEN) {
+      memory(r_image, r_globals, r_ir, i, base_v)
+    }
+    if op == opcode::MULHIU || op == opcode::DIVU || op == opcode::REMU || op == opcode::ROTR32 {
+      let k = ocom::put(r_globals, r_ir, ocom::I_UNS, d)
+      ocom::set(r_ir, k, 2, base_v + 64 + a)
+      ocom::set(r_ir, k, 3, base_v + 64 + b)
+      ocom::set(r_ir, k, 4, op)
+    }
+    if op == opcode::LOADLE32 || op == opcode::LOADLE64 || op == opcode::LOADBE32 {
+      let k = ocom::put(r_globals, r_ir, ocom::I_WIDE, d)
+      ocom::set(r_ir, k, 2, base_v + 64 + b)
+      ocom::set(r_ir, k, 4, a)
+      ocom::set(r_ir, k, 5, op << 8)
+    }
+    if op == opcode::FINDBYTE || op == opcode::COUNTBYTE || op == opcode::FINDBYTE3 {
+      let k = ocom::put(r_globals, r_ir, ocom::I_SCAN, d)
+      ocom::set(r_ir, k, 2, base_v + 64 + (a >> 16))
+      ocom::set(r_ir, k, 3, base_v + 64 + (b & 0xFFFF))
+      ocom::set(r_ir, k, 6, base_v + 64 + (b >> 16))
+      ocom::set(r_ir, k, 4, a & 0xFFFF)
+      ocom::set(r_ir, k, 5, op << 8)
+    }
+    if op == opcode::CALL {
+      call(r_image, r_globals, r_funcs, r_ir, r_use, r_frames, r_match, r_fi, i, base_v)
+    }
+    if op == opcode::BLOCK {
+      let sp = push_frame(r_globals, r_frames, 0, i)
+      r_frames[sp * 8 + 3] = label(r_globals)
+    }
+    if op == opcode::LOOP {
+      let pk = base::nproof(r_image, r_globals, i)
+      if 0 < pk {
+        let k = ocom::put(r_globals, r_ir, ocom::I_CONST, d)
+        ocom::set(r_ir, k, 4, base::pf(r_image, r_globals, (r_globals[defs::G_PBASE] + pk) - 1, 3))
+      }
+      let sp = push_frame(r_globals, r_frames, 1, i)
+      let top = label(r_globals)
+      r_frames[sp * 8 + 2] = top
+      ocom::put_l(r_globals, r_ir, ocom::I_LABEL, top)
+      if base::stops(r_image, r_globals, i) == 1 {
+        let k = ocom::put(r_globals, r_ir, ocom::I_FUEL, d)
+        ocom::set(r_ir, k, 2, d)
+        ocom::set(r_ir, k, 4, 1)
+      }
+    }
+    if op == opcode::IF {
+      let sp = push_frame(r_globals, r_frames, 2, i)
+      let other_side = label(r_globals)
+      r_frames[sp * 8 + 3] = label(r_globals)
+      r_frames[sp * 8 + 4] = other_side
+      let k = ocom::put(r_globals, r_ir, ocom::I_BRZ, -1)
+      ocom::set(r_ir, k, 2, base_v + 64 + a)
+      ocom::set(r_ir, k, 4, other_side)
+    }
+    if op == opcode::ELSE {
+      let sp = r_globals[ocom::G_SP] - 1
+      if 0 < b {
+        let e = r_match[r_frames[sp * 8 + 1]]
+        ocom::mov(r_globals, r_ir, base_v + 64 + (e - f), base_v + 64 + a)
+      }
+      ocom::put_l(r_globals, r_ir, ocom::I_JMP, r_frames[sp * 8 + 3])
+      ocom::put_l(r_globals, r_ir, ocom::I_LABEL, r_frames[sp * 8 + 4])
+      r_frames[sp * 8 + 5] = 1
+    }
+    if op == opcode::END {
+      var v = -1
+      if 0 < b {
+        v = base_v + 64 + a
+      }
+      if r_globals[ocom::G_SP] == sp0 {
+        if ret < 0 {
+          ocom::put_a(r_globals, r_ir, ocom::I_RET, v)
+        } else {
+          result(r_globals, r_ir, ret, v)
+        }
+      } else {
+        let sp = r_globals[ocom::G_SP] - 1
+        if 0 < b {
+          ocom::mov(r_globals, r_ir, d, v)
+        }
+        if r_frames[sp * 8] == 2 && r_frames[sp * 8 + 5] == 0 {
+          ocom::put_l(r_globals, r_ir, ocom::I_LABEL, r_frames[sp * 8 + 4])
+        }
+        if r_frames[sp * 8] != 1 {
+          ocom::put_l(r_globals, r_ir, ocom::I_LABEL, r_frames[sp * 8 + 3])
+        }
+        r_globals[ocom::G_SP] = sp
+      }
+    }
+    if op == opcode::BR {
+      branch(r_image, r_globals, r_ir, r_frames, f, base_v, a)
+    }
+    if op == opcode::BRIF {
+      let to = direct(r_image, r_globals, r_frames, b)
+      if -1 < to {
+        let k = ocom::put(r_globals, r_ir, ocom::I_BRNZ, -1)
+        ocom::set(r_ir, k, 2, base_v + 64 + a)
+        ocom::set(r_ir, k, 4, to)
+      } else {
+        let skip = label(r_globals)
+        let k = ocom::put(r_globals, r_ir, ocom::I_BRZ, -1)
+        ocom::set(r_ir, k, 2, base_v + 64 + a)
+        ocom::set(r_ir, k, 4, skip)
+        branch(r_image, r_globals, r_ir, r_frames, f, base_v, b)
+        ocom::put_l(r_globals, r_ir, ocom::I_LABEL, skip)
+      }
+    }
+    if op == opcode::CALLIND {
+      call_table(r_image, r_globals, r_ir, r_fi, i, base_v)
+    }
+    if op == opcode::BRTABLE {
+      table(r_image, r_globals, r_ir, r_frames, i, base_v + 64 + a)
+    }
+    if op == opcode::RETURN {
+      var v = -1
+      if 0 < a {
+        v = base_v + 64 + a
+      }
+      if ret < 0 {
+        ocom::put_a(r_globals, r_ir, ocom::I_RET, v)
+      } else {
+        result(r_globals, r_ir, ret, v)
+        ocom::put_l(r_globals, r_ir, ocom::I_JMP, done)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the instructions of function `fid`
+fn func(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_ir: arena i64, r_use: arena i64, r_frames: arena i64, r_match: arena i64, r_fi: arena i64, fid: i64) -> i64 {
+  r_globals[ocom::G_NIR] = 0
+  r_globals[ocom::G_NLAB] = 0
+  r_globals[ocom::G_NUSE] = 0
+  r_globals[ocom::G_SP] = 0
+  r_globals[ocom::G_INNER] = 0
+  let f = base::ft(r_funcs, fid, 0)
+  r_globals[defs::G_FSTART] = f
+  r_globals[ocom::G_ROOT] = f
+  r_globals[defs::G_PBASE] = base::ft(r_funcs, fid, 3)
+  r_globals[defs::G_PLEN] = base::ft(r_funcs, fid, 4)
+  r_globals[ocom::G_NVR] = 64 + r_fi[fid * 8 + 4]
+  body(r_image, r_globals, r_funcs, r_ir, r_use, r_frames, r_match, r_fi, 0, -1, -1)
+  return 0
+}

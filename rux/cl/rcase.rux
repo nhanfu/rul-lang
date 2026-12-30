@@ -1,0 +1,833 @@
+# rux/cl/rcase.rux: the cases of `rul test` (doc/design/rux-test.md, section 6): a test of the compiler itself, written
+# as one .rux file whose expected results are in a block of comment lines at its end, in place of the files beside it
+# that the old rux/check_rux.sh read (before step S4 of the design).
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+#
+# The block starts with the line `# case`, after all code, and only comment lines follow it to the end of the file:
+#   # case
+#   # KEY               refuse, nocheck, verify-refuse, proved, module, noeol
+#   # KEY: VALUE        args, exit, hand, link, link-output, run-dir, run-args, gold, conv, rl-sha256
+#   # --- SECTION       ast, rul, absent, stdin, stdout, stderr, warnings; each following line is `# TEXT` or `#`
+# The keys and sections stand one for one for the files of the old check_rux.sh (section 6.2 of the design): refuse and stderr
+# for NAME.err, verify-refuse and stderr for NAME.verr, exit for NAME.code, stdout for NAME.out (noeol when it has no
+# last line end), rl-sha256 for the bytes of NAME.rl, hand for NAME.hand (the hand-written source is the file named),
+# warnings for NAME.warn (the `warning:` lines of a successful rux run; an empty section: none).
+# rul test writes each key and section to a file in <scratch>/c and runs the checks of the old check_rux.sh, in its order, as
+# shell commands made from the templates K_C_T_* (@D the directory of the case, @B its file name, @T <scratch>/c,
+# @X the directory of the tools, @R the root of the repository, @L the --lib options). A check passes when its
+# command ends with 0; its output is the message. --bless writes the sections rul, ast, stderr, stdout, warnings and the key
+# rl-sha256 again from the compiler of today, and leaves exit and the other keys as they are.
+
+use cl.defs
+use cl.out
+
+const NKEYS = 16
+const NSECT = 7
+# c_g: 0 length of the path in cp_path, 1 end of its directory part (-1 when it has none), 2 start of the block in the
+# file, 3 --bless, 4 checks that failed, 5 the section being read (-1 none), 6 the bytes of the file
+# 10 + k: key k was given (k as in kname), 30 + s: section s was given (s as in sname)
+# 40, 41: start and length of the value of `link`; 42, 43: of `link-output`
+const G_PL = 0
+const G_DS = 1
+const G_MS = 2
+const G_BLESS = 3
+const G_NF = 4
+const G_SEC = 5
+const G_FN = 6
+
+arena cp_path: [u8; 4096]
+arena c_g: [i64; 64]
+
+data d0 {
+K_C_CASE = "# case"
+K_C_DASH = "--- "
+K_C_KEY0 = "refuse"
+K_C_KEY1 = "nocheck"
+K_C_KEY2 = "verify-refuse"
+K_C_KEY3 = "proved"
+K_C_KEY4 = "module"
+K_C_KEY5 = "noeol"
+K_C_KEY6 = "args"
+K_C_KEY7 = "exit"
+K_C_KEY8 = "hand"
+K_C_KEY9 = "link"
+K_C_KEY10 = "link-output"
+K_C_KEY11 = "run-dir"
+K_C_KEY12 = "run-args"
+K_C_KEY13 = "gold"
+K_C_KEY14 = "conv"
+K_C_KEY15 = "rl-sha256"
+K_C_SEC0 = "ast"
+K_C_SEC1 = "rul"
+K_C_SEC2 = "absent"
+K_C_SEC3 = "stdin"
+K_C_SEC4 = "stdout"
+K_C_SEC5 = "stderr"
+K_C_SEC6 = "warnings"
+K_C_F6 = "c/args"
+K_C_F7 = "c/exit"
+K_C_F8 = "c/hand"
+K_C_F11 = "c/rundir"
+K_C_F12 = "c/runargs"
+K_C_F13 = "c/gold"
+K_C_F14 = "c/conv"
+K_C_F15 = "c/rlsha"
+K_C_FLINK = "c/link"
+K_C_S0 = "c/ast"
+K_C_S1 = "c/rul"
+K_C_S2 = "c/absent"
+K_C_S3 = "c/stdin"
+K_C_S4 = "c/stdout"
+K_C_S5 = "c/stderr"
+K_C_S6 = "c/warnings"
+K_C_SLASHC = "/c"
+K_C_UP = "/../.."
+K_C_LIBF = "--lib="
+K_C_LIB1 = "../../stdlib"
+K_C_LIB2 = "../rux"
+K_C_LIB3 = "../.."
+K_C_MKDIR = "rm -rf @T && mkdir -p @T && : > @T/args && : > @T/runargs"
+K_C_OPEN = "( "
+K_C_CLOSE = " ) > @T/msg 2>&1"
+K_C_MSG = "c/msg"
+K_C_OK = "  ok    case\x0a"
+K_C_FAIL = "  FAIL  case: "
+K_C_BLESSED = "  bless case\x0a"
+K_C_IND = "        "
+K_C_BADLINE = "a line of a `# case` block must be `# KEY`, `# KEY: VALUE`, `# --- SECTION` or a line of a section: line "
+K_C_BADKEY = "the `# case` block has an unknown key or section: line "
+K_C_HDR = "# case\x0a"
+K_C_HASH = "#"
+K_C_HASHSP = "# "
+K_C_COLSP = ": "
+K_C_NL = "\x0a"
+K_C_T_AST = "(cd @D && @X/rux @B --ast @L < @B) > @T/got.ast 2> @T/e; cmp -s @T/got.ast @T/ast || { echo 'ast differs'; exit 1; }"
+K_C_T_VERR = "vs=@B; [ -s @T/hand ] && vs=$(cat @T/hand); if (cd @D && @X/ruxc \x22$vs\x22 @T/exe) 2> @T/e; then echo 'ruxc accepted a program that vfy must reject'; exit 1; fi; cmp -s @T/e @T/stderr || { echo \x22verifier error text differs: $(head -n 1 @T/e)\x22; exit 1; }"
+K_C_T_ERR = "if (cd @D && @X/rux @B @L < @B) > @T/o 2> @T/e; then echo 'rux accepted a program that must fail'; exit 1; fi; [ -s @T/o ] && { echo 'stdout not empty on error'; exit 1; }; cmp -s @T/e @T/stderr || { echo \x22error text differs: $(head -n 1 @T/e)\x22; exit 1; }"
+K_C_T_NOCHECK = "if (cd @D && @X/rux @B --no-check @L < @B) > @T/nc.rul 2> @T/e; then if @X/asm < @T/nc.rul > @T/nc.rl 2> @T/e && @X/vfy < @T/nc.rl > /dev/null 2> @T/e; then echo 'vfy accepts the --no-check output'; exit 1; fi; else echo \x22rux --no-check failed: $(head -n 1 @T/e)\x22; exit 1; fi"
+K_C_T_LOWER = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) > @T/out.rul 2> @T/e || { echo \x22rux failed: $(head -n 1 @T/e)\x22; exit 1; }"
+K_C_T_WARN = "sed -n '/warning:/p' @T/e > @T/gotw; cmp -s @T/gotw @T/warnings || { echo \x22warnings differ: $(head -n 1 @T/gotw)\x22; exit 1; }"
+K_C_T_ABSENT = "if grep -nFf @T/absent @T/out.rul > @T/e; then echo \x22the output has code that must be left out: $(head -n 1 @T/e)\x22; exit 1; fi"
+K_C_T_HAND = "@X/asm < @D/$(cat @T/hand) > @T/want.rl 2> /dev/null || { echo 'the hand-written source does not assemble'; exit 1; }"
+K_C_T_RUL = "cmp -s @T/out.rul @T/rul || { echo 'rul text differs'; exit 1; }"
+K_C_T_ASM = "@X/asm < @T/out.rul > @T/got.rl 2> @T/e || { echo \x22asm rejects the output: $(head -n 1 @T/e)\x22; exit 1; }"
+K_C_T_MODULE = "@X/rul check --module @T/out.rul > /dev/null 2> @T/e || { echo \x22rul check --module rejects the output: $(head -n 1 @T/e)\x22; exit 1; }"
+K_C_T_VFY = "@X/vfy < @T/got.rl > /dev/null 2> @T/e || { echo \x22vfy rejects the output: $(head -n 1 @T/e)\x22; exit 1; }"
+K_C_T_RLHAND = "cmp -s @T/got.rl @T/want.rl || { echo '.rl bytes differ'; exit 1; }"
+K_C_T_RLSHA = "[ \x22$(sha256sum < @T/got.rl | cut -c1-64)\x22 = \x22$(cat @T/rlsha)\x22 ] || { echo '.rl bytes differ'; exit 1; }"
+K_C_T_RUN = "@X/x64 < @T/got.rl > @T/exe 2> @T/e && chmod +x @T/exe || { echo 'x64 failed'; exit 1; }; in=/dev/null; [ -f @T/stdin ] && in=@T/stdin; if [ -s @T/rundir ]; then (cd @R/rux/tests/$(cat @T/rundir) && timeout 20 @T/exe $(cat @T/runargs) < \x22$in\x22 > @T/got.out 2> /dev/null); code=$?; else (cd @D && timeout 20 @T/exe < \x22$in\x22 > @T/got.out 2> /dev/null); code=$?; fi; ok=0; cmp -s @T/got.out @T/stdout || { echo 'program output differs'; ok=1; }; if [ -f @T/exit ]; then [ \x22$code\x22 = \x22$(cat @T/exit)\x22 ] || { echo \x22exit code $code\x22; ok=1; }; fi; exit $ok"
+K_C_T_PROVED = "in=/dev/null; [ -f @T/stdin ] && in=@T/stdin; (cd @D && @X/rux @B --oblig @L < @B) > @T/obl 2> @T/e || { echo \x22no obligations: $(head -n 1 @T/e)\x22; exit 1; }; @X/oblig < @T/obl > /dev/null 2> @T/e || { echo \x22the kernel refuses: $(head -n 2 @T/e | tr '\x5c012' ' ')\x22; exit 1; }; { (cd @D && @X/rux @B --proved @L < @B) | @X/asm | @X/vfy | @X/x64 > @T/pexe; } 2> @T/e || { echo \x22the proved build fails: $(head -n 1 @T/e)\x22; exit 1; }; chmod +x @T/pexe; (cd @D && timeout 20 @T/pexe < \x22$in\x22 > @T/pout 2> /dev/null); code=$?; ok=0; cmp -s @T/pout @T/stdout || { echo 'output of the proved build differs'; ok=1; }; if [ -f @T/exit ]; then [ \x22$code\x22 = \x22$(cat @T/exit)\x22 ] || { echo \x22exit code $code of the proved build\x22; ok=1; }; fi; exit $ok"
+K_C_T_CONV = "rel=$(cat @T/conv); G=@R/rux/golden/conv; want=$(awk -v f=\x22rux/tests/conv/$rel.rul\x22 '$1 == f { print $3 }' \x22$G/cases.txt\x22); @X/vfy < @T/got.rl > @T/got.vrl 2> /dev/null && @X/x64 < @T/got.vrl > @T/cexe 2> /dev/null && chmod +x @T/cexe || { echo 'vfy or x64 failed'; exit 1; }; (cd @T && timeout 20 @T/cexe < /dev/null > @T/co 2> @T/ce); got=$?; if [ \x22$got\x22 != \x22$want\x22 ] || ! cmp -s @T/co \x22$G/out/$rel.stdout\x22 || ! cmp -s @T/ce \x22$G/out/$rel.stderr\x22; then echo \x22golden $rel differs (exit $got, golden $want)\x22; exit 1; fi"
+K_C_T_LINK = "lib=$(sed -n 1p @T/link); want=$(sed -n 2p @T/link); (cd @D && @X/rux \x22$lib.rux\x22 @L < \x22$lib.rux\x22) > @T/lib.rul 2> @T/e || { echo \x22rux failed on $lib: $(head -n 1 @T/e)\x22; exit 1; }; @X/rul link @T/out.rul @T/lib.rul -o @T/linked.rl --entry main > @T/linkout 2>&1 || { echo \x22rul link failed: $(head -n 1 @T/linkout)\x22; exit 1; }; (cd @T && @X/rul run @T/linked.rl > @T/runout 2>&1); grep -q \x22$want\x22 @T/runout || { echo \x22linked program output differs (want $want)\x22; exit 1; }"
+K_C_T_GOLD = "rel=$(cat @T/gold); stem=${rel%.rul}; G=@R/rux/golden/x64; @X/vfy < @T/got.rl > @T/got.vrl 2> /dev/null && @X/x64 < @T/got.vrl > @T/gexe 2> /dev/null && chmod +x @T/gexe || { echo 'vfy or x64 failed'; exit 1; }; rm -rf @T/run && mkdir @T/run && sh @R/rux/golden/mkarena.sh @T/run > /dev/null 2>&1; cases=0; ok=0; while read -r crel k want rest; do [ \x22$crel\x22 = \x22$rel\x22 ] || continue; cases=$((cases+1)); set -- $rest; (cd @T/run && timeout 20 @T/gexe \x22$@\x22 < \x22$G/stdin.txt\x22 > @T/go 2> @T/ge); got=$?; if [ \x22$got\x22 != \x22$want\x22 ] || ! cmp -s @T/go \x22$G/out/$stem/$k.stdout\x22 || ! cmp -s @T/ge \x22$G/out/$stem/$k.stderr\x22; then echo \x22golden case $k of $rel differs (exit $got, golden $want)\x22; ok=1; fi; done < \x22$G/cases.txt\x22; [ $cases -gt 0 ] || { echo \x22no golden cases for $rel\x22; ok=1; }; exit $ok"
+K_C_T_B_AST = "(cd @D && @X/rux @B --ast @L < @B) > @T/ast 2> /dev/null; exit 0"
+K_C_T_B_RUL = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) > @T/rul 2> /dev/null; exit 0"
+K_C_T_B_RLSHA = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) 2> /dev/null | @X/asm 2> /dev/null | sha256sum | cut -c1-64 | tr -d '\x5c012' > @T/rlsha; exit 0"
+K_C_T_B_WARN = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) 2>&1 > /dev/null | sed -n '/warning:/p' > @T/warnings; exit 0"
+K_C_T_B_ERR = "(cd @D && @X/rux @B @L < @B) > /dev/null 2> @T/stderr; exit 0"
+K_C_T_B_VERR = "vs=@B; [ -s @T/hand ] && vs=$(cat @T/hand); (cd @D && @X/ruxc \x22$vs\x22 @T/exe) 2> @T/stderr; exit 0"
+K_C_T_B_OUT = "(cd @D && @X/rux @B $(cat @T/args) @L < @B) 2> /dev/null | @X/asm 2> /dev/null | @X/x64 > @T/exe 2> /dev/null && chmod +x @T/exe; in=/dev/null; [ -f @T/stdin ] && in=@T/stdin; if [ -s @T/rundir ]; then (cd @R/rux/tests/$(cat @T/rundir) && timeout 20 @T/exe $(cat @T/runargs) < \x22$in\x22 > @T/stdout 2> /dev/null); else (cd @D && timeout 20 @T/exe < \x22$in\x22 > @T/stdout 2> /dev/null); fi; exit 0"
+}
+
+# kn(k): the name of key k (0..15) as (offset), its length with kl(k)
+fn kn(k: i64) -> i64 {
+  if k == 0 { return "K_C_KEY0.off" }
+  if k == 1 { return "K_C_KEY1.off" }
+  if k == 2 { return "K_C_KEY2.off" }
+  if k == 3 { return "K_C_KEY3.off" }
+  if k == 4 { return "K_C_KEY4.off" }
+  if k == 5 { return "K_C_KEY5.off" }
+  if k == 6 { return "K_C_KEY6.off" }
+  if k == 7 { return "K_C_KEY7.off" }
+  if k == 8 { return "K_C_KEY8.off" }
+  if k == 9 { return "K_C_KEY9.off" }
+  if k == 10 { return "K_C_KEY10.off" }
+  if k == 11 { return "K_C_KEY11.off" }
+  if k == 12 { return "K_C_KEY12.off" }
+  if k == 13 { return "K_C_KEY13.off" }
+  if k == 14 { return "K_C_KEY14.off" }
+  return "K_C_KEY15.off"
+}
+
+fn kl(k: i64) -> i64 {
+  if k == 0 { return "K_C_KEY0.len" }
+  if k == 1 { return "K_C_KEY1.len" }
+  if k == 2 { return "K_C_KEY2.len" }
+  if k == 3 { return "K_C_KEY3.len" }
+  if k == 4 { return "K_C_KEY4.len" }
+  if k == 5 { return "K_C_KEY5.len" }
+  if k == 6 { return "K_C_KEY6.len" }
+  if k == 7 { return "K_C_KEY7.len" }
+  if k == 8 { return "K_C_KEY8.len" }
+  if k == 9 { return "K_C_KEY9.len" }
+  if k == 10 { return "K_C_KEY10.len" }
+  if k == 11 { return "K_C_KEY11.len" }
+  if k == 12 { return "K_C_KEY12.len" }
+  if k == 13 { return "K_C_KEY13.len" }
+  if k == 14 { return "K_C_KEY14.len" }
+  return "K_C_KEY15.len"
+}
+
+# kf(k), kfl(k): the file in <scratch> of the value of key k (6..15, not 9 and 10: they share c/link)
+fn kf(k: i64) -> i64 {
+  if k == 6 { return "K_C_F6.off" }
+  if k == 7 { return "K_C_F7.off" }
+  if k == 8 { return "K_C_F8.off" }
+  if k == 11 { return "K_C_F11.off" }
+  if k == 12 { return "K_C_F12.off" }
+  if k == 13 { return "K_C_F13.off" }
+  if k == 14 { return "K_C_F14.off" }
+  return "K_C_F15.off"
+}
+
+fn kfl(k: i64) -> i64 {
+  if k == 6 { return "K_C_F6.len" }
+  if k == 7 { return "K_C_F7.len" }
+  if k == 8 { return "K_C_F8.len" }
+  if k == 11 { return "K_C_F11.len" }
+  if k == 12 { return "K_C_F12.len" }
+  if k == 13 { return "K_C_F13.len" }
+  if k == 14 { return "K_C_F14.len" }
+  return "K_C_F15.len"
+}
+
+fn sn(s: i64) -> i64 {
+  if s == 0 { return "K_C_SEC0.off" }
+  if s == 1 { return "K_C_SEC1.off" }
+  if s == 2 { return "K_C_SEC2.off" }
+  if s == 3 { return "K_C_SEC3.off" }
+  if s == 4 { return "K_C_SEC4.off" }
+  if s == 5 { return "K_C_SEC5.off" }
+  return "K_C_SEC6.off"
+}
+
+fn sl(s: i64) -> i64 {
+  if s == 0 { return "K_C_SEC0.len" }
+  if s == 1 { return "K_C_SEC1.len" }
+  if s == 2 { return "K_C_SEC2.len" }
+  if s == 3 { return "K_C_SEC3.len" }
+  if s == 4 { return "K_C_SEC4.len" }
+  if s == 5 { return "K_C_SEC5.len" }
+  return "K_C_SEC6.len"
+}
+
+fn sf(s: i64) -> i64 {
+  if s == 0 { return "K_C_S0.off" }
+  if s == 1 { return "K_C_S1.off" }
+  if s == 2 { return "K_C_S2.off" }
+  if s == 3 { return "K_C_S3.off" }
+  if s == 4 { return "K_C_S4.off" }
+  if s == 5 { return "K_C_S5.off" }
+  return "K_C_S6.off"
+}
+
+fn sfl(s: i64) -> i64 {
+  if s == 0 { return "K_C_S0.len" }
+  if s == 1 { return "K_C_S1.len" }
+  if s == 2 { return "K_C_S2.len" }
+  if s == 3 { return "K_C_S3.len" }
+  if s == 4 { return "K_C_S4.len" }
+  if s == 5 { return "K_C_S5.len" }
+  return "K_C_S6.len"
+}
+
+# feq(a, b, off, len): 1 when r_file[a..b) is the constant data [off, off + len)
+fn feq(r_file: arena u8, a: i64, b: i64, off: i64) -> i64 {
+  let len = b - a
+  var i = 0
+  loop {
+    break if !(i < len)
+    if i64(r_file[a + i]) != i64(d0[off + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# start(n): the offset of the `# case` line in r_file[0..n), -1 when the file has no block at its end
+fn start(r_file: arena u8, n: i64) -> i64 {
+  var cand = 0 - 1
+  var a = 0
+  loop {
+    break if !(a < n)
+    var b = a
+    loop {
+      break if !(b < n)
+      break if i64(r_file[b]) == 10
+      b = b + 1
+    }
+    if i64(r_file[a]) != 35 {
+      cand = 0 - 1
+    } else if b - a == "K_C_CASE.len" {
+      if feq(r_file, a, b, "K_C_CASE.off") == 1 {
+        cand = a
+      }
+    }
+    a = b + 1
+  }
+  return cand
+}
+
+# put_bytes(a, b): append r_file[a..b) to the write buffer
+fn put_bytes(r_globals: arena i64, r_file: arena u8, r_wbytes: arena u8, a: i64, b: i64) -> i64 {
+  var i = a
+  loop {
+    break if !(i < b)
+    out::w_byte(r_globals, r_wbytes, i64(r_file[i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# flush_to(off, len): write the write buffer to <scratch>/NAME and empty it
+fn flush_to(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len)
+  out::write_path(r_globals, r_path, r_wbytes)
+  r_globals[defs::G_WL] = 0
+  return 0
+}
+
+# end_sec(): write the section that is being read to its file
+fn end_sec(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  let s = c_g[G_SEC]
+  if s < 0 {
+    return 0
+  }
+  # noeol: the output of the program has no line end after its last line
+  if s == 4 && c_g[15] == 1 && 0 < r_globals[defs::G_WL] {
+    r_globals[defs::G_WL] = r_globals[defs::G_WL] - 1
+  }
+  flush_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, sf(s), sfl(s))
+  c_g[G_SEC] = 0 - 1
+  return 0
+}
+
+# parse(ms, n): read the block r_file[ms .. n) into the files of <scratch>/c; 0, or the number of a wrong line (negative for
+# an unknown key or section)
+fn parse(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, ms: i64, n: i64) -> i64 {
+  var i = 10
+  loop {
+    break if !(i < 64)
+    c_g[i] = 0
+    i = i + 1
+  }
+  c_g[G_SEC] = 0 - 1
+  r_globals[defs::G_WL] = 0
+  var line = 1
+  var a = 0
+  loop {
+    break if !(a < ms)
+    if i64(r_file[a]) == 10 {
+      line = line + 1
+    }
+    a = a + 1
+  }
+  # the `# case` line itself
+  a = a + "K_C_CASE.len" + 1
+  line = line + 1
+  loop {
+    break if !(a < n)
+    var b = a
+    loop {
+      break if !(b < n)
+      break if i64(r_file[b]) == 10
+      b = b + 1
+    }
+    var c = a + 2
+    var ok = 0
+    if b - a == 1 {
+      ok = 1
+      c = b
+    } else if 2 <= b - a {
+      if i64(r_file[a + 1]) == 32 {
+        ok = 1
+      }
+    }
+    if ok == 0 {
+      return line
+    }
+    var dash = 0
+    if 4 <= b - c {
+      dash = feq(r_file, c, c + 4, "K_C_DASH.off")
+    }
+    if dash == 1 {
+      end_sec(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+      var s = 0
+      var found = 0 - 1
+      loop {
+        break if !(s < NSECT)
+        if b - c - 4 == sl(s) {
+          if feq(r_file, c + 4, b, sn(s)) == 1 {
+            found = s
+          }
+        }
+        s = s + 1
+      }
+      if found < 0 {
+        return 0 - line
+      }
+      c_g[G_SEC] = found
+      c_g[30 + found] = 1
+    } else if 0 <= c_g[G_SEC] {
+      put_bytes(r_globals, r_file, r_wbytes, c, b)
+      out::w_byte(r_globals, r_wbytes, 10)
+    } else {
+      # a key: NAME or NAME: VALUE
+      var e = c
+      loop {
+        break if !(e < b)
+        break if i64(r_file[e]) == 58
+        e = e + 1
+      }
+      var k = 0
+      var found = 0 - 1
+      loop {
+        break if !(k < NKEYS)
+        if e - c == kl(k) {
+          if feq(r_file, c, e, kn(k)) == 1 {
+            found = k
+          }
+        }
+        k = k + 1
+      }
+      if found < 0 {
+        return 0 - line
+      }
+      c_g[10 + found] = 1
+      var v = e + 2
+      if b < v {
+        v = b
+      }
+      if found == 9 {
+        c_g[40] = v
+        c_g[41] = b - v
+      } else if found == 10 {
+        c_g[42] = v
+        c_g[43] = b - v
+      } else if 6 <= found {
+        put_bytes(r_globals, r_file, r_wbytes, v, b)
+        flush_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, kf(found), kfl(found))
+      }
+    }
+    a = b + 1
+    line = line + 1
+  }
+  end_sec(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  if c_g[19] == 1 {
+    put_bytes(r_globals, r_file, r_wbytes, c_g[40], c_g[40] + c_g[41])
+    out::w_byte(r_globals, r_wbytes, 10)
+    put_bytes(r_globals, r_file, r_wbytes, c_g[42], c_g[42] + c_g[43])
+    out::w_byte(r_globals, r_wbytes, 10)
+    flush_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_FLINK.off", "K_C_FLINK.len")
+  }
+  return 0
+}
+
+# c_quoted_path(from, len): append cp_path[from..from + len) as one single-quoted shell word
+fn c_qpath(r_globals: arena i64, r_cmd: arena u8, from: i64, len: i64) -> i64 {
+  out::c_byte(r_globals, r_cmd, 39)
+  var i = 0
+  loop {
+    break if !(i < len)
+    out::c_qbyte(r_globals, r_cmd, i64(cp_path[from + i]))
+    i = i + 1
+  }
+  out::c_byte(r_globals, r_cmd, 39)
+  return 0
+}
+
+# c_drv(off, len): `'<driver dir>TEXT'` (r_globals[6] is the end of the driver directory, G_TDL of cl/out.rux)
+fn c_drv(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  out::c_byte(r_globals, r_cmd, 39)
+  out::c_qr(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 7, 0, r_globals[6])
+  out::c_qc(r_globals, r_cmd, off, len)
+  out::c_byte(r_globals, r_cmd, 39)
+  return 0
+}
+
+fn c_lib(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  out::c_byte(r_globals, r_cmd, 32)
+  out::c_byte(r_globals, r_cmd, 39)
+  out::c_qc(r_globals, r_cmd, "K_C_LIBF.off", "K_C_LIBF.len")
+  out::c_qr(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 7, 0, r_globals[6])
+  out::c_byte(r_globals, r_cmd, 47)
+  out::c_qc(r_globals, r_cmd, off, len)
+  out::c_byte(r_globals, r_cmd, 39)
+  return 0
+}
+
+# tpl(off, len): append a template to the command buffer with its @-words replaced
+fn tpl(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    let c = i64(d0[off + i])
+    var w = 0
+    if c == 64 && i + 1 < len {
+      w = i64(d0[off + i + 1])
+    }
+    if w == 68 {
+      if c_g[G_DS] < 0 {
+        out::c_byte(r_globals, r_cmd, 46)
+      } else {
+        c_qpath(r_globals, r_cmd, 0, c_g[G_DS])
+      }
+      i = i + 2
+    } else if w == 66 {
+      c_qpath(r_globals, r_cmd, c_g[G_DS] + 1, c_g[G_PL] - c_g[G_DS] - 1)
+      i = i + 2
+    } else if w == 84 {
+      out::c_byte(r_globals, r_cmd, 39)
+      out::c_qr(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 8, 0, r_globals[defs::G_TML])
+      out::c_qc(r_globals, r_cmd, "K_C_SLASHC.off", "K_C_SLASHC.len")
+      out::c_byte(r_globals, r_cmd, 39)
+      i = i + 2
+    } else if w == 88 {
+      c_drv(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_SLASHC.off", 0)
+      i = i + 2
+    } else if w == 82 {
+      c_drv(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_UP.off", "K_C_UP.len")
+      i = i + 2
+    } else if w == 76 {
+      c_lib(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_LIB1.off", "K_C_LIB1.len")
+      c_lib(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_LIB2.off", "K_C_LIB2.len")
+      c_lib(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_LIB3.off", "K_C_LIB3.len")
+      i = i + 2
+    } else {
+      out::c_byte(r_globals, r_cmd, c)
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# sh(off, len): run a template as `( .. ) > <scratch>/c/msg 2>&1`; its exit code
+fn sh(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  out::c_reset(r_globals)
+  out::c_const(r_globals, r_cmd, "K_C_OPEN.off", "K_C_OPEN.len")
+  tpl(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len)
+  tpl(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_CLOSE.off", "K_C_CLOSE.len")
+  return out::c_run(r_out, r_globals, r_cmd)
+}
+
+# check(off, len): run a check; 1 when it passed, else its message is printed and 0
+fn check(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  if sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len) == 0 {
+    return 1
+  }
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_MSG.off", "K_C_MSG.len")
+  var n = out::read_path(r_globals, r_file, r_path)
+  if n < 0 {
+    n = 0
+  }
+  var i = 0
+  loop {
+    break if !(i < n)
+    if c_g[G_NF] == 0 {
+      out::puts(r_out, r_globals, "K_C_FAIL.off", "K_C_FAIL.len")
+    } else {
+      out::puts(r_out, r_globals, "K_C_IND.off", "K_C_IND.len")
+    }
+    c_g[G_NF] = c_g[G_NF] + 1
+    loop {
+      break if !(i < n)
+      let c = i64(r_file[i])
+      out::putc(r_out, r_globals, c)
+      i = i + 1
+      break if c == 10
+    }
+  }
+  if n == 0 {
+    out::puts(r_out, r_globals, "K_C_FAIL.off", "K_C_FAIL.len")
+    out::putc(r_out, r_globals, 10)
+    c_g[G_NF] = c_g[G_NF] + 1
+  }
+  return 0
+}
+
+# write_value(k): `# NAME: VALUE` of key k, the value read from its file in <scratch>/c
+fn write_value(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, k: i64) -> i64 {
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, kf(k), kfl(k))
+  var n = out::read_path(r_globals, r_file, r_path)
+  if n < 0 {
+    n = 0
+  }
+  out::w_c(r_globals, r_wbytes, "K_C_HASHSP.off", "K_C_HASHSP.len")
+  out::w_c(r_globals, r_wbytes, kn(k), kl(k))
+  out::w_c(r_globals, r_wbytes, "K_C_COLSP.off", "K_C_COLSP.len")
+  var i = 0
+  loop {
+    break if !(i < n)
+    let c = i64(r_file[i])
+    if c != 10 {
+      out::w_byte(r_globals, r_wbytes, c)
+    }
+    i = i + 1
+  }
+  out::w_byte(r_globals, r_wbytes, 10)
+  return 0
+}
+
+# write_sec(s): `# --- NAME` and the lines of section s, read from its file in <scratch>/c; 1 when its text has no last line end
+fn write_sec(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, s: i64) -> i64 {
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, sf(s), sfl(s))
+  var n = out::read_path(r_globals, r_file, r_path)
+  if n < 0 {
+    n = 0
+  }
+  out::w_c(r_globals, r_wbytes, "K_C_HASHSP.off", "K_C_HASHSP.len")
+  out::w_c(r_globals, r_wbytes, "K_C_DASH.off", "K_C_DASH.len")
+  out::w_c(r_globals, r_wbytes, sn(s), sl(s))
+  out::w_byte(r_globals, r_wbytes, 10)
+  var a = 0
+  loop {
+    break if !(a < n)
+    var b = a
+    loop {
+      break if !(b < n)
+      break if i64(r_file[b]) == 10
+      b = b + 1
+    }
+    if b == a {
+      out::w_c(r_globals, r_wbytes, "K_C_HASH.off", "K_C_HASH.len")
+    } else {
+      out::w_c(r_globals, r_wbytes, "K_C_HASHSP.off", "K_C_HASHSP.len")
+      put_bytes(r_globals, r_file, r_wbytes, a, b)
+    }
+    out::w_byte(r_globals, r_wbytes, 10)
+    a = b + 1
+  }
+  if 0 < n {
+    if i64(r_file[n - 1]) != 10 {
+      return 1
+    }
+  }
+  return 0
+}
+
+# rewrite(): the case file again, its code as it is and the block made from the files in <scratch>/c
+fn rewrite(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  # noeol follows the new output of the program
+  var noeol = 0
+  if c_g[34] == 1 {
+    r_globals[defs::G_WL] = 0
+    noeol = write_sec(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 4)
+  }
+  c_g[15] = noeol
+  path_back(r_globals, r_path)
+  let n = out::read_path(r_globals, r_file, r_path)
+  if n < 0 {
+    return 0
+  }
+  r_globals[defs::G_WL] = 0
+  put_bytes(r_globals, r_file, r_wbytes, 0, c_g[G_MS])
+  out::w_c(r_globals, r_wbytes, "K_C_HDR.off", "K_C_HDR.len")
+  var k = 0
+  loop {
+    break if !(k < 6)
+    if c_g[10 + k] == 1 {
+      out::w_c(r_globals, r_wbytes, "K_C_HASHSP.off", "K_C_HASHSP.len")
+      out::w_c(r_globals, r_wbytes, kn(k), kl(k))
+      out::w_byte(r_globals, r_wbytes, 10)
+    }
+    k = k + 1
+  }
+  loop {
+    break if !(k < NKEYS)
+    if c_g[10 + k] == 1 {
+      if k == 9 || k == 10 {
+        # link and link-output: lines 1 and 2 of c/link
+        out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_FLINK.off", "K_C_FLINK.len")
+        var m = out::read_path(r_globals, r_file, r_path)
+        if m < 0 {
+          m = 0
+        }
+        var a = 0
+        if k == 10 {
+          loop {
+            break if !(a < m)
+            a = a + 1
+            break if i64(r_file[a - 1]) == 10
+          }
+        }
+        out::w_c(r_globals, r_wbytes, "K_C_HASHSP.off", "K_C_HASHSP.len")
+        out::w_c(r_globals, r_wbytes, kn(k), kl(k))
+        out::w_c(r_globals, r_wbytes, "K_C_COLSP.off", "K_C_COLSP.len")
+        loop {
+          break if !(a < m)
+          break if i64(r_file[a]) == 10
+          out::w_byte(r_globals, r_wbytes, i64(r_file[a]))
+          a = a + 1
+        }
+        out::w_byte(r_globals, r_wbytes, 10)
+      } else {
+        write_value(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, k)
+      }
+    }
+    k = k + 1
+  }
+  var s = 0
+  loop {
+    break if !(s < NSECT)
+    if c_g[30 + s] == 1 {
+      write_sec(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, s)
+    }
+    s = s + 1
+  }
+  path_back(r_globals, r_path)
+  out::write_path(r_globals, r_path, r_wbytes)
+  r_globals[defs::G_WL] = 0
+  return 0
+}
+
+# path_back(): the path buffer = the path of the case
+fn path_back(r_globals: arena i64, r_path: arena u8) -> i64 {
+  out::p_reset(r_globals)
+  var i = 0
+  loop {
+    break if !(i < c_g[G_PL])
+    out::p_byte(r_globals, r_path, i64(cp_path[i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# run(ds, bless): the case in the file named by the path buffer (ds: end of its directory part, -1 without one);
+# 0 when the file has no `# case` block, 1 when the case passed, 2 when it failed
+fn run(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, ds: i64, bless: i64) -> i64 {
+  let pl = r_globals[defs::G_PATHL]
+  var i = 0
+  loop {
+    break if !(i < pl)
+    break if !(i < 4096)
+    cp_path[i] = r_path[i]
+    i = i + 1
+  }
+  let n = out::read_path(r_globals, r_file, r_path)
+  if n < 0 {
+    return 0
+  }
+  let ms = start(r_file, n)
+  if ms < 0 {
+    return 0
+  }
+  c_g[G_PL] = i
+  c_g[G_DS] = ds
+  c_g[G_MS] = ms
+  c_g[G_BLESS] = bless
+  # a new <scratch>/c (sh() sends the output of a command to a file in it, so this one runs without sh())
+  out::c_reset(r_globals)
+  tpl(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_MKDIR.off", "K_C_MKDIR.len")
+  out::c_run(r_out, r_globals, r_cmd)
+  let bad = parse(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, ms, n)
+  if bad != 0 {
+    out::puts(r_out, r_globals, "K_C_FAIL.off", "K_C_FAIL.len")
+    if bad < 0 {
+      out::puts(r_out, r_globals, "K_C_BADKEY.off", "K_C_BADKEY.len")
+      out::dec(r_out, r_globals, 0 - bad)
+    } else {
+      out::puts(r_out, r_globals, "K_C_BADLINE.off", "K_C_BADLINE.len")
+      out::dec(r_out, r_globals, bad)
+    }
+    out::putc(r_out, r_globals, 10)
+    return 2
+  }
+  if bless == 1 {
+    if c_g[30] == 1 {
+      sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_AST.off", "K_C_T_B_AST.len")
+    }
+    if c_g[31] == 1 {
+      sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_RUL.off", "K_C_T_B_RUL.len")
+    }
+    if c_g[25] == 1 {
+      sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_RLSHA.off", "K_C_T_B_RLSHA.len")
+    }
+    if c_g[35] == 1 {
+      if c_g[12] == 1 {
+        sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_VERR.off", "K_C_T_B_VERR.len")
+      } else {
+        sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_ERR.off", "K_C_T_B_ERR.len")
+      }
+    }
+    if c_g[34] == 1 {
+      sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_OUT.off", "K_C_T_B_OUT.len")
+    }
+    if c_g[36] == 1 {
+      sh(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_B_WARN.off", "K_C_T_B_WARN.len")
+    }
+    rewrite(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    out::puts(r_out, r_globals, "K_C_BLESSED.off", "K_C_BLESSED.len")
+  }
+  c_g[G_NF] = 0
+  run_checks(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  if c_g[G_NF] == 0 {
+    out::puts(r_out, r_globals, "K_C_OK.off", "K_C_OK.len")
+    return 1
+  }
+  return 2
+}
+
+# run_checks(): the checks of the old check_rux.sh for this case, in its order
+fn run_checks(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  if c_g[30] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_AST.off", "K_C_T_AST.len")
+  }
+  if c_g[12] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_VERR.off", "K_C_T_VERR.len")
+    return 0
+  }
+  if c_g[10] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_ERR.off", "K_C_T_ERR.len")
+    if c_g[11] == 1 {
+      check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_NOCHECK.off", "K_C_T_NOCHECK.len")
+    }
+    return 0
+  }
+  if check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_LOWER.off", "K_C_T_LOWER.len") == 0 {
+    return 0
+  }
+  if c_g[36] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_WARN.off", "K_C_T_WARN.len")
+  }
+  if c_g[32] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_ABSENT.off", "K_C_T_ABSENT.len")
+  }
+  if c_g[18] == 1 {
+    if check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_HAND.off", "K_C_T_HAND.len") == 0 {
+      return 0
+    }
+  } else if c_g[31] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_RUL.off", "K_C_T_RUL.len")
+  }
+  if check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_ASM.off", "K_C_T_ASM.len") == 0 {
+    return 0
+  }
+  if c_g[14] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_MODULE.off", "K_C_T_MODULE.len")
+  } else {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_VFY.off", "K_C_T_VFY.len")
+  }
+  if c_g[18] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_RLHAND.off", "K_C_T_RLHAND.len")
+  } else if c_g[25] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_RLSHA.off", "K_C_T_RLSHA.len")
+  }
+  if c_g[34] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_RUN.off", "K_C_T_RUN.len")
+  }
+  if c_g[13] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_PROVED.off", "K_C_T_PROVED.len")
+  }
+  if c_g[24] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_CONV.off", "K_C_T_CONV.len")
+  }
+  if c_g[19] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_LINK.off", "K_C_T_LINK.len")
+  }
+  if c_g[23] == 1 {
+    check(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_C_T_GOLD.off", "K_C_T_GOLD.len")
+  }
+  return 0
+}

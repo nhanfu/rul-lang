@@ -1,0 +1,1135 @@
+# rux/am/ops.rux: the node lines and operand classes of the assembler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use am.defs
+use am.base
+use am.expr
+
+const G_ARGS = 152
+const G_ARGV = 160
+const G_ARGV1 = 161
+const G_ARGV2 = 162
+const G_ARGV3 = 163
+const G_CATTR = 164
+const G_CATTR1 = 165
+const G_CATTR2 = 166
+const G_CATTR3 = 167
+# the argument list `(...)` of a call, for the messages of as::add_arg
+const G_CSA = 187
+const G_CSB = 188
+# operand slots: 6 operands (a, b, c, d, table, idx), 3 words each (kind, start, end);
+# kind 0 = absent, 1 = positional token, 2 = keyed (`a=...`) value
+const OP_A = 0
+const OP_B = 1
+const OP_C = 2
+const OP_D = 3
+const OP_TABLE = 4
+const OP_IDX = 5
+const NS_FFIMODE = 20
+const CL_CALLIND = 1
+const CL_CALLARG = 2
+const CL_SYS4 = 3
+const CL_EPOLLWAIT = 4
+const CL_SOCK3 = 5
+const CL_ACCEPT = 6
+const CL_STAT = 7
+const CL_FFIBUF = 8
+const CL_FFICALL = 9
+const CL_RCOLSTORE = 10
+const CL_FMA = 11
+const CL_RSTORE = 12
+const CL_RCOLUMN = 13
+const CL_CALL = 14
+const CL_RETURN = 15
+const CL_ELSEEND = 16
+const CL_CHANSEND = 17
+const CL_LOCAL = 18
+const CL_CDATA = 19
+const CL_FUNC = 20
+const CL_ARENAIN = 21
+const CL_IMMIMM = 22
+const CL_IMMVAL = 23
+const CL_VALSYM = 24
+const CL_VALIMM = 25
+# FindByte, CountByte: slot from to byte; in_a = slot | from << 16, in_b = to | byte << 16
+const CL_SCAN = 26
+
+data d0 {
+K_E_LIMIT = "input too large"
+K_E_SEG = "unknown data segment: "
+K_E_FFIMODE = "unknown ffi mode: "
+K_NONE = "none"
+K_VOID = "void"
+K_ZERO = "0"
+K_L2 = "unexpected trailing token '"
+K_L45 = "unknown node attribute '"
+K_L50 = "ConstF64 expects a single f64 literal operand"
+K_L51 = "ConstI64 expects a single i64 literal or const operand"
+K_L52 = "CallIndirect accepts at most 4 positional operands, got "
+K_L53 = " accepts at most "
+K_L54 = " positional operand(s), got "
+K_L55 = "unclosed '(' in call argument list '"
+K_L56 = "' after call argument list"
+K_L57 = " supports at most 4 arguments, got "
+K_L58 = "trailing comma in call argument list '("
+K_L59 = "empty argument in call argument list '("
+K_L60 = ")'"
+K_L61 = "CallIndirect requires table=<u16> and idx=<node>"
+K_L62 = " requires a=, b=, c=, and d="
+K_L63 = "SysEpollWait requires a=, b=, and c="
+K_L64 = " requires a=, b=, and c="
+K_L65 = "SysAccept requires a=, b=, c=, and d="
+K_L66 = "SysStat requires a=, b=, c=, and d="
+K_L67 = "FfiBuf requires a=<slot>, b=<mode>, c=<off>, and d=<len>"
+K_L68 = "FfiCall requires a=<ffi_id>"
+K_L69 = "RegionColumnStore requires a=, b=, and c="
+K_L70 = "Fma requires a=, b=, and c="
+K_L71 = "RegionStore requires a=, b=, and c="
+K_L72 = "packed CallArg requires a=, b=, and c="
+K_L73 = "CallArg with d= also requires c="
+}
+
+# lane_scan(op, t): the explicit lane at token `t` that applies to opcode `op`, or 0
+fn lane_scan(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, op: i64, p1: i64) -> i64 {
+  var s0 = 0
+  var e0 = 0
+  var keyed = 0
+  var npos = 0
+  var fpos = 0
+  var t = 0
+  var nt = 0
+  var ok = 0
+  nt = r_globals[defs::G_NT]
+  if !(p1 < nt) {
+    return 0
+  }
+  s0 = base::ts(r_toks, p1)
+  e0 = base::te(r_toks, p1)
+  if (-1) < base::find_ch(r_src, s0, e0, 61) {
+    return 0
+  }
+  if (-1) < base::find_ch(r_src, s0, e0, 40) {
+    return 0
+  }
+  keyed = 0
+  npos = 0
+  fpos = -1
+  t = p1 + 1
+  loop {
+    break if t == nt
+    let p = expr::tok_eq(r_src, r_toks, t)
+    if p < 0 {
+      if npos == 0 {
+        fpos = t
+      }
+      npos = npos + 1
+    } else {
+      let k = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_KEY, base::ts(r_toks, t), p)
+      let known = r_globals[defs::G_OK] == 1
+      if known && (4 < k) {
+        keyed = 1
+      }
+    }
+    t = t + 1
+  }
+  # suppress_lane_for_func
+  let isf = op == opcode::FUNC
+  let isc = op == opcode::CALL
+  let ist = op == opcode::TASKSPAWN
+  if (isf || isc) || ist {
+    let hf = base::has(r_src, r_globals, r_strpool, r_symtab, defs::NS_FNAME, s0, e0)
+    let sup = (keyed | npos) == 0
+    if (hf == 1) && sup {
+      return 0
+    }
+  }
+  # suppress_lane_for_const
+  ok = 1
+  let ise = op == opcode::ELSE
+  let ee = ise || (op == opcode::END)
+  if ee && (npos == 1) {
+    let fs = base::ts(r_toks, fpos)
+    expr::imm32_try(r_src, r_globals, r_strpool, r_symtab, fs, base::te(r_toks, fpos))
+    ok = r_globals[defs::G_OK]
+  }
+  if keyed == 0 {
+    if base::has(r_src, r_globals, r_strpool, r_symtab, defs::NS_CONST, s0, e0) == 1 {
+      let inf = expr::opinfo(op)
+      let acc = (inf & 16) == 0
+      let mx = inf & 15
+      let fits = !(mx < (npos + 1))
+      let eok = ok == 1
+      if (acc && fits) && eok {
+        return 0
+      }
+    }
+  }
+  let l = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_LANE, s0, e0)
+  if r_globals[defs::G_OK] == 1 {
+    return l
+  }
+  return 0
+}
+
+# dtok(op, in_a): default token op
+fn dtok(op: i64, in_a: i64) -> i64 {
+  var ar = 0
+  ar = 0
+  if in_a <u 65536 {
+    ar = in_a & "0x3FFF"
+  }
+  let as = ar << 16
+  if op == opcode::ARENAINPUT {
+    return as | "0x40000001"
+  }
+  if op == opcode::ARENAMUTATE {
+    return as | "0x80000001"
+  }
+  return 0
+}
+
+# map_pos(op, n, info): place the `n` positional tokens kept in G_POSL into operand slots
+fn map_pos(r_globals: arena i64, r_toks: arena i64, r_errmsg: arena u8, p0: i64, p1: i64, p2: i64) -> i64 {
+  var i_v = 3
+  var k_v = 4
+  i_v = 0
+  k_v = 0
+  let cf = (p0 == opcode::CONSTF64)
+  let ci0 = (p0 == opcode::CONSTI64)
+  let ci = (cf || ci0)
+  if ci {
+    let many = (1 < p1)
+    if many {
+      if cf {
+        base::fail(r_globals, r_errmsg, "K_L50.off", "K_L50.len")
+      }
+      base::fail(r_globals, r_errmsg, "K_L51.off", "K_L51.len")
+    }
+    return 0
+  }
+  let cind = (p0 == opcode::CALLIND)
+  if cind {
+    let many2 = (4 < p1)
+    if many2 {
+      base::mbeg(r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L52.off", "K_L52.len")
+      base::mdec(r_globals, r_errmsg, p1)
+      base::mend(r_globals, r_errmsg)
+    }
+  } else {
+    let mx = (p2 & 15)
+    let many3 = (mx < p1)
+    if many3 {
+      base::mbeg(r_globals, r_errmsg)
+      base::mop(r_globals, r_errmsg, p0)
+      base::mstr(r_globals, r_errmsg, "K_L53.off", "K_L53.len")
+      base::mdec(r_globals, r_errmsg, mx)
+      base::mstr(r_globals, r_errmsg, "K_L54.off", "K_L54.len")
+      base::mdec(r_globals, r_errmsg, p1)
+      base::mend(r_globals, r_errmsg)
+    }
+  }
+  i_v = 0
+    loop {
+      let done = (i_v == p1)
+      if done { break }
+      k_v = i_v
+      if cind {
+        # table, idx, b, c
+        let z = (i_v == 0)
+        if z {
+          k_v = OP_TABLE
+        }
+        let o = (i_v == 1)
+        if o {
+          k_v = OP_IDX
+        }
+        let tw = (1 < i_v)
+        if tw {
+          k_v = (i_v - 1)
+        }
+      }
+      let ix = (defs::G_POSL + i_v)
+      if ix < 0 || !(ix < len(r_globals)) {
+        base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+        sys_exit(1)
+      }
+      let t = r_globals[ix]
+      let s = base::ts(r_toks, t)
+      let e = base::te(r_toks, t)
+      expr::op_set(r_globals, k_v, 1, s, e)
+      i_v = (i_v + 1)
+      continue
+    }
+  return 0
+}
+
+# call_paren(ls, le, op, lane_t): the `Call [attrs] target(args) [attrs]` form, with the lane
+# and the first token after it packed as lane | t << 8; returns the node's relative index,
+# or -1 when the line does not use that form
+fn call_paren(r_src: arena u8, r_globals: arena i64, r_nodes: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, r_errmsg: arena u8, r_funsigs: arena i64, r_srcline: arena i64, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  var t_v = 4
+  var nt_v = 5
+  var fg_v = 6
+  var pol_v = 7
+  var proof_v = 8
+  var tok_v = 9
+  var s_v = 10
+  var e_v = 11
+  var p_v = 12
+  var k_v = 13
+  var open_v = 14
+  var cp_v = 15
+  var fid_v = 16
+  var n_v = 17
+  var i_v = 18
+  var d_v = 19
+  var lane_v = 20
+  var le_v = 21
+  var a2_v = 22
+  var a3_v = 23
+  var x0_v = 24
+  var x1_v = 25
+  var ts_v = 26
+  t_v = 0
+  nt_v = 0
+  fg_v = 0
+  pol_v = 0
+  proof_v = 0
+  tok_v = 0
+  s_v = 0
+  e_v = 0
+  p_v = 0
+  k_v = 0
+  open_v = 0
+  cp_v = 0
+  fid_v = 0
+  n_v = 0
+  i_v = 0
+  d_v = 0
+  lane_v = 0
+  le_v = 0
+  a2_v = 0
+  a3_v = 0
+  x0_v = 0
+  x1_v = 0
+  ts_v = 0
+  lane_v = (p3 & 255)
+  t_v = (p3 >> 8)
+  clear_cattr(r_globals)
+  nt_v = r_globals[defs::G_NT]
+  fg_v = r_globals[defs::G_DFG]
+  pol_v = r_globals[defs::G_DPOL]
+  proof_v = 0
+  tok_v = 0
+    loop {
+      let end_n = (t_v < nt_v)
+      let end = !end_n
+      if end { break }
+      s_v = base::ts(r_toks, t_v)
+      e_v = base::te(r_toks, t_v)
+      p_v = base::find_ch(r_src, s_v, e_v, 61)
+      let noeq = (p_v < 0)
+      if noeq { break }
+      k_v = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_KEY, s_v, p_v)
+      let kok = r_globals[defs::G_OK]
+      let unk = (kok == 0)
+      let big = (defs::K_TOK < k_v)
+      let other = (unk || big)
+      if other {
+        return -1
+      }
+      set_attr(r_src, r_globals, r_strpool, r_symtab, r_errmsg, k_v, p_v, e_v)
+      t_v = (t_v + 1)
+      continue
+    }
+  let end2_n = (t_v < nt_v)
+  let end2 = !end2_n
+  if end2 {
+    return -1
+  }
+  # the leading attributes go through set_attr, which leaves them in G_CATTR..G_CATTR+3
+  s_v = base::ts(r_toks, t_v)
+  e_v = base::te(r_toks, t_v)
+  open_v = base::find_ch(r_src, s_v, e_v, 40)
+  let nop = (open_v < 0)
+  if nop {
+    clear_cattr(r_globals)
+    return -1
+  }
+  let empty = (open_v == s_v)
+  let eqt = base::find_ch(r_src, s_v, open_v, 61)
+  let haseq = (-1 < eqt)
+  let skip = (empty || haseq)
+  if skip {
+    clear_cattr(r_globals)
+    return -1
+  }
+  le_v = r_globals[defs::G_LE]
+  d_v = 0
+  cp_v = -1
+  i_v = open_v
+    loop {
+      let at = (i_v == le_v)
+      if at { break }
+      let c = base::src(r_src, i_v)
+      let op = (c == 40)
+      if op {
+        d_v = (d_v + 1)
+      }
+      let cl = (c == 41)
+      if cl {
+        let pd = (0 < d_v)
+        if pd {
+          d_v = (d_v - 1)
+        }
+        let z = (d_v == 0)
+        if z {
+          cp_v = i_v
+        }
+      }
+      let found = (-1 < cp_v)
+      if found { break }
+      i_v = (i_v + 1)
+      continue
+    }
+  let unc = (cp_v < 0)
+  if unc {
+    base::fq(r_src, r_globals, r_errmsg, "K_L55.off", "K_L55.len", s_v, le_v)
+  }
+  ts_v = s_v
+  # tail attributes
+  let ts = (cp_v + 1)
+  base::tokenize(r_src, r_globals, r_toks, r_errmsg, ts, le_v)
+  nt_v = r_globals[defs::G_NT]
+  t_v = 0
+    loop {
+      let end3 = (t_v == nt_v)
+      if end3 { break }
+      s_v = base::ts(r_toks, t_v)
+      e_v = base::te(r_toks, t_v)
+      p_v = base::find_ch(r_src, s_v, e_v, 61)
+      let noeq2 = (p_v < 0)
+      if noeq2 {
+        base::mbeg(r_globals, r_errmsg)
+        base::mstr(r_globals, r_errmsg, "K_L2.off", "K_L2.len")
+        base::msrc(r_src, r_globals, r_errmsg, s_v, e_v)
+        base::mstr(r_globals, r_errmsg, "K_L56.off", "K_L56.len")
+        base::mend(r_globals, r_errmsg)
+      }
+      k_v = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_KEY, s_v, p_v)
+      let kok2 = r_globals[defs::G_OK]
+      let unk2 = (kok2 == 0)
+      let big2 = (defs::K_TOK < k_v)
+      let other2 = (unk2 || big2)
+      if other2 {
+        base::fq(r_src, r_globals, r_errmsg, "K_L45.off", "K_L45.len", s_v, p_v)
+      }
+      set_attr(r_src, r_globals, r_strpool, r_symtab, r_errmsg, k_v, p_v, e_v)
+      t_v = (t_v + 1)
+      continue
+    }
+  fid_v = expr::rfid(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ts_v, open_v)
+  let as_v = (open_v + 1)
+  n_v = split_args(r_src, r_globals, r_errmsg, as_v, cp_v)
+  let over = (4 < n_v)
+  if over {
+    base::mbeg(r_globals, r_errmsg)
+    base::mop(r_globals, r_errmsg, p2)
+    base::mstr(r_globals, r_errmsg, "K_L57.off", "K_L57.len")
+    base::mdec(r_globals, r_errmsg, n_v)
+    base::mend(r_globals, r_errmsg)
+  }
+  # resolve the arguments left to right
+  i_v = 0
+    loop {
+      let end4 = (i_v == n_v)
+      if end4 { break }
+      let ix = (i_v << 1)
+      let ixs = (G_ARGS + ix)
+      if ixs < 0 || !(ixs < len(r_globals)) {
+        base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+        sys_exit(1)
+      }
+      let sa = r_globals[ixs]
+      let ixe = (ixs + 1)
+      if ixe < 0 || !(ixe < len(r_globals)) {
+        base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+        sys_exit(1)
+      }
+      let ea = r_globals[ixe]
+      let v = expr::rval(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, 1, sa, ea)
+      let iv = (G_ARGV + i_v)
+      if iv < 0 || !(iv < len(r_globals)) {
+        base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+        sys_exit(1)
+      }
+      r_globals[iv] = v
+      i_v = (i_v + 1)
+      continue
+    }
+  let three_n = (n_v < 3)
+  let three = !three_n
+  if three {
+    a2_v = r_globals[G_ARGV2]
+    a3_v = defs::SENT
+    let four = (n_v == 4)
+    if four {
+      a3_v = r_globals[G_ARGV3]
+    }
+    let ds = expr::dsched(r_globals)
+    let cw0 = expr::word0(opcode::CALLARG, 0x21, ds, 0)
+    let cw1 = expr::ab(a2_v, a3_v)
+    expr::push_raw(r_globals, r_nodes, r_errmsg, r_srcline, cw0, cw1)
+  }
+  x0_v = defs::SENT
+  x1_v = defs::SENT
+  let h0_n = (n_v < 1)
+  let h0 = !h0_n
+  if h0 {
+    let v0 = r_globals[G_ARGV]
+    x0_v = expr::chk16(r_globals, r_errmsg, v0)
+  }
+  let h1_n = (n_v < 2)
+  let h1 = !h1_n
+  if h1 {
+    let v1 = r_globals[G_ARGV1]
+    x1_v = expr::chk16(r_globals, r_errmsg, v1)
+  }
+  let fgv = r_globals[G_CATTR]
+  let polv = r_globals[G_CATTR1]
+  let prv = r_globals[G_CATTR2]
+  let tkv = r_globals[G_CATTR3]
+  clear_cattr(r_globals)
+  let sch = expr::sched(fgv, polv)
+  let tk8 = (tkv << 8)
+  let ptk = (prv | tk8)
+  let w0 = expr::word0(p2, lane_v, sch, ptk)
+  let pr = expr::pair(x0_v, x1_v)
+  let w1 = expr::ab(fid_v, pr)
+  let r = expr::push_node(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_funsigs, r_srcline, p0, p1, w0, w1)
+  return r
+}
+
+# clear_cattr(): reset the Call attribute block to the defaults
+fn clear_cattr(r_globals: arena i64) -> i64 {
+  let fg = r_globals[defs::G_DFG]
+  let pol = r_globals[defs::G_DPOL]
+  r_globals[G_CATTR] = fg
+  r_globals[G_CATTR1] = pol
+  r_globals[G_CATTR2] = 0
+  r_globals[G_CATTR3] = 0
+  return 0
+}
+
+# set_attr(k, p, e): store attribute `k` (fg, pol, proof, tok) whose value is [p+1, e)
+fn set_attr(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, k: i64, p: i64, e: i64) -> i64 {
+  let vs = p + 1
+  if k == defs::K_FG {
+    r_globals[G_CATTR] = expr::u8v(r_src, r_globals, r_errmsg, vs, e, 0)
+  }
+  if k == defs::K_POL {
+    r_globals[G_CATTR1] = expr::polv(r_src, r_globals, r_strpool, r_symtab, r_errmsg, vs, e)
+  }
+  if k == defs::K_PROOF {
+    r_globals[G_CATTR2] = expr::u8v(r_src, r_globals, r_errmsg, vs, e, 1)
+  }
+  if k == defs::K_TOK {
+    r_globals[G_CATTR3] = expr::tokv(r_src, r_globals, r_errmsg, vs, e)
+  }
+  return 0
+}
+
+# split_args(s, e): split the call argument list [s, e) at top-level commas into G_ARGS;
+# returns the count (at most 4)
+fn split_args(r_src: arena u8, r_globals: arena i64, r_errmsg: arena u8, p0: i64, p1: i64) -> i64 {
+  var s = 0
+  var e = 0
+  var i = 0
+  var d = 0
+  var st = 0
+  var n = 0
+  r_globals[G_CSA] = p0
+  r_globals[G_CSB] = p1
+  s = expr::trim_s(r_src, p0, p1)
+  e = expr::trim_e(r_src, s, p1)
+  if s == e {
+    return 0
+  }
+  d = 0
+  st = s
+  n = 0
+  i = s
+  loop {
+    break if i == e
+    let c = base::src(r_src, i)
+    if c == 40 {
+      d = d + 1
+    }
+    if c == 41 {
+      if 0 < d {
+        d = d - 1
+      }
+    }
+    let cm = c == 44
+    if cm && (d == 0) {
+      n = add_arg(r_src, r_globals, r_errmsg, n, st, i, 0)
+      st = i + 1
+    }
+    i = i + 1
+  }
+  n = add_arg(r_src, r_globals, r_errmsg, n, st, e, 1)
+  return n
+}
+
+# add_arg(n, s, e, last): store trimmed argument `n` (the first 4 only); returns n + 1. An
+# empty argument fails with the text of split_top_level_csv (`last`: after the last comma)
+fn add_arg(r_src: arena u8, r_globals: arena i64, r_errmsg: arena u8, p0: i64, p1: i64, p2: i64, last: i64) -> i64 {
+  let s = expr::trim_s(r_src, p1, p2)
+  let e = expr::trim_e(r_src, s, p2)
+  if s == e {
+    base::mbeg(r_globals, r_errmsg)
+    if last == 1 {
+      base::mstr(r_globals, r_errmsg, "K_L58.off", "K_L58.len")
+    } else {
+      base::mstr(r_globals, r_errmsg, "K_L59.off", "K_L59.len")
+    }
+    let ca = r_globals[G_CSA]
+    base::msrc(r_src, r_globals, r_errmsg, ca, r_globals[G_CSB])
+    base::mstr(r_globals, r_errmsg, "K_L60.off", "K_L60.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  if 3 < p0 {
+    return p0 + 1
+  }
+  let is = "G_ARGS" + (p0 << 1)
+  if is < 0 || !(is < len(r_globals)) {
+    base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+    sys_exit(1)
+  }
+  r_globals[is] = s
+  let ix592_1 = is + 1
+  if ix592_1 < 0 || !(ix592_1 < len(r_globals)) {
+    base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+    sys_exit(1)
+  }
+  r_globals[ix592_1] = e
+  return p0 + 1
+}
+
+# setb(v): in_b of the node being resolved
+fn setb(r_globals: arena i64, v: i64) -> i64 {
+  r_globals[defs::G_INB] = v
+  return 0
+}
+
+# reqm(k, off, len): operand `k` must be present, else the message (the Rust assembler's text)
+fn reqm(r_globals: arena i64, r_errmsg: arena u8, k: i64, off: i64, len: i64) -> i64 {
+  if expr::has_op(r_globals, k) == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, off, len)
+    base::mend(r_globals, r_errmsg)
+  }
+  return 0
+}
+
+# reqn(k, off, len): reqm with the opcode's name before the message
+fn reqn(r_src: arena u8, r_globals: arena i64, r_errmsg: arena u8, k: i64, off: i64, len: i64) -> i64 {
+  if expr::has_op(r_globals, k) == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    let os = r_globals[defs::G_OPCS]
+    base::msrc(r_src, r_globals, r_errmsg, os, r_globals[defs::G_OPCE])
+    base::mstr(r_globals, r_errmsg, off, len)
+    base::mend(r_globals, r_errmsg)
+  }
+  return 0
+}
+
+# is_none(k): 1 when operand `k` is present and reads `none`
+fn is_none(r_src: arena u8, r_globals: arena i64, k: i64) -> i64 {
+  return expr::op_is(r_src, r_globals, k, "K_NONE.off", "K_NONE.len")
+}
+
+# opt_imm32(k): imm32 of `k`, or 0 when absent
+fn opt_imm32(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, k: i64) -> i64 {
+  return expr::opt_imm(r_src, r_globals, r_strpool, r_symtab, r_errmsg, k)
+}
+
+# opt_val(k): value operand of `k`, or 0 when absent
+fn opt_val(r_src: arena u8, r_globals: arena i64, r_nodes: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, r_srcline: arena i64, k: i64) -> i64 {
+  return expr::opt_rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, k, 0)
+}
+
+# opt_symimm(k): sym-or-imm of `k`, or 0 when absent
+fn opt_symimm(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, k: i64) -> i64 {
+  if expr::has_op(r_globals, k) == 0 {
+    return 0
+  }
+  return expr::symimm(r_src, r_globals, r_strpool, r_symtab, r_errmsg, k)
+}
+
+# opt_fid(k): function id of `k`, or 0 when absent
+fn opt_fid(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, k: i64) -> i64 {
+  if expr::has_op(r_globals, k) == 0 {
+    return 0
+  }
+  return expr::rfidk(r_src, r_globals, r_strpool, r_symtab, r_errmsg, k)
+}
+
+# resolve(op, cls, proof): operands of a node; returns in_a and leaves in_b in G_INB
+fn resolve(r_src: arena u8, r_globals: arena i64, r_nodes: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, r_srcline: arena i64, p0: i64, p1: i64, p2: i64) -> i64 {
+  var a_v = 3
+  var b_v = 4
+  var c_v = 5
+  var d_v = 6
+  a_v = 0
+  b_v = 0
+  c_v = 0
+  d_v = 0
+  let k1 = (p1 == CL_CALLIND)
+  if k1 {
+    let ht = expr::has_op(r_globals, OP_TABLE)
+    let tk_n = (ht == 1)
+    d_v = OP_A
+    if tk_n {
+      d_v = OP_TABLE
+    }
+    reqm(r_globals, r_errmsg, d_v, "K_L61.off", "K_L61.len")
+    reqm(r_globals, r_errmsg, OP_IDX, "K_L61.off", "K_L61.len")
+    a_v = expr::imm16k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, d_v)
+    b_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_IDX)
+    c_v = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    let c2 = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    let p2 = expr::pair(c_v, c2)
+    setb(r_globals, p2)
+    let p1 = expr::pair(a_v, b_v)
+    return p1
+  }
+  let k2 = (p1 == CL_CALLARG)
+  if k2 {
+    let r2 = res_callarg(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, p2)
+    return r2
+  }
+  let k26 = (p1 == CL_SCAN)
+  if k26 {
+    reqn(r_src, r_globals, r_errmsg, OP_A, "K_L62.off", "K_L62.len")
+    reqn(r_src, r_globals, r_errmsg, OP_B, "K_L62.off", "K_L62.len")
+    reqn(r_src, r_globals, r_errmsg, OP_C, "K_L62.off", "K_L62.len")
+    reqn(r_src, r_globals, r_errmsg, OP_D, "K_L62.off", "K_L62.len")
+    a_v = expr::imm16k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    c_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    d_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_D)
+    let q26 = expr::pair(c_v, d_v)
+    setb(r_globals, q26)
+    let r26 = expr::pair(a_v, b_v)
+    return r26
+  }
+  let k3 = (p1 == CL_SYS4)
+  if k3 {
+    reqn(r_src, r_globals, r_errmsg, OP_A, "K_L62.off", "K_L62.len")
+    reqn(r_src, r_globals, r_errmsg, OP_B, "K_L62.off", "K_L62.len")
+    reqn(r_src, r_globals, r_errmsg, OP_C, "K_L62.off", "K_L62.len")
+    reqn(r_src, r_globals, r_errmsg, OP_D, "K_L62.off", "K_L62.len")
+    a_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+    b_v = expr::imm16k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    c_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    d_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_D)
+    let q3 = expr::pair(c_v, d_v)
+    setb(r_globals, q3)
+    let r3 = expr::pair(a_v, b_v)
+    return r3
+  }
+  let k4 = (p1 == CL_EPOLLWAIT)
+  if k4 {
+    reqm(r_globals, r_errmsg, OP_A, "K_L63.off", "K_L63.len")
+    reqm(r_globals, r_errmsg, OP_B, "K_L63.off", "K_L63.len")
+    reqm(r_globals, r_errmsg, OP_C, "K_L63.off", "K_L63.len")
+    a_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+    b_v = expr::imm16k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    c_v = expr::rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    setb(r_globals, c_v)
+    let r4 = expr::pair(a_v, b_v)
+    return r4
+  }
+  let k5 = (p1 == CL_SOCK3)
+  if k5 {
+    reqn(r_src, r_globals, r_errmsg, OP_A, "K_L64.off", "K_L64.len")
+    reqn(r_src, r_globals, r_errmsg, OP_B, "K_L64.off", "K_L64.len")
+    reqn(r_src, r_globals, r_errmsg, OP_C, "K_L64.off", "K_L64.len")
+    a_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+    b_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    c_v = expr::rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    setb(r_globals, c_v)
+    let r5 = expr::pair(a_v, b_v)
+    return r5
+  }
+  let k6 = (p1 == CL_ACCEPT)
+  if k6 {
+    reqm(r_globals, r_errmsg, OP_A, "K_L65.off", "K_L65.len")
+    reqm(r_globals, r_errmsg, OP_B, "K_L65.off", "K_L65.len")
+    reqm(r_globals, r_errmsg, OP_C, "K_L65.off", "K_L65.len")
+    reqm(r_globals, r_errmsg, OP_D, "K_L65.off", "K_L65.len")
+    a_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+    b_v = expr::opt_slot16(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    c_v = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    d_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_D)
+    let q6 = expr::pair(c_v, d_v)
+    setb(r_globals, q6)
+    let r6 = expr::pair(a_v, b_v)
+    return r6
+  }
+  let k7 = (p1 == CL_STAT)
+  if k7 {
+    reqm(r_globals, r_errmsg, OP_A, "K_L66.off", "K_L66.len")
+    reqm(r_globals, r_errmsg, OP_B, "K_L66.off", "K_L66.len")
+    reqm(r_globals, r_errmsg, OP_C, "K_L66.off", "K_L66.len")
+    reqm(r_globals, r_errmsg, OP_D, "K_L66.off", "K_L66.len")
+    a_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+    b_v = expr::opt_slot16(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    c_v = expr::imm16k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_C)
+    d_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_D)
+    let q7 = expr::pair(c_v, d_v)
+    setb(r_globals, q7)
+    let r7 = expr::pair(a_v, b_v)
+    return r7
+  }
+  let k8 = (p1 == CL_FFIBUF)
+  if k8 {
+    reqm(r_globals, r_errmsg, OP_A, "K_L67.off", "K_L67.len")
+    reqm(r_globals, r_errmsg, OP_B, "K_L67.off", "K_L67.len")
+    reqm(r_globals, r_errmsg, OP_C, "K_L67.off", "K_L67.len")
+    reqm(r_globals, r_errmsg, OP_D, "K_L67.off", "K_L67.len")
+    a_v = expr::imm16k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = ffimode(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    c_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    d_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_D)
+    let q8 = expr::pair(c_v, d_v)
+    setb(r_globals, q8)
+    let r8 = expr::pair(a_v, b_v)
+    return r8
+  }
+  let k9 = (p1 == CL_FFICALL)
+  if k9 {
+    reqm(r_globals, r_errmsg, OP_A, "K_L68.off", "K_L68.len")
+    a_v = expr::imm16k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    c_v = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    d_v = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_D)
+    let q9 = expr::pair(c_v, d_v)
+    setb(r_globals, q9)
+    let r9 = expr::pair(a_v, b_v)
+    return r9
+  }
+  let k10 = (p1 == CL_RCOLSTORE)
+  if k10 {
+    reqm(r_globals, r_errmsg, OP_A, "K_L69.off", "K_L69.len")
+    reqm(r_globals, r_errmsg, OP_C, "K_L69.off", "K_L69.len")
+    a_v = expr::imm16k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    c_v = expr::rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    setb(r_globals, c_v)
+    let r10 = expr::pair(a_v, b_v)
+    return r10
+  }
+  let k11 = (p1 == CL_FMA)
+  if k11 {
+    reqm(r_globals, r_errmsg, OP_A, "K_L70.off", "K_L70.len")
+    reqm(r_globals, r_errmsg, OP_B, "K_L70.off", "K_L70.len")
+    reqm(r_globals, r_errmsg, OP_C, "K_L70.off", "K_L70.len")
+    a_v = expr::rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+    b_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    c_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    let q11 = expr::pair(b_v, c_v)
+    setb(r_globals, q11)
+    return a_v
+  }
+  let k12 = (p1 == CL_RSTORE)
+  if k12 {
+    reqm(r_globals, r_errmsg, OP_A, "K_L71.off", "K_L71.len")
+    reqm(r_globals, r_errmsg, OP_B, "K_L71.off", "K_L71.len")
+    reqm(r_globals, r_errmsg, OP_C, "K_L71.off", "K_L71.len")
+    a_v = expr::imm32k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    c_v = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    let q12 = expr::pair(b_v, c_v)
+    setb(r_globals, q12)
+    return a_v
+  }
+  let k13 = (p1 == CL_RCOLUMN)
+  if k13 {
+    a_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = expr::opt_none_rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k14 = (p1 == CL_CALL)
+  if k14 {
+    a_v = opt_fid(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    c_v = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_C)
+    let q14 = expr::pair(b_v, c_v)
+    setb(r_globals, q14)
+    return a_v
+  }
+  let k15 = (p1 == CL_RETURN)
+  if k15 {
+    a_v = 0
+    let ha = expr::has_op(r_globals, OP_A)
+    let ha1 = (ha == 1)
+    if ha1 {
+      let kd = expr::op_kind(r_globals, OP_A)
+      let vd = expr::op_is(r_src, r_globals, OP_A, "K_VOID.off", "K_VOID.len")
+      let z0 = expr::op_is(r_src, r_globals, OP_A, "K_ZERO.off", "K_ZERO.len")
+      let p1k = (kd == 1)
+      let isv = (vd == 1)
+      let pv = (p1k && isv)
+      let k2k = (kd == 2)
+      let isz = (z0 == 1)
+      let kz = (k2k && isz)
+      let zero = (pv || kz)
+      let val = !zero
+      if val {
+        a_v = expr::rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+      }
+    }
+    b_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k16 = (p1 == CL_ELSEEND)
+  if k16 {
+    let r16 = res_elseend(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline)
+    return r16
+  }
+  let k17 = (p1 == CL_CHANSEND)
+  if k17 {
+    a_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    # a scalar chan takes a value operand (a positional literal becomes a ConstI64)
+    let ch_cl = (a_v < 64)
+    let ch_csh = (a_v & 63)
+    let ch_cb = (1 << ch_csh)
+    let ch_cm = r_globals[defs::G_CHSC]
+    let ch_cmb = (ch_cm & ch_cb)
+    let ch_cmz = (ch_cmb == 0)
+    let ch_cs = !ch_cmz
+    let ch_sc = (ch_cl && ch_cs)
+    let ch_hb = expr::has_op(r_globals, OP_B)
+    let ch_hb1 = (ch_hb == 1)
+    let ch_vb = (ch_sc && ch_hb1)
+    if ch_vb {
+      b_v = expr::rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    } else {
+      b_v = opt_symimm(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    }
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k18 = (p1 == CL_LOCAL)
+  if k18 {
+    a_v = 0
+    let hl = expr::has_op(r_globals, OP_A)
+    let hl1 = (hl == 1)
+    if hl1 {
+      let ls = expr::op_s(r_globals, OP_A)
+      let le = expr::op_e(r_globals, OP_A)
+      let lc = base::src(r_src, ls)
+      let pct = (lc == 37)
+      if pct {
+        a_v = expr::local_slot(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ls, le)
+      } else {
+        a_v = expr::imm32k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+      }
+    }
+    let set = (p0 == opcode::LOCALSET)
+    if set {
+      b_v = opt_val(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    } else {
+      b_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    }
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k19 = (p1 == CL_CDATA)
+  if k19 {
+    a_v = 0
+    let hc = expr::has_op(r_globals, OP_A)
+    let hc1 = (hc == 1)
+    if hc1 {
+      let cs = expr::op_s(r_globals, OP_A)
+      let ce = expr::op_e(r_globals, OP_A)
+      a_v = base::pu32(r_src, r_globals, cs, ce)
+      let nok = r_globals[defs::G_OK]
+      let nnum = (nok == 0)
+      if nnum {
+        a_v = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_SEG, cs, ce)
+        let sok = r_globals[defs::G_OK]
+        let nseg = (sok == 0)
+        if nseg {
+          base::fail_tok(r_src, r_globals, r_errmsg, "K_E_SEG.off", "K_E_SEG.len", cs, ce)
+        }
+      }
+    }
+    let load = (p0 == opcode::CDLOAD)
+    if load {
+      b_v = opt_val(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    } else {
+      b_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    }
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k20 = (p1 == CL_FUNC)
+  if k20 {
+    a_v = opt_fid(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k21 = (p1 == CL_ARENAIN)
+  if k21 {
+    a_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = opt_symimm(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k22 = (p1 == CL_IMMIMM)
+  if k22 {
+    a_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k23 = (p1 == CL_IMMVAL)
+  if k23 {
+    a_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_A)
+    b_v = opt_val(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k24 = (p1 == CL_VALSYM)
+  if k24 {
+    a_v = opt_val(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+    b_v = opt_symimm(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    setb(r_globals, b_v)
+    return a_v
+  }
+  let k25 = (p1 == CL_VALIMM)
+  if k25 {
+    a_v = opt_val(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+    b_v = opt_imm32(r_src, r_globals, r_strpool, r_symtab, r_errmsg, OP_B)
+    setb(r_globals, b_v)
+    return a_v
+  }
+  a_v = opt_val(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_A)
+  b_v = opt_val(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, OP_B)
+  setb(r_globals, b_v)
+  return a_v
+}
+
+# ffimode(k): FfiBuf mode name or u16
+fn ffimode(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, k: i64) -> i64 {
+  let s = expr::op_s(r_globals, k)
+  let e = expr::op_e(r_globals, k)
+  let m = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_FFIMODE", s, e)
+  if r_globals[defs::G_OK] == 1 {
+    return m
+  }
+  let n = base::pu16(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 0 {
+    base::fail_tok(r_src, r_globals, r_errmsg, "K_E_FFIMODE.off", "K_E_FFIMODE.len", s, e)
+  }
+  return n
+}
+
+# res_callarg(proof): CallArg operands
+fn res_callarg(r_src: arena u8, r_globals: arena i64, r_nodes: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, r_srcline: arena i64, proof: i64) -> i64 {
+  var a = 0
+  var b = 0
+  var c = 0
+  var d = 0
+  if proof == 1 {
+    a = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_A")
+    b = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_B")
+    c = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_C")
+    d = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_D")
+    setb(r_globals, expr::pair(c, d))
+    return expr::pair(a, b)
+  }
+  let hc = expr::has_op(r_globals, "OP_C")
+  let hd = expr::has_op(r_globals, "OP_D")
+  if (hc | hd) == 1 {
+    reqm(r_globals, r_errmsg, "OP_A", "K_L72.off", "K_L72.len")
+    reqm(r_globals, r_errmsg, "OP_B", "K_L72.off", "K_L72.len")
+    if is_none(r_src, r_globals, "OP_A") == 1 {
+      a = defs::SENT
+    } else {
+      if hd == 1 {
+        a = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_A")
+      } else {
+        let as = expr::op_s(r_globals, "OP_A")
+        let ae = expr::op_e(r_globals, "OP_A")
+        a = expr::chk16t(r_src, r_globals, r_errmsg, expr::rval(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, 2, as, ae), as, ae)
+      }
+    }
+    b = expr::ropt16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_B")
+    if hd == 1 {
+      reqm(r_globals, r_errmsg, "OP_C", "K_L73.off", "K_L73.len")
+      c = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_C")
+      d = expr::rv16(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_D")
+      setb(r_globals, expr::pair(c, d))
+    } else {
+      c = expr::opt_none_rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_C")
+      setb(r_globals, c)
+    }
+    return expr::pair(a, b)
+  }
+  a = 0
+  if expr::has_op(r_globals, "OP_A") == 1 {
+    a = expr::opt_none_rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_A")
+  }
+  b = expr::opt_none_rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_B")
+  setb(r_globals, b)
+  return a
+}
+
+# res_elseend(): Else / End operands
+fn res_elseend(r_src: arena u8, r_globals: arena i64, r_nodes: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, r_srcline: arena i64) -> i64 {
+  var a = 0
+  var b = 0
+  let ha = expr::has_op(r_globals, "OP_A")
+  let hb = expr::has_op(r_globals, "OP_B")
+  let na = ha == 0
+  if na && (hb == 0) {
+    setb(r_globals, 0)
+    return 0
+  }
+  if na {
+    b = expr::imm32k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, "OP_B")
+    setb(r_globals, b)
+    return 0
+  }
+  if hb == 1 {
+    b = expr::imm32k(r_src, r_globals, r_strpool, r_symtab, r_errmsg, "OP_B")
+    setb(r_globals, b)
+    if b == 0 {
+      let s = expr::op_s(r_globals, "OP_A")
+      a = expr::rsym(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s, expr::op_e(r_globals, "OP_A"))
+      return a
+    }
+    a = expr::rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_A")
+    return a
+  }
+  let kd = expr::op_kind(r_globals, "OP_A")
+  let z = expr::op_is(r_src, r_globals, "OP_A", "K_ZERO.off", "K_ZERO.len")
+  let k2 = kd == 2
+  if k2 && (z == 1) {
+    setb(r_globals, 0)
+    return 0
+  }
+  a = expr::rv(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, "OP_A")
+  setb(r_globals, 1)
+  return a
+}

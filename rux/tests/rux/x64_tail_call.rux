@@ -1,0 +1,114 @@
+# A call whose result goes straight to the return is a jump: the frame is left first, then the callee runs and
+# returns to the caller of this function (x6/ocall::tails). Recursion keeps the calls from being copied in.
+cap DIVERGE
+
+arena t: i64 slot 0 len 8
+
+fn down(a: i64, b: i64, c: i64, d: i64) -> i64 {
+  if 0 < a {
+    return down(a - 1, c, d, b)
+  }
+  return b * 10000 + c * 100 + d
+}
+
+# the arguments change places on the way, and live in registers that the frame of the caller used
+fn crossed(a: i64, b: i64, n: i64) -> i64 {
+  if 0 < n {
+    let x = a * 3 + n
+    let y = b * 5 - n
+    return crossed(y, x, n - 1)
+  }
+  return a * 1000 + b
+}
+
+# the result is changed after the call, or not the value returned: these stay calls
+fn plus(n: i64) -> i64 {
+  if 0 < n {
+    return plus(n - 1) + 2
+  }
+  return 1
+}
+fn other(n: i64) -> i64 {
+  if 0 < n {
+    let r = other(n - 1)
+    t[n & 7] = r
+    return n
+  }
+  return 100
+}
+
+# through the result of an if and of a copied callee
+fn pick(a: i64, n: i64) -> i64 {
+  var r = 0
+  if 0 < n {
+    r = pick(a + 1, n - 1)
+  } else {
+    r = a * 7
+  }
+  return r
+}
+
+fn h_add(x: i64, y: i64) -> i64 {
+  if 100 < x {
+    return h_add(x - 100, y)
+  }
+  return x + y
+}
+fn h_sub(x: i64, y: i64) -> i64 {
+  if 100 < x {
+    return h_sub(x - 100, y)
+  }
+  return x - y
+}
+fntable fs = [h_add, h_sub]
+
+# a tail call through a table
+fn via(i: i64, x: i64) -> i64 {
+  let y = x * 2 + 1
+  return call fs[i & 1](y, x)
+}
+
+# many values live, then a tail call; the caller goes on with its own
+fn many(a: i64, b: i64) -> i64 {
+  let c = a * b
+  let d = a - b
+  let e = c ^ d
+  let f = e + c * d
+  if 0 < a {
+    return many(a - 1, f & 1023)
+  }
+  return c + d + e + f
+}
+fn user(a: i64) -> i64 {
+  let p = a * 11
+  let q = a ^ 93
+  let r = many(a, 5)
+  let s = via(a, r & 63)
+  return p * 1000000 + q * 10000 + r + s * 3
+}
+
+entry fn main() -> i64 {
+  return user(3) & 63
+}
+
+test "results of tail calls" {
+  expect_eq(down(0, 1, 2, 3), 10203)
+  expect_eq(down(1, 1, 2, 3), 20301)
+  expect_eq(down(200, 1, 2, 3), 30102)
+  expect_eq(crossed(1, 2, 0), 1002)
+  expect_eq(crossed(1, 2, 1), 9004)
+  expect_eq(crossed(1, 2, 2), 24025)
+  expect_eq(pick(3, 0), 21)
+  expect_eq(pick(3, 40), 301)
+  expect_eq(via(0, 70), 111)
+  expect_eq(via(1, 70), -29)
+}
+test "calls that are not tail calls" {
+  expect_eq(plus(30), 61)
+  expect_eq(other(5), 5)
+  expect_eq(t[2], 1)
+}
+test "the caller keeps its values" {
+  expect_eq(user(3), user(3))
+  expect_eq(via(0, user(1) - user(1) + 4), 13)
+}

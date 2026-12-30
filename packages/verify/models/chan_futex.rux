@@ -1,0 +1,395 @@
+# The channel and futex protocol of Io.threaded (D-P1: rux/rt/sys.S, rux-io.md section 23), as a model for packages/verify.
+# Four threads over one channel of capacity 1: main joins the three others, two producers send one value each, one
+# consumer receives both. Every step is one atomic instruction or system call of the runtime.
+#
+#   rt_lock    L0 cmpxchg 0->1, L1 xchg 2, L2 FUTEX_WAIT(lock, 2)
+#   body       the channel operation, the join test or the end of the thread, with the lock held
+#   rt_progress PROG (advance the word) PROG2 (if nwait: nwait = 0, wake all)
+#   rt_unlock  UNLOCK xchg 0, UWAKE FUTEX_WAKE 1
+#   rt_wait    WAIT (read the word, exit 75 when nwait + 1 == live, count), W_UNL, W_UWAKE, W_SLEEP FUTEX_WAIT and,
+#              after it, the test that the word has moved (W_SLEEP again when it has not)
+#
+# A thread that sleeps in rt_wait may wake at any time without a wake (the kernel allows it for FUTEX_WAIT). It is no
+# help against a lost wake-up: the action is there only when some thread has another one, so a state in which every
+# thread sleeps is still a deadlock.
+#
+# MUTANT puts one known fault in; check_verify.sh runs each and expects VIOLATED. 0 is the runtime as written.
+#   1 the progress word is read after the lock is released (lost wake-up)
+#   2 rt_progress does not advance the word
+#   3 rt_progress wakes one sleeper, not all
+#   4 rt_progress does not reset nwait
+#   5 rt_unlock never wakes a sleeper of the lock
+#   6 after sleeping, rt_lock takes the lock as 1 instead of 2
+#   7 the deadlock test is nwait + 2 >= live
+#   8 a receive does not call rt_progress
+#   9 rt_wait returns to its caller after any wake, also when the word has not moved (the runtime before chore U2)
+
+cap STDIO
+
+use verify
+
+const MUTANT = 0
+
+const F_LOCK = 0
+const F_WORD = 1
+const F_NWAIT = 2
+const F_COUNT = 3
+const F_LIVE = 4
+const F_DONE = 5
+const F_RECV = 6
+const F_EXIT = 7
+const BASE = 8
+const STRIDE = 5
+const PC = 0
+const LEFT = 1
+const TSEQ = 2
+const SLEEP = 3
+
+const BODY = 1
+const PROG = 2
+const PROG2 = 3
+const UNLOCK = 4
+const UWAKE = 5
+const WAIT = 6
+const W_UNL = 7
+const W_UWAKE = 8
+const W_SLEEP = 9
+const L0 = 10
+const L1 = 11
+const L2 = 12
+const DONE = 13
+const AFTER = 14
+
+const ON_LOCK = 1
+const ON_PROGRESS = 2
+
+fn at(t: i64, f: i64) -> i64 {
+  return BASE + t * STRIDE + f
+}
+
+fn goto(t: i64, pc: i64) -> i64 {
+  verify::set(at(t, PC), pc)
+  return 1
+}
+
+# where a thread goes when it has released the lock after a successful operation
+fn after(t: i64) -> i64 {
+  if t == 0 {
+    let n = verify::peek(at(0, LEFT)) + 1
+    verify::set(at(0, LEFT), n)
+    if n > 3 {
+      return goto(0, DONE)
+    }
+    return goto(0, L0)
+  }
+  if ((verify::peek(F_DONE) >> (t & 7)) & 1) == 1 {
+    return goto(t, DONE)
+  }
+  return goto(t, L0)
+}
+
+# FUTEX_WAKE of one sleeper of the lock: thread c when it sleeps there; with no sleeper only c == 0 and nothing happens
+fn wake_one(c: i64, kind: i64) -> i64 {
+  var any = 0
+  var u = 0
+  while u < 4 @bound(4) {
+    if verify::get(at(u, SLEEP)) == kind {
+      any = 1
+    }
+    u += 1
+  }
+  if any == 0 {
+    return i64(c == 0)
+  }
+  if verify::get(at(c, SLEEP)) != kind {
+    return 0
+  }
+  verify::set(at(c, SLEEP), 0)
+  return 1
+}
+
+fn body(t: i64) -> i64 {
+  if t == 0 {
+    let target = verify::get(at(0, LEFT))
+    if ((verify::get(F_DONE) >> (target & 7)) & 1) == 1 {
+      return goto(0, UNLOCK)
+    }
+    return goto(0, WAIT)
+  }
+  let left = verify::get(at(t, LEFT))
+  let count = verify::get(F_COUNT)
+  if left == 0 {
+    verify::set(F_DONE, verify::get(F_DONE) | (1 << (t & 7)))
+    verify::set(F_LIVE, verify::get(F_LIVE) - 1)
+    return goto(t, PROG)
+  }
+  if t == 3 {
+    if count == 0 {
+      return goto(t, WAIT)
+    }
+    verify::set(F_COUNT, count - 1)
+    verify::set(F_RECV, verify::get(F_RECV) + 1)
+    verify::set(at(t, LEFT), left - 1)
+    if MUTANT == 8 {
+      return goto(t, UNLOCK)
+    }
+    return goto(t, PROG)
+  }
+  if count >= 1 {
+    return goto(t, WAIT)
+  }
+  verify::set(F_COUNT, count + 1)
+  verify::set(at(t, LEFT), left - 1)
+  return goto(t, PROG)
+}
+
+# FUTEX_WAIT of thread t in rt_wait returns without a wake; 1 when the thread sleeps there
+fn spurious(t: i64) -> i64 {
+  if verify::get(at(t, SLEEP)) != ON_PROGRESS {
+    return 0
+  }
+  verify::set(at(t, SLEEP), 0)
+  return 1
+}
+
+# one step of thread t, choice c; 1 when it is enabled (the successor is then in the scratch state)
+fn step(t: i64, c: i64) -> i64 {
+  let pc = verify::get(at(t, PC))
+  let sleep = verify::get(at(t, SLEEP))
+  if sleep != 0 {
+    return 0
+  }
+  if pc == DONE {
+    return 0
+  }
+  let lock = verify::get(F_LOCK)
+  let wakes = pc == UWAKE || pc == W_UWAKE || (pc == PROG2 && MUTANT == 3)
+  if c != 0 && !wakes {
+    return 0
+  }
+  if pc == L0 {
+    if lock == 0 {
+      verify::set(F_LOCK, 1)
+      return goto(t, BODY)
+    }
+    return goto(t, L1)
+  }
+  if pc == L1 {
+    verify::set(F_LOCK, 2)
+    if lock == 0 {
+      return goto(t, BODY)
+    }
+    return goto(t, L2)
+  }
+  if pc == L2 {
+    if lock == 2 {
+      verify::set(at(t, SLEEP), ON_LOCK)
+      if MUTANT == 6 {
+        return goto(t, L0)
+      }
+    }
+    return goto(t, L1)
+  }
+  if pc == BODY {
+    return body(t)
+  }
+  if pc == PROG {
+    if MUTANT != 2 {
+      verify::set(F_WORD, (verify::get(F_WORD) + 1) & 63)
+      if verify::get(F_WORD) == 63 {
+        verify::unknown()
+      }
+    }
+    return goto(t, PROG2)
+  }
+  if pc == PROG2 {
+    if verify::get(F_NWAIT) != 0 {
+      if MUTANT != 4 {
+        verify::set(F_NWAIT, 0)
+      }
+      if MUTANT == 3 {
+        if wake_one(c, ON_PROGRESS) == 0 {
+          return 0
+        }
+      } else {
+        var u = 0
+        while u < 4 @bound(4) {
+          if verify::get(at(u, SLEEP)) == ON_PROGRESS {
+            verify::set(at(u, SLEEP), 0)
+          }
+          u += 1
+        }
+      }
+      return goto(t, UNLOCK)
+    }
+    if c != 0 {
+      return 0
+    }
+    return goto(t, UNLOCK)
+  }
+  if pc == UNLOCK {
+    verify::set(F_LOCK, 0)
+    if lock == 2 && MUTANT != 5 {
+      return goto(t, UWAKE)
+    }
+    return after(t)
+  }
+  if pc == UWAKE {
+    if wake_one(c, ON_LOCK) == 0 {
+      return 0
+    }
+    return after(t)
+  }
+  if pc == WAIT {
+    var n = verify::get(F_NWAIT) + 1
+    if MUTANT == 7 {
+      n += 1
+    }
+    if n >= verify::get(F_LIVE) {
+      verify::set(F_EXIT, 75)
+      return goto(t, DONE)
+    }
+    if MUTANT != 1 {
+      verify::set(at(t, TSEQ), verify::get(F_WORD))
+    }
+    verify::set(F_NWAIT, verify::get(F_NWAIT) + 1)
+    return goto(t, W_UNL)
+  }
+  if pc == W_UNL {
+    verify::set(F_LOCK, 0)
+    if MUTANT == 1 {
+      verify::set(at(t, TSEQ), -1)
+    }
+    if lock == 2 && MUTANT != 5 {
+      return goto(t, W_UWAKE)
+    }
+    return goto(t, W_SLEEP)
+  }
+  if pc == W_UWAKE {
+    if wake_one(c, ON_LOCK) == 0 {
+      return 0
+    }
+    return goto(t, W_SLEEP)
+  }
+  if pc == W_SLEEP {
+    let seq = verify::get(at(t, TSEQ))
+    if MUTANT == 1 && seq < 0 {
+      verify::set(at(t, TSEQ), verify::get(F_WORD))
+      return 1
+    }
+    if verify::get(F_WORD) == seq {
+      verify::set(at(t, SLEEP), ON_PROGRESS)
+      if MUTANT != 9 {
+        return 1
+      }
+    }
+    verify::set(at(t, TSEQ), 0)
+    return goto(t, L0)
+  }
+  return 0
+}
+
+# 1 when the thread holds the lock at this place
+fn inside(pc: i64) -> i64 {
+  return i64(pc == BODY || pc == PROG || pc == PROG2 || pc == UNLOCK || pc == WAIT || pc == W_UNL)
+}
+
+# the invariants of the successor in the scratch state; 0 when all hold
+fn check() -> i64 {
+  var held = 0
+  var finished = 0
+  var u = 0
+  while u < 4 @bound(4) {
+    let pc = verify::peek(at(u, PC))
+    held += inside(pc)
+    if pc == DONE {
+      finished += 1
+    }
+    u += 1
+  }
+  if held > 1 {
+    return 1
+  }
+  if verify::peek(F_COUNT) < 0 || verify::peek(F_COUNT) > 1 {
+    return 2
+  }
+  if verify::peek(F_EXIT) == 75 {
+    return 75
+  }
+  if finished == 4 && verify::peek(F_RECV) != 2 {
+    return 4
+  }
+  return 0
+}
+
+fn init() -> i64 {
+  var j = 0
+  while j < 32 @bound(32) {
+    verify::set(j, 0)
+    j += 1
+  }
+  verify::set(F_LIVE, 4)
+  verify::set(at(0, PC), L0)
+  verify::set(at(1, PC), L0)
+  verify::set(at(2, PC), L0)
+  verify::set(at(3, PC), L0)
+  verify::set(at(0, LEFT), 1)
+  verify::set(at(1, LEFT), 1)
+  verify::set(at(2, LEFT), 1)
+  verify::set(at(3, LEFT), 2)
+  return 0
+}
+
+# the successor is a new edge with the label a
+fn next(a: i64) -> i64 {
+  if verify::emit(a) == 1 {
+    let bad = check()
+    if bad != 0 {
+      verify::violate(bad)
+    }
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  verify::start(28, 262144)
+  init()
+  verify::init()
+  var rounds = 0
+  while rounds < 262144 @bound(262144) {
+    break if verify::take() == 0
+    rounds += 1
+    var finished = 0
+    var moves = 0
+    var t = 0
+    while t < 4 @bound(4) {
+      if verify::get(at(t, PC)) == DONE {
+        finished += 1
+      }
+      var c = 0
+      while c < 4 @bound(4) {
+        # after exit_group nothing runs
+        if verify::get(F_EXIT) == 0 {
+          verify::begin()
+          if step(t, c) == 1 {
+            moves += 1
+            next(t * 4 + c)
+          }
+        }
+        c += 1
+      }
+      t += 1
+    }
+    t = 0
+    while t < 4 && 0 < moves @bound(4) {
+      verify::begin()
+      if spurious(t) == 1 {
+        next(16 + t)
+      }
+      t += 1
+    }
+    verify::close(i64(finished == 4))
+  }
+  sys_exit(verify::report())
+  return 0
+}

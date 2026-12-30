@@ -1,0 +1,1114 @@
+# rux/x6/base.rux: the input image, output buffer, x86_64 instructions, Win64 calls, errors, program tables, control stack
+# and frames of the x86_64 backend (rux/x64.rux).
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use x6.defs
+use x6.ocom
+
+# globals (region 2)
+const G_POS = 0
+const G_CTL = 2
+const G_NPEND = 3
+const G_NFUNC = 11
+const G_UNITS = 22
+const G_STKSTUB = 68
+const G_TRAPSTUB = 72
+const G_SAVED = 71
+const RT_REGIONS = 64
+
+data d0 {
+K_ERR_OP = "ERR unsupported opcode "
+K_ERR_SELF = ": task_self is not supported on x86-64 Windows"
+K_ERR_CPUS = ": cpu_count is not supported on x86-64 Windows"
+K_AT = " at node "
+K_STKMSG = "stack limit exceeded (call depth over 4096 or frame budget over 1048576)\x0a"
+K_TRAP70 = "trap 70: a loop bound, a requires or assert, or a depth bound does not hold\x0a"
+K_TRAP71 = "trap 71: index out of range\x0a"
+K_TRAP72 = "trap 72: integer division by zero, or the least i64 divided by -1\x0a"
+K_TRAP73 = "trap 73: float to integer conversion of NaN or of a value out of range\x0a"
+K_TRAP74 = "trap 74: a region would pass its max, or the system refused memory\x0a"
+K_TRAP75 = "trap 75: the program is blocked: no thread can go on\x0a"
+K_TRAP76 = "trap 76: function table index out of range\x0a"
+K_TRAP77 = "trap 77: no value to receive\x0a"
+K_ERR_SHAPE = "ERR unsupported program shape "
+K_HEX = "0123456789abcdef"
+}
+
+fn in8(r_image: arena u8, p0: i64) -> i64 {
+  return i64(r_image[p0])
+}
+
+fn in16(r_image: arena u8, p0: i64) -> i64 {
+  let b0 = r_image[p0]
+  let b1 = r_image[p0 + 1]
+  let v0 = i64(b0)
+  return v0 | (i64(b1) << 8)
+}
+
+fn in32(r_image: arena u8, p0: i64) -> i64 {
+  let lo = in16(r_image, p0)
+  return lo | (in16(r_image, p0 + 2) << 16)
+}
+
+# node fields: op, lane, proof index, in_a, in_b of absolute node `i`
+fn nbase(r_globals: arena i64, p0: i64) -> i64 {
+  let n = r_globals[defs::G_NODES]
+  return n + (p0 << 4)
+}
+
+fn nop(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0))
+}
+
+fn nlane(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0) + 1)
+}
+
+fn nproof(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0) + 3)
+}
+
+fn na(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in32(r_image, nbase(r_globals, p0) + 8)
+}
+
+fn nb(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in32(r_image, nbase(r_globals, p0) + 12)
+}
+
+# proof fields of 0-based proof entry `k`: field 0 rule, 1 target, 2 lo, 3 hi, 4 witness
+fn pf(r_image: arena u8, r_globals: arena i64, p0: i64, p1: i64) -> i64 {
+  var r
+  let pb = r_globals[defs::G_PROOFS]
+  let base = pb + (p0 << 4)
+  if p1 == 0 {
+    r = in16(r_image, base)
+  } else {
+    if p1 == 1 {
+      let o2 = base + 2
+      r = in16(r_image, o2)
+    } else {
+      let o3 = base + ((p1 - 1) << 2)
+      r = in32(r_image, o3)
+    }
+  }
+  return r
+}
+
+# e1(b): append one byte
+fn e1(r_out: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  var p = r_globals[G_POS]
+  if !(p < len(r_out)) {
+    grow(r_out, 65536)
+  }
+  r_out[p] = truncate_u8(p0)
+  r_globals[G_POS] = p + 1
+  return 0
+}
+
+# eh(v, n): append the low `n` bytes of `v`, most significant first (hex reads in order)
+fn eh(r_out: arena u8, r_globals: arena i64, p0: i64, p1: i64) -> i64 {
+  var i = p1 - 1
+  loop {
+    break if i < 0
+    e1(r_out, r_globals, (p0 >> (i << 3)) & 255)
+    i = i - 1
+  }
+  return 0
+}
+
+# e4(v): append the low 32 bits of `v`, little-endian
+fn e4(r_out: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  e1(r_out, r_globals, p0 & 255)
+  e1(r_out, r_globals, (p0 >> 8) & 255)
+  e1(r_out, r_globals, (p0 >> 16) & 255)
+  e1(r_out, r_globals, (p0 >> 24) & 255)
+  return 0
+}
+
+# e8(v): append `v`, little-endian
+fn e8(r_out: arena u8, r_globals: arena i64, v: i64) -> i64 {
+  e4(r_out, r_globals, v)
+  e4(r_out, r_globals, v >> 32)
+  return 0
+}
+
+# w4at(pos, v): overwrite 4 bytes at `pos` with the low 32 bits of `v`
+fn w4at(r_out: arena u8, pos: i64, p1: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == 4
+    let bb = truncate_u8(p1 >> (i << 3))
+    r_out[pos + i] = bb
+    i = i + 1
+  }
+  return 0
+}
+
+# w8at(pos, v): overwrite 8 bytes at `pos` with `v`
+fn w8at(r_out: arena u8, pos: i64, v: i64) -> i64 {
+  w4at(r_out, pos, v)
+  let p4 = pos + 4
+  w4at(r_out, p4, v >> 32)
+  return 0
+}
+
+fn pos(r_globals: arena i64) -> i64 {
+  return r_globals[G_POS]
+}
+
+# patch(at, target): set the rel32 at `at` so that it jumps to code position `target`
+fn patch(r_out: arena u8, at: i64, target: i64) -> i64 {
+  w4at(r_out, at, target - (at + 4))
+  return 0
+}
+
+# patch_here(at): point the rel32 at `at` to the current code position
+fn patch_here(r_out: arena u8, r_globals: arena i64, at: i64) -> i64 {
+  patch(r_out, at, pos(r_globals))
+  return 0
+}
+
+# modrm(op, reg, disp): <rex.w> op modrm(10 reg 101) disp32 for [rbp+disp]
+fn rbpop(r_out: arena u8, r_globals: arena i64, p0: i64, p1: i64, p2: i64) -> i64 {
+  e1(r_out, r_globals, "0x48")
+  e1(r_out, r_globals, p0)
+  e1(r_out, r_globals, (p1 << 3) | "0x85")
+  e4(r_out, r_globals, p2)
+  return 0
+}
+
+# ld(reg, disp): mov reg, [rbp+disp]
+fn ld(r_out: arena u8, r_globals: arena i64, reg: i64, disp: i64) -> i64 {
+  rbpop(r_out, r_globals, "0x8B", reg, disp)
+  return 0
+}
+
+# st(reg, disp): mov [rbp+disp], reg
+fn st(r_out: arena u8, r_globals: arena i64, reg: i64, disp: i64) -> i64 {
+  rbpop(r_out, r_globals, "0x89", reg, disp)
+  return 0
+}
+
+# r15op(op, reg, disp): rex.wb op modrm(10 reg 111) disp32 for [r15+disp]
+fn r15op(r_out: arena u8, r_globals: arena i64, op: i64, reg: i64, disp: i64) -> i64 {
+  e1(r_out, r_globals, "0x49")
+  e1(r_out, r_globals, op)
+  e1(r_out, r_globals, (reg << 3) | "0x87")
+  e4(r_out, r_globals, disp)
+  return 0
+}
+
+# ldg(reg, disp): mov reg, [r15+disp]
+fn ldg(r_out: arena u8, r_globals: arena i64, reg: i64, disp: i64) -> i64 {
+  r15op(r_out, r_globals, "0x8B", reg, disp)
+  return 0
+}
+
+# stg(reg, disp): mov [r15+disp], reg
+fn stg(r_out: arena u8, r_globals: arena i64, reg: i64, disp: i64) -> i64 {
+  r15op(r_out, r_globals, "0x89", reg, disp)
+  return 0
+}
+
+# nd(rel): frame displacement of the value of function-relative node `rel`
+fn nd(rel: i64) -> i64 effects(none) {
+  return (rel + 65) * (-8)
+}
+
+# ldn(reg, rel) / stn(reg, rel): load / store the value slot of node `rel`
+# element type of node `i` (high nibble of its lane: 1 f64, 2 i64, 3 mask, 5 u8), as its value has it
+# in the oracle. nelem0 is the element type of the node itself: a ConstF64 node is f64 whatever its lane
+# says. nelem also applies g_bin's rule to the four arithmetic opcodes: the result is f64 when the first
+# operand is f64 (the operand is looked up with nelem0, so there is no recursion).
+fn nelem0(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  var v = nlane(r_image, r_globals, p0) >> 4
+  if nop(r_image, r_globals, p0) == opcode::CONSTF64 {
+    v = 1
+  }
+  return v
+}
+
+fn nelem(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  var v = nelem0(r_image, r_globals, p0)
+  let cop = nop(r_image, r_globals, p0)
+  let c1 = cop == opcode::ADD
+  let c2 = cop == opcode::SUB
+  let c3 = cop == opcode::MUL
+  let c4 = cop == opcode::DIV
+  let c12 = c1 || c2
+  if c12 || (c3 || c4) {
+    let fsn = r_globals[defs::G_FSTART]
+    if nelem0(r_image, r_globals, fsn + na(r_image, r_globals, p0)) == 1 {
+      v = 1
+    }
+  }
+  return v
+}
+
+fn ldn(r_out: arena u8, r_globals: arena i64, reg: i64, rel: i64) -> i64 {
+  ld(r_out, r_globals, reg, nd(rel))
+  return 0
+}
+
+fn stn(r_out: arena u8, r_globals: arena i64, p0: i64, p1: i64) -> i64 {
+  st(r_out, r_globals, p0, nd(p1))
+  return 0
+}
+
+# ldl(reg, k) / stl(reg, k): load / store local slot `k`
+fn ldl(r_out: arena u8, r_globals: arena i64, reg: i64, p1: i64) -> i64 {
+  ld(r_out, r_globals, reg, (p1 + 1) * (-8))
+  return 0
+}
+
+fn stl(r_out: arena u8, r_globals: arena i64, p0: i64, p1: i64) -> i64 {
+  st(r_out, r_globals, p0, (p1 + 1) * (-8))
+  return 0
+}
+
+# movi(reg, imm): mov reg, imm64
+fn movi(r_out: arena u8, r_globals: arena i64, reg: i64, imm: i64) -> i64 {
+  e1(r_out, r_globals, "0x48")
+  e1(r_out, r_globals, reg + "0xB8")
+  e8(r_out, r_globals, imm)
+  return 0
+}
+
+# pe_ok(op): 1 if the Windows target implements opcode op, else 0. Implemented: the scalar and
+# control opcodes, region opcodes RNEW..RDROP (regions are VirtualAlloc'd at start), SysArgc, SysArgv,
+# SysWrite to fd 1 and 2 (WriteFile), SysExit. Input is read from stdin at start. Refused: arena,
+# columnar RCOL/RCOLST, SysRead/OpenAt/Stat/Clock/Close (no Win32 file or clock lowering yet), sockets,
+# channels, tasks, FFI and table-call opcodes.
+fn pe_ok(op: i64) -> i64 effects(none) {
+  var ok = 0
+  let a1 = op < 5
+  let b1 = op < 30
+  if b1 && (!a1) {
+    ok = 1
+  }
+  let a2 = op < 33
+  let b2 = op < 48
+  if b2 && (!a2) {
+    ok = 1
+  }
+  let a3 = op < 56
+  let b3 = op < 65
+  if b3 && (!a3) {
+    ok = 1
+  }
+  let a4 = op < 80
+  let b4 = op < 91
+  if b4 && (!a4) {
+    ok = 1
+  }
+  let a5 = op < 96
+  let b5 = op < 106
+  if b5 && (!a5) {
+    ok = 1
+  }
+  let s1 = op == 112
+  let s2 = op == 113
+  let s3 = op == 120
+  let s4 = op == 116
+  let s5 = op == 114
+  let s6 = op == 115
+  let s7 = op == 117
+  let s8 = op == 118
+  let s9 = (((s1 || s2) || s3) || s4) || ((s5 || s6) || (s7 || s8))
+  if s9 {
+    ok = 1
+  }
+  if 64 < op && op < 70 {
+    ok = 1
+  }
+  if op == 2 {
+    ok = 1
+  }
+  return ok
+}
+
+fn win_in(r_out: arena u8, r_globals: arena i64) -> i64 {
+  eh(r_out, r_globals, "0x4989E3", 3)
+  eh(r_out, r_globals, "0x4883E4F0", 4)
+  eh(r_out, r_globals, "0x4883EC30", 4)
+  eh(r_out, r_globals, "0x4C895C2428", 5)
+  return 0
+}
+
+fn win_out(r_out: arena u8, r_globals: arena i64) -> i64 {
+  eh(r_out, r_globals, "0x488B642428", 5)
+  return 0
+}
+
+fn win_iat(r_out: arena u8, r_globals: arena i64, r_12: arena i64, p0: i64) -> i64 {
+  var k
+  let mk = r_globals[defs::G_IMPMASK]
+  r_globals[defs::G_IMPMASK] = mk | (1 << p0)
+  k = r_globals[defs::G_NIAT]
+  let b = k * 2
+  let need = b + 2
+  let len = len(r_12)
+  if len < need {
+    grow(r_12, need - len)
+  }
+  e1(r_out, r_globals, "0xFF")
+  e1(r_out, r_globals, "0x15")
+  r_12[b] = pos(r_globals)
+  r_12[b + 1] = p0
+  r_globals[defs::G_NIAT] = k + 1
+  e4(r_out, r_globals, 0)
+  return 0
+}
+
+# win_call(id): win_in, call the import, win_out
+fn win_call(r_out: arena u8, r_globals: arena i64, r_12: arena i64, id: i64) -> i64 {
+  win_in(r_out, r_globals)
+  win_iat(r_out, r_globals, r_12, id)
+  win_out(r_out, r_globals)
+  return 0
+}
+
+# win_call5(id): as win_call, with the fifth argument (lpOverlapped) set to 0
+fn win_call5(r_out: arena u8, r_globals: arena i64, r_12: arena i64, id: i64) -> i64 {
+  win_in(r_out, r_globals)
+  eh(r_out, r_globals, "0x48C7442420", 5)
+  e4(r_out, r_globals, 0)
+  win_iat(r_out, r_globals, r_12, id)
+  win_out(r_out, r_globals)
+  return 0
+}
+
+# trap(code): exit(code) via the exit syscall
+# In a program it first writes the line of the trap on stderr; in a library it is a jump to sh_trap.
+fn trap(r_out: arena u8, r_globals: arena i64, r_12: arena i64, code: i64) -> i64 {
+  if r_globals[defs::G_PE] == 1 {
+    if r_globals[G_TRAPSTUB] == 0 {
+      let skip = jmp(r_out, r_globals)
+      r_globals[G_TRAPSTUB] = pos(r_globals)
+      trap_stub_win(r_out, r_globals, r_12)
+      patch_here(r_out, r_globals, skip)
+    }
+    e1(r_out, r_globals, "0xBF")
+    e4(r_out, r_globals, code)
+    let j = jmp(r_out, r_globals)
+    patch(r_out, j, r_globals[G_TRAPSTUB])
+  } else {
+    if r_globals[defs::G_SHARED] == 1 {
+      # shared object: mov eax,code; jmp trap stub (sh_trap)
+      e1(r_out, r_globals, "0xB8")
+      e4(r_out, r_globals, code)
+      e1(r_out, r_globals, "0xE9")
+      let tn2 = pos(r_globals) + 4
+      e4(r_out, r_globals, r_globals[defs::G_SHTRAP] - tn2)
+    } else {
+      # crash-proof-plan.md P3: every trap of a Linux executable goes through one stub, which says on stderr which trap it
+      # is, then ends the process with the code
+      if r_globals[G_TRAPSTUB] == 0 {
+        let skip = jmp(r_out, r_globals)
+        r_globals[G_TRAPSTUB] = pos(r_globals)
+        trap_stub(r_out, r_globals)
+        patch_here(r_out, r_globals, skip)
+      }
+      e1(r_out, r_globals, "0xBF")
+      e4(r_out, r_globals, code)
+      let j = jmp(r_out, r_globals)
+      patch(r_out, j, r_globals[G_TRAPSTUB])
+    }
+  }
+  return 0
+}
+
+# jcc(cc): emit `0F cc rel32` with a zero rel32; returns the rel32 position
+fn jcc(r_out: arena u8, r_globals: arena i64, cc: i64) -> i64 {
+  e1(r_out, r_globals, "0x0F")
+  e1(r_out, r_globals, cc)
+  let p = pos(r_globals)
+  e4(r_out, r_globals, 0)
+  return p
+}
+
+# jmp(): emit `E9 rel32` with a zero rel32; returns the rel32 position
+fn jmp(r_out: arena u8, r_globals: arena i64) -> i64 {
+  e1(r_out, r_globals, "0xE9")
+  let p = pos(r_globals)
+  e4(r_out, r_globals, 0)
+  return p
+}
+
+# trap_if(cc, code): if condition `cc` holds, exit with `code`
+fn trap_if(r_out: arena u8, r_globals: arena i64, r_12: arena i64, p0: i64, p1: i64) -> i64 {
+  var j
+  if unchecked(r_globals, p1) == 1 {
+    return 0
+  }
+  # jump over the trap when the condition does not hold (p0 ^ 1 inverts an x86 condition)
+  let inv = p0 ^ 1
+  j = jcc(r_out, r_globals, inv)
+  trap(r_out, r_globals, r_12, p1)
+  patch_here(r_out, r_globals, j)
+  return 0
+}
+
+# mputc(c): append one byte to the stderr message
+fn mputc(r_globals: arena i64, r_err: arena u8, c: i64) -> i64 {
+  var p = r_globals[defs::G_ERRLEN]
+  if p < 250 {
+    grow(r_err, 1)
+    r_err[p] = truncate_u8(c)
+    r_globals[defs::G_ERRLEN] = p + 1
+  }
+  return 0
+}
+
+# mstr(off, len): append constant data bytes
+fn mstr(r_globals: arena i64, r_err: arena u8, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == len
+    mputc(r_globals, r_err, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# mhex(v, n): append the low `n` hex digits of `v`
+fn mhex(r_globals: arena i64, r_err: arena u8, v: i64, n: i64) -> i64 {
+  var i = n - 1
+  loop {
+    break if i < 0
+    mputc(r_globals, r_err, i64(d0[((v >> (i << 2)) & 15) + K_HEX.off]))
+    i = i - 1
+  }
+  return 0
+}
+
+# die(): write the message and a newline to stderr, exit 2
+fn die(r_globals: arena i64, r_err: arena u8) -> i64 {
+  mputc(r_globals, r_err, 10)
+  sys_write(2, r_err, 0, r_globals[defs::G_ERRLEN])
+  sys_exit(2)
+  return 0
+}
+
+# unsupported(op, node): report an opcode this generator does not handle
+fn unsupported(r_globals: arena i64, r_err: arena u8, op: i64, node: i64) -> i64 {
+  mstr(r_globals, r_err, "K_ERR_OP.off", "K_ERR_OP.len")
+  mhex(r_globals, r_err, op, 2)
+  mstr(r_globals, r_err, "K_AT.off", "K_AT.len")
+  mhex(r_globals, r_err, node, 8)
+  if op == 0x8F {
+    mstr(r_globals, r_err, "K_ERR_SELF.off", "K_ERR_SELF.len")
+  }
+  if op == 0x90 {
+    mstr(r_globals, r_err, "K_ERR_CPUS.off", "K_ERR_CPUS.len")
+  }
+  die(r_globals, r_err)
+  return 0
+}
+
+# bad_shape(code): report a program shape this generator does not handle
+fn bad_shape(r_globals: arena i64, r_err: arena u8, code: i64) -> i64 {
+  mstr(r_globals, r_err, "K_ERR_SHAPE.off", "K_ERR_SHAPE.len")
+  mhex(r_globals, r_err, code, 2)
+  die(r_globals, r_err)
+  return 0
+}
+
+# rd(slot, field): read field 0 present, 1 elem, 2 role, 3 min_len, 4 max_len of region `slot`
+fn rd(r_regdecl: arena i64, slot: i64, field: i64) -> i64 {
+  return r_regdecl[(slot * 5) + field]
+}
+
+# res(slot): element size in bytes of region `slot` (u8 and mask 1, i64 and f64 8)
+fn res(r_regdecl: arena i64, slot: i64) -> i64 {
+  var r = 8
+  let e = rd(r_regdecl, slot, 1)
+  let is_u8 = e == 5
+  if is_u8 || (e == 3) {
+    r = 1
+  }
+  return r
+}
+
+# rdisp(slot, field): runtime block offset of descriptor field 0 base, 1 len, 2 max, 3 elem size
+fn rdisp(slot: i64, field: i64) -> i64 effects(none) {
+  let s = slot << 5
+  return (s + (field << 3)) + "RT_REGIONS"
+}
+
+# scan_regions(): fill the region declaration table from region_decl proofs
+fn scan_regions(r_image: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_err: arena u8) -> i64 {
+  var k
+  var np
+  var slot
+  var w
+  var base
+  var role
+  r_globals[defs::G_INREG] = -1
+  r_globals[defs::G_OUTREG] = -1
+  np = r_globals[defs::G_NP]
+  k = 0
+  loop {
+    break if k == np
+    let rule = pf(r_image, r_globals, k, 0)
+    if rule == 14 {
+      bad_shape(r_globals, r_err, 14)
+    }
+    if rule == 6 {
+      slot = pf(r_image, r_globals, k, 1)
+      if 63 < slot {
+        bad_shape(r_globals, r_err, 6)
+      }
+      w = pf(r_image, r_globals, k, 4)
+      base = slot * 5
+      r_regdecl[base] = 1
+      let e = w & 255
+      r_regdecl[base + 1] = e
+      role = (w >> 8) & 255
+      r_regdecl[base + 2] = role
+      let lo = pf(r_image, r_globals, k, 2)
+      r_regdecl[base + 3] = lo
+      let hi = pf(r_image, r_globals, k, 3)
+      r_regdecl[base + 4] = hi
+      if role == 1 {
+        r_globals[defs::G_INREG] = slot
+      }
+      if role == 2 {
+        r_globals[defs::G_OUTREG] = slot
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# seg(seg_id, field): constant data segment `seg_id` field 2 offset or 3 length (-1 if absent)
+fn seg(r_image: arena u8, r_globals: arena i64, seg_id: i64, field: i64) -> i64 {
+  var k
+  var np
+  var r = -1
+  np = r_globals[defs::G_NP]
+  k = 0
+  loop {
+    break if k == np
+    if pf(r_image, r_globals, k, 0) == 9 {
+      if pf(r_image, r_globals, k, 1) == seg_id {
+        r = pf(r_image, r_globals, k, field)
+        break
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# ft(fid, field): function table field 0 start node, 1 end node, 2 code offset,
+# 3 proof window base, 4 proof window length
+fn ft(r_funcs: arena i64, fid: i64, field: i64) -> i64 {
+  return r_funcs[(fid * 5) + field]
+}
+
+fn ft_set(r_funcs: arena i64, p0: i64, p1: i64, p2: i64) -> i64 {
+  var need
+  var len
+  let b = p0 * 5
+  need = b + 5
+  len = len(r_funcs)
+  if len < need {
+    grow(r_funcs, need - len)
+  }
+  r_funcs[b + p1] = p2
+  return 0
+}
+
+# scan_funcs(): find each Func..End span; sets G_FUNCMODE and G_NFUNC
+fn scan_funcs(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_err: arena u8) -> i64 {
+  var i
+  var nn
+  var depth
+  var fid
+  var op
+  var nf
+  var win = r_globals[defs::G_NP]
+  if 255 < win {
+    win = 255
+  }
+  nn = r_globals[defs::G_NN]
+  fid = 0
+  r_globals[defs::G_FUNCMODE] = 0
+  r_globals[G_NFUNC] = 0
+  if nn == 0 {
+    bad_shape(r_globals, r_err, 1)
+  }
+  if nop(r_image, r_globals, 0) == opcode::FUNC {
+    r_globals[defs::G_FUNCMODE] = 1
+    i = 0
+    depth = 0
+    nf = 0
+    loop {
+      break if i == nn
+      op = nop(r_image, r_globals, i)
+      if op == opcode::FUNC {
+        if depth == 0 {
+          fid = na(r_image, r_globals, i)
+          ft_set(r_funcs, fid, 0, i)
+          ft_set(r_funcs, fid, 3, 0)
+          ft_set(r_funcs, fid, 4, win)
+          let f1 = fid + 1
+          if nf < f1 {
+            nf = f1
+          }
+        }
+        depth = depth + 1
+      }
+      let isb = op == opcode::BLOCK
+      let isl = op == opcode::LOOP
+      let isi = op == opcode::IF
+      if (isb || isl) || isi {
+        depth = depth + 1
+      }
+      if op == opcode::END {
+        depth = depth - 1
+        if depth == 0 {
+          ft_set(r_funcs, fid, 1, i)
+        }
+      }
+      i = i + 1
+    }
+    r_globals[G_NFUNC] = nf
+  }
+  return 0
+}
+
+# scan_windows(): apply func_proof_base entries (rule 14) to the function table
+fn scan_windows(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64) -> i64 {
+  var k
+  var np = r_globals[defs::G_NP]
+  k = 0
+  loop {
+    break if k == np
+    if pf(r_image, r_globals, k, 0) == 14 {
+      let fid = pf(r_image, r_globals, k, 1)
+      let lo = pf(r_image, r_globals, k, 2)
+      let hi = pf(r_image, r_globals, k, 3)
+      ft_set(r_funcs, fid, 3, lo)
+      ft_set(r_funcs, fid, 4, hi)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+fn ctl_idx(r_globals: arena i64, p0: i64, p1: i64) -> i64 {
+  return (((r_globals[G_CTL] - 1) - p0) * 6) + p1
+}
+
+fn ctl(r_globals: arena i64, r_ctl: arena i64, p0: i64, p1: i64) -> i64 {
+  return r_ctl[ctl_idx(r_globals, p0, p1)]
+}
+
+fn ctl_set(r_globals: arena i64, r_ctl: arena i64, p0: i64, p1: i64, p2: i64) -> i64 {
+  r_ctl[ctl_idx(r_globals, p0, p1)] = p2
+  return 0
+}
+
+# ctl_push(kind, node): open a control level at the current code position
+fn ctl_push(r_globals: arena i64, r_ctl: arena i64, kind: i64, node: i64) -> i64 {
+  var d
+  var need
+  var len
+  var b
+  d = r_globals[G_CTL]
+  b = d * 6
+  need = b + 6
+  len = len(r_ctl)
+  if len < need {
+    grow(r_ctl, need - len)
+  }
+  r_ctl[b] = kind
+  let p = pos(r_globals)
+  r_ctl[b + 1] = p
+  r_ctl[b + 2] = -1
+  r_ctl[b + 3] = -1
+  r_ctl[b + 4] = -1
+  r_ctl[b + 5] = node
+  r_globals[G_CTL] = d + 1
+  return 0
+}
+
+fn ctl_pop(r_globals: arena i64) -> i64 {
+  r_globals[G_CTL] = r_globals[G_CTL] - 1
+  return 0
+}
+
+# pend_add(depth, at): remember a forward jump rel32 at `at` that targets level `depth`
+fn pend_add(r_globals: arena i64, r_ctl: arena i64, r_fwd: arena i64, depth: i64, at: i64) -> i64 {
+  var k
+  var need
+  var len
+  k = r_globals[G_NPEND]
+  let b = k * 2
+  need = b + 2
+  len = len(r_fwd)
+  if len < need {
+    grow(r_fwd, need - len)
+  }
+  r_fwd[b] = at
+  let head = ctl(r_globals, r_ctl, depth, 2)
+  r_fwd[b + 1] = head
+  ctl_set(r_globals, r_ctl, depth, 2, k)
+  r_globals[G_NPEND] = k + 1
+  return 0
+}
+
+# pend_patch(depth): point every pending jump of level `depth` at the current position
+fn pend_patch(r_out: arena u8, r_globals: arena i64, r_ctl: arena i64, r_fwd: arena i64, depth: i64) -> i64 {
+  var k = ctl(r_globals, r_ctl, depth, 2)
+  loop {
+    break if k < 0
+    let b = k * 2
+    patch_here(r_out, r_globals, r_fwd[b])
+    k = r_fwd[b + 1]
+  }
+  return 0
+}
+
+# call_add(at, fid): remember a call rel32 at `at` to function `fid`
+fn call_add(r_globals: arena i64, r_patches: arena i64, at: i64, fid: i64) -> i64 {
+  var k
+  var need
+  var len
+  k = r_globals[defs::G_NCALL]
+  let b = k * 2
+  need = b + 2
+  len = len(r_patches)
+  if len < need {
+    grow(r_patches, need - len)
+  }
+  r_patches[b] = at
+  r_patches[b + 1] = fid
+  r_globals[defs::G_NCALL] = k + 1
+  return 0
+}
+
+fn stack_guard(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
+  return stack_guard_if(r_out, r_globals, r_12, "0x87")
+}
+
+# 1 when the loop at node i has a bound and an empty body (`Loop`, `Br 0`): nothing but the bound leaves it, so it
+# stops the program, with or without checks. `panic()` of the standard library is this loop.
+fn stops(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
+  if nproof(r_image, r_globals, i) == 0 {
+    return 0
+  }
+  return i64(nop(r_image, r_globals, i + 1) == opcode::BR) * i64(na(r_image, r_globals, i + 1) == 0)
+}
+
+# 1 when the code leaves out the checks that would trap with `code` (defs::G_CHECKED). 74 is not one of them here:
+# it is also the failure of the system to give memory.
+fn unchecked(r_globals: arena i64, code: i64) -> i64 {
+  if r_globals[defs::G_CHECKED] == 1 {
+    return 0
+  }
+  return i64(code == 70 || code == 71 || code == 76 || code == 78)
+}
+
+# trap 78 on condition cc
+fn stack_guard_if(r_out: arena u8, r_globals: arena i64, r_12: arena i64, cc: i64) -> i64 {
+  var over
+  var skip
+  if r_globals[defs::G_CHECKED] == 0 {
+    return 0
+  }
+  if r_globals[G_STKSTUB] == 0 {
+    skip = jmp(r_out, r_globals)
+    r_globals[G_STKSTUB] = pos(r_globals)
+    stack_stub(r_out, r_globals, r_12)
+    patch_here(r_out, r_globals, skip)
+  }
+  over = jcc(r_out, r_globals, cc)
+  patch(r_out, over, r_globals[G_STKSTUB])
+  return 0
+}
+
+fn depth_guard(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
+  var keep
+  if r_globals[defs::G_HASDEPTH] == 0 {
+    return 0
+  }
+  if r_globals[ocom::G_CHECKS] == 1 {
+    return depth_guard_word(r_out, r_globals, r_12)
+  }
+  if 0 < r_globals[defs::G_BOUND] {
+    ldg(r_out, r_globals, defs::RAX, defs::RT_CUT)
+    st(r_out, r_globals, defs::RAX, r_globals[G_SAVED])
+    movi(r_out, r_globals, defs::RAX, 4097 - r_globals[defs::G_BOUND])
+    r15op(r_out, r_globals, "0x2B", defs::RAX, defs::RT_DEPTH)
+    r15op(r_out, r_globals, "0x3B", defs::RAX, defs::RT_CUT)
+    keep = jcc(r_out, r_globals, "0x8E")
+    stg(r_out, r_globals, defs::RAX, defs::RT_CUT)
+    patch_here(r_out, r_globals, keep)
+  }
+  ldg(r_out, r_globals, defs::RAX, defs::RT_DEPTH)
+  r15op(r_out, r_globals, "0x03", defs::RAX, defs::RT_CUT)
+  eh(r_out, r_globals, "0x483D", 2)
+  e4(r_out, r_globals, 4096)
+  trap_if(r_out, r_globals, r_12, "0x8F", 70)
+  return 0
+}
+
+# rax = the frames less 4097 (below 0 within the limit), from the word that counts the call stack
+fn frames_over(r_out: arena u8, r_globals: arena i64) -> i64 {
+  ldg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  eh(r_out, r_globals, "0x48C1F8", 3)
+  e1(r_out, r_globals, defs::W_SHIFT)
+  return 0
+}
+
+# depth_guard for that word
+fn depth_guard_word(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
+  if 0 < r_globals[defs::G_BOUND] {
+    ldg(r_out, r_globals, defs::RAX, defs::RT_CUT)
+    st(r_out, r_globals, defs::RAX, r_globals[G_SAVED])
+    frames_over(r_out, r_globals)
+    # neg rax; sub rax, N
+    eh(r_out, r_globals, "0x48F7D8", 3)
+    eh(r_out, r_globals, "0x482D", 2)
+    e4(r_out, r_globals, r_globals[defs::G_BOUND])
+    r15op(r_out, r_globals, "0x3B", defs::RAX, defs::RT_CUT)
+    let keep = jcc(r_out, r_globals, "0x8E")
+    stg(r_out, r_globals, defs::RAX, defs::RT_CUT)
+    patch_here(r_out, r_globals, keep)
+  }
+  frames_over(r_out, r_globals)
+  r15op(r_out, r_globals, "0x03", defs::RAX, defs::RT_CUT)
+  trap_if(r_out, r_globals, r_12, "0x89", 70)
+  return 0
+}
+
+# what a frame of `units` adds to the word; more units than the limit are over it all the same
+fn frame_word(units: i64) -> i64 effects(none) {
+  if 1048577 < units {
+    return defs::W_FRAME + 1048577
+  }
+  return defs::W_FRAME + units
+}
+
+# rax = the word with `add` more; the flags are those of the sum
+fn count_frame(r_out: arena u8, r_globals: arena i64, add: i64) -> i64 {
+  ldg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  eh(r_out, r_globals, "0x4805", 2)
+  e4(r_out, r_globals, add)
+  return 0
+}
+
+# test eax, W_OVER
+fn test_units(r_out: arena u8, r_globals: arena i64) -> i64 {
+  e1(r_out, r_globals, "0xA9")
+  e4(r_out, r_globals, defs::W_OVER)
+  return 0
+}
+
+# the checks of prologue with one word for both counts
+fn count_checks(r_out: arena u8, r_globals: arena i64, r_12: arena i64, units: i64) -> i64 {
+  count_frame(r_out, r_globals, frame_word(units))
+  stg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  stack_guard_if(r_out, r_globals, r_12, "0x89")
+  depth_guard(r_out, r_globals, r_12)
+  ldg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  test_units(r_out, r_globals)
+  stack_guard_if(r_out, r_globals, r_12, "0x85")
+  return 0
+}
+
+fn depth_of(r_image: arena u8, r_globals: arena i64, fid: i64) -> i64 {
+  var k = 0
+  var r = 0
+  let np = r_globals[defs::G_NP]
+  loop {
+    break if k == np
+    if pf(r_image, r_globals, k, 0) == 15 {
+      r_globals[defs::G_HASDEPTH] = 1
+      if pf(r_image, r_globals, k, 1) == fid {
+        r = pf(r_image, r_globals, k, 3)
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# stack_stub(): trap 78 (the stub of trap() writes its message in an executable)
+fn stack_stub(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
+  trap(r_out, r_globals, r_12, 78)
+  return 0
+}
+
+# trap_case(code, off, len): when edi = code, write the message d0[off, off+len) to stderr and end the process with the code
+# (kept in r8d across the write)
+fn trap_case(r_out: arena u8, r_globals: arena i64, code: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  eh(r_out, r_globals, "0x81FF", 2)
+  e4(r_out, r_globals, code)
+  let next = jcc(r_out, r_globals, "0x85")
+  eh(r_out, r_globals, "0xB801000000", 5)
+  eh(r_out, r_globals, "0xBF02000000", 5)
+  eh(r_out, r_globals, "0x488D35", 3)
+  let text = pos(r_globals)
+  e4(r_out, r_globals, 0)
+  e1(r_out, r_globals, "0xBA")
+  e4(r_out, r_globals, len)
+  eh(r_out, r_globals, "0x0F05", 2)
+  eh(r_out, r_globals, "0x4489C7", 3)
+  eh(r_out, r_globals, "0xB8E7000000", 5)
+  eh(r_out, r_globals, "0x0F05", 2)
+  patch(r_out, text, pos(r_globals))
+  loop {
+    break if i == len
+    e1(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
+  }
+  patch_here(r_out, r_globals, next)
+  return 0
+}
+
+# trap_stub(): the target of every trap of an executable, edi = the code: a message for the codes 70 to 78 (none for an
+# other code), then exit_group(code)
+fn trap_stub(r_out: arena u8, r_globals: arena i64) -> i64 {
+  eh(r_out, r_globals, "0x4189F8", 3)
+  trap_case(r_out, r_globals, 70, "K_TRAP70.off", "K_TRAP70.len")
+  trap_case(r_out, r_globals, 71, "K_TRAP71.off", "K_TRAP71.len")
+  trap_case(r_out, r_globals, 72, "K_TRAP72.off", "K_TRAP72.len")
+  trap_case(r_out, r_globals, 73, "K_TRAP73.off", "K_TRAP73.len")
+  trap_case(r_out, r_globals, 74, "K_TRAP74.off", "K_TRAP74.len")
+  trap_case(r_out, r_globals, 75, "K_TRAP75.off", "K_TRAP75.len")
+  trap_case(r_out, r_globals, 76, "K_TRAP76.off", "K_TRAP76.len")
+  trap_case(r_out, r_globals, 77, "K_TRAP77.off", "K_TRAP77.len")
+  trap_case(r_out, r_globals, 78, "K_STKMSG.off", "K_STKMSG.len")
+  eh(r_out, r_globals, "0x4489C7", 3)
+  eh(r_out, r_globals, "0xB8E7000000", 5)
+  eh(r_out, r_globals, "0x0F05", 2)
+  return 0
+}
+
+# trap_line_win(code, off, len): when edi = code, rsi and r12d = the address and the length of the line; returns the rel32 of
+# the jump to the write
+fn trap_line_win(r_out: arena u8, r_globals: arena i64, code: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  eh(r_out, r_globals, "0x81FF", 2)
+  e4(r_out, r_globals, code)
+  let next = jcc(r_out, r_globals, "0x85")
+  eh(r_out, r_globals, "0x488D35", 3)
+  let text = pos(r_globals)
+  e4(r_out, r_globals, 0)
+  eh(r_out, r_globals, "0x41BC", 2)
+  e4(r_out, r_globals, len)
+  let write = jmp(r_out, r_globals)
+  patch(r_out, text, pos(r_globals))
+  loop {
+    break if i == len
+    e1(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
+  }
+  patch_here(r_out, r_globals, next)
+  return write
+}
+
+# trap_stub_win(): trap_stub for Windows: WriteFile(GetStdHandle(-12), line, length, &written, 0), then ExitProcess(code).
+# The calls keep rdi, rsi and r12 (the Win64 convention), and nothing of the program runs after this. The number of written
+# bytes goes to [rsp+8] of a frame of 16 bytes. The codes 75 and 77 belong to channels, which this target refuses.
+fn trap_stub_win(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
+  let w70 = trap_line_win(r_out, r_globals, 70, "K_TRAP70.off", "K_TRAP70.len")
+  let w71 = trap_line_win(r_out, r_globals, 71, "K_TRAP71.off", "K_TRAP71.len")
+  let w72 = trap_line_win(r_out, r_globals, 72, "K_TRAP72.off", "K_TRAP72.len")
+  let w73 = trap_line_win(r_out, r_globals, 73, "K_TRAP73.off", "K_TRAP73.len")
+  let w74 = trap_line_win(r_out, r_globals, 74, "K_TRAP74.off", "K_TRAP74.len")
+  let w76 = trap_line_win(r_out, r_globals, 76, "K_TRAP76.off", "K_TRAP76.len")
+  let w78 = trap_line_win(r_out, r_globals, 78, "K_STKMSG.off", "K_STKMSG.len")
+  let end = jmp(r_out, r_globals)
+  patch_here(r_out, r_globals, w70)
+  patch_here(r_out, r_globals, w71)
+  patch_here(r_out, r_globals, w72)
+  patch_here(r_out, r_globals, w73)
+  patch_here(r_out, r_globals, w74)
+  patch_here(r_out, r_globals, w76)
+  patch_here(r_out, r_globals, w78)
+  eh(r_out, r_globals, "0x4883EC10", 4)
+  eh(r_out, r_globals, "0xB9F4FFFFFF", 5)
+  win_call(r_out, r_globals, r_12, 7)
+  eh(r_out, r_globals, "0x4889C1", 3)
+  eh(r_out, r_globals, "0x4889F2", 3)
+  eh(r_out, r_globals, "0x4589E0", 3)
+  eh(r_out, r_globals, "0x4C8D4C2408", 5)
+  win_call5(r_out, r_globals, r_12, 8)
+  patch_here(r_out, r_globals, end)
+  eh(r_out, r_globals, "0x89F9", 2)
+  win_call(r_out, r_globals, r_12, 0)
+  return 0
+}
+
+# prologue(n): frame for a function body of `n` nodes; parameters go to locals 0..3
+fn prologue(r_out: arena u8, r_globals: arena i64, r_12: arena i64, n: i64) -> i64 {
+  var units = n + 72
+  r_globals[G_UNITS] = units
+  var fr = ((n + 66) * 8) & (-16)
+  if 0 < r_globals[defs::G_BOUND] {
+    fr = fr + 16
+    r_globals[G_SAVED] = 0 - fr
+  }
+  eh(r_out, r_globals, "0x554889E5", 4)
+  eh(r_out, r_globals, "0x4881EC", 3)
+  e4(r_out, r_globals, fr)
+  if r_globals[ocom::G_CHECKS] == 1 {
+    count_checks(r_out, r_globals, r_12, units)
+  } else {
+    r15op(r_out, r_globals, "0xFF", 0, defs::RT_DEPTH)
+    r15op(r_out, r_globals, "0x81", 7, defs::RT_DEPTH)
+    e4(r_out, r_globals, 4096)
+    stack_guard(r_out, r_globals, r_12)
+    depth_guard(r_out, r_globals, r_12)
+    r15op(r_out, r_globals, "0x81", 0, defs::RT_UNITS)
+    e4(r_out, r_globals, units)
+    r15op(r_out, r_globals, "0x81", 7, defs::RT_UNITS)
+    e4(r_out, r_globals, 1048576)
+    stack_guard(r_out, r_globals, r_12)
+  }
+  stl(r_out, r_globals, defs::RDI, 0)
+  stl(r_out, r_globals, defs::RSI, 1)
+  stl(r_out, r_globals, defs::RDX, 2)
+  stl(r_out, r_globals, defs::RCX, 3)
+  return 0
+}
+
+fn epilogue(r_out: arena u8, r_globals: arena i64) -> i64 {
+  var units = r_globals[G_UNITS]
+  if r_globals[ocom::G_CHECKS] == 1 {
+    units = frame_word(units)
+  } else {
+    r15op(r_out, r_globals, "0xFF", 1, defs::RT_DEPTH)
+  }
+  r15op(r_out, r_globals, "0x81", 5, defs::RT_UNITS)
+  e4(r_out, r_globals, units)
+  if 0 < r_globals[defs::G_BOUND] {
+    ld(r_out, r_globals, defs::RCX, r_globals[G_SAVED])
+    stg(r_out, r_globals, defs::RCX, defs::RT_CUT)
+  }
+  eh(r_out, r_globals, "0xC9C3", 2)
+  return 0
+}
+
+# slice_chk(slot): with rax = offset and rdx = length, trap 71 unless the slice fits region `slot`
+fn slice_chk(r_out: arena u8, r_globals: arena i64, r_12: arena i64, slot: i64) -> i64 {
+  eh(r_out, r_globals, "0x4885C0", 3)
+  trap_if(r_out, r_globals, r_12, "0x88", 71)
+  eh(r_out, r_globals, "0x4885D2", 3)
+  trap_if(r_out, r_globals, r_12, "0x88", 71)
+  eh(r_out, r_globals, "0x4889C1", 3)
+  eh(r_out, r_globals, "0x4801D1", 3)
+  r15op(r_out, r_globals, "0x3B", defs::RCX, rdisp(slot, 1))
+  trap_if(r_out, r_globals, r_12, "0x87", 71)
+  return 0
+}

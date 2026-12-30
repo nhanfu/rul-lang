@@ -1,0 +1,961 @@
+use zig.ascii
+use zig.bytes { Bytes }
+use zig.panic as std
+use zig.u64
+
+struct BigInt<T> {
+  neg: i64,
+  len: i64,
+  value: i64,
+  limbs: [T; 128]
+}
+
+arena big_x: i64 len 272
+arena big_y: i64 len 272
+arena big_q: i64 len 272
+arena big_acc: BigInt<i64>
+arena big_base: BigInt<i64>
+arena big_sqr: BigInt<i64>
+arena big_rest: BigInt<i64>
+
+fn big::x(i: i64) -> i64 {
+  if 0 <= i && i < 272 {
+    return big_x[i]
+  }
+  std::panic()
+  return 0
+}
+
+fn big::set_x(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 272 {
+    big_x[i] = v
+    return 0
+  }
+  std::panic()
+  return 0
+}
+
+fn big::y(i: i64) -> i64 {
+  if 0 <= i && i < 272 {
+    return big_y[i]
+  }
+  std::panic()
+  return 0
+}
+
+fn big::set_y(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 272 {
+    big_y[i] = v
+    return 0
+  }
+  std::panic()
+  return 0
+}
+
+fn big::q(i: i64) -> i64 {
+  if 0 <= i && i < 272 {
+    return big_q[i]
+  }
+  std::panic()
+  return 0
+}
+
+fn big::set_q(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 272 {
+    big_q[i] = v
+    return 0
+  }
+  std::panic()
+  return 0
+}
+
+fn big::div(num: i64, den: i64) -> i64 {
+  if den < 1 {
+    std::panic()
+    return 0
+  }
+  if 0 <= num {
+    return num / den
+  }
+  let q = (num >> 1) / den * 2
+  let r = num - q * den
+  if den <= r {
+    return q + 1
+  }
+  return q
+}
+
+fn limb(p: BigInt<i64>, i: i64) -> i64 {
+  if 0 <= i && i < p.len && i < 128 {
+    return p.limbs[i]
+  }
+  return 0
+}
+
+fn put_limb(p: BigInt<i64>, i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 128 {
+    p.limbs[i] = v
+    return 0
+  }
+  std::panic()
+  return 0
+}
+
+fn load_x(p: BigInt<i64>, n: i64) -> i64 {
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    big::set_x(i, limb(p, i))
+    i += 1
+  }
+  return 0
+}
+
+fn load_y(p: BigInt<i64>, n: i64) -> i64 {
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    big::set_y(i, limb(p, i))
+    i += 1
+  }
+  return 0
+}
+
+fn big::trim(n: i64) -> i64 {
+  var top = n
+  var rounds = 0
+  while 0 < top @bound(272) {
+    if 272 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    if big::x(top - 1) != 0 {
+      return top
+    }
+    top = top - 1
+  }
+  return 0
+}
+
+fn store_x(p: BigInt<i64>, n: i64, neg: i64) -> i64 {
+  let top = big::trim(n)
+  if 128 < top {
+    p.len = 0
+    p.neg = 0
+    return 0 - 1
+  }
+  var i = 0
+  while i < top @bound(128) {
+    put_limb(p, i, big::x(i))
+    i += 1
+  }
+  p.len = top
+  p.neg = neg
+  if top == 0 {
+    p.neg = 0
+  }
+  return 1
+}
+
+fn set(p: BigInt<i64>, v: i64) -> i64 {
+  var m = v
+  var neg = 0
+  if v < 0 {
+    m = 0 - v
+    neg = 1
+  }
+  big::set_x(0, m & 0xffffffff)
+  big::set_x(1, m >> 32)
+  return store_x(p, 2, neg)
+}
+
+fn copy(p: BigInt<i64>, a1: BigInt<i64>) -> i64 {
+  load_x(a1, a1.len)
+  return store_x(p, a1.len, a1.neg)
+}
+
+fn swap(p: BigInt<i64>, a1: BigInt<i64>) -> i64 {
+  copy(big_acc, p)
+  copy(p, a1)
+  return copy(a1, big_acc)
+}
+
+fn negate(p: BigInt<i64>) -> i64 {
+  if 0 < p.len {
+    p.neg = 1 - p.neg
+  }
+  return 0
+}
+
+fn abs(p: BigInt<i64>) -> i64 {
+  p.neg = 0
+  return 0
+}
+
+fn eql_zero(p: BigInt<i64>) -> i64 {
+  if p.len == 0 {
+    return 1
+  }
+  return 0
+}
+
+fn is_odd(p: BigInt<i64>) -> i64 {
+  return limb(p, 0) & 1
+}
+
+fn bit_count_abs(p: BigInt<i64>) -> i64 {
+  if p.len == 0 {
+    return 0
+  }
+  var top = limb(p, p.len - 1)
+  var bits = 0
+  var rounds = 0
+  while 0 < top @bound(33) {
+    if 33 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    top = top >> 1
+    bits += 1
+  }
+  return (p.len - 1) * 32 + bits
+}
+
+fn to_int(p: BigInt<i64>) -> i64 {
+  let m = limb(p, 0) | (limb(p, 1) << 32)
+  if 2 < p.len {
+    return 0
+  }
+  if p.neg == 1 {
+    if m < 0 && m != 1 << 63 {
+      return 0
+    }
+    p.value = 0 - m
+    return 1
+  }
+  if m < 0 {
+    return 0
+  }
+  p.value = m
+  return 1
+}
+
+fn order_abs(a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  if a1.len < b1.len {
+    return 0 - 1
+  }
+  if b1.len < a1.len {
+    return 1
+  }
+  var i = a1.len - 1
+  var rounds = 0
+  while 0 <= i @bound(128) {
+    if 128 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    let u = limb(a1, i)
+    let v = limb(b1, i)
+    if u < v {
+      return 0 - 1
+    }
+    if v < u {
+      return 1
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+fn order(a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  if a1.neg != b1.neg {
+    return b1.neg - a1.neg
+  }
+  let o = order_abs(a1, b1)
+  if a1.neg == 1 {
+    return 0 - o
+  }
+  return o
+}
+
+fn eql(a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  if order(a1, b1) == 0 {
+    return 1
+  }
+  return 0
+}
+
+fn big::add_xy(n: i64) -> i64 {
+  var carry = 0
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let t = big::x(i) + big::y(i) + carry
+    big::set_x(i, t & 0xffffffff)
+    carry = t >> 32
+    i += 1
+  }
+  return carry
+}
+
+fn big::sub_xy(n: i64) -> i64 {
+  var borrow = 0
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let t = big::x(i) - big::y(i) - borrow
+    big::set_x(i, t & 0xffffffff)
+    borrow = (t >> 32) & 1
+    i += 1
+  }
+  return borrow
+}
+
+fn add_signed(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>, flip: i64) -> i64 {
+  let bneg = b1.neg ^ flip
+  let aneg = a1.neg
+  var n = a1.len
+  if n < b1.len {
+    n = b1.len
+  }
+  n = n + 1
+  if aneg == bneg {
+    load_x(a1, n)
+    load_y(b1, n)
+    big::add_xy(n)
+    return store_x(r, n, aneg)
+  }
+  if order_abs(a1, b1) < 0 {
+    load_x(b1, n)
+    load_y(a1, n)
+    big::sub_xy(n)
+    return store_x(r, n, bneg)
+  }
+  load_x(a1, n)
+  load_y(b1, n)
+  big::sub_xy(n)
+  return store_x(r, n, aneg)
+}
+
+fn add(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  return add_signed(r, a1, b1, 0)
+}
+
+fn sub(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  return add_signed(r, a1, b1, 1)
+}
+
+fn add_scalar(r: BigInt<i64>, a1: BigInt<i64>, v: i64) -> i64 {
+  set(big_acc, v)
+  return add(r, a1, big_acc)
+}
+
+fn mul(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  let n = a1.len + b1.len
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    big::set_x(i, 0)
+    i += 1
+  }
+  i = 0
+  var rounds2 = 0
+  while i < a1.len @bound(128) {
+    if 128 <= rounds2 {
+      std::panic()
+    }
+    rounds2 += 1
+    let u = limb(a1, i)
+    var carry = 0
+    var j = 0
+    var rounds = 0
+    while j < b1.len @bound(128) {
+      if 128 <= rounds {
+        std::panic()
+      }
+      rounds += 1
+      let t = u * limb(b1, j) + big::x(i + j) + carry
+      big::set_x(i + j, t & 0xffffffff)
+      carry = t >> 32
+      j += 1
+    }
+    big::set_x(i + j, carry)
+    i += 1
+  }
+  return store_x(r, n, a1.neg ^ b1.neg)
+}
+
+fn mul_scalar(r: BigInt<i64>, a1: BigInt<i64>, v: i64) -> i64 {
+  set(big_acc, v)
+  return mul(r, a1, big_acc)
+}
+
+fn sqr(r: BigInt<i64>, a1: BigInt<i64>) -> i64 {
+  return mul(r, a1, a1)
+}
+
+fn big::shl_x(n: i64, s: i64) -> i64 {
+  var carry = 0
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let t = (big::x(i) << s) | carry
+    big::set_x(i, t & 0xffffffff)
+    carry = t >> 32
+    i += 1
+  }
+  return carry
+}
+
+fn big::shr_x(n: i64, s: i64) -> i64 {
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    var t = big::x(i)
+    if i + 1 < n {
+      t = t | (big::x(i + 1) << 32)
+    }
+    big::set_x(i, (t >> s) & 0xffffffff)
+    i += 1
+  }
+  return 0
+}
+
+fn shift_left(r: BigInt<i64>, a1: BigInt<i64>, by: i64) -> i64 {
+  if by < 0 {
+    std::panic()
+  }
+  if a1.len == 0 {
+    return set(r, 0)
+  }
+  if 4096 < bit_count_abs(a1) + by || 4096 < by {
+    set(r, 0)
+    return 0 - 1
+  }
+  let words = by / 32
+  let n = a1.len + 1 + words
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    big::set_x(i, limb(a1, i - words))
+    i += 1
+  }
+  big::shl_x(n, by % 32)
+  return store_x(r, n, a1.neg)
+}
+
+fn shift_right(r: BigInt<i64>, a1: BigInt<i64>, by: i64) -> i64 {
+  if by < 0 {
+    std::panic()
+  }
+  let words = by / 32
+  let bits = by % 32
+  var lost = 0
+  var i = 0
+  var rounds = 0
+  while i < a1.len @bound(128) {
+    if 128 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    if i < words {
+      lost = lost | limb(a1, i)
+    }
+    if i == words {
+      lost = lost | (limb(a1, i) & ((1 << bits) - 1))
+    }
+    i += 1
+  }
+  i = 0
+  let n = a1.len
+  let neg = a1.neg
+  if 128 < n {
+    std::panic()
+  }
+  while i < n @bound(128) {
+    big::set_x(i, limb(a1, i + words))
+    i += 1
+  }
+  big::shr_x(n, bits)
+  store_x(r, n, neg)
+  if neg == 1 && lost != 0 {
+    if r.len == 0 {
+      return set(r, 0 - 1)
+    }
+    return add_scalar(r, r, 0 - 1)
+  }
+  return 1
+}
+
+fn big::flip_x(n: i64) -> i64 {
+  var carry = 1
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let t = (big::x(i) ^ 0xffffffff) + carry
+    big::set_x(i, t & 0xffffffff)
+    carry = t >> 32
+    i += 1
+  }
+  return 0
+}
+
+fn big::flip_y(n: i64) -> i64 {
+  var carry = 1
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let t = (big::y(i) ^ 0xffffffff) + carry
+    big::set_y(i, t & 0xffffffff)
+    carry = t >> 32
+    i += 1
+  }
+  return 0
+}
+
+fn bits(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>, kind: i64) -> i64 {
+  var n = a1.len
+  if n < b1.len {
+    n = b1.len
+  }
+  n = n + 1
+  load_x(a1, n)
+  load_y(b1, n)
+  if a1.neg == 1 {
+    big::flip_x(n)
+  }
+  if b1.neg == 1 {
+    big::flip_y(n)
+  }
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let u = big::x(i)
+    let v = big::y(i)
+    var w = u ^ v
+    if kind == 1 {
+      w = u & v
+    }
+    if kind == 2 {
+      w = u | v
+    }
+    big::set_x(i, w)
+    i += 1
+  }
+  if big::x(n - 1) >> 31 == 1 {
+    big::flip_x(n)
+    return store_x(r, n, 1)
+  }
+  return store_x(r, n, 0)
+}
+
+fn bit_and(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  return bits(r, a1, b1, 1)
+}
+
+fn bit_or(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  return bits(r, a1, b1, 2)
+}
+
+fn bit_xor(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  return bits(r, a1, b1, 0)
+}
+
+fn big::divide_small(n: i64, den: i64) -> i64 {
+  var rest = 0
+  var i = n - 1
+  var rounds = 0
+  while 0 <= i @bound(272) {
+    if 272 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    let num = (rest << 32) | big::x(i)
+    let q = big::div(num, den)
+    big::set_q(i, q)
+    rest = num - q * den
+    big::set_x(i, 0)
+    i = i - 1
+  }
+  big::set_x(0, rest)
+  return 0
+}
+
+fn big::guess(j: i64, n: i64) -> i64 {
+  let num = (big::x(j + n) << 32) | big::x(j + n - 1)
+  let top = big::y(n - 1)
+  let next = big::y(n - 2)
+  var q = big::div(num, top)
+  var rest = num - q * top
+  var more = 1
+  var rounds = 0
+  while more == 1 @bound(4) {
+    if 4 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    more = 0
+    if 0xffffffff < q {
+      more = 1
+    } else {
+      more = u64::less((rest << 32) | big::x(j + n - 2), q * next)
+    }
+    if more == 1 {
+      q = q - 1
+      rest = rest + top
+      if 0xffffffff < rest {
+        more = 0
+      }
+    }
+  }
+  return q
+}
+
+fn big::take_off(j: i64, n: i64, q: i64) -> i64 {
+  var carry = 0
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let t = q * big::y(i)
+    let d = big::x(i + j) - carry - (t & 0xffffffff)
+    let low = d & 0xffffffff
+    big::set_x(i + j, low)
+    carry = (t >> 32) + ((low - d) >> 32)
+    i += 1
+  }
+  let d2 = big::x(j + n) - carry
+  big::set_x(j + n, d2 & 0xffffffff)
+  if d2 < 0 {
+    return 1
+  }
+  return 0
+}
+
+fn big::add_back(j: i64, n: i64) -> i64 {
+  var carry = 0
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let t = big::x(i + j) + big::y(i) + carry
+    big::set_x(i + j, t & 0xffffffff)
+    carry = t >> 32
+    i += 1
+  }
+  big::set_x(j + n, (big::x(j + n) + carry) & 0xffffffff)
+  return 0
+}
+
+fn big::shl_y(n: i64, s: i64) -> i64 {
+  var carry = 0
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    let t = (big::y(i) << s) | carry
+    big::set_y(i, t & 0xffffffff)
+    carry = t >> 32
+    i += 1
+  }
+  return 0
+}
+
+fn big::divide_long(m: i64, n: i64) -> i64 {
+  var s = 0
+  var rounds2 = 0
+  while (big::y(n - 1) << s) >> 31 == 0 @bound(32) {
+    if 32 <= rounds2 {
+      std::panic()
+    }
+    rounds2 += 1
+    s += 1
+  }
+  big::shl_y(n, s)
+  big::set_x(m, 0)
+  big::shl_x(m + 1, s)
+  var j = m - n
+  var rounds = 0
+  while 0 <= j @bound(272) {
+    if 272 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    var q = big::guess(j, n)
+    if big::take_off(j, n, q) == 1 {
+      q = q - 1
+      big::add_back(j, n)
+    }
+    big::set_q(j, q)
+    j = j - 1
+  }
+  return big::shr_x(n, s)
+}
+
+fn divide(a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  let m = a1.len
+  let n = b1.len
+  if n == 0 {
+    std::panic()
+  }
+  load_x(a1, m)
+  load_y(b1, n)
+  big::set_q(0, 0)
+  if n <= m {
+    if n == 1 {
+      big::divide_small(m, big::y(0))
+    } else {
+      big::divide_long(m, n)
+    }
+    return m - n + 1
+  }
+  return 0
+}
+
+fn store_q(p: BigInt<i64>, n: i64, neg: i64) -> i64 {
+  var i = 0
+  if 272 < n {
+    std::panic()
+  }
+  while i < n @bound(272) {
+    big::set_x(i, big::q(i))
+    i += 1
+  }
+  return store_x(p, n, neg)
+}
+
+fn div_trunc(q: BigInt<i64>, r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  let qneg = a1.neg ^ b1.neg
+  let rneg = a1.neg
+  var n = b1.len
+  if a1.len < n {
+    n = a1.len
+  }
+  let k = divide(a1, b1)
+  store_x(r, n, rneg)
+  return store_q(q, k, qneg)
+}
+
+fn div_floor(q: BigInt<i64>, r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  let qneg = a1.neg ^ b1.neg
+  copy(big_base, b1)
+  div_trunc(q, r, a1, big_base)
+  if qneg == 1 && 0 < r.len {
+    add(r, r, big_base)
+    return add_scalar(q, q, 0 - 1)
+  }
+  return 1
+}
+
+fn gcd(r: BigInt<i64>, a1: BigInt<i64>, b1: BigInt<i64>) -> i64 {
+  copy(big_acc, a1)
+  copy(big_base, b1)
+  abs(big_acc)
+  abs(big_base)
+  var rounds = 0
+  while 0 < big_base.len @bound(6000) {
+    if 6000 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    div_trunc(r, big_acc, big_acc, big_base)
+    copy(r, big_acc)
+    copy(big_acc, big_base)
+    copy(big_base, r)
+  }
+  return copy(r, big_acc)
+}
+
+fn pow(r: BigInt<i64>, a1: BigInt<i64>, e: i64) -> i64 {
+  if e < 0 || 4294967295 < e {
+    std::panic()
+  }
+  copy(big_base, a1)
+  set(big_acc, 1)
+  var left = e
+  var good = 1
+  var rounds = 0
+  while 0 < left @bound(33) {
+    if 33 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    if left % 2 == 1 {
+      if mul(big_acc, big_acc, big_base) < 0 {
+        good = 0 - 1
+      }
+    }
+    left = left / 2
+    if 0 < left {
+      if mul(big_base, big_base, big_base) < 0 {
+        good = 0 - 1
+      }
+    }
+    if good < 0 {
+      left = 0
+    }
+  }
+  if good < 0 {
+    set(r, 0)
+    return 0 - 1
+  }
+  return copy(r, big_acc)
+}
+
+fn sqrt(r: BigInt<i64>, a1: BigInt<i64>) -> i64 {
+  if a1.neg == 1 {
+    return 0 - 2
+  }
+  if a1.len == 0 {
+    return set(r, 0)
+  }
+  copy(big_sqr, a1)
+  set(big_acc, 1)
+  shift_left(big_base, big_acc, (bit_count_abs(a1) + 1) / 2)
+  var more = 1
+  var rounds = 0
+  while more == 1 @bound(4096) {
+    if 4096 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    copy(r, big_base)
+    div_trunc(big_base, big_rest, big_sqr, r)
+    add(big_base, big_base, r)
+    shift_right(big_base, big_base, 1)
+    if 0 <= order(big_base, r) {
+      more = 0
+    }
+  }
+  return 1
+}
+
+fn set_string(p: BigInt<i64>, base: i64, s: Bytes<u8>) -> i64 {
+  if base < 2 || 36 < base {
+    return 0 - 3
+  }
+  var i = 0
+  var neg = 0
+  if 0 < s.len {
+    if i64(bytes::at(s, 0)) == 45 {
+      neg = 1
+      i = 1
+    }
+  }
+  set(p, 0)
+  var rounds = 0
+  while i < s.len @bound(4096) {
+    if 4096 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    let c = i64(bytes::at(s, i))
+    if c != 95 {
+      let d = ascii::digit(c)
+      if base <= d {
+        set(p, 0)
+        return 0 - 2
+      }
+      if mul_scalar(p, p, base) < 0 {
+        return 0 - 1
+      }
+      if add_scalar(p, p, d) < 0 {
+        return 0 - 1
+      }
+    }
+    i += 1
+  }
+  if neg == 1 {
+    negate(p)
+  }
+  return 1
+}
+
+fn to_string(p: BigInt<i64>, s: Bytes<u8>, base: i64, upper: i64) -> i64 {
+  if base < 2 || 36 < base {
+    return 0 - 3
+  }
+  bytes::clear(s)
+  load_x(p, p.len)
+  var n = p.len
+  var good = 1
+  if n == 0 {
+    bytes::push(s, u8(48))
+  }
+  var rounds2 = 0
+  while 0 < n @bound(4200) {
+    if 4200 <= rounds2 {
+      std::panic()
+    }
+    rounds2 += 1
+    big::divide_small(n, base)
+    let d = big::x(0)
+    var i = 0
+    if 272 < n {
+      std::panic()
+    }
+    while i < n @bound(272) {
+      big::set_x(i, big::q(i))
+      i += 1
+    }
+    if big::x(n - 1) == 0 {
+      n = n - 1
+    }
+    var c = 48 + d
+    if 9 < d {
+      c = 87 + d
+      if upper == 1 {
+        c = 55 + d
+      }
+    }
+    good = good & bytes::push(s, truncate_u8(c))
+  }
+  if p.neg == 1 {
+    good = good & bytes::push(s, u8(45))
+  }
+  var lo = 0
+  var hi = s.len - 1
+  var rounds = 0
+  while lo < hi @bound(4096) {
+    if 4096 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    let c1 = bytes::at(s, lo)
+    bytes::set(s, lo, bytes::at(s, hi))
+    bytes::set(s, hi, c1)
+    lo += 1
+    hi = hi - 1
+  }
+  if good == 0 {
+    bytes::clear(s)
+    return 0 - 1
+  }
+  return 1
+}
+

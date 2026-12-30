@@ -1,0 +1,1440 @@
+# rux/vf/diag.rux: the diag.txt cases and the helpers of the larger cases of the verifier.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use vf.defs
+use vf.out
+
+data d0 {
+K_S310 = "none"
+K_S323 = "f64"
+K_S324 = "i64"
+K_S352 = "i64x1"
+K_S353 = "ptr_ro"
+K_S354 = "ptr_nul"
+K_S355 = "ptr_mut"
+K_S356 = "Scalar"
+K_S357 = "func"
+K_S358 = "arena"
+K_S359 = "chan"
+K_S360 = "proof "
+K_S361 = " rule=func_region_effect func="
+K_S362 = " slot="
+K_S363 = " pre=owned post=owned"
+K_S364 = " slot=0 pre=owned post=owned"
+K_S365 = "Acquire a read lease on \x03 with `RegionLease` before this instruction (or update `func_region_effect` to `pre=owned`)."
+K_S366 = "node $lease_\x05 = RegionLease \x04 a=\x05 b=0"
+K_S367 = "Release the active read lease on \x03 with `RegionEndLease` before this point."
+K_S368 = "node $end_lease_\x05 = RegionEndLease \x04 a=\x05 b=0"
+K_S369 = "Re-initialize moved \x03 with `RegionNew` before reaching this join/return/call."
+K_S370 = "node $reinit_\x05 = RegionNew \x04 a=\x05 b=$len"
+K_S371 = "Re-initialize moved \x03 with `RegionNew` and acquire `RegionLease` before this point."
+K_S372 = "node $reinit_\x05 = RegionNew \x04 a=\x05 b=$len\x0anode $lease_\x05 = RegionLease \x04 a=\x05 b=0"
+K_S373 = "Drop or move \x03 with `RegionDrop` (or update `func_region_effect` to `post=owned`) so typestates match."
+K_S374 = "node $drop_\x05 = RegionDrop \x04 a=\x05 b=0"
+K_S375 = "End the lease on \x03 with `RegionEndLease` and then `RegionDrop` it before this point."
+K_S376 = "node $end_lease_\x05 = RegionEndLease \x04 a=\x05 b=0\x0anode $drop_\x05 = RegionDrop \x04 a=\x05 b=0"
+K_S377 = "Align \x03 typestate (expected \x06, observed \x07) using `RegionLease`, `RegionEndLease`, or `RegionNew`."
+K_S378 = "expected_owned: "
+K_S379 = "expected_leased: "
+K_S380 = "actual_owned: "
+K_S381 = "actual_leased: "
+K_S382 = "\x01"
+K_S383 = "\x02"
+K_S384 = "Loop body changed \x03 from \x06 to \x07; restore loop-entry typestate before the loop `End`/`Br`. "
+K_S385 = "Callee precondition mismatch on \x03 (callee expects \x06, caller holds \x07). "
+K_S386 = "Function #\x08 exit or branch join typestate mismatch on \x03 (expected \x06, observed \x07). "
+K_S387 = "Region typestate mismatch on \x03 (expected \x06, observed \x07). "
+K_S411 = "UnknownArena"
+K_S412 = "RUL-E021"
+K_S413 = "declared arena id \x01"
+K_S414 = "undeclared arena id \x01"
+K_S415 = "Declare `arena \x01` in the `.rul` header before referencing it with `ArenaInput` or `ArenaMutate`."
+K_S416 = "arena \x01 len=1024 lane=f64x8 mut=false align=64 ver=1"
+K_S417 = "StaleOrConsumedToken"
+K_S418 = "RUL-E022"
+K_S419 = "arena_id: "
+K_S420 = "provided_version: "
+K_S421 = "expected_version: "
+K_S422 = "arena \x01 token version \x03"
+K_S423 = "arena \x01 token version \x02"
+K_S424 = "Update the arena token on this instruction from version \x02 to the live version \x03 (`tok=read(\x01,\x03)` or `tok=consume(\x01,\x03)`)."
+K_S425 = "node $a = ArenaInput f64x8 tok=read(\x01,\x03) a=\x01 b=0"
+K_S426 = "ImmutableArenaMutation"
+K_S427 = "RUL-E023"
+K_S428 = "arena \x01 declared with mut=true"
+K_S429 = "arena \x01 declared with mut=false"
+K_S430 = "Change `arena \x01` header declaration to `mut=true` before applying `ArenaMutate` or `tok=consume(\x01,...)`."
+K_S431 = "arena \x01 len=1024 lane=f64x8 mut=true align=64 ver=1"
+K_S432 = "TokenVersionOverflow"
+K_S433 = "RUL-E024"
+K_S434 = "arena token version < 65535 (u16::MAX)"
+K_S435 = "arena \x01 reached version 65535"
+K_S436 = "Arena \x01 cannot increment its affine token version beyond 65535; lower `ver=` in the arena header or fuse intermediate mutations."
+K_S437 = "MissingArenaToken"
+K_S438 = "RUL-E025"
+K_S439 = "tok=read(\x01,<ver>) or tok=consume(\x01,<ver>)"
+K_S440 = "tok=pure or mismatched arena token"
+K_S441 = "Attach a valid linear arena token (`tok=read(\x01,1)` for reads or `tok=consume(\x01,1)` for mutations) to this node."
+K_S442 = "node $a = ArenaInput f64x8 tok=read(\x01,1) a=\x01 b=0"
+K_S443 = "ShapeMismatch"
+K_S444 = "RUL-E026"
+K_S445 = "left: "
+K_S446 = ", right: "
+K_S447 = "Scalar/column shape mismatch (\x01 vs \x02). Reduce the column to a scalar with `ReduceSum f64x1` before scalar ops, or align lane widths (`f64x8` for columnar ops, `f64x1` for scalar ops)."
+K_S448 = "node $sum = ReduceSum f64x1 a=$col b=0"
+K_S449 = "Incompatible operand shapes (\x01 vs \x02). Ensure both operands have identical columnar lengths/lanes (`f64x8`) or identical scalar width (`f64x1`/`i64x1`)."
+K_S450 = "node $res = Add f64x8 a=$col_a b=$col_b"
+K_S451 = "ElementTypeMismatch"
+K_S452 = "RUL-E027"
+K_S453 = "expected: "
+K_S454 = "actual: "
+K_S455 = "\x01 (\x02)"
+K_S456 = "\x04 (\x05)"
+K_S457 = "Element type mismatch: expected `\x03` (\x02) but found `\x06`. Insert `Cast \x02` to convert the operand, or change this node's lane to `\x02`."
+K_S458 = "node $casted = Cast \x02 a=$val b=0"
+K_S459 = "MissingRefinementProof"
+K_S460 = "RUL-E028"
+K_S461 = "non-zero proof=<id> bounds certificate"
+K_S462 = "proof=0"
+K_S463 = "Attach a 1-based sidecar bounds proof (`proof=<id>`) to prove this indirect access (`Gather` / `ArenaSlice`) bounds-safe at compile time."
+K_S464 = "proof \x01 rule=slice_in_bounds target=0 lo=0 hi=1024 witness=0\x0anode $s = ArenaSlice f64x8 proof=\x01 a=$a b=0"
+K_S511 = "slot: "
+K_S534 = "InvalidControlFlow"
+K_S535 = "RUL-E038"
+K_S536 = "Call argument count does not match"
+K_S537 = "\x03 argument(s) (\x04)"
+K_S538 = "mismatched Call / CallArg argument count"
+K_S539 = "Function #\x02 expects \x03 arguments (\x04). Pass args 0..1 on `Call` (`b=$arg0 c=$arg1`) and prepend `CallArg` immediately before `Call` for args 2..\x06."
+K_S540 = "Function #\x02 expects \x03 argument(s) (\x04). Pass exact arguments via `Call` (`b=... c=...`, using `none` for unused slots)."
+K_S541 = "node $res = Call \x05 a=\x02 b=none c=none"
+K_S542 = "node $res = Call \x05 a=\x02 b=$arg0 c=none"
+K_S543 = "node $res = Call \x05 a=\x02 b=$arg0 c=$arg1"
+K_S544 = "node $ca = CallArg i64x1 a=$arg2 b=none\x0anode $res = Call \x05 a=\x02 b=$arg0 c=$arg1"
+K_S545 = "node $ca = CallArg i64x1 a=$arg2 b=$arg3\x0anode $res = Call \x05 a=\x02 b=$arg0 c=$arg1"
+K_S546 = "CallArg"
+K_S547 = "CallArg immediately preceding matching Call (3-4 args) or FfiCall (4-6 args with proof=1)"
+K_S548 = "Fix `CallArg` placement/arity (\x01). Place `CallArg i64x1 a=$arg2 b=$arg3` directly before a 3-4 arg `Call`, or `CallArg i64x1 proof=1 a=$arg3 b=$arg4 c=$arg5` directly before a 4-6 arg `FfiCall`."
+K_S549 = "node $ca = CallArg i64x1 a=$arg2 b=none\x0anode $res = Call i64x1 a=0 b=$arg0 c=$arg1"
+K_S550 = "End without matching"
+K_S551 = "unclosed"
+K_S552 = "balanced Block/Loop/If/Func ... End nesting"
+K_S553 = "Balance structured control-flow blocks (\x01): every `Func`, `Block`, `Loop`, and `If` must close with exactly one matching `End`."
+K_S554 = "node $end = End i64x1 a=0 b=0"
+K_S555 = "Else"
+K_S556 = "single Else directly inside an open If block"
+K_S557 = "Ensure `Else` appears at most once inside an open `If` block (\x01)."
+K_S558 = "node $if = If i64x1 a=$cond b=0\x0anode $el = Else i64x1 a=0 b=0\x0anode $en = End i64x1 a=0 b=0"
+K_S559 = "entry function"
+K_S560 = "last function"
+K_S561 = "0-arity non-void entry Func (or verify as library with --module)"
+K_S562 = "Executable verification requires a 0-arity entry function (\x01). If this is a linkable library module, verify with `rul check --module` or MCP `mode=\x22module\x22`."
+K_S563 = "rul check --module lib.rul"
+K_S564 = "valid structured control-flow frame and operands"
+K_S565 = "Fix structured control-flow violation: \x01."
+K_S566 = "node $end = End i64x1 a=$val b=1"
+K_S567 = "InvalidRegionDecl"
+K_S568 = "RUL-E039"
+K_S569 = "valid region_decl for slot \x01 (0..64, lo <= hi, witness=<elem>:<role>)"
+K_S570 = "slot \x01: \x02"
+K_S571 = "Fix `region_decl` for slot \x01: \x02."
+K_S572 = "proof \x03 rule=region_decl target=\x01 lo=0 hi=1024 witness=u8:plain"
+K_S573 = "UnknownRegion"
+K_S574 = "RUL-E040"
+K_S575 = "declared arena slot \x01"
+K_S576 = "undeclared arena slot \x01"
+K_S577 = "Declare arena slot \x01 with a `region_decl` proof entry before accessing it."
+K_S578 = "proof \x02 rule=region_decl target=\x01 lo=0 hi=1024 witness=u8:plain"
+K_S579 = "InvalidFuncSig"
+K_S580 = "RUL-E041"
+K_S581 = "func_id: "
+K_S582 = "valid dense func_sig for func #\x01"
+K_S583 = "func #\x01: \x02"
+K_S584 = "Fix `func_sig` declaration for function #\x01: \x02."
+K_S585 = "proof \x03 rule=func_sig target=\x01 lo=0 hi=0 witness=i64"
+K_S586 = "UnknownFunction"
+K_S587 = "RUL-E042"
+K_S588 = "declared func_sig for func #\x01"
+K_S589 = "undeclared func #\x01"
+K_S590 = "Declare function #\x01 with a `func_sig` proof entry and define `node $f\x01 = Func ... a=\x01 b=0` (or `import func <name> \x01`)."
+K_S591 = "proof \x02 rule=func_sig target=\x01 lo=0 hi=0 witness=i64"
+K_S592 = "FunctionTooLarge"
+K_S593 = "RUL-E043"
+K_S594 = "node_count: "
+K_S595 = "function node count <= 65535 (MAX_FUNC_NODES)"
+K_S596 = "func #\x01 has \x02 nodes"
+K_S597 = "Function #\x01 has \x02 nodes, exceeding MAX_FUNC_NODES (65,535). Split it into helper functions."
+K_S598 = "proof \x03 rule=func_sig target=\x04 lo=0 hi=0 witness=i64"
+K_S599 = "MutationUnderLiveLease"
+K_S600 = "RUL-E044"
+K_S601 = "\x02 in Owned state"
+K_S602 = "\x02 in Leased state"
+K_S603 = "Cannot mutate or re-lease \x02 while a read lease (`RegionLease`) is live. Insert `RegionEndLease` for slot \x01 before mutating."
+K_S604 = "node $end_lease_\x01 = RegionEndLease \x03 a=\x01 b=0"
+K_S605 = "UseOfMovedRegion"
+K_S606 = "RUL-E045"
+K_S607 = "\x02 in Owned or Leased state"
+K_S608 = "\x02 in Moved state"
+K_S609 = "Cannot access \x02 after it was dropped or moved. Re-allocate it with `RegionNew` on slot \x01 before use (or remove the premature `RegionDrop`/`RegionMove`)."
+K_S610 = "node $reinit_\x01 = RegionNew \x03 a=\x01 b=$len"
+K_S611 = "RegionOutsideFootprint"
+K_S612 = "RUL-E046"
+K_S613 = "arena slot \x01 declared in func #\x03 footprint (func_region_effect)"
+K_S614 = "slot \x01 missing from func #\x03 footprint"
+K_S615 = "Function #\x03 accesses arena slot \x01 outside its declared footprint. Add `proof \x02 rule=func_region_effect func=\x03 slot=\x01 pre=owned post=owned` (or `pre=leased post=leased` for read-only access)."
+K_S616 = "proof \x02 rule=func_region_effect func=\x03 slot=\x01 pre=owned post=owned"
+K_S617 = "CalleeFootprintExceedsCaller"
+K_S618 = "RUL-E047"
+K_S619 = "callee_func_id: "
+K_S620 = "extra_mask: "
+K_S621 = "caller func #\x03 footprint containing callee #\x01 slots \x04"
+K_S622 = "missing slots \x04 (mask \x05)"
+K_S623 = "Caller func #\x03 must declare every arena slot in callee func #\x01's footprint (`func_region_effect` for slot(s) \x04)."
+K_S624 = "RegionTypestateMismatch"
+K_S625 = "RUL-E048"
+K_S626 = "LoopTypestateInvariantViolation"
+K_S627 = "RUL-E049"
+K_S628 = "InvalidRegionEffect"
+K_S629 = "RUL-E050"
+K_S630 = "valid func_region_effect for func #\x01"
+K_S631 = "Fix `proof K rule=func_region_effect` for function #\x01: \x02. Use `slot=none` for an empty footprint or declare each accessed slot once with valid `pre`/`post` (`owned|leased|moved`)."
+K_S632 = "proof \x03 rule=func_region_effect func=\x01 slot=0 pre=owned post=owned"
+K_S633 = "InvalidConstDataTable"
+K_S634 = "RUL-E051"
+K_S635 = "valid data seg / br_table / call_table declaration"
+K_S636 = "Fix constant-data or dispatch table metadata: \x01."
+K_S637 = "data seg 0 \x22hello\x22"
+K_S638 = "UnknownConstDataSeg"
+K_S639 = "RUL-E052"
+K_S640 = "declared data seg \x01"
+K_S641 = "undeclared data seg \x01"
+K_S642 = "Declare `data seg \x01 \x22...\x22` before referencing it in `ConstDataLen`/`ConstDataLoad`."
+K_S643 = "data seg \x01 \x22data\x22"
+K_S644 = "UnknownBrTable"
+K_S645 = "RUL-E053"
+K_S646 = "declared br_table \x01"
+K_S647 = "undeclared br_table \x01"
+K_S648 = "Declare `br_table \x01 default=0 targets=0` before using `BrTable b=\x01`."
+K_S649 = "br_table \x01 default=0 targets=0"
+K_S650 = "DuplicateBrTableUse"
+K_S651 = "RUL-E054"
+K_S652 = "br_table_id: "
+K_S653 = "single BrTable consumer for br_table \x01"
+K_S654 = "br_table \x01 referenced more than once"
+K_S655 = "Each `br_table` ID may be used by only one `BrTable` instruction. Declare a new `br_table` ID for the second dispatch."
+K_S656 = "br_table \x02 default=0 targets=0"
+K_S657 = "UnknownCallTable"
+K_S658 = "RUL-E055"
+K_S659 = "declared call_table \x01"
+K_S660 = "undeclared call_table \x01"
+K_S661 = "Declare `call_table \x01 funcs=0` before using `CallIndirect table=\x01`."
+K_S662 = "call_table \x01 funcs=0"
+K_S663 = "UnresolvedImport"
+K_S664 = "RUL-E056"
+K_S665 = "kind: "
+K_S666 = "local_id: "
+K_S667 = "name: \x22"
+K_S668 = "resolved \x01 symbol '\x03' (or module-mode verification)"
+K_S669 = "unresolved import \x01 \x03 \x02"
+K_S670 = "Symbol `\x03` (`import \x01 \x03 \x02`) is an unresolved module import. Verify as a library with `rul check --module <file>` (or MCP `mode=\x22module\x22`), or link it against an exporting module with `rul link`."
+K_S671 = "rul check --module <file.rul>  # or link with: export \x01 \x03 0"
+K_S672 = "InvalidLinkMetadata"
+K_S673 = "RUL-E057"
+K_S674 = "duplicate export"
+K_S675 = "unique export symbol names within module"
+K_S676 = "duplicate export \x02 '\x03' (local IDs \x04 and \x05)"
+K_S677 = "Export symbol `\x03` is declared multiple times in this module (IDs \x04 and \x05). Rename or remove the duplicate `export \x02 \x03 \x05` directive."
+K_S678 = "export \x02 \x03_2 \x05"
+K_S679 = "Rename or remove the duplicate `export` directive so every exported symbol name in the module is unique."
+K_S680 = "export func unique_symbol_name 1"
+K_S681 = "valid export/import module link metadata"
+K_S682 = "Fix module `export`/`import` declarations: \x01."
+K_S683 = "export func mod::entry 0"
+K_S684 = "InvalidChanDecl"
+K_S685 = "RUL-E058"
+K_S686 = "valid chan_decl for channel slot \x01"
+K_S687 = "channel slot \x01: \x02"
+K_S688 = "Fix `chan_decl` for channel slot \x01: \x02."
+K_S689 = "proof \x03 rule=chan_decl target=\x01 lo=8 hi=0 witness=scalar:i64"
+K_S690 = "UnknownChannel"
+K_S691 = "RUL-E059"
+K_S692 = "declared channel slot \x01"
+K_S693 = "undeclared channel slot \x01"
+K_S694 = "Declare channel slot \x01 with a `chan_decl` proof entry before channel ops."
+K_S695 = "proof \x02 rule=chan_decl target=\x01 lo=8 hi=0 witness=scalar:i64"
+K_S696 = "InvalidFfiMetadata"
+K_S697 = "RUL-E060"
+K_S698 = "valid Section 5c FFI import table"
+K_S699 = "Fix FFI import declarations: \x01."
+K_S700 = "ffi 0 lib=\x22libc.so.6\x22 sym=\x22getpid\x22 params=none ret=i64"
+K_S701 = "UnknownFfiImport"
+K_S702 = "RUL-E061"
+K_S703 = "declared ffi import id \x01"
+K_S704 = "undeclared ffi import id \x01"
+K_S705 = "Declare `ffi \x01 lib=\x22...\x22 sym=\x22...\x22 params=... ret=...` in the header before invoking `FfiCall a=\x01`."
+K_S706 = "ffi \x01 lib=\x22libc.so.6\x22 sym=\x22getpid\x22 params=none ret=i64"
+K_S707 = "InvalidFfiUse"
+K_S708 = "RUL-E062"
+K_S709 = "FfiBuf mode does not match"
+K_S710 = "FfiBuf mode '\x02' for param #\x03 of '\x04'"
+K_S711 = "FfiBuf mode '\x05' on arena slot \x06"
+K_S712 = "Change the `FfiBuf` on arena slot \x06 from `b=\x05` to `b=\x02` to match parameter #\x03 of FFI import `\x04`."
+K_S713 = "node $buf = FfiBuf i64x1 a=\x06 b=\x02 c=$off d=$len"
+K_S714 = "matching FfiBuf mode (ptr_ro, ptr_nul, or ptr_mut)"
+K_S715 = "Match the `FfiBuf` `b=` mode (`ptr_ro`, `ptr_nul`, or `ptr_mut`) to the declared `ffi` parameter kind."
+K_S716 = "node $buf = FfiBuf i64x1 a=0 b=ptr_ro c=$off d=$len"
+K_S717 = "FfiCall argument count"
+K_S718 = "f64x1"
+K_S719 = "\x02 argument(s) (\x03) for FFI '\x04'"
+K_S720 = "mismatched FfiCall argument count"
+K_S721 = "FFI import #\x05 (`\x04`) expects \x02 argument(s) (\x03). Provide args 0..2 on `FfiCall` (`b=... c=... d=...`) and use `CallArg proof=1` for args 3..5."
+K_S722 = "node $r = FfiCall \x06 a=\x05 b=none c=none d=none"
+K_S723 = "node $r = FfiCall \x06 a=\x05 b=$a0 c=none d=none"
+K_S724 = "node $r = FfiCall \x06 a=\x05 b=$a0 c=$a1 d=none"
+K_S725 = "node $r = FfiCall \x06 a=\x05 b=$a0 c=$a1 d=$a2"
+K_S726 = "node $ca = CallArg i64x1 proof=1 a=$a3 b=none c=none\x0anode $r = FfiCall \x06 a=\x05 b=$a0 c=$a1 d=$a2"
+K_S727 = "PtrMut cannot target a read-only Input arena"
+K_S728 = "mutable (plain or output) arena for ptr_mut, or ptr_ro/ptr_nul for input arena"
+K_S729 = "FfiBuf ptr_mut targeting Input arena slot \x02"
+K_S730 = "Region slot \x02 has role `input` (read-only). Use `b=ptr_ro` / `b=ptr_nul`, or target a `plain`/`output` arena for `ptr_mut`."
+K_S731 = "node $buf = FfiBuf i64x1 a=\x02 b=ptr_ro c=$off d=$len"
+K_S732 = "scalar value cannot be passed to a pointer FFI parameter"
+K_S733 = "FfiBuf slice descriptor for pointer FFI parameter"
+K_S734 = "scalar operand"
+K_S735 = "Construct a bounded `FfiBuf` slice descriptor from a declared arena and pass that node to the pointer parameter of `FfiCall`."
+K_S736 = "invalidated"
+K_S737 = "Loop boundary"
+K_S738 = "fresh FfiBuf created in the same loop/epoch immediately before FfiCall"
+K_S739 = "Recreate `FfiBuf` directly before `FfiCall` with no intervening arena mutations, typestate transitions, or loop boundaries (\x01)."
+K_S740 = "node $buf = FfiBuf i64x1 a=0 b=ptr_ro c=$off d=$len\x0anode $r = FfiCall i64x1 a=0 b=$buf c=none d=none"
+K_S741 = "valid FfiBuf / FfiCall operand and mode"
+K_S742 = "Fix FFI usage violation: \x01."
+K_S743 = "FfiAliasingViolation"
+K_S744 = "RUL-E063"
+K_S745 = "no aliasing ptr_mut slice with another pointer arg on arena slot \x01"
+K_S746 = "aliased FFI pointer arguments on arena slot \x01"
+K_S747 = "Region slot \x01 is passed as `ptr_mut` alongside another pointer argument to the same slot in one `FfiCall`. Copy into a separate arena slot or use read-only `ptr_ro` slices."
+K_S748 = "proof \x02 rule=region_decl target=\x03 lo=0 hi=1024 witness=u8:plain"
+K_S749 = "FfiInTaskWorker"
+K_S750 = "RUL-E064"
+K_S751 = "TaskSpawn worker func #\x01 reaching only worker_safe=true FfiCall imports"
+K_S752 = "func #\x01 reaches a main-thread-only FfiCall"
+K_S753 = "Worker function #\x01 spawned via `TaskSpawn` may not directly or transitively execute a main-thread-only `FfiCall`. Either mark the audited thread-safe foreign function `worker_safe=true` on its `ffi` directive (Section 5c `RLFF` v2), or execute the call on the main task over a channel."
+K_S754 = "ffi 0 lib=\x22libsqlite3.so.0\x22 sym=\x22sqlite3_step\x22 params=i64 ret=i64 worker_safe=true"
+K_S755 = "InvalidExportMetadata"
+K_S756 = "RUL-E090"
+K_S757 = "valid Section 5d c_export matching FuncSig, Plain CallerBuf regions, and FuncRegionEffect"
+K_S758 = "Invalid Section 5d c_export contract (\x01). Ensure every `c_export` targets a local `Func`, matches `func_sig` scalar/return types, binds pairwise-distinct `Plain` `u8`/`i64`/`f64` regions with `pre=leased post=leased` for `buf_ro` (a `buf_mut` parameter is refused: a c_export takes no writable caller buffer), and touches no `Input`/`Output` regions."
+K_S759 = "c_export 0 func=0 sym=\x22rul_compute\x22 params=buf_ro(0),i64 ret=i64"
+K_S760 = "InvalidFuncProofBase"
+K_S761 = "RUL-E093"
+K_S762 = "unique valid func_proof_base for local func #\x01 with 1 <= window_len <= 255, witness=0, and proof_base + window_len <= proof_count"
+K_S763 = "Invalid `func_proof_base` entry for func #\x01 (\x02). Ensure the program uses `FuncSig`, targets a locally defined `func_id` at most once, sets `witness=0`, sets `hi` (`window_len`) in `1..=255`, and keeps `lo + hi <= total_proofs`."
+K_S764 = "proof \x03 rule=func_proof_base func=\x01 lo=0 hi=1 witness=0"
+}
+
+# same_name(a, b): 1 when link entries `a` and `b` carry the same name
+fn same_name(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, r_linkmeta: arena i64, a: i64, b: i64) -> i64 {
+  var i = 0
+  let na = out::lk_get(r_msg, r_globals, r_linkmeta, a, 3)
+  let nb = out::lk_get(r_msg, r_globals, r_linkmeta, b, 3)
+  let la = na & 255
+  if !(la == (nb & 255)) {
+    return 0
+  }
+  let oa = na >> 8
+  let ob = nb >> 8
+  loop {
+    break if !(i < la)
+    let ia = oa + i
+    let ib = ob + i
+    let ca = out::b8(r_msg, r_globals, r_image, ia)
+    if !(ca == out::b8(r_msg, r_globals, r_image, ib)) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# dg_fid(v, max): func_id = v when the node has no enclosing Func and v <= max
+fn dg_fid(r_globals: arena i64, v: i64, max: i64) -> i64 {
+  if (-1) < r_globals[defs::G_DFID] {
+    return 0
+  }
+  if max < v {
+    return 0
+  }
+  r_globals[defs::G_DFID] = v
+  return 0
+}
+
+# dg_ffimp(id): 1 when FFI import `id` and its library exist (lookup_ffi_import)
+fn dg_ffimp(r_msg: arena u8, r_globals: arena i64, r_ffi0: arena i64, id: i64) -> i64 {
+  let in = id < r_globals[defs::G_NFI]
+  if !(in && (!(id < 0))) {
+    return 0
+  }
+  let lib = out::dg_ffw(r_msg, r_globals, r_ffi0, id, 3)
+  return i64(lib < r_globals[defs::G_NLIB])
+}
+
+# dg_isscal(a, b): 1 when message bytes [a, b) are `Scalar`
+fn dg_isscal(r_msg: arena u8, r_globals: arena i64, a: i64, b: i64) -> i64 {
+  if !((b - a) == 6) {
+    return 0
+  }
+  return i64(out::dg_findr(r_msg, r_globals, a, b, "K_S356.off", "K_S356.len") == a)
+}
+
+# dg_skind(k, kind): slot k = the `.rul` word of link kind `kind` (func, region, chan)
+fn dg_skind(r_msg: arena u8, r_globals: arena i64, k: i64, kind: i64) -> i64 {
+  if kind == 0 {
+    out::dg_set(r_msg, r_globals, k, 2, "K_S357.off", "K_S357.len")
+    return 0
+  }
+  if kind == 1 {
+    out::dg_set(r_msg, r_globals, k, 2, "K_S358.off", "K_S358.len")
+    return 0
+  }
+  out::dg_set(r_msg, r_globals, k, 2, "K_S359.off", "K_S359.len")
+  return 0
+}
+
+# dg_dup(): find_duplicate_export: the second export entry whose name an earlier export entry has,
+# or -1; the earlier entry goes to G_DT
+fn dg_dup(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, r_linkmeta: arena i64) -> i64 {
+  var j = 0
+  var i = 0
+  let n = r_globals[defs::G_NLK]
+  loop {
+    break if !(j < n)
+    if out::lk_get(r_msg, r_globals, r_linkmeta, j, 0) == 0 {
+      i = 0 + 0
+      loop {
+        break if !(i < j)
+        if out::lk_get(r_msg, r_globals, r_linkmeta, i, 0) == 0 {
+          if same_name(r_msg, r_globals, r_image, r_linkmeta, i, j) == 1 {
+            r_globals[defs::G_DT] = i
+            return j
+          }
+        }
+        i = i + 1
+      }
+    }
+    j = j + 1
+  }
+  return 0 - 1
+}
+
+# dg_cfefix(caller, mask): the example_fix of CalleeFootprintExceedsCaller, one proof line per slot
+fn dg_cfefix(r_msg: arena u8, r_globals: arena i64, caller: i64, mask: i64) -> i64 {
+  var i = 0
+  var n = 0
+  let p0_x = r_globals[defs::G_NP] + 1
+  loop {
+    break if !(i < 64)
+    if ((mask >> i) & 1) == 1 {
+      if 0 < n {
+        out::putc(r_msg, r_globals, 10)
+      }
+      out::puts(r_msg, r_globals, "K_S360.off", "K_S360.len")
+      out::dec(r_msg, r_globals, p0_x + n)
+      out::puts(r_msg, r_globals, "K_S361.off", "K_S361.len")
+      out::dec(r_msg, r_globals, caller)
+      out::puts(r_msg, r_globals, "K_S362.off", "K_S362.len")
+      out::dec(r_msg, r_globals, i)
+      out::puts(r_msg, r_globals, "K_S363.off", "K_S363.len")
+      n = n + 1
+    }
+    i = i + 1
+  }
+  if n == 0 {
+    out::puts(r_msg, r_globals, "K_S360.off", "K_S360.len")
+    out::dec(r_msg, r_globals, p0_x)
+    out::puts(r_msg, r_globals, "K_S361.off", "K_S361.len")
+    out::dec(r_msg, r_globals, caller)
+    out::puts(r_msg, r_globals, "K_S364.off", "K_S364.len")
+  }
+  return 0
+}
+
+# dg_tsth(code, fix): the transition hint (fix 0) or example_fix (fix 1) of
+# build_region_typestate_guidance, code = actual state * 8 + expected state; slots 3 label, 4 lane,
+# 5 slot, 6 expected state, 7 actual state
+fn dg_tsth(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, code: i64, fix: i64) -> i64 {
+  if code == 1 {
+    if fix == 0 {
+      out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S365.off", "K_S365.len")
+      return 0
+    }
+    out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S366.off", "K_S366.len")
+    return 0
+  }
+  if code == 8 {
+    if fix == 0 {
+      out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S367.off", "K_S367.len")
+      return 0
+    }
+    out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S368.off", "K_S368.len")
+    return 0
+  }
+  if code == 16 {
+    if fix == 0 {
+      out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S369.off", "K_S369.len")
+      return 0
+    }
+    out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S370.off", "K_S370.len")
+    return 0
+  }
+  if code == 17 {
+    if fix == 0 {
+      out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S371.off", "K_S371.len")
+      return 0
+    }
+    out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S372.off", "K_S372.len")
+    return 0
+  }
+  if code == 2 {
+    if fix == 0 {
+      out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S373.off", "K_S373.len")
+      return 0
+    }
+    out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S374.off", "K_S374.len")
+    return 0
+  }
+  if code == 10 {
+    if fix == 0 {
+      out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S375.off", "K_S375.len")
+      return 0
+    }
+    out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S376.off", "K_S376.len")
+    return 0
+  }
+  if fix == 0 {
+    out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S377.off", "K_S377.len")
+    return 0
+  }
+  out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S368.off", "K_S368.len")
+  return 0
+}
+
+# dg_ts(loop): RegionTypestateMismatch (loop 0) / LoopTypestateInvariantViolation: expected,
+# actual, repair_hint and example_fix
+fn dg_ts(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, p0: i64) -> i64 {
+  var first = 0
+  var i = 0
+  let eo = out::dg_fnum(r_msg, r_globals, "K_S378.off", "K_S378.len")
+  let el = out::dg_fnum(r_msg, r_globals, "K_S379.off", "K_S379.len")
+  let ao = out::dg_fnum(r_msg, r_globals, "K_S380.off", "K_S380.len")
+  let al = out::dg_fnum(r_msg, r_globals, "K_S381.off", "K_S381.len")
+  let x1 = eo ^ ao
+  let diff = x1 | (el ^ al)
+  r_globals[defs::G_DIFF] = diff
+  loop {
+    break if !(i < 64)
+    break if ((diff >> i) & 1) == 1
+    i = i + 1
+  }
+  if i < 64 {
+    first = i + 0
+  }
+  let es = out::dg_state(first, eo, el)
+  let as = out::dg_state(first, ao, al)
+  out::dg_set(r_msg, r_globals, 1, 11, eo, el)
+  out::dg_set(r_msg, r_globals, 2, 11, ao, al)
+  out::dg_set(r_msg, r_globals, 3, 4, first, 0)
+  out::dg_set(r_msg, r_globals, 4, 13, first, 0)
+  out::dg_set(r_msg, r_globals, 5, 0, first, 0)
+  out::dg_set(r_msg, r_globals, 6, 12, es, 0)
+  out::dg_set(r_msg, r_globals, 7, 12, as, 0)
+  let f = r_globals[defs::G_DFID]
+  out::dg_set(r_msg, r_globals, 8, 0, f * i64((-1) < f), 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S383.off", "K_S383.len")
+  out::putc(r_msg, r_globals, 30)
+  let code = (as * 8) + es
+  let op = r_globals[defs::G_DOP]
+  if p0 == 1 {
+    out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S384.off", "K_S384.len")
+  } else {
+    if op == opcode::CALL {
+      out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S385.off", "K_S385.len")
+    } else {
+      if op == opcode::END {
+        out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S386.off", "K_S386.len")
+      } else {
+        out::dg_tpl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S387.off", "K_S387.len")
+      }
+    }
+  }
+  dg_tsth(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, code, 0)
+  out::putc(r_msg, r_globals, 30)
+  dg_tsth(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, code, 1)
+  return 0
+}
+
+# dg_sfp(k, kind): slot k = ffi_param_rul(kind)
+fn dg_sfp(r_msg: arena u8, r_globals: arena i64, k: i64, kind: i64) -> i64 {
+  if kind == 0 {
+    out::dg_set(r_msg, r_globals, k, 2, "K_S324.off", "K_S324.len")
+  }
+  if kind == 1 {
+    out::dg_set(r_msg, r_globals, k, 2, "K_S323.off", "K_S323.len")
+  }
+  if kind == 2 {
+    out::dg_set(r_msg, r_globals, k, 2, "K_S353.off", "K_S353.len")
+  }
+  if kind == 3 {
+    out::dg_set(r_msg, r_globals, k, 2, "K_S354.off", "K_S354.len")
+  }
+  if kind == 4 {
+    out::dg_set(r_msg, r_globals, k, 2, "K_S355.off", "K_S355.len")
+  }
+  return 0
+}
+
+# dg_ffarg(node, i): the operand of FFI argument `i` of the FfiCall at `node` (0..2 on the node, 3..5
+# on a CallArg proof=1 just before it), or -1 when absent / the 0xFFFF sentinel
+fn dg_ffarg(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, node: i64, i: i64) -> i64 {
+  var v = 0
+  v = 0 - 1
+  let ina = out::dg_nw(r_msg, r_globals, r_image, node, 8)
+  let inb = out::dg_nw(r_msg, r_globals, r_image, node, 12)
+  if i == 0 {
+    v = ina >> 16
+  }
+  if i == 1 {
+    v = inb & 65535
+  }
+  if i == 2 {
+    v = inb >> 16
+  }
+  let hi = 2 < i
+  if hi && (0 < node) {
+    let p = node - 1
+    let isca = out::n_op(r_msg, r_globals, r_image, p) == opcode::CALLARG
+    let base = r_globals[defs::G_NOFF]
+    if isca && (out::b8(r_msg, r_globals, r_image, (base + (p * 16)) + 3) == 1) {
+      let pina = out::dg_nw(r_msg, r_globals, r_image, p, 8)
+      let pinb = out::dg_nw(r_msg, r_globals, r_image, p, 12)
+      if i == 3 {
+        v = pina & 65535
+      }
+      if i == 4 {
+        v = pina >> 16
+      }
+      if i == 5 {
+        v = pinb & 65535
+      }
+    }
+  }
+  if v == 65535 {
+    v = 0 - 1
+  }
+  return v
+}
+
+# dg_ffimm(node): VerifyContext::find_ffi_mode_mismatch for the FfiCall at `node`: 1 and slots
+# 2 expected param, 3 arg index, 4 symbol, 5 actual mode, 6 region slot; -1 when there is none
+fn dg_ffimm(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, r_ffi0: arena i64, node: i64) -> i64 {
+  var i = 0
+  let fid = out::dg_nw(r_msg, r_globals, r_image, node, 8) & 65535
+  if dg_ffimp(r_msg, r_globals, r_ffi0, fid) == 0 {
+    return -1
+  }
+  let ar = out::dg_ffw(r_msg, r_globals, r_ffi0, fid, 0)
+  let fs = r_globals[defs::G_DFS]
+  let start = fs * i64((-1) < fs)
+  let nn = r_globals[defs::G_NN]
+  loop {
+    break if !(i < ar)
+    let a = dg_ffarg(r_msg, r_globals, r_image, node, i)
+    if (-1) < a {
+      let abs = start + a
+      if abs < nn {
+        if out::n_op(r_msg, r_globals, r_image, abs) == "0x91" {
+          let bina = out::dg_nw(r_msg, r_globals, r_image, abs, 8)
+          let slot = bina & 65535
+          let mode = bina >> 16
+          if mode < 3 {
+            let kind = mode + 2
+            let par = out::dg_ffw(r_msg, r_globals, r_ffi0, fid, i + 4)
+            if !(kind == par) {
+              dg_sfp(r_msg, r_globals, 2, par)
+              out::dg_set(r_msg, r_globals, 3, 0, i, 0)
+              let so = out::dg_ffw(r_msg, r_globals, r_ffi0, fid, 10)
+              out::dg_set(r_msg, r_globals, 4, 5, so, out::dg_ffw(r_msg, r_globals, r_ffi0, fid, 11))
+              dg_sfp(r_msg, r_globals, 5, kind)
+              out::dg_set(r_msg, r_globals, 6, 0, slot, 0)
+              return 1
+            }
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn dgk_2(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S411.off", "K_S411.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S412.off", "K_S412.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S413.off", "K_S413.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S414.off", "K_S414.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S415.off", "K_S415.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S416.off", "K_S416.len")
+  return 1
+}
+
+fn dgk_3(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S417.off", "K_S417.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S418.off", "K_S418.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S419.off", "K_S419.len")
+  out::dg_sf(r_msg, r_globals, 2, "K_S420.off", "K_S420.len")
+  out::dg_sf(r_msg, r_globals, 3, "K_S421.off", "K_S421.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S422.off", "K_S422.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S423.off", "K_S423.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S424.off", "K_S424.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S425.off", "K_S425.len")
+  return 1
+}
+
+fn dgk_4(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S426.off", "K_S426.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S427.off", "K_S427.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S428.off", "K_S428.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S429.off", "K_S429.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S430.off", "K_S430.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S431.off", "K_S431.len")
+  return 1
+}
+
+fn dgk_5(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S432.off", "K_S432.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S433.off", "K_S433.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S434.off", "K_S434.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S435.off", "K_S435.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S436.off", "K_S436.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S431.off", "K_S431.len")
+  return 1
+}
+
+fn dgk_6(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S437.off", "K_S437.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S438.off", "K_S438.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S439.off", "K_S439.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S440.off", "K_S440.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S441.off", "K_S441.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S442.off", "K_S442.len")
+  return 1
+}
+
+fn dgk_7(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S443.off", "K_S443.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S444.off", "K_S444.len")
+  let la = out::dg_fld(r_msg, r_globals, "K_S445.off", "K_S445.len")
+  let lb = out::dg_find(r_msg, r_globals, la, "K_S446.off", "K_S446.len")
+  let rc = lb + 9
+  let rd = r_globals[defs::G_DL] - 2
+  out::dg_set(r_msg, r_globals, 1, 1, la, lb)
+  out::dg_set(r_msg, r_globals, 2, 1, rc, rd)
+  let ls = dg_isscal(r_msg, r_globals, la, lb)
+  let one = ls ^ dg_isscal(r_msg, r_globals, rc, rd)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S383.off", "K_S383.len")
+  if one == 1 {
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S447.off", "K_S447.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S448.off", "K_S448.len")
+    return 1
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S449.off", "K_S449.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S450.off", "K_S450.len")
+  return 1
+}
+
+fn dgk_8(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S451.off", "K_S451.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S452.off", "K_S452.len")
+  let ee = out::dg_elemat(r_msg, r_globals, out::dg_fld(r_msg, r_globals, "K_S453.off", "K_S453.len"))
+  let ae = out::dg_elemat(r_msg, r_globals, out::dg_fld(r_msg, r_globals, "K_S454.off", "K_S454.len"))
+  out::dg_set(r_msg, r_globals, 1, 8, ee, 0)
+  out::dg_set(r_msg, r_globals, 2, 7, ee, 0)
+  out::dg_set(r_msg, r_globals, 3, 6, ee, 0)
+  out::dg_set(r_msg, r_globals, 4, 8, ae, 0)
+  out::dg_set(r_msg, r_globals, 5, 7, ae, 0)
+  out::dg_set(r_msg, r_globals, 6, 6, ae, 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S455.off", "K_S455.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S456.off", "K_S456.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S457.off", "K_S457.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S458.off", "K_S458.len")
+  return 1
+}
+
+fn dgk_9(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S459.off", "K_S459.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S460.off", "K_S460.len")
+  out::dg_sp(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S461.off", "K_S461.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S462.off", "K_S462.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S463.off", "K_S463.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S464.off", "K_S464.len")
+  return 1
+}
+
+fn dgk_19(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  var callee = 0
+  var ret = 0
+  if out::dg_kis(r_msg, r_globals, "K_S534.off", "K_S534.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S535.off", "K_S535.len")
+  out::dg_sr(r_msg, r_globals, 1)
+  if out::dg_rhas(r_msg, r_globals, "K_S536.off", "K_S536.len") == 1 {
+    let op = r_globals[defs::G_DOP]
+    let node = r_globals[defs::G_DNODE]
+    if (-1) < op {
+      callee = out::dg_nw(r_msg, r_globals, r_image, node, 8) + 0
+    }
+    let sig = out::dg_sig(r_msg, r_globals, r_image, callee)
+    if (-1) < sig {
+      let ar = out::p_lo(r_msg, r_globals, r_image, sig)
+      let rw = out::p_wit(r_msg, r_globals, r_image, sig)
+      let rz = rw == 0
+      ret = rw + 0
+      if rz {
+        ret = defs::E_I64 + 0
+      }
+      let ar1 = ar - 1
+      out::dg_set(r_msg, r_globals, 2, 0, callee, 0)
+      out::dg_set(r_msg, r_globals, 3, 0, ar, 0)
+      out::dg_set(r_msg, r_globals, 4, 14, sig, 0)
+      out::dg_set(r_msg, r_globals, 5, 7, ret, 0)
+      out::dg_set(r_msg, r_globals, 6, 0, ar1, 0)
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S537.off", "K_S537.len")
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S538.off", "K_S538.len")
+      if 2 < ar {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S539.off", "K_S539.len")
+      } else {
+        if ar == 0 {
+          out::dg_set(r_msg, r_globals, 4, 2, "K_S310.off", "K_S310.len")
+        }
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S540.off", "K_S540.len")
+      }
+      if ar == 0 {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S541.off", "K_S541.len")
+        return 1
+      }
+      if ar == 1 {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S542.off", "K_S542.len")
+        return 1
+      }
+      if ar == 2 {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S543.off", "K_S543.len")
+        return 1
+      }
+      if ar == 3 {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S544.off", "K_S544.len")
+        return 1
+      }
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S545.off", "K_S545.len")
+      return 1
+    }
+  }
+  if out::dg_rhas(r_msg, r_globals, "K_S546.off", "K_S546.len") == 1 {
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S547.off", "K_S547.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S548.off", "K_S548.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S549.off", "K_S549.len")
+    return 1
+  }
+  let ew = out::dg_rhas(r_msg, r_globals, "K_S550.off", "K_S550.len")
+  if (ew | out::dg_rhas(r_msg, r_globals, "K_S551.off", "K_S551.len")) == 1 {
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S552.off", "K_S552.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S553.off", "K_S553.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S554.off", "K_S554.len")
+    return 1
+  }
+  if out::dg_rhas(r_msg, r_globals, "K_S555.off", "K_S555.len") == 1 {
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S556.off", "K_S556.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S557.off", "K_S557.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S558.off", "K_S558.len")
+    return 1
+  }
+  let ef = out::dg_rhas(r_msg, r_globals, "K_S559.off", "K_S559.len")
+  if (ef | out::dg_rhas(r_msg, r_globals, "K_S560.off", "K_S560.len")) == 1 {
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S561.off", "K_S561.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S562.off", "K_S562.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S563.off", "K_S563.len")
+    return 1
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S564.off", "K_S564.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S565.off", "K_S565.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S566.off", "K_S566.len")
+  return 1
+}
+
+fn dgk_20(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S567.off", "K_S567.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S568.off", "K_S568.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S511.off", "K_S511.len")
+  out::dg_sr(r_msg, r_globals, 2)
+  out::dg_sp(r_msg, r_globals, 3)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S569.off", "K_S569.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S570.off", "K_S570.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S571.off", "K_S571.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S572.off", "K_S572.len")
+  return 1
+}
+
+fn dgk_21(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S573.off", "K_S573.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S574.off", "K_S574.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_sp(r_msg, r_globals, 2)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S575.off", "K_S575.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S576.off", "K_S576.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S577.off", "K_S577.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S578.off", "K_S578.len")
+  return 1
+}
+
+fn dgk_22(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S579.off", "K_S579.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S580.off", "K_S580.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S581.off", "K_S581.len")
+  out::dg_sr(r_msg, r_globals, 2)
+  out::dg_sp(r_msg, r_globals, 3)
+  dg_fid(r_globals, out::dg_sv(r_msg, r_globals, 1), 65535)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S582.off", "K_S582.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S583.off", "K_S583.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S584.off", "K_S584.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S585.off", "K_S585.len")
+  return 1
+}
+
+fn dgk_23(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S586.off", "K_S586.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S587.off", "K_S587.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_sp(r_msg, r_globals, 2)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S588.off", "K_S588.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S589.off", "K_S589.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S590.off", "K_S590.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S591.off", "K_S591.len")
+  return 1
+}
+
+fn dgk_24(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  var f1 = 0
+  if out::dg_kis(r_msg, r_globals, "K_S592.off", "K_S592.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S593.off", "K_S593.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S581.off", "K_S581.len")
+  out::dg_sf(r_msg, r_globals, 2, "K_S594.off", "K_S594.len")
+  out::dg_sp(r_msg, r_globals, 3)
+  dg_fid(r_globals, out::dg_sv(r_msg, r_globals, 1), 65535)
+  let f = out::dg_sv(r_msg, r_globals, 1)
+  f1 = f + 1
+  if 65534 < f {
+    f1 = f + 0
+  }
+  out::dg_set(r_msg, r_globals, 4, 0, f1, 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S595.off", "K_S595.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S596.off", "K_S596.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S597.off", "K_S597.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S598.off", "K_S598.len")
+  return 1
+}
+
+fn dgk_25(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S599.off", "K_S599.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S600.off", "K_S600.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S511.off", "K_S511.len")
+  let s = out::dg_sv(r_msg, r_globals, 1)
+  out::dg_set(r_msg, r_globals, 2, 4, s, 0)
+  out::dg_set(r_msg, r_globals, 3, 13, s, 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S601.off", "K_S601.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S602.off", "K_S602.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S603.off", "K_S603.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S604.off", "K_S604.len")
+  return 1
+}
+
+fn dgk_26(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S605.off", "K_S605.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S606.off", "K_S606.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S511.off", "K_S511.len")
+  let s = out::dg_sv(r_msg, r_globals, 1)
+  out::dg_set(r_msg, r_globals, 2, 4, s, 0)
+  out::dg_set(r_msg, r_globals, 3, 13, s, 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S607.off", "K_S607.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S608.off", "K_S608.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S609.off", "K_S609.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S610.off", "K_S610.len")
+  return 1
+}
+
+fn dgk_27(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S611.off", "K_S611.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S612.off", "K_S612.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S511.off", "K_S511.len")
+  out::dg_sp(r_msg, r_globals, 2)
+  let f = r_globals[defs::G_DFID]
+  out::dg_set(r_msg, r_globals, 3, 0, f * i64((-1) < f), 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S613.off", "K_S613.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S614.off", "K_S614.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S615.off", "K_S615.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S616.off", "K_S616.len")
+  return 1
+}
+
+fn dgk_28(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S617.off", "K_S617.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S618.off", "K_S618.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S619.off", "K_S619.len")
+  out::dg_sf(r_msg, r_globals, 2, "K_S620.off", "K_S620.len")
+  let m = out::dg_sv(r_msg, r_globals, 2)
+  let f = r_globals[defs::G_DFID]
+  let f0 = f * i64((-1) < f)
+  out::dg_set(r_msg, r_globals, 3, 0, f0, 0)
+  out::dg_set(r_msg, r_globals, 4, 10, m, 0)
+  out::dg_set(r_msg, r_globals, 5, 3, m, 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S621.off", "K_S621.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S622.off", "K_S622.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S623.off", "K_S623.len")
+  out::putc(r_msg, r_globals, 30)
+  dg_cfefix(r_msg, r_globals, f0, m)
+  return 1
+}
+
+fn dgk_29(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S624.off", "K_S624.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S625.off", "K_S625.len")
+  dg_ts(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0)
+  return 1
+}
+
+fn dgk_30(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S626.off", "K_S626.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S627.off", "K_S627.len")
+  dg_ts(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 1)
+  return 1
+}
+
+fn dgk_31(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S628.off", "K_S628.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S629.off", "K_S629.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S581.off", "K_S581.len")
+  out::dg_sr(r_msg, r_globals, 2)
+  out::dg_sp(r_msg, r_globals, 3)
+  dg_fid(r_globals, out::dg_sv(r_msg, r_globals, 1), 65535)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S630.off", "K_S630.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S583.off", "K_S583.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S631.off", "K_S631.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S632.off", "K_S632.len")
+  return 1
+}
+
+fn dgk_32(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S633.off", "K_S633.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S634.off", "K_S634.len")
+  out::dg_sr(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S635.off", "K_S635.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S636.off", "K_S636.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S637.off", "K_S637.len")
+  return 1
+}
+
+fn dgk_33(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S638.off", "K_S638.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S639.off", "K_S639.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S640.off", "K_S640.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S641.off", "K_S641.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S642.off", "K_S642.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S643.off", "K_S643.len")
+  return 1
+}
+
+fn dgk_34(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S644.off", "K_S644.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S645.off", "K_S645.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S646.off", "K_S646.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S647.off", "K_S647.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S648.off", "K_S648.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S649.off", "K_S649.len")
+  return 1
+}
+
+fn dgk_35(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  var b1 = 0
+  if out::dg_kis(r_msg, r_globals, "K_S650.off", "K_S650.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S651.off", "K_S651.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S652.off", "K_S652.len")
+  let b = out::dg_sv(r_msg, r_globals, 1)
+  b1 = b + 1
+  if 65534 < b {
+    b1 = b + 0
+  }
+  out::dg_set(r_msg, r_globals, 2, 0, b1, 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S653.off", "K_S653.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S654.off", "K_S654.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S655.off", "K_S655.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S656.off", "K_S656.len")
+  return 1
+}
+
+fn dgk_36(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S657.off", "K_S657.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S658.off", "K_S658.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S659.off", "K_S659.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S660.off", "K_S660.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S661.off", "K_S661.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S662.off", "K_S662.len")
+  return 1
+}
+
+fn dgk_37(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  var kd = 0
+  if out::dg_kis(r_msg, r_globals, "K_S663.off", "K_S663.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S664.off", "K_S664.len")
+  let kc = out::dg_b(r_msg, r_globals, out::dg_fld(r_msg, r_globals, "K_S665.off", "K_S665.len"))
+  if kc == 82 {
+    kd = 1 + 0
+  }
+  if kc == 67 {
+    kd = 2 + 0
+  }
+  dg_skind(r_msg, r_globals, 1, kd)
+  out::dg_sf(r_msg, r_globals, 2, "K_S666.off", "K_S666.len")
+  let na = out::dg_fld(r_msg, r_globals, "K_S667.off", "K_S667.len")
+  out::dg_set(r_msg, r_globals, 3, 1, na, r_globals[defs::G_DL] - 3)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S668.off", "K_S668.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S669.off", "K_S669.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S670.off", "K_S670.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S671.off", "K_S671.len")
+  return 1
+}
+
+fn dgk_38(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S672.off", "K_S672.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S673.off", "K_S673.len")
+  out::dg_sr(r_msg, r_globals, 1)
+  if out::dg_rhas(r_msg, r_globals, "K_S674.off", "K_S674.len") == 1 {
+    let j = dg_dup(r_msg, r_globals, r_image, r_linkmeta)
+    if (-1) < j {
+      let i = r_globals[defs::G_DT]
+      dg_skind(r_msg, r_globals, 2, out::lk_get(r_msg, r_globals, r_linkmeta, j, 1))
+      let nm = out::lk_get(r_msg, r_globals, r_linkmeta, j, 3)
+      let no = nm >> 8
+      let nl = nm & 255
+      let fi = out::lk_get(r_msg, r_globals, r_linkmeta, i, 2)
+      let si = out::lk_get(r_msg, r_globals, r_linkmeta, j, 2)
+      out::dg_set(r_msg, r_globals, 3, 5, no, nl)
+      out::dg_set(r_msg, r_globals, 4, 0, fi, 0)
+      out::dg_set(r_msg, r_globals, 5, 0, si, 0)
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S675.off", "K_S675.len")
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S676.off", "K_S676.len")
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S677.off", "K_S677.len")
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S678.off", "K_S678.len")
+      return 1
+    }
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S675.off", "K_S675.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S679.off", "K_S679.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S680.off", "K_S680.len")
+    return 1
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S681.off", "K_S681.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S682.off", "K_S682.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S683.off", "K_S683.len")
+  return 1
+}
+
+fn dgk_39(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S684.off", "K_S684.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S685.off", "K_S685.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S511.off", "K_S511.len")
+  out::dg_sr(r_msg, r_globals, 2)
+  out::dg_sp(r_msg, r_globals, 3)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S686.off", "K_S686.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S687.off", "K_S687.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S688.off", "K_S688.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S689.off", "K_S689.len")
+  return 1
+}
+
+fn dgk_40(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S690.off", "K_S690.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S691.off", "K_S691.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_sp(r_msg, r_globals, 2)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S692.off", "K_S692.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S693.off", "K_S693.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S694.off", "K_S694.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S695.off", "K_S695.len")
+  return 1
+}
+
+fn dgk_41(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S696.off", "K_S696.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S697.off", "K_S697.len")
+  out::dg_sr(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S698.off", "K_S698.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S699.off", "K_S699.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S700.off", "K_S700.len")
+  return 1
+}
+
+fn dgk_42(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S701.off", "K_S701.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S702.off", "K_S702.len")
+  out::dg_st(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S703.off", "K_S703.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S704.off", "K_S704.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S705.off", "K_S705.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S706.off", "K_S706.len")
+  return 1
+}
+
+fn dgk_43(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  var slot = 0
+  if out::dg_kis(r_msg, r_globals, "K_S707.off", "K_S707.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S708.off", "K_S708.len")
+  out::dg_sr(r_msg, r_globals, 1)
+  let op = r_globals[defs::G_DOP]
+  let node = r_globals[defs::G_DNODE]
+  let hf = (-1) < op
+  if out::dg_rhas(r_msg, r_globals, "K_S709.off", "K_S709.len") == 1 {
+    if hf {
+      if (-1) < dg_ffimm(r_msg, r_globals, r_image, r_ffi0, node) {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S710.off", "K_S710.len")
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S711.off", "K_S711.len")
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S712.off", "K_S712.len")
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S713.off", "K_S713.len")
+        return 1
+      }
+    }
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S714.off", "K_S714.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S715.off", "K_S715.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S716.off", "K_S716.len")
+    return 1
+  }
+  if (out::dg_rhas(r_msg, r_globals, "K_S717.off", "K_S717.len") == 1) && hf {
+    let fi = out::dg_nw(r_msg, r_globals, r_image, node, 8) & 65535
+    if dg_ffimp(r_msg, r_globals, r_ffi0, fi) == 1 {
+      let ar = out::dg_ffw(r_msg, r_globals, r_ffi0, fi, 0)
+      let rt = out::dg_ffw(r_msg, r_globals, r_ffi0, fi, 1)
+      let so = out::dg_ffw(r_msg, r_globals, r_ffi0, fi, 10)
+      let sl = out::dg_ffw(r_msg, r_globals, r_ffi0, fi, 11)
+      out::dg_set(r_msg, r_globals, 2, 0, ar, 0)
+      out::dg_set(r_msg, r_globals, 3, 15, fi, 0)
+      out::dg_set(r_msg, r_globals, 4, 5, so, sl)
+      out::dg_set(r_msg, r_globals, 5, 0, fi, 0)
+      out::dg_set(r_msg, r_globals, 6, 2, "K_S352.off", "K_S352.len")
+      if rt == 2 {
+        out::dg_set(r_msg, r_globals, 6, 2, "K_S718.off", "K_S718.len")
+      }
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S719.off", "K_S719.len")
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S720.off", "K_S720.len")
+      let a0 = ar == 0
+      if a0 {
+        out::dg_set(r_msg, r_globals, 3, 2, "K_S310.off", "K_S310.len")
+      }
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S721.off", "K_S721.len")
+      if a0 {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S722.off", "K_S722.len")
+        return 1
+      }
+      if ar == 1 {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S723.off", "K_S723.len")
+        return 1
+      }
+      if ar == 2 {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S724.off", "K_S724.len")
+        return 1
+      }
+      if ar == 3 {
+        out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S725.off", "K_S725.len")
+        return 1
+      }
+      out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S726.off", "K_S726.len")
+      return 1
+    }
+  }
+  if out::dg_rhas(r_msg, r_globals, "K_S727.off", "K_S727.len") == 1 {
+    if hf {
+      slot = out::dg_nw(r_msg, r_globals, r_image, node, 8) & 65535
+    }
+    out::dg_set(r_msg, r_globals, 2, 0, slot, 0)
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S728.off", "K_S728.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S729.off", "K_S729.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S730.off", "K_S730.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S731.off", "K_S731.len")
+    return 1
+  }
+  if out::dg_rhas(r_msg, r_globals, "K_S732.off", "K_S732.len") == 1 {
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S733.off", "K_S733.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S734.off", "K_S734.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S735.off", "K_S735.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S716.off", "K_S716.len")
+    return 1
+  }
+  let iv = out::dg_rhas(r_msg, r_globals, "K_S736.off", "K_S736.len")
+  if (iv | out::dg_rhas(r_msg, r_globals, "K_S737.off", "K_S737.len")) == 1 {
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S738.off", "K_S738.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S739.off", "K_S739.len")
+    out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S740.off", "K_S740.len")
+    return 1
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S741.off", "K_S741.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S742.off", "K_S742.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S716.off", "K_S716.len")
+  return 1
+}
+
+fn dgk_44(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  var s1 = 0
+  if out::dg_kis(r_msg, r_globals, "K_S743.off", "K_S743.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S744.off", "K_S744.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S511.off", "K_S511.len")
+  out::dg_sp(r_msg, r_globals, 2)
+  let s = out::dg_sv(r_msg, r_globals, 1)
+  s1 = s + 1
+  if 65534 < s {
+    s1 = s + 0
+  }
+  out::dg_set(r_msg, r_globals, 3, 0, s1, 0)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S745.off", "K_S745.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S746.off", "K_S746.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S747.off", "K_S747.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S748.off", "K_S748.len")
+  return 1
+}
+
+fn dgk_45(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S749.off", "K_S749.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S750.off", "K_S750.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S581.off", "K_S581.len")
+  dg_fid(r_globals, out::dg_sv(r_msg, r_globals, 1), 65535)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S751.off", "K_S751.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S752.off", "K_S752.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S753.off", "K_S753.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S754.off", "K_S754.len")
+  return 1
+}
+
+fn dgk_46(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S755.off", "K_S755.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S756.off", "K_S756.len")
+  out::dg_sr(r_msg, r_globals, 1)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S757.off", "K_S757.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S382.off", "K_S382.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S758.off", "K_S758.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S759.off", "K_S759.len")
+  return 1
+}
+
+fn dgk_47(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  if out::dg_kis(r_msg, r_globals, "K_S760.off", "K_S760.len") == 0 {
+    return 0
+  }
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S761.off", "K_S761.len")
+  out::dg_sf(r_msg, r_globals, 1, "K_S581.off", "K_S581.len")
+  out::dg_sr(r_msg, r_globals, 2)
+  out::dg_sp(r_msg, r_globals, 3)
+  dg_fid(r_globals, out::dg_sv(r_msg, r_globals, 1), 65535)
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S762.off", "K_S762.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S583.off", "K_S583.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S763.off", "K_S763.len")
+  out::dg_t(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S764.off", "K_S764.len")
+  return 1
+}

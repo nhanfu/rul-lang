@@ -1,0 +1,840 @@
+# Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
+# Rux port of the core of FTLC src/ir/lvn.cpp (local_value_numbering): the value key and its hash, the scoped
+# open-addressing table with its undo log, the table of constants (canonicalize_constants), the default case and
+# the unknown-class part of Load and Store, the walk over the dominator tree with rollback, and the Replacer and
+# fold_int_binary of src/ir/util.h. An arena holds i64 or u8 only, so the i32 and u8 fields of the C++ structs
+# are packed into words: an instruction and a key take 3 words, the 24 bytes of the C++ structs.
+#   instruction: imm; a | b << 32; c | op << 32 | ty << 40 | operand count << 48 | flags << 56
+#   key:         imm; a | b << 32; c | op << 32 | ty << 40
+# Arenas that hold only instruction numbers, block numbers or slot numbers have a `range`, so the proof knows that a
+# number read from them is inside the arenas it indexes. A number taken out of a packed word is masked to its arena;
+# the masks change no value of a run.
+cap STDIO|DIVERGE
+
+arena master: i64 slot 0 len 98304
+arena ins: i64 slot 1 len 3072
+arena list: i64 slot 2 len 1040 range 0..1024
+arena count: i64 slot 3 len 26 range 0..41
+arena to: i64 slot 4 len 1024 range 0..1024
+arena pool: i64 slot 5 len 1024 range 0..1024
+arena keys: i64 slot 6 len 12288
+arena vals: i64 slot 7 len 4096 range 0..1024
+arena log: i64 slot 8 len 2048 range 0..4096
+# the slots of the constant table, 3 words each: bits, first, stamp | kind << 32; a larger table follows the old one
+arena cslots: i64 slot 9 len 32768
+arena vers: i64 slot 10 len 18
+# the undo log: which version, and its value before
+arena undo_at: i64 slot 11 len 8192 range 0..18
+arena undo_val: i64 slot 20 len 8192
+arena st: i64 slot 12 len 16
+arena child: i64 slot 13 len 832 range 0..26
+arena sibling: i64 slot 14 len 832 range 0..26
+arena join: i64 slot 15 len 832
+arena idom: i64 slot 16 len 26 range 0..26
+# the walk of the dominator tree: the next child, the two logs at the entry of the block
+arena fr_child: i64 slot 17 len 32 range 0..26
+arena fr_log: i64 slot 21 len 32
+arena fr_undo: i64 slot 22 len 32
+arena opsel: i64 slot 18 len 16
+arena outb: u8 slot 19 len 64
+
+const NF = 32
+const NI = 1024
+const BI = 40
+const NB = 26
+const ROUNDS = 100
+const M32 = 4294967295
+
+const DEAD = 1
+const NSW = 2
+const INT_ADDR = 4
+
+# numbers of FTLC's Op and Ty
+const OP_CONST = 0
+const OP_ARG = 2
+const OP_LOAD = 6
+const OP_STORE = 7
+const OP_ADD = 9
+const OP_SUB = 10
+const OP_MUL = 11
+const OP_AND = 16
+const OP_OR = 17
+const OP_XOR = 18
+const OP_SHL = 19
+const OP_SAR = 20
+const OP_SHR = 21
+const OP_EQ = 31
+const OP_NE = 32
+const OP_SLT = 33
+const OP_SLE = 34
+const OP_SGT = 35
+const OP_SGE = 36
+const OP_ULT = 37
+const OP_ULE = 38
+const OP_UGT = 39
+const OP_UGE = 40
+const OP_SEXT = 59
+const OP_ZEXT = 60
+const OP_SELECT = 73
+const TY_I32 = 3
+const TY_I64 = 4
+
+# the sets of operations as two bit masks, as op_in of FTLC: values that are numbered, and commutative ones
+const PURE_LO = -576458553812906496
+const PURE_HI = 515
+const COMM_LO = 27032599323412992
+# tbaa classes 0 .. 7 (0 any), then the untyped one; the two version arrays in `vers`
+const TB = 8
+const EPOCH = 0
+const V0 = 9
+
+# cells of st
+const S_MASK = 0
+const S_LOG = 1
+const S_UNDO = 2
+const S_VER = 3
+const S_POOL = 4
+const S_CBASE = 5
+const S_CCAP = 6
+const S_USED = 7
+const S_STAMP = 8
+
+fn hash(k0: i64, k1: i64, k2: i64) -> i64 effects(none) {
+  var h = (((k2 >> 32) & 255) * -7046029254386353131) ^ ((k2 >> 40) << 8)
+  h = h ^ (k0 * -4417276706812531889)
+  h = h ^ (((k1 & M32) << 1) * 1609587929392839161)
+  h = h ^ (((k1 >> 32) << 2) * 2870177450012600261)
+  h = h ^ ((k2 & M32) * -7723592293110705685)
+  return h ^ (h >> 31)
+}
+
+# the slot that holds the key, or the empty slot where it goes (its value is 0)
+fn find_slot(k0: i64, k1: i64, k2: i64) -> i64
+  ensures 0 <= result && result < 4096
+{
+  let mask = st[S_MASK] & 4095
+  var s = hash(k0, k1, k2) & mask
+  while 0 == 0 invariant 0 <= s && s < 4096 {
+    if vals[s] == 0 {
+      return s
+    }
+    if keys[s * 3 + 2] == k2 {
+      if keys[s * 3] == k0 {
+        if keys[s * 3 + 1] == k1 {
+          return s
+        }
+      }
+    }
+    s = (s + 1) & mask
+  }
+  return 0
+}
+
+fn insert_at(s: i64, k0: i64, k1: i64, k2: i64) -> i64
+  requires 0 <= s && s < 4096
+{
+  keys[s * 3] = k0
+  keys[s * 3 + 1] = k1
+  keys[s * 3 + 2] = k2
+  return 0
+}
+
+fn find_or_insert(k0: i64, k1: i64, k2: i64, v: i64) -> i64
+  requires 0 <= v && v < 1024
+  ensures 0 <= result && result < 1024
+{
+  let s = find_slot(k0, k1, k2)
+  let hit = vals[s]
+  if hit == 0 {
+    let n = st[S_LOG]
+    if n * 2 + 2 <= st[S_MASK] + 1 {
+      insert_at(s, k0, k1, k2)
+      vals[s] = v
+      log[n & 2047] = s
+      st[S_LOG] = n + 1
+    }
+  }
+  return hit
+}
+
+fn slot_of(base: i64, mask: i64, bits: i64, tag: i64) -> i64
+  ensures 0 <= result && result < 32768
+{
+  let h = (bits ^ (bits >> 32) ^ ((tag >> 32) << 52)) * -7046029254386353131
+  var s = (h ^ (h >> 29)) & mask
+  let stamp = tag & M32
+  while 0 == 0 {
+    let at = (base + s * 3) & 32767
+    let t = cslots[(at + 2) & 32767]
+    if (t & M32) != stamp {
+      return at
+    }
+    if t == tag {
+      if cslots[at] == bits {
+        return at
+      }
+    }
+    s = (s + 1) & mask
+  }
+  return 0
+}
+
+# the instruction that holds this constant already, or 0 after i was entered
+fn enter(bits: i64, kind: i64, i: i64) -> i64
+  ensures 0 <= result && result < 1024
+{
+  let tag = st[S_STAMP] | (kind << 32)
+  let base = st[S_CBASE]
+  let cap = st[S_CCAP]
+  let at = slot_of(base, cap - 1, bits, tag)
+  if (cslots[(at + 2) & 32767] & M32) == st[S_STAMP] {
+    return cslots[(at + 1) & 32767] & 1023
+  }
+  cslots[at] = bits
+  cslots[(at + 1) & 32767] = i
+  cslots[(at + 2) & 32767] = tag
+  st[S_USED] = st[S_USED] + 1
+  if cap < st[S_USED] * 2 {
+    let nbase = base + cap * 3
+    st[S_CBASE] = nbase
+    st[S_CCAP] = cap * 2
+    var k = 0
+    while k < cap invariant 0 <= k {
+      let t = cslots[(base + k * 3 + 2) & 32767]
+      if (t & M32) == st[S_STAMP] {
+        let q = slot_of(nbase, cap * 2 - 1, cslots[(base + k * 3) & 32767], t)
+        cslots[q] = cslots[(base + k * 3) & 32767]
+        cslots[(q + 1) & 32767] = cslots[(base + k * 3 + 1) & 32767]
+        cslots[(q + 2) & 32767] = t
+      }
+      k += 1
+    }
+  }
+  return 0
+}
+
+fn mirrored(op: i64) -> i64 effects(none) {
+  if op == OP_EQ || op == OP_NE {
+    return op
+  }
+  # Slt <-> Sgt, Sle <-> Sge, Ult <-> Ugt, Ule <-> Uge
+  if ((op - OP_SLT) & 2) == 0 {
+    return op + 2
+  }
+  return op - 2
+}
+
+fn sext32(x: i64) -> i64 effects(none) {
+  return (x << 32) >>s 32
+}
+
+fn eval_cmp(op: i64, x: i64, y: i64, wide: i64) -> i64 effects(none) {
+  var ux = x
+  var uy = y
+  var sx = x
+  var sy = y
+  if wide == 0 {
+    ux = x & M32
+    uy = y & M32
+    sx = sext32(x)
+    sy = sext32(y)
+  }
+  if op == OP_EQ {
+    return i64(ux == uy)
+  }
+  if op == OP_NE {
+    return i64(ux != uy)
+  }
+  if op == OP_ULT {
+    return i64(ux <u uy)
+  }
+  if op == OP_ULE {
+    return 1 - i64(uy <u ux)
+  }
+  if op == OP_UGT {
+    return i64(uy <u ux)
+  }
+  if op == OP_UGE {
+    return 1 - i64(ux <u uy)
+  }
+  if op == OP_SLT {
+    return i64(sx < sy)
+  }
+  if op == OP_SLE {
+    return i64(sx <= sy)
+  }
+  if op == OP_SGT {
+    return i64(sy < sx)
+  }
+  return i64(sy <= sx)
+}
+
+# the value of a two-operand operation on constants
+fn fold_binary(op: i64, x: i64, y: i64, wide: i64) -> i64 effects(none) {
+  var ux = x
+  var uy = y
+  var sh = y & 63
+  if wide == 0 {
+    ux = x & M32
+    uy = y & M32
+    sh = y & 31
+  }
+  # a case is a literal or an enum member, so the numbers of OP_ADD, OP_SUB, ... stand here
+  switch op {
+    9 => { return ux + uy }
+    10 => { return ux - uy }
+    11 => { return ux * uy }
+    16 => { return x & y }
+    17 => { return x | y }
+    18 => { return x ^ y }
+    19 => { return ux << sh }
+    21 => { return ux >> sh }
+    20 => { return x >>s sh }
+    else => {}
+  }
+  return eval_cmp(op, x, y, wide)
+}
+
+fn resolve(v: i64) -> i64
+  requires 0 <= v && v < 1024
+  ensures 0 <= result && result < 1024
+{
+  var x = v
+  while to[x] != 0 invariant 0 <= x && x < 1024 {
+    x = to[x]
+  }
+  return x
+}
+
+# resolve the three operands of instruction id
+fn resolve_ops(id: i64) -> i64
+  requires 0 <= id && id < 1024
+{
+  let ab = ins[id * 3 + 1]
+  let w = ins[id * 3 + 2]
+  let a = resolve(ab & 1023)
+  let b = resolve((ab >> 32) & 1023)
+  let c = resolve(w & 1023)
+  ins[id * 3 + 1] = a | (b << 32)
+  ins[id * 3 + 2] = ((w >> 32) << 32) | c
+  return 0
+}
+
+fn bump(at: i64) -> i64
+  requires 0 <= at && at < 18
+{
+  let n = st[S_UNDO]
+  undo_at[n & 8191] = at
+  undo_val[n & 8191] = vers[at]
+  st[S_UNDO] = n + 1
+  vers[at] = st[S_VER]
+  st[S_VER] = st[S_VER] + 1
+  return 0
+}
+
+fn bump_typed(arr: i64, t: i64) -> i64
+  requires 0 <= arr && arr <= 9 && 0 <= t && t < 8
+{
+  if t == 0 {
+    bump(arr + TB)
+  } else {
+    bump(arr + t)
+    bump(arr)
+  }
+  return 0
+}
+
+fn typed_ver(arr: i64, t: i64) -> i64
+  requires 0 <= arr && arr <= 9 && 0 <= t && t < 8
+{
+  let x = vers[arr + t]
+  let y = vers[arr + TB]
+  if y < x {
+    return x
+  }
+  return y
+}
+
+# find or enter the key of a load of type ty from addr with tbaa class t
+fn memory_value(addr: i64, ty: i64, t: i64, v: i64) -> i64
+  requires 0 <= t && t < 8 && 0 <= v && v < 1024
+  ensures 0 <= result && result < 1024
+{
+  let lo = typed_ver(V0, t)
+  let k0 = ty | ((typed_ver(EPOCH, t) & 268435455) << 8)
+  return find_or_insert(k0, addr | (lo << 32), lo | (OP_LOAD << 32) | (ty << 40), v)
+}
+
+fn replace(i: i64, hit: i64) -> i64
+  requires 0 <= i && i < 1024 && 0 <= hit && hit < 1024
+{
+  to[i] = hit
+  ins[i * 3 + 2] = ins[i * 3 + 2] | (DEAD << 56)
+  return 0
+}
+
+fn add_pool(i: i64) -> i64
+  requires 0 <= i && i < 1024
+{
+  let n = st[S_POOL]
+  pool[n & 1023] = i
+  st[S_POOL] = n + 1
+  return 0
+}
+
+# fold instruction id when both its operands are constants: 1 when it was
+fn fold(id: i64, ab: i64, w: i64) -> i64
+  requires 0 <= id && id < 1024
+{
+  let a = ab & 1023
+  let b = (ab >> 32) & 1023
+  let wa = ins[a * 3 + 2]
+  let wb = ins[b * 3 + 2]
+  if ((wa >> 32) & 255) != OP_CONST {
+    return 0
+  }
+  if ((wb >> 32) & 255) != OP_CONST {
+    return 0
+  }
+  let ty = (w >> 40) & 255
+  var r = fold_binary((w >> 32) & 255, ins[a * 3], ins[b * 3], i64(((wa >> 40) & 255) == TY_I64))
+  if ty == TY_I32 {
+    r = sext32(r)
+  }
+  ins[id * 3] = r
+  ins[id * 3 + 1] = 0
+  ins[id * 3 + 2] = (((w >> 56) | DEAD) << 56) | (ty << 40)
+  let hit = enter(r, ty, id)
+  if hit != 0 {
+    to[id] = hit
+  } else {
+    add_pool(id)
+  }
+  return 1
+}
+
+fn number(id: i64) -> i64
+  requires 0 <= id && id < 1024
+{
+  resolve_ops(id)
+  let imm = ins[id * 3]
+  let ab = ins[id * 3 + 1]
+  let w = ins[id * 3 + 2]
+  let op = (w >> 32) & 255
+  let ty = (w >> 40) & 255
+  if op == OP_LOAD {
+    let hit = memory_value(ab & M32, ty, imm & 7, id)
+    if hit != 0 {
+      replace(id, hit)
+    }
+    return 0
+  }
+  if op == OP_STORE {
+    let t = imm & 7
+    bump_typed(EPOCH, t)
+    bump_typed(V0, t)
+    memory_value(ab & M32, ty, 0, (ab >> 32) & 1023)
+    if t != 0 {
+      memory_value(ab & M32, ty, t, (ab >> 32) & 1023)
+    }
+    return 0
+  }
+  var set = PURE_LO
+  if 64 <= op {
+    set = PURE_HI
+  }
+  if ((set >> (op & 63)) & 1) == 0 {
+    return 0
+  }
+  if ((w >> 48) & 255) == 2 {
+    if fold(id, ab, w) == 1 {
+      return 0
+    }
+  }
+  var k1 = ab
+  var kop = op
+  let cmp = i64(op - OP_EQ <u 10)
+  if (ab >> 32) < (ab & M32) {
+    if cmp == 1 || (op < 64 && ((COMM_LO >> (op & 63)) & 1) == 1) {
+      k1 = (ab >> 32) | (ab << 32)
+      if cmp == 1 {
+        kop = mirrored(op)
+      }
+    }
+  }
+  let hit = find_or_insert(imm, k1, (w & M32) | (kop << 32) | (ty << 40), id)
+  if hit != 0 {
+    var h = ins[hit * 3 + 2]
+    if ((w >> 56) & NSW) == 0 {
+      h = h & ((NSW << 56) ^ -1)
+    }
+    if ((w >> 56) & INT_ADDR) != 0 {
+      h = h | (INT_ADDR << 56)
+    }
+    ins[hit * 3 + 2] = h
+    replace(id, hit)
+  }
+  return 0
+}
+
+fn visit(b: i64, joins: i64) -> i64
+  requires 0 <= b && b < 26
+{
+  if joins != 0 {
+    bump_typed(EPOCH, 0)
+    bump_typed(V0, 0)
+  }
+  var n = 0
+  while n < count[b] invariant 0 <= n && n <= 40 {
+    number(list[b * BI + n])
+    n += 1
+  }
+  return 0
+}
+
+# all constants of the function into the pool, one of each
+fn canonicalize_constants() -> i64 {
+  st[S_STAMP] = st[S_STAMP] + 1
+  st[S_USED] = 0
+  var b = 0
+  while b < NB invariant 0 <= b && b <= 26 {
+    var w = 0
+    var n = 0
+    while n < count[b] invariant 0 <= w && w <= n && n <= 40 {
+      let id = list[b * BI + n]
+      let x = ins[id * 3 + 2]
+      n += 1
+      if ((x >> 32) & 255) != OP_CONST {
+        list[b * BI + w] = id
+        w += 1
+      } else {
+        let hit = enter(ins[id * 3], (x >> 40) & 255, id)
+        if hit != 0 {
+          to[id] = hit
+        } else {
+          add_pool(id)
+        }
+        ins[id * 3 + 2] = x | (DEAD << 56)
+      }
+    }
+    count[b] = w
+    b += 1
+  }
+  return 0
+}
+
+# Replacer::apply with drop
+fn apply() -> i64 {
+  var b = 0
+  while b < NB invariant 0 <= b && b <= 26 {
+    var w = 0
+    var n = 0
+    while n < count[b] invariant 0 <= w && w <= n && n <= 40 {
+      let id = list[b * BI + n]
+      n += 1
+      if ((ins[id * 3 + 2] >> 56) & DEAD) == 0 {
+        resolve_ops(id)
+        list[b * BI + w] = id
+        w += 1
+      }
+    }
+    count[b] = w
+    b += 1
+  }
+  return 0
+}
+
+fn open_table(expected: i64) -> i64 {
+  var cap = 16
+  while cap < expected * 2 {
+    cap = cap << 1
+  }
+  if st[S_MASK] + 1 < cap {
+    st[S_MASK] = cap - 1
+  }
+  return 0
+}
+
+fn rollback(table_mark: i64, undo_mark: i64) -> i64 {
+  var n = st[S_LOG]
+  while table_mark < n {
+    n -= 1
+    vals[log[n & 2047]] = 0
+  }
+  st[S_LOG] = n
+  n = st[S_UNDO]
+  while undo_mark < n {
+    n -= 1
+    vers[undo_at[n & 8191]] = undo_val[n & 8191]
+  }
+  st[S_UNDO] = n
+  return 0
+}
+
+# number function f, whose instructions are in ins
+fn run(f: i64) -> i64
+  requires 0 <= f && f < 32
+{
+  var b = 0
+  while b < NB invariant 0 <= b && b <= 26 {
+    if b == NB - 1 {
+      count[b] = NI - 1 - BI * (NB - 1)
+    } else {
+      count[b] = BI
+    }
+    let m = count[b]
+    var n = 0
+    while n < m invariant 0 <= n && n <= 40 {
+      list[b * BI + n] = (b * BI + n + 1) & 1023
+      n += 1
+    }
+    b += 1
+  }
+  var i = 0
+  while i < NI invariant 0 <= i && i <= 1024 {
+    to[i] = 0
+    i += 1
+  }
+  st[S_POOL] = 0
+  st[S_UNDO] = 0
+  st[S_VER] = 1
+  i = 0
+  while i < 18 invariant 0 <= i && i <= 18 {
+    vers[i] = 0
+    i += 1
+  }
+  canonicalize_constants()
+  open_table(16 + NI)
+  visit(0, 0)
+  fr_child[0] = child[f * NB]
+  fr_log[0] = 0
+  fr_undo[0] = 0
+  var sp = 1
+  while sp != 0 {
+    let p = (sp - 1) & 31
+    let c = fr_child[p]
+    if c != 0 {
+      fr_child[p] = sibling[f * NB + c]
+      let q = sp & 31
+      fr_child[q] = child[f * NB + c]
+      fr_log[q] = st[S_LOG]
+      fr_undo[q] = st[S_UNDO]
+      visit(c, join[f * NB + c])
+      sp += 1
+    } else {
+      rollback(fr_log[p], fr_undo[p])
+      sp -= 1
+    }
+  }
+  apply()
+  return 0
+}
+
+# the checksum of the function in ins after run
+fn digest() -> i64 {
+  var h = st[S_POOL]
+  var b = 0
+  while b < NB invariant 0 <= b && b <= 26 {
+    h = (h ^ count[b]) * 1099511628211
+    var n = 0
+    while n < count[b] invariant 0 <= n && n <= 40 {
+      let id = list[b * BI + n]
+      h = (h ^ ins[id * 3] ^ ins[id * 3 + 1]) * 1099511628211
+      let w = ins[id * 3 + 2]
+      h = (h ^ (w & M32) ^ (((w >> 32) & 255) << 32) ^ ((w >> 56) << 56)) * 1099511628211
+      n += 1
+    }
+    b += 1
+  }
+  var i = 0
+  while i < st[S_POOL] {
+    h = (h ^ ins[pool[i & 1023] * 3]) * 1099511628211
+    i += 1
+  }
+  return h
+}
+
+# xorshift64, the same generator as the C++ side.
+fn next(s: i64) -> i64 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+# an earlier value of block b or of a block that dominates it, often one of the first eight; st[15] is the seed
+fn operand(b: i64, id: i64) -> i64
+  requires 0 <= b && b < 26 && 1 <= id && id < 1024
+{
+  let seed = next(st[15])
+  st[15] = seed
+  var at = b
+  var up = (seed >> 5) & 3
+  while up != 0 invariant 0 <= at && at < 26 {
+    up -= 1
+    if at != 0 {
+      at = idom[at]
+    }
+  }
+  var room = BI
+  if at == b {
+    room = id - 1 - at * BI
+  }
+  if 8 < room {
+    if ((seed >> 11) & 3) != 0 {
+      room = 8
+    }
+  }
+  if room != 0 {
+    return at * BI + 1 + ((seed >> 20) & 65535) % room
+  }
+  return at * BI + 1
+}
+
+fn make(f: i64, id: i64) -> i64
+  requires 0 <= f && f < 32 && 1 <= id && id < 1024
+{
+  let b = (id - 1) / BI
+  let seed = next(st[15])
+  st[15] = seed
+  let kind = (seed >> 7) & 31
+  let r = seed >> 24
+  let ty = TY_I32 + ((seed >> 60) & 1)
+  var imm = 0
+  var x = 0
+  var y = 0
+  var z = 0
+  var op = 0
+  var nops = 0
+  if id <= 6 {
+    op = OP_ARG
+    imm = id
+  } else if kind < 6 || id == b * BI + 1 {
+    op = OP_CONST
+    imm = (r & 63) - 8
+    if ((r >> 8) & 7) == 0 {
+      imm = r & 1048575
+    }
+  } else if kind < 10 {
+    op = OP_LOAD
+    nops = 1
+    imm = r & 7
+    x = operand(b, id)
+  } else if kind < 12 {
+    op = OP_STORE
+    nops = 2
+    imm = r & 7
+    x = operand(b, id)
+    y = operand(b, id)
+  } else if kind < 14 {
+    op = OP_ZEXT - (r & 1)
+    nops = 1
+    x = operand(b, id)
+  } else if kind == 14 {
+    op = OP_SELECT
+    nops = 3
+    x = operand(b, id)
+    y = operand(b, id)
+    z = operand(b, id)
+  } else {
+    op = opsel[r & 15]
+    nops = 2
+    x = operand(b, id)
+    y = operand(b, id)
+  }
+  let at = (f * NI + id) * 3
+  master[at] = imm
+  master[at + 1] = x | (y << 32)
+  master[at + 2] = z | (op << 32) | (ty << 40) | (nops << 48) | (((r >> 30) & 3) << 57)
+  return 0
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+fn setup() -> i64 {
+  opsel[0] = OP_ADD
+  opsel[1] = OP_ADD
+  opsel[2] = OP_ADD
+  opsel[3] = OP_SUB
+  opsel[4] = OP_MUL
+  opsel[5] = OP_AND
+  opsel[6] = OP_OR
+  opsel[7] = OP_XOR
+  opsel[8] = OP_SHL
+  opsel[9] = OP_SHR
+  opsel[10] = OP_SAR
+  opsel[11] = OP_EQ
+  opsel[12] = OP_SLT
+  opsel[13] = OP_SGT
+  opsel[14] = OP_ULT
+  opsel[15] = OP_UGE
+  st[15] = 88172645463325252
+  st[S_CCAP] = 256
+  var f = 0
+  while f < NF invariant 0 <= f && f <= 32 {
+    var b = 1
+    while b < NB invariant 1 <= b && b <= 26 {
+      let seed = next(st[15])
+      st[15] = seed
+      var d = b - 1 - ((seed >> 9) & 3)
+      if d < 0 {
+        d = 0
+        idom[b] = 0
+      } else {
+        idom[b] = d
+      }
+      d = idom[b]
+      sibling[f * NB + b] = child[f * NB + d]
+      child[f * NB + d] = b
+      join[f * NB + b] = i64(((seed >> 13) & 3) == 0)
+      b += 1
+    }
+    var id = 1
+    while id < NI invariant 1 <= id && id <= 1024 {
+      make(f, id)
+      id += 1
+    }
+    f += 1
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  setup()
+  var acc = 0
+  var r = 0
+  while r < ROUNDS invariant 0 <= r {
+    # a constant: another input each round
+    let other = (BI * (1 + r % (NB - 1)) + 1) * 3
+    var f = 0
+    while f < NF invariant 0 <= f && f <= 32 {
+      let from = f * NI * 3
+      var i = 0
+      while i < NI * 3 invariant 0 <= i && i <= 3072 {
+        ins[i] = master[from + i]
+        i += 1
+      }
+      ins[other] = ins[other] ^ r
+      run(f)
+      acc = (acc ^ digest()) * 1099511628211
+      f += 1
+    }
+    r += 1
+  }
+  print_u(acc)
+  sys_exit(0)
+  return 0
+}

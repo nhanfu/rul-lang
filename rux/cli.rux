@@ -1,0 +1,514 @@
+# rux/cli.rul: the `rul` toolchain driver, written in Rul.
+#
+#
+# `rul <command> [args]` reads its arguments, does the work of the Rust `rul` command of the same
+# name and prints the same texts with the same exit codes. The compiler stages are the other Rul
+# tools (asm, vfy, x64, tier0, opt, inspect, graph, ...), which the driver runs as programs from the
+# directory that holds its own executable, through the C library's system(). Files that a stage
+# writes go to a scratch directory /tmp/rul-<pid>, removed before the driver exits.
+#
+# Regions: 0 = the arguments, one after the other; 1 = output buffer; 2 = globals; 3 = argument
+# table (offset, length per argument); 4 = command line for system() and C paths (NUL-terminated);
+# 5 = contents of the file read last; 6 = a second C string (path); 7 = the driver's directory;
+# 8 = scratch directory; 9 = bytes of a file to write; 10 = i64 work area of `rul run` (big number of
+# the f64 printer, synthetic arena values, arena lengths); 11 = decimal digits of the f64 printer;
+# 12 = the strings of a program that `rul-bench exec-aot` starts (fork and execv, cli/8_bench.rul).
+#
+# The same source builds `rul-bench` (src/bin/rul_bench.rs): rux/bootstrap.sh compiles it with
+# BENCH = 1, and main then runs rl::bench_main (cli/8_bench.rul) instead of the `rul` commands.
+#
+# Most of the driver is in modules that take the regions of this program as region parameters and declare the
+# library functions they call (doc/design/module-state.md sections 9 to 13): cl/out.rux, read.rux, build.rux, f64.rux,
+# print.rux, bench.rux, diff.rux, tune.rux, report.rux, run.rux, mcp.rux and cmds.rux; cl/defs.rux holds the global
+# slots they share with this file. BENCH stays here, so the rul-bench build still edits one line of this file.
+
+cap STDIO|FS_READ|FS_WRITE|CLOCK|FFI|DIVERGE
+
+use zig.ascii
+use zig.bits
+use zig.u64
+use rux.softf64
+use cl.defs
+use cl.bench
+use cl.build
+use cl.cmds
+use cl.diff
+use cl.f64
+use cl.guide
+use cl.mcp
+use cl.out
+use cl.print
+use cl.read
+use cl.report
+use cl.run
+use cl.tune
+use cl.rtest
+
+const NREGIONS = 13
+const WR_CAP = 268435456
+# 1 in the `rul-bench` build (rux/bootstrap.sh)
+const BENCH = 0
+
+arena r_args: u8 slot 0 min defs::ARG_CAP max defs::ARG_CAP
+arena r_out: u8 slot 1 min defs::OUT_CAP max defs::OUT_CAP
+arena r_globals: i64 slot 2 min 256 max 256
+arena r_argtab: i64 slot 3 min 2048 max 2048
+arena r_cmd: u8 slot 4 min defs::CMD_CAP max defs::CMD_CAP
+arena r_file: u8 slot 5 min 0 max defs::FILE_CAP
+arena r_path: u8 slot 6 min defs::PATH_CAP max defs::PATH_CAP
+arena r_drvdir: u8 slot 7 min defs::PATH_CAP max defs::PATH_CAP
+arena r_scratch: u8 slot 8 min 256 max 256
+arena r_wbytes: u8 slot 9 min 0 max WR_CAP
+arena r_work: i64 slot 10 min 1024 max 1024
+arena r_digits: u8 slot 11 min 1536 max 1536
+arena r_benchstr: u8 slot 12 min defs::SP_CAP max defs::SP_CAP
+
+const G_ARGB = 3
+const G_T0 = 10
+const G_ISRUL = 23
+const G_FMT = 27
+const G_COMPACT = 28
+const G_SEP = 29
+const G_VNS = 38
+const G_CNS = 39
+# general scratch
+const G_X = 60
+
+
+
+# ---------------------------------------------------------------- .rl format errors
+
+const F64_E3 = 4652007308841189376
+
+# ---------------------------------------------------------------- rul link (src/bin/rul.rs, cmd_link)
+#
+# The arguments are parsed like parse_link_args (with parse_cap_flag for `--cap`). Every module is
+# loaded like the Rust `rul` (a .rul source is assembled first; a load error is printed after
+# `<path>: `), copied to <tmp>/m<k>.rl and appended to <tmp>/lk.in, then checked with
+# `vfy --module`. rux/tools/link (build/link) links the images; its LinkError text is printed as
+# the Rust `rul` prints it. The linked image is verified (`vfy`, `vfy --shared`), optimized with
+# `opt` for `-O` (then verified again, `--shared` for a shared library), and copied to the `-o`
+# path. A module that fails verification is RUL-E066 and a linked image that fails RUL-E088, with
+# the inner RUL-E0xx hint from `vfy --diag` / `vfy --diag-detached` (rl::vdiag).
+
+const L_T0 = 117
+
+# ---------------------------------------------------------------- libc calls
+extern "libc.so.6" fn read(i64, mut, i64) -> i64
+
+# SysExit keeps exit codes in 0..63; a native program's status 64..255 goes out through _exit
+# `rul-bench exec-aot` starts the compiled program without a shell, as std::process::Command does
+
+# ---------------------------------------------------------------- constant data
+
+data d0 {
+K_HELP = "rul 1.3.1 \xe2\x80\x94 The AI-Native 128-Bit Binary Programming Language Toolchain (.rul / .rl)\x0a\x0aUSAGE:\x0a    rul <COMMAND> [ARGS]\x0a\x0aCOMMANDS:\x0a    new <dir>             Create a new pure Rul project (rul.toml, .gitattributes, src/main.rul, data/arena_0.bin)\x0a    check [--module] [--json] [file]\x0a                          Run the single-pass O(N) static verifier (defaults to src/main.rul)\x0a                          A .rux file is built with the proof; --json gives one object with the fixes\x0a    guide [topic ..]      Short cards about writing Rux (no topic: the first card and the list)\x0a    link [--json] [--optimize|-O] <mods...> -o <out.rl> [--entry <name>] [--cap <hex>]\x0a                          Verify and link modular .rul/.rl files into a single verified .rl executable\x0a    optimize <in.rul|in.rl> [-o <out.rl|out.rul>] [--compact] [--json]\x0a                          Run the single-pass O(N) SSA peephole optimizer (const pooling, DCE, cmp sinking)\x0a    build [--optimize|-O] [--target x86_64|aarch64|aarch64-macos|x86_64-windows] [file]\x0a                        Pack .rul -> build/*.rl and compile standalone native binary (defaults to host OS/CPU)\x0a    run [--tier0 | --diff-ro] [file] [-- <args...>]\x0a                        Verify and execute (.rul/.rl); defaults to dual Tier 0 == AOT for pure compute or single native AOT for OS I/O\x0a    autotune [file]     Autotune hardware ScheduleHint (AutoL1Tile, SimdStream, MultiCore)\x0a    trace [file]        Execute in white-box trace mode (inspect per-node min/max/sum/NaN/samples)\x0a    inspect <file>      Disassemble a .rl or .rul file into a 128-bit NodeFrame table\x0a    decompile [--compact] <file.rl>\x0a                        Decompile a binary .rl graph into lossless canonical (or --compact) .rul symbolic text\x0a    graph [--format dot|mermaid|json] [--output <path>] [file]\x0a                        Export the program DAG (nodes/edges) as JSON (default), Graphviz DOT, or Mermaid\x0a    report-issue [OPTS] Draft, deduplicate, sanitize, and confirmation-gate GitHub issue reports (preview by default; requires --submit --confirm-token <tok> --yes to create)\x0a    version             Print the Rul toolchain version\x0a"
+K_VER = "rul 1.3.1 (128-bit schedule- and proof-carrying binary toolchain)\x0a"
+K_S119 = "check"
+K_S120 = "verify"
+K_S121 = "link"
+K_S122 = "graph"
+K_S123 = "optimize"
+K_S124 = "opt"
+K_S359 = "build"
+K_S454 = "inspect"
+K_S560 = "version"
+K_S561 = "--version"
+K_S562 = "-V"
+K_S565 = "trace"
+K_S566 = "decompile"
+K_S569 = "compile"
+K_S928 = "autotune"
+K_S997 = "run"
+K_RTEST = "test"
+K_S1050 = "-h"
+K_S1051 = "--help"
+K_S1092 = "new"
+K_S1093 = "init"
+K_S1094 = "report-issue"
+K_S1095 = "help"
+K_REWRITE_CMD = "rewrite"
+K_GUIDE_CMD = "guide"
+K_S1096 = "usage: rul new <project_dir>"
+K_S1097 = "rul-selfhost: unsupported subcommand `"
+K_S1098 = "`: not ported to Rul yet; run the Rust `rul` for this command\x0a"
+K_S1099 = "unknown subcommand `"
+K_S1100 = "` (run `rul help` for available commands)"
+}
+
+# ---------------------------------------------------------------- function table
+
+# ---------------------------------------------------------------- output
+
+# ---------------------------------------------------------------- arguments
+
+# ---------------------------------------------------------------- command lines for system()
+
+# ---------------------------------------------------------------- the driver's directory and scratch files
+
+# ---------------------------------------------------------------- files
+
+# ---------------------------------------------------------------- messages and errors
+
+# ---------------------------------------------------------------- reading the program
+
+# ---------------------------------------------------------------- reading a .rul source (read_bounded_utf8)
+#
+# The Rust `rul` reads a .rul source with read_bounded_utf8 (src/bin/rul.rs): over MAX_RL_FILE_BYTES
+# it is `file <path> exceeds maximum size limit (16777216 bytes)`, and text that is not UTF-8 is
+# `invalid UTF-8 in <path>: <Utf8Error>`. rul-bench's own read_bounded_utf8 (src/bin/rul_bench.rs)
+# reads at most the first 16 MiB and fails with the io::Error of read_to_string, `stream did not
+# contain valid UTF-8`.
+
+# ---------------------------------------------------------------- verify summaries
+
+# ---------------------------------------------------------------- rul check / rul verify
+
+# ---------------------------------------------------------------- assembler diagnostics
+
+# The RUL-E014..E017 diagnostic of an assembler error, as `rul check` prints it (text: the hint and
+# fix lines; --json: the diagnostic object). rl::assemble leaves the message in region 9, G_ALINE
+# (the line, or -1), G_AMEND (where it ends), G_AMOFF (where the message of the diagnostic starts) and G_AMS (where the text
+# of the parse error starts, after `line N: `); the hint follows diagnose_rul_error of the Rust
+# diagnostics, which picks it from words in the message. Fields go to region 5 in the vfy --diag
+# layout, then rl::vdiag prints them (kind 3).
+
+# ---------------------------------------------------------------- argument helpers
+
+# ---------------------------------------------------------------- rul build
+#
+# Globals set by build_args: G_FILE (argument index of the file, -1 none), G_TARGET (0 x86_64,
+# 1 aarch64, 2 aarch64-macos, 3 x86_64-windows), G_MODE (1 = --shared), G_OPT (1 = -O), G_HDR and
+# G_OUT (argument index of the --header and -o paths, -1 none). do_build leaves the program image
+# in G_IMG (see c_img), the executable path in G_EXE and the verify summary in S_*.
+
+# ---------------------------------------------------------------- f64 arithmetic on bit patterns
+#
+# Copied from rux/tier2/tier2.rul (the soft-float code of tier0.rul): f64 values are i64 bit
+# patterns, round to nearest, ties to even. Only what `rul run` needs: the 1e-9 relative compare of
+# scalars_equivalent_f64 and the synthetic arena values.
+
+# ---------------------------------------------------------------- `{:.6}` of an f64
+#
+# The exact decimal value, rounded half to even at the sixth decimal, as Rust's `{:.6}`: x = m * 2^e
+# (m an integer), and D = m * 10^6 * 2^e when e >= 0, else D = m * 10^6 * 5^k with k = -e, so that
+# x * 10^6 = D / 10^k. D is a big number in base 10^9 (region 10 from BN_BASE, least significant limb
+# first, G_BNL limbs); its decimal digits go to region 11 from index 1 (index 0 holds a 0 for the
+# carry of the rounding). The kept digits are all but the last k.
+
+# ---------------------------------------------------------------- files and commands
+
+# The file arguments of the helpers below name a file in target/ (dir 0) or in the scratch
+# directory (dir 1): the first file of a helper is in dir G_BDIR, the second in dir G_BDO.
+
+# ---------------------------------------------------------------- timing
+
+# ---------------------------------------------------------------- printing
+
+# ---------------------------------------------------------------- data columns
+
+# ---------------------------------------------------------------- programs
+
+# ---------------------------------------------------------------- the sections
+
+# ---------------------------------------------------------------- section 4: the ten pipelines
+
+# ---------------------------------------------------------------- rul-bench (src/bin/rul_bench.rs)
+#
+# rux/bootstrap.sh builds this driver a second time with BENCH = 1 as build/rul-bench, the port
+# of the Rust rul-bench. Its subcommands (handle_cli) load a program like the `rul` commands do, with
+# rul-bench's own load_rl_or_rul (a `.rul` suffix by exact case, the bare io::Error of the source
+# file), and an error goes out as Rust's `Error: "<Debug of the message>"` with exit 1 (rl::fail):
+#   version | --version | -V        the version line
+#   inspect <file>                   the disassembly (as `rul inspect`) and an empty line
+#   trace <file>                     the trace table, always on synthetic arena data, no warning
+#   decompile <file.rl>              as `rul decompile`
+#   verify <file>                    `[VERIFIED OK] File=... | Nodes=...`
+#   pack <in.rul> <out.rl>           assemble (any name), verify, save the image
+#   compile <in> <exe>               verify and generate the x86-64 executable (chmod 755)
+#   exec-aot <exe> <data>            run the executable on the data file, print its f64 result
+# The default benchmark (no arguments, an unknown command, or a command without its file) is in
+# 8_bdef.rul, `--fuzz [flags]` (src/fuzz_harness.rs) in 8_fuzz.rul.
+
+# ---------------------------------------------------------------- `{:.6e}` of an f64
+
+# ---------------------------------------------------------------- Rust's Debug of a str
+
+# ---------------------------------------------------------------- the flags
+
+# ---------------------------------------------------------------- SplitMix64 and the digests
+
+# ---------------------------------------------------------------- processes and failures
+
+# ---------------------------------------------------------------- the seeds
+
+# ---------------------------------------------------------------- adversarial cases
+
+# ---------------------------------------------------------------- differential: columnar
+
+# ---------------------------------------------------------------- differential: structured
+
+# ---------------------------------------------------------------- the report
+
+# ---------------------------------------------------------------- new / init (cmd_new)
+
+# ---------------------------------------------------------------- rul run (src/bin/rul.rs, cmd_run)
+#
+# The four ways of the Rust `rul run`:
+#   --diff-ro      build (status on stderr), run Tier 0 and the native executable once each with the
+#                  same arguments and stdin, compare exit code, stderr, stdout and the scalar result;
+#   --tier0        run Tier 0 only;
+#   OS I/O or `--` build (status on stderr) and run the native executable with the inherited stdio;
+#   pure compute   build, then Tier 0 against the native executable (structured programs), or
+#                  Tier 0, Tier 2 and the native executable on the arena data (columnar programs).
+# Tier 0 is the `tier0` tool for structured programs and `tier2 <data> --tier0` for columnar ones;
+# Tier 2 is the `tier2` tool. The `tier0` tool gets the program's stdin as a file and its arguments
+# (see tier0()). Gaps: opcodes the `tier0` tool does not implement (FfiCall, RegionColumn, eventfd,
+# tasks) stop as unsupported in --tier0 and --diff-ro.
+#
+# Globals: G_RMODE (0 default, 1 --tier0, 2 --diff-ro, 3 --mcp-diff, see 8_smcpd.rul), G_FARG
+# (file argument or -1), G_ARGS (1 when `--` was given), G_UA (index of the first program argument), G_ELEM (result type: 0 F64, 1 I64, 2
+# U8, 3 BoolMask), G_HASOUT, G_INMAX (input region max_len or -1), G_STRUCT
+# (uses_structured_control_or_locals), G_UAN (the argument count before the driver adds its own),
+# G_NA (arenas), G_AREL (their total length), G_SYN (synthetic data), G_SZ0 (size of
+# data/arena_0.bin), G_ARF (the arena file: 0 data/arena_0.bin, 1 build/arena_input.bin, 2
+# <tmp>/arena.bin), G_INF (1 when <tmp>/in holds the program's stdin), G_E / G_TMPI (the entry
+# argument and its image, see c_image), G_REP / G_T0B (Tier 0 returned normally, its result bits),
+# G_VTIME (verify time in ns).
+
+# ---------------------------------------------------------------- small helpers
+
+# ---------------------------------------------------------------- the program
+
+# ---------------------------------------------------------------- arena data
+
+# ---------------------------------------------------------------- stdin of the program
+
+# ---------------------------------------------------------------- Tier 0, Tier 2 and the executable
+
+# ---------------------------------------------------------------- reports
+
+# ---------------------------------------------------------------- the four ways
+
+# ---------------------------------------------------------------- autotune of a columnar program
+#
+# `rul autotune [file]` (cmd_autotune, autotune_schedule in src/engine.rs). The test-only cost model
+# RUL_TEST_COST_MODEL=Policy=ns,... is read first (read_autotune_cost_model; a malformed value is the
+# error `invalid cost model: ...` after the arenas are loaded). A structured program runs in the
+# autotune tool (its Tier 0 baseline, then the columnar refusal). A columnar one runs here: col_prep
+# (verify_program, validate_inputs, the arena data file), the Tier 0 baseline `tier2 <data> --tier0`,
+# then one Tier 2 run `tier2 <data> --interm` per schedule candidate (AutoL1Tile group 0, AutoL1Tile,
+# SimdStream and MultiCore group 1), each checked against the baseline (values_approx_equal: a
+# difference is ContractAssertionFailed at the output node, observed NaN). exec_ns is the time of the
+# tier2 process (measured around it, as `rul run` measures its Tier 2 telemetry: the Rust engine times
+# its tile loop in process, and MultiCore runs on one core here), or the cost model's value of the
+# policy (then tier2 runs once: its result does not depend on the schedule). The telemetry is
+# build_telemetry (bandwidth = bytes / seconds / 1e9, reward = bandwidth / (1 + intermediate bytes /
+# bytes)) in f64, and the winner is the first best reward (equal within f64::EPSILON: the smaller
+# exec_ns). `rul autotune --mcp-output <file>` (internal, for the MCP server's
+# rul_autotune_schedule) prints the WINNING_SCHEDULE .. OPTIMIZED_RUL part of tool_autotune_schedule
+# (src/mcp.rs) instead: the program text is the decompile tool on the image with every node's
+# schedule byte set to the winner.
+
+# ---------------------------------------------------------------- rul run --mcp-diff (src/mcp.rs)
+#
+# The execution part of the MCP tool rul_test_differential (tool_test_differential), for the Rul MCP
+# server (rux/mcp): `rul run --mcp-diff <image> [-- <arg>...]`, in the request's private
+# directory, with the request's stdin bytes as this process's stdin. The server has already resolved
+# the program, checked stdin and args, applied the sample size, verified the image and written the
+# synthetic arenas as data/arena_<k>.bin. Here:
+#   - a forbidden capability (CAP_FS_WRITE, CAP_NET, CAP_CLOCK, CAP_FFI) prints the
+#     DIFFERENTIAL_FORBIDDEN_CAPABILITY text on stdout, exit 3;
+#   - a structured program with no arenas runs Tier 0 (the tier0 tool) and the native executable
+#     (built into the scratch directory) with the same stdin and arguments; an AOT error or a
+#     difference prints the AOT_EXEC_ERROR / AOT_EQUIVALENCE_ERROR text on stdout, exit 3; else the
+#     whole answer (STATUS .. AOT_ELF64) goes to stdout, exit 0;
+#   - a columnar program runs Tier 0 (`tier2 --every`, every node), Tier 1 (`tier2 --tier1`, the
+#     whole-column route of the live nodes) and Tier 2 (`tier2`) on the arena files, and prints the
+#     answer (STATUS .. TIER2_FUSED), exit 0;
+#   - a runtime error of a tier prints `TIER<n>_EXEC_ERROR: ` on stdout and the `Error: <Display>`
+#     line on stderr, exit 1 (the server makes the Debug text from it);
+#   - anything this port does not cover (a structured program with arenas, a result that is not an
+#     f64 scalar for a columnar program, an opcode a tool lacks) exits 2 as unsupported.
+# exec_ns, codegen_ns, bw_gbps and reward are this run's own measurements. The Tier 0 alloc_bytes of
+# a structured program is 0: only RegionColumn (not in the tier0 tool) makes a column there.
+
+# ---------------------------------------------------------------- trace of a columnar program
+#
+# `rul trace [file]` of a program without structured control (cmd_trace: load_or_synthesize_arenas,
+# then trace_program: verify, validate_inputs, every node in the Tier 0 order, format_trace_table).
+# The nodes run in `tier2 <data> --trace`, its whole-column route over every node, live or dead, in
+# node order; it prints one dump line per node (t2::tdump: kind and liveness, opcode, length,
+# min, max, sum, non-finite count, samples), and the table is printed here (f64 values with
+# rl::fmtd). A node the route does not cover is unsupported (exit 2).
+
+# ---------------------------------------------------------------- the OUTPUT line (`rul trace --mcp-output`)
+#
+# trace_program's output (src/engine.rs) is the value of the image's output node (G_TRON): the
+# MCP server's rul_trace prints it with format_runtime_value (src/mcp.rs) before the table. An
+# output node without a value (Unused) is the error InvalidOperandState(output node) in Rust, with
+# or without --mcp-output.
+
+# ---------------------------------------------------------------- inspect, graph (src/bin/rul.rs)
+#
+# These subcommands load the program like the Rust `rul` (a .rul source is assembled into
+# <tmp>/a.rl first), then run the matching developer tool written in Rul (rux/tools/<tool>)
+# on the image and copy its output. A tool that stops on an unported feature (exit 2, NOT PORTED)
+# or rejects the image (`ERR ...`, the format errors of load_rl_file are not mapped yet) makes the
+# driver exit 2 with that line, as unsupported.
+
+# ---------------------------------------------------------------- decompile (cmd_decompile)
+
+# ---------------------------------------------------------------- optimize (cmd_optimize)
+#
+# The optimizer is rux/opt (build/opt): it writes the optimized image to <tmp>/o.rl, and with
+# `--json X` the report counts, which o_counts keeps in globals 100..108 (original_nodes,
+# optimized_nodes, original/optimized ConstI64, original/optimized ConstF64, pooled, dead, sunk).
+# The text output (stdout or `-o out.rul`) is the decompile tool run on o.rl.
+
+# ---------------------------------------------------------------- trace / autotune
+#
+# `rul trace [file]` and `rul autotune [file]` (cmd_trace, cmd_autotune): the file is resolved and
+# loaded like `rul inspect`; rux/tools/trace and rux/tools/autotune print what the Rust
+# `rul` prints (the table or the `Error: ...` line, exit 0 or 1) on the image, in the current
+# directory (data/ arenas). Exit 2 (NOT PORTED, an opcode Tier 0 does not run, the timed autotune
+# candidates of the Tier 2 engine) is unsupported.
+
+# ---------------------------------------------------------------- dispatch (src/bin/rul.rs, fn main)
+
+entry fn rl::main() -> i64 {
+  r_globals[defs::G_FD] = 1
+  out::load_args(r_args, r_globals, r_argtab)
+  out::init_dir(r_globals, r_cmd, r_drvdir)
+  # the rul-bench build (BENCH = 1) has its own commands
+  r_globals[defs::G_BENCH] = BENCH
+  let bk = r_globals[defs::G_BENCH]
+  let bky = (bk == 1)
+  if bky {
+    report::bench_main(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  }
+  let n = out::argc(r_globals)
+  let none = (n == 0)
+  if none {
+    out::puts(r_out, r_globals, "K_HELP.off", "K_HELP.len")
+    out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  }
+  let h1 = out::aeq(r_args, r_argtab, 0, "K_S1095.off", "K_S1095.len")
+  let h2 = out::aeq(r_args, r_argtab, 0, "K_S1051.off", "K_S1051.len")
+  let h3 = out::aeq(r_args, r_argtab, 0, "K_S1050.off", "K_S1050.len")
+  let h12 = (h1 | h2)
+  let h = (h12 | h3)
+  let hy = (h == 1)
+  if hy {
+    out::puts(r_out, r_globals, "K_HELP.off", "K_HELP.len")
+    out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  }
+  let v1 = out::aeq(r_args, r_argtab, 0, "K_S560.off", "K_S560.len")
+  let v2 = out::aeq(r_args, r_argtab, 0, "K_S561.off", "K_S561.len")
+  let v3 = out::aeq(r_args, r_argtab, 0, "K_S562.off", "K_S562.len")
+  let v12 = (v1 | v2)
+  let v = (v12 | v3)
+  let vy = (v == 1)
+  if vy {
+    out::puts(r_out, r_globals, "K_VER.off", "K_VER.len")
+    out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  }
+  let nw1 = out::aeq(r_args, r_argtab, 0, "K_S1092.off", "K_S1092.len")
+  let nw2 = out::aeq(r_args, r_argtab, 0, "K_S1093.off", "K_S1093.len")
+  let nw = (nw1 | nw2)
+  let nwy = (nw == 1)
+  if nwy {
+    let nfew = (n < 2)
+    if nfew {
+      out::m_reset(r_globals)
+      out::w_c(r_globals, r_wbytes, "K_S1096.off", "K_S1096.len")
+      out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    }
+    run::cmd_new(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  let c1 = out::aeq(r_args, r_argtab, 0, "K_S119.off", "K_S119.len")
+  let c2 = out::aeq(r_args, r_argtab, 0, "K_S120.off", "K_S120.len")
+  let c = (c1 | c2)
+  let cy = (c == 1)
+  if cy {
+    # make the temp dir before any command is built: rl::tmp uses the
+    # command buffer for its own mkdir
+    out::tmp(r_globals, r_cmd, r_scratch)
+    build::cmd_check(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  }
+  let b1 = out::aeq(r_args, r_argtab, 0, "K_S359.off", "K_S359.len")
+  let b2 = out::aeq(r_args, r_argtab, 0, "K_S569.off", "K_S569.len")
+  let b = (b1 | b2)
+  let by = (b == 1)
+  if by {
+    out::tmp(r_globals, r_cmd, r_scratch)
+    f64::cmd_build(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  }
+  let r1 = out::aeq(r_args, r_argtab, 0, "K_S997.off", "K_S997.len")
+  let ry = (r1 == 1)
+  if ry {
+    out::tmp(r_globals, r_cmd, r_scratch)
+    mcp::cmd_run(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  }
+  let te1 = out::aeq(r_args, r_argtab, 0, "K_RTEST.off", "K_RTEST.len")
+  if te1 == 1 {
+    rtest::cmd_test(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  }
+  let in1 = out::aeq(r_args, r_argtab, 0, "K_S454.off", "K_S454.len")
+  let gr1 = out::aeq(r_args, r_argtab, 0, "K_S122.off", "K_S122.len")
+  if (in1 + gr1) == 1 {
+    out::removed_tool(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  let dc1 = out::aeq(r_args, r_argtab, 0, "K_S566.off", "K_S566.len")
+  let dcy = (dc1 == 1)
+  if dcy {
+    out::tmp(r_globals, r_cmd, r_scratch)
+    cmds::cmd_decompile(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  }
+  let op1 = out::aeq(r_args, r_argtab, 0, "K_S123.off", "K_S123.len")
+  let op2 = out::aeq(r_args, r_argtab, 0, "K_S124.off", "K_S124.len")
+  let op3 = (op1 + op2)
+  let opy = (op3 == 1)
+  if opy {
+    out::tmp(r_globals, r_cmd, r_scratch)
+    cmds::cmd_optimize(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  }
+  let tr1 = out::aeq(r_args, r_argtab, 0, "K_S565.off", "K_S565.len")
+  let at1 = out::aeq(r_args, r_argtab, 0, "K_S928.off", "K_S928.len")
+  if (tr1 + at1) == 1 {
+    out::removed_tool(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  let lk1 = out::aeq(r_args, r_argtab, 0, "K_S121.off", "K_S121.len")
+  let lky = (lk1 == 1)
+  if lky {
+    out::tmp(r_globals, r_cmd, r_scratch)
+    run::cmd_link(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  }
+  let ri1 = out::aeq(r_args, r_argtab, 0, "K_S1094.off", "K_S1094.len")
+  let riy = (ri1 == 1)
+  if riy {
+    cmds::cmd_report_issue(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  let rw1 = out::aeq(r_args, r_argtab, 0, "K_REWRITE_CMD.off", "K_REWRITE_CMD.len")
+  if rw1 == 1 {
+    cmds::cmd_rewrite(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if out::aeq(r_args, r_argtab, 0, "K_GUIDE_CMD.off", "K_GUIDE_CMD.len") == 1 {
+    guide::cmd_guide(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  let k1 = cmds::known(r_args, r_argtab, 0)
+  let ky = (k1 == 1)
+  if ky {
+    out::to(r_out, r_globals, 2)
+    out::puts(r_out, r_globals, "K_S1097.off", "K_S1097.len")
+    out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+    out::puts(r_out, r_globals, "K_S1098.off", "K_S1098.len")
+    out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  }
+  out::m_reset(r_globals)
+  out::w_c(r_globals, r_wbytes, "K_S1099.off", "K_S1099.len")
+  out::m_arg(r_args, r_globals, r_argtab, r_wbytes, 0)
+  out::w_c(r_globals, r_wbytes, "K_S1100.off", "K_S1100.len")
+  out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  return 0
+}

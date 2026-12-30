@@ -1,0 +1,1266 @@
+# rux/rx/ob1.rux: proof obligations and their goal helpers of the Rux compiler, first part.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.gen2
+use rx.parse2
+use rx.rec
+use rx.size
+
+const OB_LIN_MAX = 131072
+const OB_LP = 4329200
+const OB_LPB = 4335632
+const OB_LPS = 4335700
+const G_GHM = 9287771
+const OB_GHM = 9289336
+const GH_MEMO = 512
+const OB_TERMS = 15
+const G_LPOV = 3664
+# the factor of the last row in ob_lp_at (0: 1)
+const G_LPGC = 3699
+
+data d0 {
+K_RC21 = "too many regions and record values (at most 64 together):"
+K_RC31 = "the array literal has another length than the field"
+K_S96 = "too many regions (64 at most)"
+K_GH_WHAT = "a law of a ghost function may not hold here"
+K_GH_NOTE = "cannot show the law"
+K_GH_HELP = "this is a fault of the compiler, not of the program"
+K_GH_LEFT = "rule R17 min_eq_left "
+K_GH_RIGHT = "rule R17 min_eq_right "
+K_GH_NONNEG = "rule R17 ilog2_nonneg "
+K_GH_BELOW = "rule R17 pow2_ilog2_le "
+K_GH_ABOVE = "rule R17 lt_pow2_ilog2 "
+K_GH_TAG = "law "
+K_OB_E6 = "an expression with more than 15 variables is not supported by the proof slice"
+K_OB_E7 = "the proof slice ran out of space"
+K_OB_E10 = "internal: a hypothesis has no source tag"
+K_OB_OBL = "obligation "
+K_OB_AT = "at "
+K_OB_WHAT = "what "
+K_OB_NOTE = "note "
+K_OB_HELP = "help "
+K_OB_HYP = "hyp "
+K_TAG_REQ = "req "
+K_TAG_INV = "inv "
+K_TAG_GUARD = "guard "
+K_TAG_SSA = "ssa "
+K_TAG_CELL = "cell "
+K_TAG_ENS = "ens "
+K_OB_GOAL = "goal "
+K_S659 = "no arena slot is free for the coroutines:"
+}
+
+fn ra_fill(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_args: arena i64, r_frames: arena i64, r_text: arena u8, r_names: arena i64, r_grp: arena i64, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, v: i64, dst: i64, code: i64, at: i64) -> i64 {
+  let ty = code & 7
+  let len = size::ra_len(code)
+  let rep = r_ast[(v << 3) + defs::A_B]
+  let vt = r_ast[(v << 3) + defs::A_TOK]
+  var r = dst + 0
+  if ty == defs::Y_F64 {
+    r = r_ob[defs::OB_RFC + dst] - 1
+  }
+  var x = r_ast[(v << 3) + defs::A_A]
+  var got = gen2::ast_count(r_ast, x)
+  if 0 < rep {
+    got = base::tkint(r_src, r_toks, rep - 1)
+  }
+  if got != len {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, vt, "K_RC31.off", "K_RC31.len")
+  }
+  if 0 < rep {
+    parse2::ra_value(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, x, ty)
+    if parse2::ra_zero(r_src, r_toks, r_ast, x) == 1 {
+      return 0
+    }
+    return parse2::ra_fill_rep(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, code, r, at, vt)
+  }
+  var i = 0
+  var acc = -1
+  loop {
+    break if x == 0
+    parse2::ra_value(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_consts, r_args, r_frames, r_text, r_names, r_grp, r_ob, r_path, r_mod, x, ty)
+    var cell = i + 0
+    var full = 1
+    if rec::ra_byte(ty) == 1 {
+      if 0 < (i & 7) {
+        let sh = gen2::gn_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::T_SHL, defs::K_TMP, r_globals[defs::G_RV], gen2::gn_lit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, (i & 7) << 3))
+        r_globals[defs::G_X2K] = defs::K_TMP
+        r_globals[defs::G_X2V] = sh
+        gen2::gn_op2(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::T_PIPE, defs::K_TMP, acc)
+      }
+      acc = r_globals[defs::G_RV]
+      cell = i >> 3
+      full = i64((i & 7) == 7 || i + 1 == len)
+    }
+    if full == 1 {
+      r_globals[defs::G_CORO_VK] = r_globals[defs::G_RK]
+      r_globals[defs::G_CORO_VV] = r_globals[defs::G_RV]
+      parse2::ra_put(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r, ty, defs::K_LIT, gen2::gn_lit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at + cell))
+    }
+    i = i + 1
+    x = r_ast[(x << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+fn ra_setup(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  let n = r_globals[defs::G_NREG]
+  var i = 0
+  loop {
+    break if !(i < n)
+    let rr = r_globals[i + defs::REGREC] - 1
+    if 0 <= rr {
+      if 0 < r_ob[defs::OB_RF + rr] && (r_regs[(i << 3) + defs::R_FLAGS] & defs::RG_GEN) == 0 {
+        ra_companion(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i, rr, base::tkint(r_src, r_toks, r_regs[(i << 3) + defs::R_HI]) / r_globals[(rr << 2) + defs::REC_TAB + 3])
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn ra_companion(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, r: i64, rr: i64, count: i64) -> i64 {
+  let tok = r_regs[(r << 3) + defs::R_TOK]
+  if !(r_globals[defs::G_NREG] < defs::REG_CAP) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_globals[(rr << 2) + defs::REC_TAB], "K_RC21.off", "K_RC21.len")
+  }
+  var lo = count * r_ob[defs::OB_RF + rr]
+  let hi = lo + 0
+  if tok == 0 {
+    lo = 0
+  }
+  let g = gen_region(r_src, r_hdr, r_body, r_globals, r_toks, r_regs, r_text, r_ob, r_path, r_mod, defs::Y_F64, free_slot(r_src, r_hdr, r_body, r_globals, r_toks, r_regs, r_text, r_ob, r_path, r_mod, r_globals[(rr << 2) + defs::REC_TAB]), lo, hi)
+  r_ob[defs::OB_RFC + r] = g + 1
+  return g
+}
+
+# free_slot(nt): the highest region slot (63 down) that no region declares yet
+fn free_slot(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, nt: i64) -> i64 {
+  var s = 63
+  var i = 0
+  var used = 0
+  loop {
+    break if s < 0
+    used = 0
+    i = 0
+    loop {
+      break if !(i < r_globals[defs::G_NREG])
+      if base::tkint(r_src, r_toks, r_regs[(i << 3) + defs::R_SLOT]) == s {
+        used = 1
+      }
+      i = i + 1
+    }
+    if used == 0 {
+      return s
+    }
+    s = s - 1
+  }
+  base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nt, "K_S659.off", "K_S659.len")
+  return 0
+}
+
+# gen_region(ty, slot, lo, hi): a region the compiler declares: no name (R_FLAGS RG_GEN); the caller sets R_TOK and R_OWNER
+fn gen_region(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ty: i64, slot: i64, lo: i64, hi: i64) -> i64 {
+  let i = r_globals[defs::G_NREG]
+  if !(i < defs::REG_CAP) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_S96.off", "K_S96.len")
+  }
+  r_regs[(i << 3) + defs::R_TOK] = 0
+  r_regs[(i << 3) + defs::R_TYPE] = ty
+  r_regs[(i << 3) + defs::R_SLOT] = size::vnum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, slot)
+  r_regs[(i << 3) + defs::R_LO] = size::vnum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lo)
+  r_regs[(i << 3) + defs::R_HI] = size::vnum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi)
+  r_regs[(i << 3) + defs::R_FLAGS] = defs::RG_GEN
+  r_regs[(i << 3) + defs::R_NODE] = 0
+  r_regs[(i << 3) + defs::R_OWNER] = 0
+  r_globals[defs::G_NREG] = i + 1
+  return i
+}
+
+fn gh_shift(r_ob: arena i64, p: i64, sym: i64) -> i64 {
+  if r_ob[defs::OB_SPA + 4 * p] != r_ob[defs::G_GHP] - 1 {
+    return -1
+  }
+  let b = defs::OB_LIN + 32 * r_ob[defs::OB_SPA + 4 * p + 1]
+  if r_ob[b] != 1 || r_ob[b + 2] != sym || r_ob[b + 3] != 1 || r_ob[b + 1] < 0 || 1 < r_ob[b + 1] {
+    return -1
+  }
+  return r_ob[b + 1]
+}
+
+fn gh_h0(r_globals: arena i64) -> i64 {
+  if 40 < r_globals[defs::G_OBNF] {
+    return r_globals[defs::G_OBNF] - 40
+  }
+  return 0
+}
+
+fn gh_sup(f: i64) -> i64 {
+  return defs::OB_GHS + 16 * (f & 63)
+}
+
+fn gh_have(r_globals: arena i64, r_ob: arena i64, row: i64, cells: i64) -> i64 {
+  var f = r_globals[defs::G_OBNF] - 1
+  let h0 = gh_h0(r_globals)
+  loop {
+    break if f < h0
+    if ob_lin_same(r_ob, r_ob[defs::OB_FACT + f], row) == 1 && (cells == 1 || r_ob[defs::OB_FTAG + f] != 5) {
+      return f
+    }
+    f = f - 1
+  }
+  return -1
+}
+
+fn gh_add(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, row: i64, at: i64) -> i64 {
+  let f = r_globals[defs::G_OBNF]
+  let sv = r_globals[defs::G_OBTAG]
+  r_globals[defs::G_OBTAG] = defs::T_GHLAW
+  ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row)
+  r_globals[defs::G_OBTAG] = sv
+  let s = gh_sup(f)
+  var i = 0
+  loop {
+    break if !(i <= r_ob[defs::OB_GHT])
+    r_ob[s + i] = r_ob[defs::OB_GHT + i]
+    i = i + 1
+  }
+  return f
+}
+
+fn gh_known(r_ob: arena i64, row: i64) -> i64 {
+  let n = r_ob[defs::OB_GHT]
+  var k = 0
+  loop {
+    break if !(k < r_ob[G_GHM])
+    let b = OB_GHM + 16 * k
+    if ob_lin_same(r_ob, r_ob[b], row) == 1 {
+      var i = 0
+      var ok = 1
+      loop {
+        break if !(i < r_ob[b + 1])
+        var j = 0
+        var hit = 0
+        loop {
+          break if !(j < n)
+          if ob_lin_same(r_ob, r_ob[b + 2 + i], r_ob[defs::OB_FACT + r_ob[defs::OB_GHT + 1 + j]]) == 1 {
+            hit = 1
+          }
+          j = j + 1
+        }
+        ok = ok & hit
+        i = i + 1
+      }
+      if ok == 1 {
+        return 1
+      }
+    }
+    k = k + 1
+  }
+  if k < GH_MEMO {
+    let b = OB_GHM + 16 * k
+    r_ob[b] = row
+    r_ob[b + 1] = n
+    var i = 0
+    loop {
+      break if !(i < n)
+      r_ob[b + 2 + i] = r_ob[defs::OB_FACT + r_ob[defs::OB_GHT + 1 + i]]
+      i = i + 1
+    }
+    r_ob[G_GHM] = k + 1
+  }
+  return 0
+}
+
+fn gh_hdr(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, at: i64) -> i64 {
+  let on = r_globals[defs::G_OBN] + 1
+  r_globals[defs::G_OBN] = on
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_OBL.off", "K_OB_OBL.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, on)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_AT.off", "K_OB_AT.len")
+  ob_at_out(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_WHAT.off", "K_OB_WHAT.len")
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_WHAT.off", "K_GH_WHAT.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_NOTE.off", "K_OB_NOTE.len")
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_NOTE.off", "K_GH_NOTE.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_HELP.off", "K_OB_HELP.len")
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_HELP.off", "K_GH_HELP.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return on
+}
+
+fn gh_open(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, row: i64, at: i64) -> i64 {
+  let on = gh_hdr(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at)
+  var i = 0
+  loop {
+    break if !(i < r_ob[defs::OB_GHT])
+    let f = r_ob[defs::OB_GHT + 1 + i]
+    ob_sq_hyp(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, r_ob[defs::OB_FTAG + f], r_ob[defs::OB_FACT + f])
+    i = i + 1
+  }
+  ob_sq_goal(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, row)
+  return on
+}
+
+fn gh_rule(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, law: i64, j: i64, p: i64) -> i64 {
+  if law == 1 || law == 2 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_LEFT.off", "K_GH_LEFT.len")
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, law - 1)
+    base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  }
+  if law == 3 || law == 4 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_RIGHT.off", "K_GH_RIGHT.len")
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, law - 3)
+    base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  }
+  if law == 5 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_NONNEG.off", "K_GH_NONNEG.len")
+  }
+  if law == 6 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_BELOW.off", "K_GH_BELOW.len")
+  }
+  if law == 7 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_ABOVE.off", "K_GH_ABOVE.len")
+  }
+  ob_sym_out(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, r_ob[defs::OB_GH + 8 * j + 3])
+  if 0 <= p {
+    base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+    ob_sym_out(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, r_ob[defs::OB_SPA + 4 * p + 2])
+  }
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+fn gh_law(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, law: i64, jp: i64, row: i64, at: i64) -> i64 {
+  if row < 0 || 0 <= gh_have(r_globals, r_ob, row, 0) {
+    return 0
+  }
+  if 0 <= at {
+    if gh_known(r_ob, row) == 0 {
+      gh_open(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, row, at)
+      gh_rule(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, law, jp & 63, (jp >> 6) - 1)
+    }
+  }
+  gh_add(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, at)
+  return 0
+}
+
+fn gh_coef(r_globals: arena i64, r_ob: arena i64, j: i64, code: i64) -> i64 {
+  if r_globals[defs::G_OBLP] == 1 {
+    return r_ob[defs::OB_COEF + j]
+  }
+  return ob_digit(code, j, r_globals[defs::G_OBCBS])
+}
+
+fn gh_fill(r_globals: arena i64, r_ob: arena i64, ep: i64) -> i64 {
+  let h0 = gh_h0(r_globals)
+  var f = r_globals[defs::G_OBNF] - 1
+  loop {
+    break if f < h0
+    if r_ob[defs::OB_FSEL + f] == ep && r_ob[defs::OB_FTAG + f] == defs::T_GHLAW {
+      let s = gh_sup(f)
+      var i = 0
+      loop {
+        break if !(i < r_ob[s])
+        if r_ob[s + 1 + i] < h0 {
+          return 0
+        }
+        r_ob[defs::OB_FSEL + r_ob[s + 1 + i]] = ep
+        i = i + 1
+      }
+    }
+    f = f - 1
+  }
+  var c = 0
+  f = h0 + 0
+  loop {
+    break if !(f < r_globals[defs::G_OBNF])
+    if r_ob[defs::OB_FSEL + f] == ep {
+      c = c + 1
+      if 13 < c {
+        return 0
+      }
+      r_ob[defs::OB_GHT + c] = f
+    }
+    f = f + 1
+  }
+  r_ob[defs::OB_GHT] = c
+  return 1
+}
+
+fn gh_from(r_globals: arena i64, r_ob: arena i64, f: i64) -> i64 {
+  let ep = r_globals[defs::G_OBEPOCH] + 1
+  r_globals[defs::G_OBEPOCH] = ep
+  r_ob[defs::OB_FSEL + f] = ep
+  return gh_fill(r_globals, r_ob, ep)
+}
+
+fn gh_case(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, j: i64, neg: i64) -> i64 {
+  let d = ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_GH + 8 * j + 2], r_ob[defs::OB_GH + 8 * j + 1], -1)
+  if neg == 0 {
+    return d
+  }
+  return ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), d, -1)
+}
+
+# ob_name_less(s1, s2): 1 when the name of s1 is before the name of s2 (bytewise)
+fn ob_name_less(r_ob: arena i64, r_nm: arena u8, s1: i64, s2: i64) -> i64 {
+  let o1 = r_ob[defs::OB_SYM + (s1 << 2) + 1]
+  let l1 = r_ob[defs::OB_SYM + (s1 << 2) + 2]
+  let o2 = r_ob[defs::OB_SYM + (s2 << 2) + 1]
+  let l2 = r_ob[defs::OB_SYM + (s2 << 2) + 2]
+  var i = 0
+  loop {
+    if l1 <= i {
+      if i < l2 {
+        return 1
+      }
+      return 0
+    }
+    if l2 <= i {
+      return 0
+    }
+    let a = r_nm[o1 + i]
+    let c = r_nm[o2 + i]
+    if a < c {
+      return 1
+    }
+    if c < a {
+      return 0
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# ob_lin_new(): a new zero linear form (a row)
+fn ob_lin_new(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  let row = r_globals[defs::G_OBNL]
+  if !(row < OB_LIN_MAX) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  r_globals[defs::G_OBNL] = row + 1
+  let b = defs::OB_LIN + row * 32
+  r_ob[b] = 0
+  r_ob[b + 1] = 0
+  r_ob[defs::OB_RMAG + row] = 0
+  return row
+}
+
+fn ob_lin_const(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, c: i64) -> i64 {
+  let row = ob_lin_new(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  r_ob[defs::OB_LIN + row * 32 + 1] = c
+  return row
+}
+
+# ob_lin_addt(row, sym, c): row += c * sym; a term whose coefficient becomes 0 is removed
+fn ob_lin_addt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, row: i64, sym: i64, c: i64) -> i64 {
+  if c == 0 {
+    return 0
+  }
+  let b = defs::OB_LIN + row * 32
+  let n = r_ob[b]
+  var k = 0
+  loop {
+    break if !(k < n)
+    if r_ob[b + 2 + 2 * k] == sym {
+      let nc = r_ob[b + 3 + 2 * k] + c
+      if nc == 0 {
+        r_ob[b + 2 + 2 * k] = r_ob[b + 2 + 2 * (n - 1)]
+        r_ob[b + 3 + 2 * k] = r_ob[b + 3 + 2 * (n - 1)]
+        r_ob[b] = n - 1
+      } else {
+        r_ob[b + 3 + 2 * k] = nc
+      }
+      return 0
+    }
+    k = k + 1
+  }
+  if !(n < OB_TERMS) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_OB_E6.off", "K_OB_E6.len")
+  }
+  r_ob[b + 2 + 2 * n] = sym
+  r_ob[b + 3 + 2 * n] = c
+  r_ob[b] = n + 1
+  return 0
+}
+
+# ob_lin_acc(row, src, f): row += f * src (terms and constant)
+fn ob_lin_acc(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, row: i64, src: i64, f: i64) -> i64 {
+  let sb = defs::OB_LIN + src * 32
+  let n = r_ob[sb]
+  var k = 0
+  loop {
+    break if !(k < n)
+    ob_lin_addt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, r_ob[sb + 2 + 2 * k], f * r_ob[sb + 3 + 2 * k])
+    k = k + 1
+  }
+  let rb = defs::OB_LIN + row * 32
+  r_ob[rb + 1] = r_ob[rb + 1] + f * r_ob[sb + 1]
+  return 0
+}
+
+# ob_lin_sum(a, b, f): a new row a + f * b
+fn ob_lin_sum(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, f: i64) -> i64 {
+  let row = ob_lin_new(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  ob_lin_acc(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, a, 1)
+  ob_lin_acc(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, b, f)
+  return row
+}
+
+# D-M21: products of forms. A form is a polynomial whose monomials are atoms of the kernel: a monomial of two
+# symbols is a symbol of its own (kind 4, one per pair). ob_try_addt is ob_lin_addt that reports a full row (1)
+# instead of refusing the program; the caller then takes the opaque value (no fact, always sound).
+fn ob_try_addt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, row: i64, sym: i64, c: i64) -> i64 {
+  if c == 0 {
+    return 0
+  }
+  let b = defs::OB_LIN + row * 32
+  let n = r_ob[b]
+  var k = 0
+  loop {
+    break if !(k < n)
+    if r_ob[b + 2 + 2 * k] == sym {
+      ob_lin_addt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, sym, c)
+      return 0
+    }
+    k = k + 1
+  }
+  if n < OB_TERMS {
+    ob_lin_addt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, sym, c)
+    return 0
+  }
+  return 1
+}
+
+# ob_try_acc(row, src, f): row += f * src; 1 when a term does not fit (row may be partly filled: the caller drops it)
+fn ob_try_acc(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, row: i64, src: i64, f: i64) -> i64 {
+  let sb = defs::OB_LIN + src * 32
+  let n = r_ob[sb]
+  var k = 0
+  loop {
+    break if !(k < n)
+    if ob_try_addt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, r_ob[sb + 2 + 2 * k], f * r_ob[sb + 3 + 2 * k]) == 1 {
+      return 1
+    }
+    k = k + 1
+  }
+  let rb = defs::OB_LIN + row * 32
+  r_ob[rb + 1] = r_ob[rb + 1] + f * r_ob[sb + 1]
+  return 0
+}
+
+fn ob_sum_try(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, f: i64) -> i64 {
+  if a < 0 || b < 0 {
+    return -1
+  }
+  let row = ob_lin_new(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  if ob_try_acc(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, a, 1) == 1 || ob_try_acc(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, b, f) == 1 {
+    return -1
+  }
+  return row
+}
+
+# ob_at_out(at): the position of a token in the obligation's `at` line (file name, line, column)
+fn ob_at_out(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, at: i64) -> i64 {
+  base::putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at)
+  return 0
+}
+
+# ob_tag_out(t): the tag word of a source tag (D-M17), with its space
+fn ob_tag_out(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, t: i64) -> i64 {
+  if t == 1 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_TAG_REQ.off", "K_TAG_REQ.len")
+  } else if t == 2 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_TAG_INV.off", "K_TAG_INV.len")
+  } else if t == 3 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_TAG_GUARD.off", "K_TAG_GUARD.len")
+  } else if t == 4 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_TAG_SSA.off", "K_TAG_SSA.len")
+  } else if t == 6 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_TAG_ENS.off", "K_TAG_ENS.len")
+  } else if t == defs::T_GHLAW {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_GH_TAG.off", "K_GH_TAG.len")
+  } else {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_TAG_CELL.off", "K_TAG_CELL.len")
+  }
+  return 0
+}
+
+# ob_fact(row): push a hypothesis row >= 0 on the fact stack, with the source tag set in G_OBTAG (D-M17)
+fn ob_fact(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, row: i64) -> i64 {
+  let f = r_globals[defs::G_OBNF]
+  if !(f < defs::OB_FACT_MAX) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_OB_E7.off", "K_OB_E7.len")
+  }
+  let tg = r_globals[defs::G_OBTAG]
+  if tg == 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_OB_E10.off", "K_OB_E10.len")
+  }
+  r_ob[defs::OB_FACT + f] = row
+  r_ob[defs::OB_FTAG + f] = tg
+  r_globals[defs::G_OBNF] = f + 1
+  return 0
+}
+
+# ob_lin_same(a, b): two rows hold the same terms in the same order and the same constant (a sufficient test:
+# a different order is treated as different, which only drops a fact)
+# D-P55 (run 26): the terms of a row are in the order they were added (ob_lin_addt), so two rows of the same linear form may
+# list their names in different orders: each term of a is looked up in b (a row has no repeated name)
+fn ob_lin_same(r_ob: arena i64, a: i64, b: i64) -> i64 {
+  let n = r_ob[defs::OB_LIN + a * 32]
+  if !(n == r_ob[defs::OB_LIN + b * 32]) {
+    return 0
+  }
+  if !(r_ob[defs::OB_LIN + a * 32 + 1] == r_ob[defs::OB_LIN + b * 32 + 1]) {
+    return 0
+  }
+  var k = 0
+  loop {
+    break if !(k < n)
+    var j = 0
+    var found = 0
+    loop {
+      break if !(j < n)
+      if r_ob[defs::OB_LIN + a * 32 + 2 + 2 * k] == r_ob[defs::OB_LIN + b * 32 + 2 + 2 * j] {
+        if !(r_ob[defs::OB_LIN + a * 32 + 3 + 2 * k] == r_ob[defs::OB_LIN + b * 32 + 3 + 2 * j]) {
+          return 0
+        }
+        found = 1
+        break
+      }
+      j = j + 1
+    }
+    if found == 0 {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# ob_print_lin(row): the canonical text of a form: terms sorted by name, constant last, 0 when empty
+fn ob_print_lin(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, row: i64) -> i64 {
+  let b = defs::OB_LIN + row * 32
+  let n = r_ob[b]
+  var i = 0
+  loop {
+    break if !(i < n)
+    r_ob[defs::OB_TMP + 128 + 2 * i] = r_ob[b + 2 + 2 * i]
+    r_ob[defs::OB_TMP + 129 + 2 * i] = r_ob[b + 3 + 2 * i]
+    i = i + 1
+  }
+  var x = 1
+  loop {
+    break if !(x < n)
+    var y = x
+    loop {
+      break if !(0 < y)
+      if ob_name_less(r_ob, r_nm, r_ob[defs::OB_TMP + 128 + 2 * y], r_ob[defs::OB_TMP + 128 + 2 * (y - 1)]) == 0 {
+        break
+      }
+      let ts = r_ob[defs::OB_TMP + 128 + 2 * y]
+      let tc = r_ob[defs::OB_TMP + 129 + 2 * y]
+      r_ob[defs::OB_TMP + 128 + 2 * y] = r_ob[defs::OB_TMP + 128 + 2 * (y - 1)]
+      r_ob[defs::OB_TMP + 129 + 2 * y] = r_ob[defs::OB_TMP + 129 + 2 * (y - 1)]
+      r_ob[defs::OB_TMP + 128 + 2 * (y - 1)] = ts
+      r_ob[defs::OB_TMP + 129 + 2 * (y - 1)] = tc
+      y = y - 1
+    }
+    x = x + 1
+  }
+  var first = 1
+  i = 0
+  loop {
+    break if !(i < n)
+    if first == 0 {
+      base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+    }
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, r_ob[defs::OB_TMP + 129 + 2 * i])
+    base::putc(r_hdr, r_body, r_globals, r_text, r_ob, 42)
+    let sym = r_ob[defs::OB_TMP + 128 + 2 * i]
+    let off = r_ob[defs::OB_SYM + (sym << 2) + 1]
+    let len = r_ob[defs::OB_SYM + (sym << 2) + 2]
+    var j = 0
+    loop {
+      break if !(j < len)
+      base::putc(r_hdr, r_body, r_globals, r_text, r_ob, i64(r_nm[off + j]))
+      j = j + 1
+    }
+    first = 0
+    i = i + 1
+  }
+  let c = r_ob[b + 1]
+  if c != 0 {
+    if first == 0 {
+      base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+    }
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, c)
+    first = 0
+  }
+  if first == 1 {
+    base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_ZERO)
+  }
+  return 0
+}
+
+# ob_mask_ok(mk, m): the sum of the tightened atoms selected by bit j of mk (j < m) has no variable and a
+# negative constant
+fn ob_mask_ok(r_ob: arena i64, mk: i64, m: i64, base: i64) -> i64 {
+  # base < 2: every digit is 0, so the sum is empty and the constant is 0, which is no certificate
+  if base < 2 {
+    return 0
+  }
+  var nt = 0
+  var cst = 0
+  var j = 0
+  # the digits in turn (the same as ob_digit(mk, j, base), without a division loop of j steps for each digit)
+  var rest = mk
+  loop {
+    break if !(j < m)
+    let d = rest % base
+    rest = rest / base
+    if d != 0 {
+      let rw = r_ob[defs::OB_TMP + 160 + j]
+      let b = defs::OB_LIN + rw * 32
+      let n = r_ob[b]
+      cst = cst + d * r_ob[b + 1]
+      var k = 0
+      loop {
+        break if !(k < n)
+        let s = r_ob[b + 2 + 2 * k]
+        let c = r_ob[b + 3 + 2 * k]
+        var q = 0
+        var found = 0
+        loop {
+          break if !(q < nt)
+          if r_ob[defs::OB_TMP + 2 * q] == s {
+            r_ob[defs::OB_TMP + 2 * q + 1] = r_ob[defs::OB_TMP + 2 * q + 1] + c * d
+            found = 1
+            break
+          }
+          q = q + 1
+        }
+        if found == 0 {
+          if 64 <= nt {
+            return 0
+          }
+          r_ob[defs::OB_TMP + 2 * nt] = s
+          r_ob[defs::OB_TMP + 2 * nt + 1] = c * d
+          nt = nt + 1
+        }
+        k = k + 1
+      }
+    }
+    j = j + 1
+  }
+  var q2 = 0
+  loop {
+    break if !(q2 < nt)
+    if !(r_ob[defs::OB_TMP + 2 * q2 + 1] == 0) {
+      return 0
+    }
+    q2 = q2 + 1
+  }
+  if cst < 0 {
+    return 1
+  }
+  return 0
+}
+
+# ob_fact_at(j, h0): the fact index of the j-th hypothesis of the next certificate
+fn ob_fact_at(r_globals: arena i64, r_ob: arena i64, j: i64, h0: i64) -> i64 {
+  if r_globals[defs::G_OBSELM] == 1 {
+    return r_ob[defs::OB_SEL + j]
+  }
+  return h0 + j
+}
+
+# D-P21 (G11, run 11): the coefficients of R1 by a rational simplex, in the generator only (the kernel is unchanged).
+# When no certificate has coefficients in the sets of ob_cert, ob_lp looks for lambda >= 0 over the m rows with
+# sum_j lambda_j * row_j having no symbol and a negative constant. It solves the feasibility problem
+#   A lambda = 0 (one equation per symbol) and -sum_j c_j lambda_j - t = 1, with lambda, t >= 0,
+# by phase 1 of the simplex (Bland's rule) on an integer tableau: a pivot multiplies the other rows by the pivot element
+# (> 0) and divides each row by the gcd of its entries, so the entries stay integers. The basic solution is rational;
+# its lcm-scaled integers satisfy A lambda = 0 exactly and have a constant <= -D < 0. ob_coef_ok checks the integers
+# again, so a fault here makes the search fail, never a wrong certificate. Limits (the search gives up): 64 symbols,
+# 14 rows, tableau entries up to 2^30, coefficients up to 2^24 (the IR bound, D-M2).
+fn ob_gcd(a: i64, b: i64) -> i64 {
+  var x = a
+  var y = b
+  if x < 0 {
+    x = 0 - x
+  }
+  if y < 0 {
+    y = 0 - y
+  }
+  loop {
+    break if !(0 < y)
+    let t = x % y
+    x = y
+    y = t
+  }
+  return x
+}
+
+# ob_lp_pivot(r, e, nr): pivot the tableau on row r and column e (the entry is > 0); nr rows, the objective row last
+fn ob_lp_pivot(r_globals: arena i64, r_ob: arena i64, r: i64, e: i64, nr: i64) -> i64 {
+  let p = r_ob[OB_LP + r * 96 + e]
+  var i = 0
+  loop {
+    break if !(i < nr)
+    if i != r {
+      let a = r_ob[OB_LP + i * 96 + e]
+      if a != 0 {
+        var g = 0
+        var k = 0
+        loop {
+          break if !(k < 96)
+          let v = p * r_ob[OB_LP + i * 96 + k] - a * r_ob[OB_LP + r * 96 + k]
+          r_ob[OB_LP + i * 96 + k] = v
+          g = ob_gcd(g, v)
+          k = k + 1
+        }
+        if 1 < g {
+          k = 0
+          loop {
+            break if !(k < 96)
+            r_ob[OB_LP + i * 96 + k] = r_ob[OB_LP + i * 96 + k] / g
+            k = k + 1
+          }
+        }
+        k = 0
+        loop {
+          break if !(k < 96)
+          let v2 = r_ob[OB_LP + i * 96 + k]
+          # D-P23 (run 12): the guard is 2^31 - 1, so a product p * entry (both at most the guard) is below 2^62 and
+          # p * x - a * y below 2^63: no overflow in the next pivot. The guard only makes the search give up.
+          if 2147483647 < v2 || v2 < 0 - 2147483647 {
+            r_globals[G_LPOV] = 1
+            return 0
+          }
+          k = k + 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# ob_coef_ok(m): the coefficients of OB_COEF (m rows) give a contradiction: no symbol, constant < 0, each |d| <= 2^24
+fn ob_coef_ok(r_ob: arena i64, m: i64) -> i64 {
+  var nt = 0
+  var cst = 0
+  var j = 0
+  loop {
+    break if !(j < m)
+    let d = r_ob[defs::OB_COEF + j]
+    if d < 0 - 16777216 || 16777216 < d {
+      return 0
+    }
+    if d != 0 {
+      let row = r_ob[defs::OB_TMP + 160 + j]
+      let b = defs::OB_LIN + row * 32
+      let n = r_ob[b]
+      cst = cst + d * r_ob[b + 1]
+      var k = 0
+      loop {
+        break if !(k < n)
+        let s = r_ob[b + 2 + 2 * k]
+        let c = r_ob[b + 3 + 2 * k]
+        var q = 0
+        var found = 0
+        loop {
+          break if !(q < nt)
+          if r_ob[defs::OB_TMP + 2 * q] == s {
+            r_ob[defs::OB_TMP + 2 * q + 1] = r_ob[defs::OB_TMP + 2 * q + 1] + c * d
+            found = 1
+            break
+          }
+          q = q + 1
+        }
+        if found == 0 {
+          if 64 <= nt {
+            return 0
+          }
+          r_ob[defs::OB_TMP + 2 * nt] = s
+          r_ob[defs::OB_TMP + 2 * nt + 1] = c * d
+          nt = nt + 1
+        }
+        k = k + 1
+      }
+    }
+    j = j + 1
+  }
+  var q2 = 0
+  loop {
+    break if !(q2 < nt)
+    if !(r_ob[defs::OB_TMP + 2 * q2 + 1] == 0) {
+      return 0
+    }
+    q2 = q2 + 1
+  }
+  if cst < 0 {
+    return 1
+  }
+  return 0
+}
+
+# ob_lp(m): ob_lp_at, again with the constants divided by 2^6 and by 2^12 when a number was over a limit (G_LPOV): an entry of the
+# tableau, or (O1) for a case of a disjunction (G_DJX) a denominator or a coefficient of the solution, as for a bound 2^24 with
+# more than 13 facts. For every other goal that second test is left as it was: it would only prove more bounds.
+# Dividing the constants loses the last units, so a goal that holds with nothing to spare (2048 rounds of a loop that steps by 4096
+# below 2^23) is still not shown: then the last row (the negated goal) is multiplied by its factor of ob_lp_factor, which keeps the entries small.
+fn ob_lp(r_globals: arena i64, r_ob: arena i64, m: i64) -> i64 {
+  var sc = 0
+  loop {
+    r_globals[defs::G_LPSC] = sc
+    r_globals[G_LPOV] = 0
+    let ok = ob_lp_at(r_globals, r_ob, m)
+    r_globals[defs::G_LPSC] = 0
+    if ok == 1 {
+      return 1
+    }
+    if r_globals[G_LPOV] == 0 && sc == 0 {
+      return 0
+    }
+    break if r_globals[G_LPOV] == 0 || sc == 12
+    sc = sc + 6
+  }
+  let f = ob_lp_factor(r_ob, m)
+  if f == 1 {
+    return 0
+  }
+  r_globals[G_LPGC] = f
+  let ok = ob_lp_at(r_globals, r_ob, m)
+  r_globals[G_LPGC] = 0
+  return ok
+}
+
+# ob_lp_factor(m): the largest f > 1, a coefficient of a symbol of the last of the m rows in another row, over the one it has in the last row
+# when that divides it, such that f times the constant of the last row is at most 2^30; 1: none
+fn ob_lp_factor(r_ob: arena i64, m: i64) -> i64 {
+  let g = defs::OB_LIN + r_ob[defs::OB_TMP + 160 + m - 1] * 32
+  var cst = r_ob[g + 1]
+  if cst < 0 {
+    cst = 0 - cst
+  }
+  var f = 1
+  var k = 0
+  loop {
+    break if !(k < r_ob[g])
+    let own = r_ob[g + 3 + 2 * k]
+    var j = 0
+    loop {
+      break if !(j < m - 1)
+      let b = defs::OB_LIN + r_ob[defs::OB_TMP + 160 + j] * 32
+      var i = 0
+      loop {
+        break if !(i < r_ob[b])
+        if r_ob[b + 2 + 2 * i] == r_ob[g + 2 + 2 * k] {
+          var c = r_ob[b + 3 + 2 * i]
+          if c < 0 {
+            c = 0 - c
+          }
+          if own < 0 {
+            c = 0 - c
+          }
+          if own != 0 && c % own == 0 && f < c / own && c / own <= 16777216 && cst * (c / own) <= 1073741824 {
+            f = c / own
+          }
+        }
+        i = i + 1
+      }
+      j = j + 1
+    }
+    k = k + 1
+  }
+  return f
+}
+
+# ob_lp_at(m): the simplex of D-P21 over the m tightened rows at OB_TMP + 160 (ob_cert). Returns 1 and writes OB_COEF.
+fn ob_lp_at(r_globals: arena i64, r_ob: arena i64, m: i64) -> i64 {
+  let gc = r_globals[G_LPGC]
+  var ns = 0
+  var j = 0
+  loop {
+    break if !(j < m)
+    let row = r_ob[defs::OB_TMP + 160 + j]
+    let b = defs::OB_LIN + row * 32
+    let n = r_ob[b]
+    var k = 0
+    loop {
+      break if !(k < n)
+      let s = r_ob[b + 2 + 2 * k]
+      var q = 0
+      var f = 0
+      loop {
+        break if !(q < ns)
+        if r_ob[OB_LPS + q] == s {
+          f = 1
+          break
+        }
+        q = q + 1
+      }
+      if f == 0 {
+        if 64 <= ns {
+          return 0
+        }
+        r_ob[OB_LPS + ns] = s
+        ns = ns + 1
+      }
+      k = k + 1
+    }
+    j = j + 1
+  }
+  # rows 0..ns-1: one per symbol (rhs 0); row ns: the constant row (rhs 1). Columns: lambda (0..m-1), t (m), the
+  # artificial of row i (m + 1 + i). The objective row is row nr = ns + 1; the rhs is column 95.
+  let nr = ns + 1
+  let ro = nr
+  var i = 0
+  loop {
+    break if !(i < nr + 1)
+    var k = 0
+    loop {
+      break if !(k < 96)
+      r_ob[OB_LP + i * 96 + k] = 0
+      k = k + 1
+    }
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < ns)
+    var jj = 0
+    loop {
+      break if !(jj < m)
+      let row = r_ob[defs::OB_TMP + 160 + jj]
+      let b = defs::OB_LIN + row * 32
+      let n = r_ob[b]
+      var k = 0
+      loop {
+        break if !(k < n)
+        if r_ob[b + 2 + 2 * k] == r_ob[OB_LPS + i] {
+          r_ob[OB_LP + i * 96 + jj] = r_ob[b + 3 + 2 * k]
+          if gc != 0 && jj == m - 1 {
+            r_ob[OB_LP + i * 96 + jj] = gc * r_ob[b + 3 + 2 * k]
+          }
+        }
+        k = k + 1
+      }
+      jj = jj + 1
+    }
+    if gc != 0 {
+      # the right side of this row is 0: it may be divided by the common factor of its entries
+      var cf = 0
+      jj = 0
+      loop {
+        break if !(jj < m)
+        cf = ob_gcd(cf, r_ob[OB_LP + i * 96 + jj])
+        jj = jj + 1
+      }
+      jj = 0
+      loop {
+        break if !(jj < m) || cf < 2
+        r_ob[OB_LP + i * 96 + jj] = r_ob[OB_LP + i * 96 + jj] / cf
+        jj = jj + 1
+      }
+    }
+    r_ob[OB_LP + i * 96 + m + 1 + i] = 1
+    r_ob[OB_LPB + i] = m + 1 + i
+    i = i + 1
+  }
+  var jc = 0
+  loop {
+    break if !(jc < m)
+    let row = r_ob[defs::OB_TMP + 160 + jc]
+    r_ob[OB_LP + ns * 96 + jc] = (0 - r_ob[defs::OB_LIN + row * 32 + 1]) >>s r_globals[defs::G_LPSC]
+    if gc != 0 && jc == m - 1 {
+      r_ob[OB_LP + ns * 96 + jc] = gc * r_ob[OB_LP + ns * 96 + jc]
+    }
+    jc = jc + 1
+  }
+  r_ob[OB_LP + ns * 96 + m] = 0 - 1
+  r_ob[OB_LP + ns * 96 + m + 1 + ns] = 1
+  r_ob[OB_LP + ns * 96 + 95] = 1
+  r_ob[OB_LPB + ns] = m + 1 + ns
+  # phase 1 objective: minimise the sum of the artificials. Its reduced costs are -(column sums), its rhs -1.
+  var kk = 0
+  loop {
+    break if !(kk < m + 1)
+    var s = 0
+    var ii = 0
+    loop {
+      break if !(ii < nr)
+      s = s + r_ob[OB_LP + ii * 96 + kk]
+      ii = ii + 1
+    }
+    r_ob[OB_LP + ro * 96 + kk] = 0 - s
+    kk = kk + 1
+  }
+  r_ob[OB_LP + ro * 96 + 95] = 0 - 1
+  var it = 0
+  loop {
+    break if !(it < 1000)
+    var e = -1
+    var jj2 = 0
+    loop {
+      break if !(jj2 < m + 1)
+      if r_ob[OB_LP + ro * 96 + jj2] < 0 {
+        e = jj2
+        break
+      }
+      jj2 = jj2 + 1
+    }
+    break if e < 0
+    var r = -1
+    var ii2 = 0
+    loop {
+      break if !(ii2 < nr)
+      let a = r_ob[OB_LP + ii2 * 96 + e]
+      if 0 < a {
+        if r < 0 {
+          r = ii2
+        } else {
+          let lhs = r_ob[OB_LP + ii2 * 96 + 95] * r_ob[OB_LP + r * 96 + e]
+          let rhs = r_ob[OB_LP + r * 96 + 95] * a
+          if lhs < rhs {
+            r = ii2
+          }
+          if lhs == rhs {
+            if r_ob[OB_LPB + ii2] < r_ob[OB_LPB + r] {
+              r = ii2
+            }
+          }
+        }
+      }
+      ii2 = ii2 + 1
+    }
+    if r < 0 {
+      return 0
+    }
+    if ob_lp_pivot(r_globals, r_ob, r, e, nr + 1) == 0 {
+      return 0
+    }
+    r_ob[OB_LPB + r] = e
+    it = it + 1
+  }
+  # feasible when the objective value is 0 (all artificials are 0)
+  if !(r_ob[OB_LP + ro * 96 + 95] == 0) {
+    if it < 1000 && r_globals[defs::G_LPSC] == 0 {
+      r_globals[defs::G_LPIN] = 1
+    }
+    return 0
+  }
+  # the basic lambdas: value rhs / pivot. Scale by the lcm of the pivots: integers.
+  var den = 1
+  var ii3 = 0
+  loop {
+    break if !(ii3 < nr)
+    let b3 = r_ob[OB_LPB + ii3]
+    if b3 < m {
+      let a3 = r_ob[OB_LP + ii3 * 96 + b3]
+      let v3 = r_ob[OB_LP + ii3 * 96 + 95]
+      if a3 <= 0 {
+        return 0
+      }
+      if v3 < 0 {
+        return 0
+      }
+      # the value rhs / pivot in lowest terms: its denominator d3
+      let d3 = a3 / ob_gcd(v3, a3)
+      if 4194304 < d3 {
+        r_globals[G_LPOV] = i64(r_ob[defs::G_DJX] != 0)
+        return 0
+      }
+      den = den / ob_gcd(den, d3) * d3
+      if 1099511627776 < den {
+        r_globals[G_LPOV] = i64(r_ob[defs::G_DJX] != 0)
+        return 0
+      }
+    }
+    ii3 = ii3 + 1
+  }
+  var jz = 0
+  loop {
+    break if !(jz < m)
+    r_ob[defs::OB_COEF + jz] = 0
+    jz = jz + 1
+  }
+  ii3 = 0
+  loop {
+    break if !(ii3 < nr)
+    let b4 = r_ob[OB_LPB + ii3]
+    if b4 < m {
+      let a4 = r_ob[OB_LP + ii3 * 96 + b4]
+      let v4 = r_ob[OB_LP + ii3 * 96 + 95]
+      let g4 = ob_gcd(v4, a4)
+      let nu4 = v4 / g4
+      let mu4 = den / (a4 / g4)
+      if 16777216 < nu4 || 16777216 < mu4 {
+        r_globals[G_LPOV] = i64(r_ob[defs::G_DJX] != 0)
+        return 0
+      }
+      r_ob[defs::OB_COEF + b4] = nu4 * mu4
+      if gc != 0 && b4 == m - 1 {
+        r_ob[defs::OB_COEF + b4] = gc * nu4 * mu4
+      }
+    }
+    ii3 = ii3 + 1
+  }
+  if ob_coef_ok(r_ob, m) == 0 {
+    return 0
+  }
+  return 1
+}
+
+# ob_digit(code, j, base): digit j of code in base (base 2: bit j, the coefficient of a 0/1 certificate)
+fn ob_digit(code: i64, j: i64, base: i64) -> i64 {
+  if base < 2 {
+    return 0
+  }
+  var c = code
+  var k = 0
+  loop {
+    break if !(k < j)
+    c = c / base
+    k = k + 1
+  }
+  return c % base
+}
+
+# ob_sym_out(sym): the name of a symbol, as printed in the IR
+fn ob_sym_out(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, sym: i64) -> i64 {
+  let off = r_ob[defs::OB_SYM + (sym << 2) + 1]
+  let len = r_ob[defs::OB_SYM + (sym << 2) + 2]
+  var i = 0
+  loop {
+    break if !(i < len)
+    base::putc(r_hdr, r_body, r_globals, r_text, r_ob, i64(r_nm[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn ob_sq_hyp(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, tag: i64, row: i64) -> i64 {
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_HYP.off", "K_OB_HYP.len")
+  ob_tag_out(r_hdr, r_body, r_globals, r_text, r_ob, tag)
+  ob_print_lin(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, row)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+fn ob_sq_goal(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, row: i64) -> i64 {
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_OB_GOAL.off", "K_OB_GOAL.len")
+  ob_print_lin(r_hdr, r_body, r_globals, r_text, r_ob, r_nm, row)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}

@@ -1,0 +1,1255 @@
+# rux/am/dirs.rux: the directives, arenas and const data of the assembler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use zig.ascii
+use rul.opcode
+use am.defs
+use am.base
+use am.expr
+use am.flt
+use am.ops
+
+const NS_CAP = 10
+const NS_ELEM = 13
+const NS_LKIND = 21
+const K_CONST = 5
+const K_CONSTI64 = 6
+const K_A = 7
+
+data d0 {
+K_E_LIMIT = "input too large"
+K_E_NODES = "too many nodes"
+K_E_DUP = "duplicate name: "
+K_E_IDENT = "bad identifier: "
+K_E_RESERVED = "reserved name: "
+K_E_OUTPUT = "missing output node symbol or index"
+K_E_LINK = "bad link directive"
+K_E_ELEM = "bad element type: "
+K_CH_CAP = "cap"
+K_CH_KIND = "kind"
+K_CH_MAX = "max"
+K_CH_I64 = "i64"
+K_CH_SCALAR = "scalar"
+K_AR_LEN = "len"
+K_AR_LANE = "lane"
+K_AR_MUT = "mut"
+K_AR_ALIGN = "align"
+K_AR_VER = "ver"
+K_TRUE = "true"
+K_FALSE = "false"
+K_ONE = "1"
+K_ZERO = "0"
+K_DOTOFF = ".off"
+K_DOTLEN = ".len"
+K_DOTSIZE = ".SIZE"
+K_FGW = "fg"
+K_POLW = "pol"
+K_L2 = "unexpected trailing token '"
+K_L45 = "unknown node attribute '"
+K_L46 = "unknown type lane '"
+K_L47 = "cannot mix positional operands with keyed operand attributes"
+K_L48 = "ConstF64 requires const=<f64>"
+K_L49 = "ConstI64 requires const_i64=<i64>"
+K_L74 = "invalid const identifier '"
+K_L75 = "const name '"
+K_L76 = "' is a reserved keyword or literal"
+K_L77 = "duplicate const symbol '"
+K_L78 = "const directive requires '=' (expected 'const <NAME> = <expr>')"
+K_L79 = "const '"
+K_L80 = "' requires a constant expression"
+K_L81 = "expected key=value in default directive, got '"
+K_L82 = "unknown default attribute '"
+K_L83 = "' (expected fg= or pol=)"
+K_L84 = "default directive requires at least one of fg=<u8> or pol=<policy>"
+K_L85 = "local directive requires '=' (expected 'local %name = <slot>')"
+K_L86 = "local alias must start with '%', got '"
+K_L87 = "invalid local alias identifier '"
+K_L88 = "duplicate local alias '"
+K_L89 = "' in current function scope"
+K_L90 = "local alias '"
+K_L91 = "' requires a slot index 0..63"
+K_L92 = "missing capability mask value"
+K_L93 = "invalid capability mask: "
+K_L94 = "export"
+K_L95 = "import"
+K_L96 = " requires kind ('func', 'region', or 'chan')"
+K_L97 = "invalid "
+K_L98 = " kind '"
+K_L99 = "' (expected 'func', 'region', or 'chan')"
+K_L100 = " requires symbol name"
+K_L101 = " symbol name '"
+K_L102 = "' (expected 1..=128 ASCII chars in [A-Za-z0-9_.:/-])"
+K_L103 = " '"
+K_L104 = "' requires local id"
+K_L105 = " local id '"
+K_L106 = "' in "
+K_L107 = " directive"
+K_L108 = "invalid arena len '"
+K_L109 = "invalid arena alignment '"
+K_L110 = "invalid arena initial version '"
+K_L111 = "missing arena id"
+K_L112 = "expected key=value in arena directive, got '"
+K_L113 = "invalid arena mutability '"
+K_L114 = "unknown arena attribute '"
+K_L115 = "arena directive requires len=<u32>"
+K_L116 = "chan directive requires <slot>"
+K_L117 = "invalid chan slot '"
+K_L118 = "expected key=value in chan directive, got '"
+K_L119 = "I64"
+K_L120 = "scalar:i64"
+K_L121 = "region:"
+K_L121A = "arena:"
+K_L122A = "Arena:"
+K_L122 = "Region:"
+K_L123 = "invalid chan kind '"
+K_L124 = "' (expected 'i64' or 'region:<f64|i64|mask|u8>')"
+K_L125 = "unknown chan attribute '"
+K_L126 = "chan directive requires cap=<1..65536>"
+K_L127 = "chan directive requires kind=<i64|region:<f64|i64|mask|u8>>"
+K_L128 = "region chan directive requires max=<bound_hi>"
+K_L251 = "' evaluated to "
+K_L252 = ", outside 0..=u32::MAX"
+K_L253 = "bound_lo"
+K_L254 = "slot"
+K_L255 = "chan capacity"
+K_L256 = "chan max_len"
+K_L257 = "local slot"
+K_L258 = "bound_hi"
+K_L259 = "unknown element type '"
+K_L260 = "unknown region element type '"
+}
+
+# node_body(ls, le, op, tb): assemble one node of opcode `op` whose operands start at token
+# `tb`, labelled [ls, le) (ls < 0: no label); returns its relative index
+fn node_body(r_src: arena u8, r_globals: arena i64, r_nodes: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, r_errmsg: arena u8, r_funsigs: arena i64, r_bignum: arena i64, r_srcline: arena i64, ls: i64, le: i64, op: i64, p3: i64) -> i64 {
+  var lane = 0
+  var t = 0
+  var nt = 0
+  var info = 0
+  var fg = 0
+  var pol = 0
+  var proof = 0
+  var tok = 0
+  var hasc = 0
+  var cval = 0
+  var keyed = 0
+  var npos = 0
+  var s = 0
+  var e = 0
+  var p = 0
+  var k = 0
+  var ina = 0
+  var sch = 0
+  var w0 = 0
+  info = expr::opinfo(op)
+  lane = "0x21"
+  if 0 < (info & 64) {
+    lane = "0x31"
+  }
+  if 0 < (info & 128) {
+    lane = "0x11"
+  }
+  t = p3
+  let xl = ops::lane_scan(r_src, r_globals, r_strpool, r_symtab, r_toks, op, t)
+  let hasl = 0 < xl
+  if hasl {
+    lane = xl
+    t = t + 1
+  }
+  r_globals[defs::G_LASTLANE] = lane
+  let isc = op == opcode::CALL
+  if isc || (op == opcode::TASKSPAWN) {
+    let r = ops::call_paren(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, r_srcline, ls, le, op, lane | (t << 8))
+    if (-1) < r {
+      return r
+    }
+  }
+  fg = r_globals[defs::G_DFG]
+  pol = r_globals[defs::G_DPOL]
+  proof = 0
+  tok = -1
+  hasc = 0
+  cval = 0
+  keyed = 0
+  npos = 0
+  expr::clear_ops(r_globals)
+  nt = r_globals[defs::G_NT]
+  loop {
+    break if !(t < nt)
+    s = base::ts(r_toks, t)
+    e = base::te(r_toks, t)
+    p = base::find_ch(r_src, s, e, 61)
+    if p < 0 {
+      if npos < 8 {
+        let ix184_1 = defs::G_POSL + npos
+        if ix184_1 < 0 || !(ix184_1 < len(r_globals)) {
+          base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+          sys_exit(1)
+        }
+        r_globals[ix184_1] = t
+      }
+      npos = npos + 1
+    } else {
+      k = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_KEY, s, p)
+      if r_globals[defs::G_OK] == 0 {
+        base::fq(r_src, r_globals, r_errmsg, "K_L45.off", "K_L45.len", s, p)
+      }
+      let vs = p + 1
+      if k == defs::K_FG {
+        fg = expr::u8v(r_src, r_globals, r_errmsg, vs, e, 0)
+      }
+      if k == defs::K_POL {
+        pol = expr::polv(r_src, r_globals, r_strpool, r_symtab, r_errmsg, vs, e)
+      }
+      if k == defs::K_PROOF {
+        proof = expr::u8v(r_src, r_globals, r_errmsg, vs, e, 1)
+      }
+      if k == defs::K_TOK {
+        tok = expr::tokv(r_src, r_globals, r_errmsg, vs, e)
+      }
+      if k == "K_CONST" {
+        if op == opcode::CONSTI64 {
+          cval = expr::i64v(r_src, r_globals, r_strpool, r_symtab, r_errmsg, vs, e)
+        } else {
+          cval = flt::f64v(r_src, r_globals, r_errmsg, r_bignum, vs, e)
+        }
+        hasc = 1
+        keyed = 1
+      }
+      if k == "K_CONSTI64" {
+        cval = expr::i64v(r_src, r_globals, r_strpool, r_symtab, r_errmsg, vs, e)
+        hasc = 1
+        keyed = 1
+      }
+      if "K_CONSTI64" < k {
+        expr::op_set(r_globals, k - "K_A", 2, vs, e)
+        keyed = 1
+      }
+    }
+    t = t + 1
+  }
+  if 0 < npos {
+    if keyed == 1 {
+      let one = npos == 1
+      if one && (!hasl) {
+        let tb = r_globals[defs::G_POSL]
+        let sb = base::ts(r_toks, tb)
+        base::fq(r_src, r_globals, r_errmsg, "K_L46.off", "K_L46.len", sb, base::te(r_toks, tb))
+      }
+      base::fail(r_globals, r_errmsg, "K_L47.off", "K_L47.len")
+    }
+    ops::map_pos(r_globals, r_toks, r_errmsg, op, npos, info)
+    if op == opcode::CONSTI64 {
+      let t0 = r_globals[defs::G_POSL]
+      let s0 = base::ts(r_toks, t0)
+      cval = expr::i64v(r_src, r_globals, r_strpool, r_symtab, r_errmsg, s0, base::te(r_toks, t0))
+      hasc = 1
+    }
+    if op == opcode::CONSTF64 {
+      let tf = r_globals[defs::G_POSL]
+      let sf = base::ts(r_toks, tf)
+      cval = flt::f64v(r_src, r_globals, r_errmsg, r_bignum, sf, base::te(r_toks, tf))
+      hasc = 1
+    }
+  }
+  sch = expr::sched(fg, pol)
+  let cf = op == opcode::CONSTF64
+  if cf || (op == opcode::CONSTI64) {
+    if hasc == 0 {
+      if cf {
+        base::fail(r_globals, r_errmsg, "K_L48.off", "K_L48.len")
+      }
+      base::fail(r_globals, r_errmsg, "K_L49.off", "K_L49.len")
+    }
+    if tok < 0 {
+      tok = 0
+    }
+    w0 = expr::word0(op, lane, sch, proof | (tok << 8))
+    return expr::push_node(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_funsigs, r_srcline, ls, le, w0, cval)
+  }
+  ina = ops::resolve(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_srcline, op, expr::opclass(op), proof)
+  let inb = r_globals[defs::G_INB]
+  if tok < 0 {
+    tok = ops::dtok(op, ina)
+  }
+  w0 = expr::word0(op, lane, sch, proof | (tok << 8))
+  return expr::push_node(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_errmsg, r_funsigs, r_srcline, ls, le, w0, expr::ab(ina, inb))
+}
+
+# req(k): operand `k` must be present
+fn req(r_globals: arena i64, r_errmsg: arena u8, k: i64) -> i64 {
+  expr::need_op(r_globals, r_errmsg, k)
+  return 0
+}
+
+# tok_is(t, off, len): 1 when token `t` equals the constant bytes
+fn tok_is(r_src: arena u8, r_toks: arena i64, t: i64, off: i64, len: i64) -> i64 {
+  let s = base::ts(r_toks, t)
+  return base::seq(r_src, s, base::te(r_toks, t), off, len)
+}
+
+# sfx_key(s, e, off, len): stage source name [s, e) followed by constant bytes; returns the pool
+# offset (the key is (e - s) + len bytes long)
+fn sfx_key(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, s: i64, e: i64, off: i64, len: i64) -> i64 {
+  var k = 0
+  var n = 0
+  var i = 0
+  k = base::stage(r_src, r_globals, r_strpool, s, e)
+  n = e - s
+  i = 0
+  loop {
+    break if i == len
+    let c = base::cd(off + i)
+    base::str_set(r_strpool, (k + n) + i, c)
+    i = i + 1
+  }
+  return k
+}
+
+# has_sfx(s, e, off, len): 1 when const NAME<suffix> exists
+fn has_sfx(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, s: i64, e: i64, off: i64, len: i64) -> i64 {
+  let k = sfx_key(r_src, r_globals, r_strpool, s, e, off, len)
+  base::ht_get(r_globals, r_strpool, r_symtab, defs::NS_CONST, k, (e - s) + len)
+  return r_globals[defs::G_OK]
+}
+
+# put_sfx(s, e, off, len): define const NAME<suffix> = G_V2
+fn put_sfx(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, s: i64, e: i64, off: i64, len: i64) -> i64 {
+  let k = sfx_key(r_src, r_globals, r_strpool, s, e, off, len)
+  let n = (e - s) + len
+  base::ht_put(r_globals, r_strpool, r_symtab, r_errmsg, defs::NS_CONST, k, n, r_globals[defs::G_V2])
+  return 0
+}
+
+# is_ident(s, e): 1 for [A-Za-z_][A-Za-z0-9_]*
+fn is_ident(r_src: arena u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  if s == e {
+    return 0
+  }
+  if ascii::is_digit(base::src(r_src, s)) == 1 {
+    return 0
+  }
+  i = s
+  loop {
+    break if i == e
+    if base::isalnum(base::src(r_src, i)) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# new_const_name(s, e, k): fail unless [s, e) can name a new constant; k = 0 for `const`
+# (with the Rust messages), 1 for a data seg entry
+fn new_const_name(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, s: i64, e: i64, k: i64) -> i64 {
+  let c = k == 0
+  if is_ident(r_src, s, e) == 0 {
+    if c {
+      base::fq(r_src, r_globals, r_errmsg, "K_L74.off", "K_L74.len", s, e)
+    }
+    base::fail_tok(r_src, r_globals, r_errmsg, "K_E_IDENT.off", "K_E_IDENT.len", s, e)
+  }
+  if base::has(r_src, r_globals, r_strpool, r_symtab, defs::NS_RES, s, e) == 1 {
+    if c {
+      base::mbeg(r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L75.off", "K_L75.len")
+      base::msrc(r_src, r_globals, r_errmsg, s, e)
+      base::mstr(r_globals, r_errmsg, "K_L76.off", "K_L76.len")
+      base::mend(r_globals, r_errmsg)
+    }
+    base::fail_tok(r_src, r_globals, r_errmsg, "K_E_RESERVED.off", "K_E_RESERVED.len", s, e)
+  }
+  let h = base::has(r_src, r_globals, r_strpool, r_symtab, defs::NS_CONST, s, e)
+  let ho = has_sfx(r_src, r_globals, r_strpool, r_symtab, s, e, "K_DOTOFF.off", "K_DOTOFF.len")
+  let hl = has_sfx(r_src, r_globals, r_strpool, r_symtab, s, e, "K_DOTLEN.off", "K_DOTLEN.len")
+  let dup = ((h | ho) | hl) == 1
+  if dup {
+    if c {
+      base::fq(r_src, r_globals, r_errmsg, "K_L77.off", "K_L77.len", s, e)
+    }
+  }
+  if (has_sfx(r_src, r_globals, r_strpool, r_symtab, s, e, "K_DOTSIZE.off", "K_DOTSIZE.len") == 1) && c {
+    base::fq(r_src, r_globals, r_errmsg, "K_L77.off", "K_L77.len", s, e)
+  }
+  if dup {
+    base::fail_tok(r_src, r_globals, r_errmsg, "K_E_DUP.off", "K_E_DUP.len", s, e)
+  }
+  return 0
+}
+
+# dir_const(): `const NAME = expr`
+fn dir_const(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8) -> i64 {
+  var ls = 0
+  var le = 0
+  var p = 0
+  var ns = 0
+  var ne = 0
+  var xs = 0
+  var xe = 0
+  ls = r_globals[defs::G_LS]
+  le = r_globals[defs::G_LE]
+  let b = ls + 5
+  p = base::find_ch(r_src, b, le, 61)
+  if p < 0 {
+    base::fail(r_globals, r_errmsg, "K_L78.off", "K_L78.len")
+  }
+  ns = expr::trim_s(r_src, b, p)
+  ne = expr::trim_e(r_src, ns, p)
+  new_const_name(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ns, ne, 0)
+  xs = expr::trim_s(r_src, p + 1, le)
+  xe = expr::trim_e(r_src, xs, le)
+  if xs == xe {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L79.off", "K_L79.len")
+    base::msrc(r_src, r_globals, r_errmsg, ns, ne)
+    base::mstr(r_globals, r_errmsg, "K_L80.off", "K_L80.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  let v = expr::cx(r_src, r_globals, r_strpool, r_symtab, xs, xe)
+  if r_globals[defs::G_OK] == 0 {
+    expr::cx_fail(r_src, r_globals, r_errmsg, xs, xe)
+  }
+  base::put(r_src, r_globals, r_strpool, r_symtab, r_errmsg, defs::NS_CONST, ns, ne, v)
+  return 0
+}
+
+# dir_default(): `default fg=<u8> pol=<policy>`
+fn dir_default(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, r_errmsg: arena u8) -> i64 {
+  var t = 0
+  var nt = 0
+  var s = 0
+  var e = 0
+  var p = 0
+  nt = r_globals[defs::G_NT]
+  t = 1
+  loop {
+    break if t == nt
+    s = base::ts(r_toks, t)
+    e = base::te(r_toks, t)
+    p = base::find_ch(r_src, s, e, 61)
+    if p < 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L81.off", "K_L81.len", s, e)
+    }
+    let vs = p + 1
+    let fg1 = base::seq(r_src, s, p, "K_FGW.off", "K_FGW.len") == 1
+    let pol1 = base::seq(r_src, s, p, "K_POLW.off", "K_POLW.len") == 1
+    if !(fg1 || pol1) {
+      base::mbeg(r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L82.off", "K_L82.len")
+      base::msrc(r_src, r_globals, r_errmsg, s, p)
+      base::mstr(r_globals, r_errmsg, "K_L83.off", "K_L83.len")
+      base::mend(r_globals, r_errmsg)
+    }
+    if fg1 {
+      r_globals[defs::G_DFG] = expr::u8v(r_src, r_globals, r_errmsg, vs, e, 2) & 15
+    }
+    if pol1 {
+      r_globals[defs::G_DPOL] = expr::polv(r_src, r_globals, r_strpool, r_symtab, r_errmsg, vs, e)
+    }
+    t = t + 1
+  }
+  if nt < 2 {
+    base::fail(r_globals, r_errmsg, "K_L84.off", "K_L84.len")
+  }
+  return 0
+}
+
+# dir_local(): `local %name = <slot>`
+fn dir_local(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8) -> i64 {
+  var ls = 0
+  var le = 0
+  var p = 0
+  var ns = 0
+  var ne = 0
+  var xs = 0
+  var xe = 0
+  var v = 0
+  var rs = 0
+  ls = r_globals[defs::G_LS]
+  le = r_globals[defs::G_LE]
+  let b = ls + 5
+  p = base::find_ch(r_src, b, le, 61)
+  if p < 0 {
+    base::fail(r_globals, r_errmsg, "K_L85.off", "K_L85.len")
+  }
+  rs = expr::trim_s(r_src, b, p)
+  ne = expr::trim_e(r_src, rs, p)
+  if !(expr::srcx(r_src, rs, ne) == 37) {
+    base::fq(r_src, r_globals, r_errmsg, "K_L86.off", "K_L86.len", rs, ne)
+  }
+  ns = rs + 1
+  if is_ident(r_src, ns, ne) == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L87.off", "K_L87.len", rs, ne)
+  }
+  base::getg(r_src, r_globals, r_strpool, r_symtab, defs::NS_LOCAL, ns, ne)
+  if r_globals[defs::G_OK] == 1 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L88.off", "K_L88.len")
+    base::msrc(r_src, r_globals, r_errmsg, rs, ne)
+    base::mstr(r_globals, r_errmsg, "K_L89.off", "K_L89.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  xs = expr::trim_s(r_src, p + 1, le)
+  xe = expr::trim_e(r_src, xs, le)
+  if xs == xe {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L90.off", "K_L90.len")
+    base::msrc(r_src, r_globals, r_errmsg, rs, ne)
+    base::mstr(r_globals, r_errmsg, "K_L91.off", "K_L91.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  v = u32auto(r_src, r_globals, r_strpool, r_symtab, r_errmsg, xs, xe, 5)
+  expr::lslot_max(r_globals, r_errmsg, v)
+  base::putg(r_src, r_globals, r_strpool, r_symtab, r_errmsg, defs::NS_LOCAL, ns, ne, v)
+  return 0
+}
+
+# dir_cap(): `cap <mask>` (number or names joined by | + ,)
+fn dir_cap(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, r_errmsg: arena u8) -> i64 {
+  var s = 0
+  var e = 0
+  var m = 0
+  var i = 0
+  var st = 0
+  if r_globals[defs::G_NT] < 2 {
+    base::fail(r_globals, r_errmsg, "K_L92.off", "K_L92.len")
+  }
+  s = base::ts(r_toks, 1)
+  e = base::te(r_toks, 1)
+  m = base::pu64auto(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 1 {
+    r_globals[defs::G_CAP] = m
+    return 0
+  }
+  m = 0
+  st = s
+  i = s
+  loop {
+    let c = expr::srcx(r_src, i, e)
+    let at = i == e
+    let bar = c == 124
+    let plus = c == 43
+    let comma = c == 44
+    if ((bar || plus) || comma) || at {
+      let ps = expr::trim_s(r_src, st, i)
+      let bit = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_CAP", ps, expr::trim_e(r_src, ps, i))
+      if r_globals[defs::G_OK] == 0 {
+        base::fs(r_src, r_globals, r_errmsg, "K_L93.off", "K_L93.len", s, e)
+      }
+      m = m | bit
+      st = i + 1
+    }
+    break if at
+    i = i + 1
+  }
+  r_globals[defs::G_CAP] = m
+  return 0
+}
+
+# dir_output(): `output <symbol or index>`
+fn dir_output(r_globals: arena i64, r_toks: arena i64, r_errmsg: arena u8) -> i64 {
+  if r_globals[defs::G_NT] < 2 {
+    base::fail(r_globals, r_errmsg, "K_E_OUTPUT.off", "K_E_OUTPUT.len")
+  }
+  let s = base::ts(r_toks, 1)
+  let e = base::te(r_toks, 1)
+  r_globals[defs::G_OUTS] = s
+  r_globals[defs::G_OUTE] = e
+  r_globals[defs::G_HASOUT] = 1
+  return 0
+}
+
+# mdir(dir): append `export` (0) or `import` (1)
+fn mdir(r_globals: arena i64, r_errmsg: arena u8, dir: i64) -> i64 {
+  if dir == 0 {
+    base::mstr(r_globals, r_errmsg, "K_L94.off", "K_L94.len")
+    return 0
+  }
+  base::mstr(r_globals, r_errmsg, "K_L95.off", "K_L95.len")
+  return 0
+}
+
+# dir_link(dir): `export|import <func|region|chan> <name> <id>`
+fn dir_link(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, r_linkmeta: arena u8, r_errmsg: arena u8, dir: i64) -> i64 {
+  var ks = 0
+  var ke = 0
+  var ns = 0
+  var ne = 0
+  var kind = 0
+  var id = 0
+  var n = 0
+  var p = 0
+  var i = 0
+  let nt = r_globals[defs::G_NT]
+  if nt < 2 {
+    base::mbeg(r_globals, r_errmsg)
+    mdir(r_globals, r_errmsg, dir)
+    base::mstr(r_globals, r_errmsg, "K_L96.off", "K_L96.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  ks = base::ts(r_toks, 1)
+  ke = base::te(r_toks, 1)
+  kind = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_LKIND", ks, ke)
+  if r_globals[defs::G_OK] == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L97.off", "K_L97.len")
+    mdir(r_globals, r_errmsg, dir)
+    base::mstr(r_globals, r_errmsg, "K_L98.off", "K_L98.len")
+    base::msrc(r_src, r_globals, r_errmsg, ks, ke)
+    base::mstr(r_globals, r_errmsg, "K_L99.off", "K_L99.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  if nt < 3 {
+    base::mbeg(r_globals, r_errmsg)
+    mdir(r_globals, r_errmsg, dir)
+    base::mputc(r_globals, r_errmsg, 32)
+    base::msrc(r_src, r_globals, r_errmsg, ks, ke)
+    base::mstr(r_globals, r_errmsg, "K_L100.off", "K_L100.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  ns = base::ts(r_toks, 2)
+  ne = base::te(r_toks, 2)
+  if link_name_ok(r_src, ns, ne) == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L97.off", "K_L97.len")
+    mdir(r_globals, r_errmsg, dir)
+    base::mstr(r_globals, r_errmsg, "K_L101.off", "K_L101.len")
+    base::msrc(r_src, r_globals, r_errmsg, ns, ne)
+    base::mstr(r_globals, r_errmsg, "K_L102.off", "K_L102.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  if nt < 4 {
+    base::mbeg(r_globals, r_errmsg)
+    mdir(r_globals, r_errmsg, dir)
+    base::mputc(r_globals, r_errmsg, 32)
+    base::msrc(r_src, r_globals, r_errmsg, ks, ke)
+    base::mstr(r_globals, r_errmsg, "K_L103.off", "K_L103.len")
+    base::msrc(r_src, r_globals, r_errmsg, ns, ne)
+    base::mstr(r_globals, r_errmsg, "K_L104.off", "K_L104.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  let is = base::ts(r_toks, 3)
+  let ie = base::te(r_toks, 3)
+  id = base::pu16(r_src, r_globals, is, ie)
+  if r_globals[defs::G_OK] == 0 {
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L97.off", "K_L97.len")
+    mdir(r_globals, r_errmsg, dir)
+    base::mstr(r_globals, r_errmsg, "K_L105.off", "K_L105.len")
+    base::msrc(r_src, r_globals, r_errmsg, is, ie)
+    base::mputc(r_globals, r_errmsg, 39)
+    base::mend(r_globals, r_errmsg)
+  }
+  if 4 < nt {
+    let xs = base::ts(r_toks, 4)
+    let xe = base::te(r_toks, 4)
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L2.off", "K_L2.len")
+    base::msrc(r_src, r_globals, r_errmsg, xs, xe)
+    base::mstr(r_globals, r_errmsg, "K_L106.off", "K_L106.len")
+    mdir(r_globals, r_errmsg, dir)
+    base::mstr(r_globals, r_errmsg, "K_L107.off", "K_L107.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  let fn_x = kind == 0
+  if fn_x {
+    base::put(r_src, r_globals, r_strpool, r_symtab, r_errmsg, defs::NS_FNAME, ns, ne, id)
+  }
+  n = r_globals[defs::G_LNKN]
+  if 4095 < n {
+    base::fail(r_globals, r_errmsg, "K_E_LINK.off", "K_E_LINK.len")
+  }
+  r_globals[defs::G_LNKN] = n + 1
+  p = r_globals[defs::G_LNK]
+  let len = ne - ns
+  lnk_put(r_linkmeta, p, dir)
+  lnk_put(r_linkmeta, p + 1, kind)
+  let p2 = p + 2
+  lnk_put(r_linkmeta, p2, id & 255)
+  let p3 = p + 3
+  lnk_put(r_linkmeta, p3, id >> 8)
+  lnk_put(r_linkmeta, p + 4, len)
+  lnk_put(r_linkmeta, p + 5, 0)
+  p = p + 6
+  i = ns
+  loop {
+    break if i == ne
+    lnk_put(r_linkmeta, p, base::src(r_src, i))
+    p = p + 1
+    i = i + 1
+  }
+  r_globals[defs::G_LNK] = p
+  return 0
+}
+
+# lnk_put(i, b): byte `b` at offset `i` of the link_meta section (entries start at 8)
+fn lnk_put(r_linkmeta: arena u8, i: i64, p1: i64) -> i64 {
+  let len = len(r_linkmeta)
+  if len < (i + 1) {
+    grow(r_linkmeta, 65536)
+  }
+  r_linkmeta[i] = truncate_u8(p1)
+  return 0
+}
+
+# link_name_ok(s, e): 1..=128 bytes of [A-Za-z0-9_.:/-]
+fn link_name_ok(r_src: arena u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  let n = e - s
+  let empty = n == 0
+  if empty || (128 < n) {
+    return 0
+  }
+  i = s
+  loop {
+    break if i == e
+    let c = base::src(r_src, i)
+    let a = base::isalnum(c)
+    let dot = c == 46
+    let col = c == 58
+    let sl = c == 47
+    let da = c == 45
+    let x = dot || col
+    let z = x || (sl || da)
+    if !(z || (a == 1)) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# ar_num(s, e, k): Rust `parse::<u32>` (k = 0, len=) or `parse::<u16>` (k = 1 align=, 2 ver=)
+# of an arena value, or fail with the Rust message
+fn ar_num(r_src: arena u8, r_globals: arena i64, r_errmsg: arena u8, s: i64, e: i64, k: i64) -> i64 {
+  let v = base::pdig(r_src, r_globals, s, e, 10)
+  let bad = r_globals[defs::G_OK] == 0
+  let k0 = k == 0
+  let b16 = 65535 <u v
+  let big0 = k0 && (defs::U32MAX <u v)
+  if bad || (big0 || ((!k0) && b16)) {
+    if k0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L108.off", "K_L108.len", s, e)
+    }
+    if k == 1 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L109.off", "K_L109.len", s, e)
+    }
+    base::fq(r_src, r_globals, r_errmsg, "K_L110.off", "K_L110.len", s, e)
+  }
+  return v
+}
+
+# dir_arena(): `arena <id> len=<u32> [lane=<lane>] [mut=true|false|1|0] [align=<u16>]
+# [ver=<u16>]`; an id that is not a u32 takes the arena's index
+fn dir_arena(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, r_errmsg: arena u8, r_arenas: arena i64) -> i64 {
+  var nt = 0
+  var i = 0
+  var s = 0
+  var e = 0
+  var q = 0
+  var v = 0
+  var id = 0
+  var len = 0
+  var lane = 0
+  var mut = 0
+  var al = 0
+  var ver = 0
+  var has = 0
+  var na = 0
+  nt = r_globals[defs::G_NT]
+  na = r_globals[defs::G_NA]
+  if nt < 2 {
+    base::fail(r_globals, r_errmsg, "K_L111.off", "K_L111.len")
+  }
+  s = base::ts(r_toks, 1)
+  e = base::te(r_toks, 1)
+  id = base::pu32(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 0 {
+    id = na & defs::U32MAX
+  }
+  lane = "0x18"
+  mut = 0
+  al = 64
+  ver = 1
+  has = 0
+  i = 2
+  loop {
+    break if i == nt
+    s = base::ts(r_toks, i)
+    e = base::te(r_toks, i)
+    q = base::find_ch(r_src, s, e, 61)
+    if q < 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L112.off", "K_L112.len", s, e)
+    }
+    v = q + 1
+    if base::seq(r_src, s, q, "K_AR_LEN.off", "K_AR_LEN.len") == 1 {
+      len = ar_num(r_src, r_globals, r_errmsg, v, e, 0)
+      has = 1
+    } else {
+      if base::seq(r_src, s, q, "K_AR_LANE.off", "K_AR_LANE.len") == 1 {
+        lane = base::get(r_src, r_globals, r_strpool, r_symtab, defs::NS_LANE, v, e)
+        if r_globals[defs::G_OK] == 0 {
+          base::fq(r_src, r_globals, r_errmsg, "K_L46.off", "K_L46.len", v, e)
+        }
+      } else {
+        if base::seq(r_src, s, q, "K_AR_MUT.off", "K_AR_MUT.len") == 1 {
+          let t = base::seq(r_src, v, e, "K_TRUE.off", "K_TRUE.len")
+          let o = base::seq(r_src, v, e, "K_ONE.off", "K_ONE.len")
+          let f = base::seq(r_src, v, e, "K_FALSE.off", "K_FALSE.len")
+          let z = base::seq(r_src, v, e, "K_ZERO.off", "K_ZERO.len")
+          let yes = t | o
+          if (yes | (f | z)) == 0 {
+            base::fq(r_src, r_globals, r_errmsg, "K_L113.off", "K_L113.len", v, e)
+          }
+          mut = yes + 0
+        } else {
+          if base::seq(r_src, s, q, "K_AR_ALIGN.off", "K_AR_ALIGN.len") == 1 {
+            al = ar_num(r_src, r_globals, r_errmsg, v, e, 1)
+          } else {
+            if base::seq(r_src, s, q, "K_AR_VER.off", "K_AR_VER.len") == 1 {
+              ver = ar_num(r_src, r_globals, r_errmsg, v, e, 2)
+            } else {
+              base::fq(r_src, r_globals, r_errmsg, "K_L114.off", "K_L114.len", s, q)
+            }
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  if has == 0 {
+    base::fail(r_globals, r_errmsg, "K_L115.off", "K_L115.len")
+  }
+  let len12 = len(r_arenas)
+  let j = na << 1
+  if len12 < (j + 2) {
+    if 2000000 - len(r_arenas) < 65536 {
+      base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+      sys_exit(1)
+    }
+    grow(r_arenas, 65536)
+  }
+  if j < 0 || !(j < len(r_arenas)) {
+    base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+    sys_exit(1)
+  }
+  r_arenas[j] = id | (len << 32)
+  let m8 = mut << 8
+  let a16 = al << 16
+  let v32 = ver << 32
+  let w1 = ((lane | m8) | a16) | v32
+  let ix830_1 = j + 1
+  if ix830_1 < 0 || !(ix830_1 < len(r_arenas)) {
+    base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+    sys_exit(1)
+  }
+  r_arenas[ix830_1] = w1
+  r_globals[defs::G_NA] = na + 1
+  return 0
+}
+
+# dir_chan(): `chan <slot> cap=<C> kind=i64|scalar|region:<elem> [max=<M>]`. One ChanDecl proof
+# entry (rule 13: target slot, lo capacity, hi max length, witness kind | elem << 8), appended in
+# file order like every proof. A region channel needs max=; a scalar channel's max is 0.
+fn dir_chan(r_src: arena u8, r_globals: arena i64, r_proofs: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, r_errmsg: arena u8) -> i64 {
+  var nt = 0
+  var i = 0
+  var s = 0
+  var e = 0
+  var q = 0
+  var v = 0
+  var slot = 0
+  var cap = 0
+  var kind = 0
+  var elem = 0
+  var max = 0
+  var hascap = 0
+  var haskind = 0
+  var hasmax = 0
+  nt = r_globals[defs::G_NT]
+  if nt < 2 {
+    base::fail(r_globals, r_errmsg, "K_L116.off", "K_L116.len")
+  }
+  s = base::ts(r_toks, 1)
+  e = base::te(r_toks, 1)
+  slot = base::pu16(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 0 {
+    base::fq(r_src, r_globals, r_errmsg, "K_L117.off", "K_L117.len", s, e)
+  }
+  hascap = 0
+  haskind = 0
+  hasmax = 0
+  cap = 0
+  kind = 0
+  elem = 0
+  max = 0
+  i = 2
+  loop {
+    break if i == nt
+    s = base::ts(r_toks, i)
+    e = base::te(r_toks, i)
+    q = base::find_ch(r_src, s, e, 61)
+    if q < 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L118.off", "K_L118.len", s, e)
+    }
+    v = q + 1
+    if base::seq(r_src, s, q, "K_CH_CAP.off", "K_CH_CAP.len") == 1 {
+      cap = u32auto(r_src, r_globals, r_strpool, r_symtab, r_errmsg, v, e, 3)
+      hascap = 1
+    } else {
+      if base::seq(r_src, s, q, "K_CH_KIND.off", "K_CH_KIND.len") == 1 {
+        let k1 = base::seq(r_src, v, e, "K_CH_I64.off", "K_CH_I64.len")
+        let k2 = base::seq(r_src, v, e, "K_L119.off", "K_L119.len")
+        let k3 = base::seq(r_src, v, e, "K_CH_SCALAR.off", "K_CH_SCALAR.len")
+        let k4 = base::seq(r_src, v, e, "K_L120.off", "K_L120.len")
+        let k12 = k1 | k2
+        if 0 < (k12 | (k3 | k4)) {
+          kind = 0
+          elem = 2
+        } else {
+          let r1 = expr::pre(r_src, v, e, "K_L121.off", "K_L121.len")
+          let ra = expr::pre(r_src, v, e, "K_L121A.off", "K_L121A.len") | expr::pre(r_src, v, e, "K_L122A.off", "K_L122A.len")
+          if (r1 | ra | expr::pre(r_src, v, e, "K_L122.off", "K_L122.len")) == 0 {
+            base::mbeg(r_globals, r_errmsg)
+            base::mstr(r_globals, r_errmsg, "K_L123.off", "K_L123.len")
+            base::msrc(r_src, r_globals, r_errmsg, v, e)
+            base::mstr(r_globals, r_errmsg, "K_L124.off", "K_L124.len")
+            base::mend(r_globals, r_errmsg)
+          }
+          let ep = v + 7 - ra
+          kind = 1
+          elem = elem(r_src, r_globals, r_strpool, r_symtab, r_errmsg, ep, e, 0)
+        }
+        haskind = 1
+      } else {
+        if base::seq(r_src, s, q, "K_CH_MAX.off", "K_CH_MAX.len") == 1 {
+          max = u32auto(r_src, r_globals, r_strpool, r_symtab, r_errmsg, v, e, 4)
+          hasmax = 1
+        } else {
+          base::fq(r_src, r_globals, r_errmsg, "K_L125.off", "K_L125.len", s, q)
+        }
+      }
+    }
+    i = i + 1
+  }
+  if hascap == 0 {
+    base::fail(r_globals, r_errmsg, "K_L126.off", "K_L126.len")
+  }
+  if haskind == 0 {
+    base::fail(r_globals, r_errmsg, "K_L127.off", "K_L127.len")
+  }
+  let regnomax = hasmax == 0
+  if (kind == 1) && regnomax {
+    base::fail(r_globals, r_errmsg, "K_L128.off", "K_L128.len")
+  }
+  let chs_scal = kind == 0
+  if chs_scal && (slot < 64) {
+    let chs_bit = 1 << slot
+    r_globals[defs::G_CHSC] = r_globals[defs::G_CHSC] | chs_bit
+  }
+  elem = elem << 8
+  proof_push(r_globals, r_proofs, r_errmsg, 13, slot, cap, hw(max, kind | elem))
+  return 0
+}
+
+# ffi_lib_ok(s, e): pool bytes `[s, e)` are a SONAME of 1..=128 bytes of [A-Za-z0-9._+-], with no leading
+# or doubled dot
+fn ffi_lib_ok(r_pool: arena u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  var pd = 0
+  let n = e - s
+  if 128 < n {
+    return 0
+  }
+  if n < 1 {
+    return 0
+  }
+  if fsrc(r_pool, s) == 46 {
+    return 0
+  }
+  pd = 0
+  i = s
+  loop {
+    break if i == e
+    let c = fsrc(r_pool, i)
+    let al1 = base::isalnum(c) == 1
+    let dot = c == 46
+    let dash = c == 45
+    let plus = c == 43
+    if !(al1 || ((dot || dash) || plus)) {
+      return 0
+    }
+    if dot && (pd == 1) {
+      return 0
+    }
+    if dot {
+      pd = 1
+    } else {
+      pd = 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# ffi_sym_ok(s, e): `[s, e)` is a C identifier of 1..=128 bytes, [A-Za-z_][A-Za-z0-9_]*
+fn ffi_sym_ok(r_pool: arena u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  let n = e - s
+  if 128 < n {
+    return 0
+  }
+  if n < 1 {
+    return 0
+  }
+  let c0 = fsrc(r_pool, s)
+  let al0b = base::isalnum(c0) == 1
+  if !(al0b && (!(ascii::is_digit(c0) == 1))) {
+    return 0
+  }
+  i = s
+  loop {
+    break if i == e
+    if !(base::isalnum(fsrc(r_pool, i)) == 1) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# mpool(s, e): string pool bytes `[s, e)` into the message
+fn mpool(r_globals: arena i64, r_errmsg: arena u8, r_pool: arena u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  i = s
+  loop {
+    break if i == e
+    base::mputc(r_globals, r_errmsg, fsrc(r_pool, i))
+    i = i + 1
+  }
+  return 0
+}
+
+# cx_u8(p, v): store the low 8 bits of `v` at offset `p` of the export table (region 16)
+fn cx_u8(r_export: arena u8, p: i64, v: i64) -> i64 {
+  r_export[p] = u8(v & 255)
+  return 0
+}
+
+# cx_room(n): make region 16 at least `n` bytes long
+fn cx_room(r_export: arena u8, n: i64) -> i64 {
+  if len(r_export) < n {
+    grow(r_export, 65536)
+  }
+  return 0
+}
+
+# cd_put(b): append byte `b` to the output's constant data
+fn cd_put(r_globals: arena i64, r_cdata: arena u8, p0: i64) -> i64 {
+  let n = r_globals[defs::G_CDL]
+  let len = len(r_cdata)
+  let need = n + 1
+  if len < need {
+    grow(r_cdata, 65536)
+  }
+  r_cdata[n] = truncate_u8(p0)
+  r_globals[defs::G_CDL] = need
+  return 0
+}
+
+# proof_push(rule, target, lo, hi_wit): append a proof; hi_wit = hi | witness << 32
+fn proof_push(r_globals: arena i64, r_proofs: arena i64, r_errmsg: arena u8, rule: i64, target: i64, p2: i64, hi_wit: i64) -> i64 {
+  var n = 0
+  n = r_globals[defs::G_NP]
+  if 999999 < n {
+    base::fail(r_globals, r_errmsg, "K_E_NODES.off", "K_E_NODES.len")
+  }
+  let len = len(r_proofs)
+  let i = n << 1
+  if len < (i + 2) {
+    if 2000000 - len(r_proofs) < 65536 {
+      base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+      sys_exit(1)
+    }
+    grow(r_proofs, 65536)
+  }
+  let t = target << 16
+  let lo = p2 << 32
+  if i < 0 || !(i < len(r_proofs)) {
+    base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+    sys_exit(1)
+  }
+  r_proofs[i] = (rule | t) | lo
+  let ix1059_1 = i + 1
+  if ix1059_1 < 0 || !(ix1059_1 < len(r_proofs)) {
+    base::fail(r_globals, r_errmsg, "K_E_LIMIT.off", "K_E_LIMIT.len")
+    sys_exit(1)
+  }
+  r_proofs[ix1059_1] = hi_wit
+  r_globals[defs::G_NP] = n + 1
+  if rule == 14 || rule == 15 {
+    r_globals[defs::G_VER] = 1
+  }
+  return 0
+}
+
+# hw(hi, wit): hi | witness << 32
+fn hw(hi: i64, wit: i64) -> i64 {
+  let lo = hi & defs::U32MAX
+  return lo | (wit << 32)
+}
+
+# fsrc(i): byte `i` of the string pool (region 17)
+fn fsrc(r_pool: arena u8, i: i64) -> i64 {
+  return i64(r_pool[i])
+}
+
+# sput(b): append a decoded byte to constant data, or by G_SDST: 1 the string pool, 2 the raw
+# link_meta section (region 9), 3 the raw ffi_meta section (region 18), 4 the raw export_meta
+# section (region 16)
+fn sput(r_globals: arena i64, r_cdata: arena u8, r_linkmeta: arena u8, r_export: arena u8, r_pool: arena u8, r_rawffi: arena u8, p0: i64) -> i64 {
+  let d = r_globals[defs::G_SDST]
+  if d == 1 {
+    let n = r_globals[defs::G_FSP]
+    let len = len(r_pool)
+    let need = n + 1
+    if len < need {
+      grow(r_pool, 65536)
+    }
+    r_pool[n] = truncate_u8(p0)
+    r_globals[defs::G_FSP] = need
+    return 0
+  }
+  if d == 2 {
+    let ln = r_globals[defs::G_LNK]
+    lnk_put(r_linkmeta, ln, p0)
+    r_globals[defs::G_LNK] = ln + 1
+    return 0
+  }
+  if d == 3 {
+    let fn_x = r_globals[defs::G_RAWFL]
+    let flen = len(r_rawffi)
+    let fneed = fn_x + 1
+    if flen < fneed {
+      grow(r_rawffi, 65536)
+    }
+    r_rawffi[fn_x] = truncate_u8(p0)
+    r_globals[defs::G_RAWFL] = fneed
+    return 0
+  }
+  if d == 4 {
+    let xn = r_globals[defs::G_CXL]
+    let xneed = xn + 1
+    cx_room(r_export, xneed)
+    cx_u8(r_export, xn, p0)
+    r_globals[defs::G_CXL] = xneed
+    return 0
+  }
+  cd_put(r_globals, r_cdata, p0)
+  return 0
+}
+
+# esc_val(c): byte of escape `\c`, -2 for `\x`, -1 when unknown
+fn esc_val(c: i64) -> i64 {
+  if c == 92 {
+    return 92
+  }
+  if c == 34 {
+    return 34
+  }
+  if c == 110 {
+    return 10
+  }
+  if c == 114 {
+    return 13
+  }
+  if c == 116 {
+    return 9
+  }
+  if c == 48 {
+    return 0
+  }
+  if c == 120 {
+    return -2
+  }
+  return -1
+}
+
+# u32auto(s, e, k): `0x` hex or decimal number that fits in u32, else a u32 constant
+# expression; k names the value in the messages (0 bound_lo, 1 slot, 2 bound_hi, 3 chan capacity,
+# 4 chan max_len, 5 local slot)
+fn u32auto(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, s: i64, e: i64, k: i64) -> i64 {
+  let v = base::pu64auto(r_src, r_globals, s, e)
+  if r_globals[defs::G_OK] == 1 {
+    if defs::U32MAX <u v {
+      base::mbeg(r_globals, r_errmsg)
+      base::mstr(r_globals, r_errmsg, "K_L97.off", "K_L97.len")
+      u32name(r_globals, r_errmsg, k)
+      base::mstr(r_globals, r_errmsg, "K_L103.off", "K_L103.len")
+      base::msrc(r_src, r_globals, r_errmsg, s, e)
+      base::mputc(r_globals, r_errmsg, 39)
+      base::mend(r_globals, r_errmsg)
+    }
+    return v
+  }
+  let x = expr::cx(r_src, r_globals, r_strpool, r_symtab, s, e)
+  if r_globals[defs::G_OK] == 0 {
+    expr::cx_fail(r_src, r_globals, r_errmsg, s, e)
+  }
+  if defs::U32MAX <u x {
+    base::mbeg(r_globals, r_errmsg)
+    u32name(r_globals, r_errmsg, k)
+    base::mstr(r_globals, r_errmsg, "K_L103.off", "K_L103.len")
+    base::msrc(r_src, r_globals, r_errmsg, s, e)
+    base::mstr(r_globals, r_errmsg, "K_L251.off", "K_L251.len")
+    base::mdecs(r_globals, r_errmsg, x)
+    base::mstr(r_globals, r_errmsg, "K_L252.off", "K_L252.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  return x
+}
+
+# u32name(k): the name of a u32auto value in messages
+fn u32name(r_globals: arena i64, r_errmsg: arena u8, k: i64) -> i64 {
+  if k == 0 {
+    base::mstr(r_globals, r_errmsg, "K_L253.off", "K_L253.len")
+    return 0
+  }
+  if k == 1 {
+    base::mstr(r_globals, r_errmsg, "K_L254.off", "K_L254.len")
+    return 0
+  }
+  if k == 3 {
+    base::mstr(r_globals, r_errmsg, "K_L255.off", "K_L255.len")
+    return 0
+  }
+  if k == 4 {
+    base::mstr(r_globals, r_errmsg, "K_L256.off", "K_L256.len")
+    return 0
+  }
+  if k == 5 {
+    base::mstr(r_globals, r_errmsg, "K_L257.off", "K_L257.len")
+    return 0
+  }
+  base::mstr(r_globals, r_errmsg, "K_L258.off", "K_L258.len")
+  return 0
+}
+
+# elem(s, e, k): element type name; k = 0 for parse_elem_short, 1 for the element of a region
+# witness (their messages differ), 2 for a chan kind
+fn elem(r_src: arena u8, r_globals: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_errmsg: arena u8, s: i64, e: i64, k: i64) -> i64 {
+  let v = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_ELEM", s, e)
+  if r_globals[defs::G_OK] == 0 {
+    if k == 0 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L259.off", "K_L259.len", s, e)
+    }
+    if k == 1 {
+      base::fq(r_src, r_globals, r_errmsg, "K_L260.off", "K_L260.len", s, e)
+    }
+    base::fail_tok(r_src, r_globals, r_errmsg, "K_E_ELEM.off", "K_E_ELEM.len", s, e)
+  }
+  return v
+}

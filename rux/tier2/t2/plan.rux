@@ -1,0 +1,457 @@
+# rux/tier2/t2/plan.rux: stage 3 of tier2.rux, the L1 tile plan: the phase of each live node, the test for the
+# whole-column lane shape, the plan and the zone bounds of a column on a tile.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use t2.base
+
+# phase(idx): the phase flags of a live node from its opcode and its operands' phases (operands have
+# lower indices, so their phases are set). Returns 0 for an unsupported node or a type error.
+fn phase(r_nodes: arena i64, i: i64) -> i64 {
+  var ph = 0
+  let op = base::nt(r_nodes, i, 0)
+  if op == opcode::ARENAINPUT {
+    ph = 2
+  }
+  if op == opcode::CONSTF64 {
+    ph = 1
+  }
+  let isv = base::isvarith(op)
+  let isc = base::iscmp(op)
+  let vc0 = isv + isc
+  if vc0 == 1 {
+    let pa1 = base::nt(r_nodes, i, 1)
+    let pb1 = base::nt(r_nodes, i, 2)
+    let ppa = base::nt(r_nodes, pa1, 4)
+    let ppb = base::nt(r_nodes, pb1, 4)
+    let poa = base::nt(r_nodes, pa1, 0)
+    let pob = base::nt(r_nodes, pb1, 0)
+    let pma = base::ismask(poa)
+    let pmb = base::ismask(pob)
+    let psm = pma + pmb
+    let pnm = psm == 0
+    let pca = ppa == 2
+    let pcb = ppb == 2
+    let phc = pca || pcb
+    let pok1 = ppa < 4
+    let pok2 = ppb < 4
+    let pcc = phc && pok1 && pok2 && pnm
+    if pcc {
+      ph = 2
+    }
+    let pnhc = !phc
+    let pcp0 = pnhc && pnm
+    let pvo = isv == 1
+    if pcp0 && pvo {
+      ph = 8
+    }
+  }
+  let isu = base::isun(op)
+  if isu == 1 {
+    let ua1 = base::nt(r_nodes, i, 1)
+    let upa = base::nt(r_nodes, ua1, 4)
+    let uoa = base::nt(r_nodes, ua1, 0)
+    let uma = base::ismask(uoa)
+    let unm = uma == 0
+    let ucol = upa == 2
+    if ucol && unm {
+      ph = 2
+    }
+    let uz = upa == 0
+    let unz = !uz
+    let ucc = !ucol
+    let uow = unz && ucc
+    if uow && unm {
+      ph = 8
+    }
+  }
+  if op == opcode::ARENASLICE {
+    let xa1 = base::nt(r_nodes, i, 1)
+    let xpa = base::nt(r_nodes, xa1, 4)
+    let xoa = base::nt(r_nodes, xa1, 0)
+    let xmk = base::ismask(xoa)
+    let xmn = xmk == 0
+    let xcol = xpa == 2
+    let xok = xcol && xmn
+    let xpp = base::nt(r_nodes, i, 5)
+    let xpos = 0 < xpp
+    if xok && xpos {
+      ph = 2
+    }
+  }
+  if op == opcode::ASSERTCONTRACT {
+    let aca1 = base::nt(r_nodes, i, 1)
+    let acpa = base::nt(r_nodes, aca1, 4)
+    let acoa = base::nt(r_nodes, aca1, 0)
+    let acm = base::ismask(acoa)
+    let acnm = acm == 0
+    let acz = acpa == 0
+    let acnz = !acz
+    let accol = acpa == 2
+    let acncol = !accol
+    let acok0 = acnz && acncol
+    if acok0 && acnm {
+      ph = 8
+    }
+  }
+  if op == opcode::ARENAMUTATE {
+    let mb1 = base::nt(r_nodes, i, 2)
+    let mpb = base::nt(r_nodes, mb1, 4)
+    let mbo = base::nt(r_nodes, mb1, 0)
+    let mbm = base::ismask(mbo)
+    let mbnm = mbm == 0
+    let mbcol = mpb == 2
+    if mbcol && mbnm {
+      ph = 2
+    }
+  }
+  if (op == opcode::MASKAND) || (op == opcode::MASKOR) {
+    let qa1 = base::nt(r_nodes, i, 1)
+    let qb1 = base::nt(r_nodes, i, 2)
+    let qoa = base::nt(r_nodes, qa1, 0)
+    let qob = base::nt(r_nodes, qb1, 0)
+    let qma = base::ismask(qoa)
+    let qmb = base::ismask(qob)
+    if (qma == 1) && (qmb == 1) {
+      ph = 2
+    }
+  }
+  if op == opcode::SELECTZERO {
+    let ra1 = base::nt(r_nodes, i, 1)
+    let rb1 = base::nt(r_nodes, i, 2)
+    let roa = base::nt(r_nodes, ra1, 0)
+    let rob = base::nt(r_nodes, rb1, 0)
+    let rma = base::ismask(roa)
+    let rmb = base::ismask(rob)
+    let rpb = base::nt(r_nodes, rb1, 4)
+    let rmA = rma == 1
+    let rnB = rmb == 0
+    let rokb = rpb < 4
+    if rmA && rnB && rokb {
+      ph = 2
+    }
+  }
+  if op == opcode::FMA {
+    let fa1 = base::nt(r_nodes, i, 1)
+    let fb1 = base::nt(r_nodes, i, 2)
+    let fc1 = base::nt(r_nodes, i, 5)
+    let fpa = base::nt(r_nodes, fa1, 4)
+    let fpb = base::nt(r_nodes, fb1, 4)
+    let fpc = base::nt(r_nodes, fc1, 4)
+    let foa = base::nt(r_nodes, fa1, 0)
+    let fob = base::nt(r_nodes, fb1, 0)
+    let foc = base::nt(r_nodes, fc1, 0)
+    let fmm1 = base::ismask(foa)
+    let fmm2 = base::ismask(fob)
+    let fmm3 = base::ismask(foc)
+    let fms = fmm1 + fmm2 + fmm3
+    let fnm = fms == 0
+    let fca = fpa == 2
+    let fcb = fpb == 2
+    let fcc = fpc == 2
+    let fany = fca || fcb || fcc
+    let fkall = (fpa < 4) && (fpb < 4) && (fpc < 4)
+    if fany && fkall && fnm {
+      ph = 2
+    }
+    let fnoany = !fany
+    if fnoany && fnm {
+      ph = 8
+    }
+  }
+  if base::isred(op) == 1 {
+    let sa1 = base::nt(r_nodes, i, 1)
+    let spa = base::nt(r_nodes, sa1, 4)
+    let soa = base::nt(r_nodes, sa1, 0)
+    let sma = base::ismask(soa)
+    let scol = spa == 2
+    let snm = sma == 0
+    if scol && snm {
+      ph = 4
+    }
+  }
+  return ph
+}
+
+# fastok(r): 1 if the reduction r (its input is SelectZero(CmpGt(column, constant), v) with v one of
+# column, column*column, column*c, c*column, column/c, column+c) has the whole-column lane shape
+fn fastok(r_nodes: arena i64, r: i64) -> i64 {
+  var ok = 0
+  let fs = base::nt(r_nodes, r, 1)
+  let fsop = base::nt(r_nodes, fs, 0)
+  if fsop == opcode::SELECTZERO {
+    let fm = base::nt(r_nodes, fs, 1)
+    let fv = base::nt(r_nodes, fs, 2)
+    let fmop = base::nt(r_nodes, fm, 0)
+    if fmop == opcode::CMPGT {
+      let fcol = base::nt(r_nodes, fm, 1)
+      let fthr = base::nt(r_nodes, fm, 2)
+      let fcop = base::nt(r_nodes, fcol, 0)
+      let ftop = base::nt(r_nodes, fthr, 0)
+      if (fcop == opcode::ARENAINPUT) && (ftop == opcode::CONSTF64) {
+        let fvop = base::nt(r_nodes, fv, 0)
+        if fv == fcol {
+          ok = 1
+        }
+        if fvop == opcode::MUL {
+          let fva = base::nt(r_nodes, fv, 1)
+          let fvb = base::nt(r_nodes, fv, 2)
+          let fvaC = fva == fcol
+          let fvbC = fvb == fcol
+          if fvaC && fvbC {
+            ok = 1
+          }
+          let fvbop = base::nt(r_nodes, fvb, 0)
+          let fvaop = base::nt(r_nodes, fva, 0)
+          let fbk = fvbop == opcode::CONSTF64
+          let fak = fvaop == opcode::CONSTF64
+          if fvaC && fbk {
+            ok = 1
+          }
+          if fvbC && fak {
+            ok = 1
+          }
+        }
+        let fvda = (fvop == opcode::DIV) || (fvop == opcode::ADD)
+        if fvda {
+          let fva2 = base::nt(r_nodes, fv, 1)
+          let fvb2 = base::nt(r_nodes, fv, 2)
+          let fvaC2 = fva2 == fcol
+          let fvb2op = base::nt(r_nodes, fvb2, 0)
+          let fbk2 = fvb2op == opcode::CONSTF64
+          if fvaC2 && fbk2 {
+            ok = 1
+          }
+        }
+      }
+    }
+  }
+  return ok
+}
+
+# plan: liveness, phases, checks, the prune flag. Returns 0, 1 (invalid image) or 2 (unsupported;
+# the message is written here). Needs the node table decoded from the image.
+fn plan(r_image: arena u8, r_nodes: arena i64, r_arenas: arena i64, r_g: arena i64) -> i64 {
+  var st = 0
+  var pz = 1
+  var nred = 0
+  var npost = 0
+  var fast = 0
+  var fr = 0
+  let out = base::gget(r_g, 3)
+  base::nset(r_nodes, out, 3, 1)
+  var i = out
+  loop {
+    break if i < 0
+    let lv = base::nt(r_nodes, i, 3)
+    if lv == 1 {
+      let lop = base::nt(r_nodes, i, 0)
+      let la = base::nt(r_nodes, i, 1)
+      let lb = base::nt(r_nodes, i, 2)
+      if base::isbin(lop) == 1 {
+        let lboth = (la < i) && (lb < i)
+        if !lboth {
+          st = 1
+        }
+        if lboth {
+          base::nset(r_nodes, la, 3, 1)
+          base::nset(r_nodes, lb, 3, 1)
+        }
+      }
+      if base::isred(lop) == 1 {
+        let lkr = la < i
+        if !lkr {
+          st = 1
+        }
+        if lkr {
+          base::nset(r_nodes, la, 3, 1)
+        }
+      }
+      if base::isun(lop) == 1 {
+        let lkua = la < i
+        if !lkua {
+          st = 1
+        }
+        if lkua {
+          base::nset(r_nodes, la, 3, 1)
+        }
+      }
+      if lop == opcode::ARENASLICE {
+        let lkas = la < i
+        if !lkas {
+          st = 1
+        }
+        if lkas {
+          base::nset(r_nodes, la, 3, 1)
+        }
+      }
+      if lop == opcode::ASSERTCONTRACT {
+        let lkac = la < i
+        if !lkac {
+          st = 1
+        }
+        if lkac {
+          base::nset(r_nodes, la, 3, 1)
+        }
+      }
+      if lop == opcode::FMA {
+        let lcb = base::nt(r_nodes, i, 2)
+        let lcc = base::nt(r_nodes, i, 5)
+        let lkf = (la < i) && (lcb < i) && (lcc < i)
+        if !lkf {
+          st = 1
+        }
+        if lkf {
+          base::nset(r_nodes, la, 3, 1)
+          base::nset(r_nodes, lcb, 3, 1)
+          base::nset(r_nodes, lcc, 3, 1)
+        }
+      }
+      if lop == opcode::ARENAMUTATE {
+        let lkmb = lb < i
+        if !lkmb {
+          st = 1
+        }
+        if lkmb {
+          base::nset(r_nodes, lb, 3, 1)
+        }
+      }
+    }
+    i = i - 1
+  }
+  i = 0
+  loop {
+    let pnn = base::gget(r_g, 0)
+    break if !((i < pnn) && (st == 0))
+    let plv = base::nt(r_nodes, i, 3)
+    if plv == 1 {
+      let pph = phase(r_nodes, i)
+      if pph == 0 {
+        let pop0 = base::nt(r_nodes, i, 0)
+        base::unsup(r_g, pop0, i)
+        st = 2
+      }
+      if pph != 0 {
+        base::nset(r_nodes, i, 4, pph)
+        let pop1 = base::nt(r_nodes, i, 0)
+        if pop1 == opcode::ARENAINPUT {
+          let paid = base::nt(r_nodes, i, 1)
+          let pa4 = paid << 2
+          let pa4c = pa4 + 1
+          let pcnt = r_arenas[pa4c]
+          let plsb = base::gget(r_g, 8) == 1
+          let plen = base::gget(r_g, 1)
+          let pbad = plsb && (pcnt != plen)
+          if pbad {
+            base::unsup(r_g, pop1, i)
+            st = 2
+          }
+          if !plsb {
+            base::gset(r_g, 1, pcnt)
+            base::gset(r_g, 8, 1)
+          }
+        }
+        if pop1 == opcode::ARENASLICE {
+          let aspi = base::nt(r_nodes, i, 5)
+          let aspi1 = aspi - 1
+          let asp16 = aspi1 << 4
+          let aspb = base::gget(r_g, 15)
+          let asrec = aspb + asp16
+          let aslo = base::in32(r_image, asrec + 4)
+          let ashi = base::in32(r_image, asrec + 8)
+          let asset = base::gget(r_g, 14) == 1
+          let aseq = (base::gget(r_g, 12) == aslo) && (base::gget(r_g, 13) == ashi)
+          let asbad = asset && !aseq
+          if asbad {
+            base::unsup(r_g, pop1, i)
+            st = 2
+          }
+          if !asset {
+            base::gset(r_g, 12, aslo)
+            base::gset(r_g, 13, ashi)
+            base::gset(r_g, 14, 1)
+          }
+        }
+        let pis8n = (pph == 8) && !(pop1 == opcode::ASSERTCONTRACT)
+        if pis8n {
+          npost = npost + 1
+        }
+        if pph == 4 {
+          nred = nred + 1
+          let psa = base::nt(r_nodes, i, 1)
+          let psop = base::nt(r_nodes, psa, 0)
+          if psop != opcode::SELECTZERO {
+            pz = 0
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  if st == 0 {
+    let oph = base::nt(r_nodes, out, 4)
+    let ookm = (oph == 4) || (oph == 8)
+    if !ookm {
+      let oop = base::nt(r_nodes, out, 0)
+      base::unsup(r_g, oop, out)
+      st = 2
+    }
+    if nred == 0 {
+      let oop2 = base::nt(r_nodes, out, 0)
+      base::unsup(r_g, oop2, out)
+      st = 2
+    }
+  }
+  let fcond = (npost == 0) && (nred == 1) && (st == 0)
+  if fcond {
+    i = 0
+    loop {
+      break if !(i < base::gget(r_g, 0))
+      let fph = base::nt(r_nodes, i, 4)
+      if fph == 4 {
+        fr = i
+      }
+      i = i + 1
+    }
+    let fok = fastok(r_nodes, fr)
+    let frop = base::nt(r_nodes, fr, 0)
+    if (frop == opcode::REDUCESUM) && (fok == 1) {
+      fast = 1
+    }
+  }
+  # the domain: the window of the ArenaSlice nodes (global 12 start, 13 end, 14 set), else the whole
+  # arena; the zone skip is off on a window (its tiles are not aligned to the window)
+  let pfl = base::gget(r_g, 14)
+  if pfl == 0 {
+    base::gset(r_g, 12, 0)
+    base::gset(r_g, 13, base::gget(r_g, 1))
+  }
+  if pfl == 1 {
+    pz = 0
+  }
+  base::gset(r_g, 7, nred)
+  base::gset(r_g, 4, pz)
+  base::gset(r_g, 10, fast)
+  return st
+}
+
+# bnd(p, ti, which): the zone bound (0 min, 1 max) of operand p on tile ti; a ConstF64 gives its value
+fn bnd(r_nodes: arena i64, r_arenas: arena i64, r_zmaps: arena i64, p: i64, ti: i64, which: i64) -> i64 {
+  var v = 0
+  let bop = base::nt(r_nodes, p, 0)
+  if bop == opcode::ARENAINPUT {
+    let baid = base::nt(r_nodes, p, 1)
+    let ba4 = baid << 2
+    let ba4z = ba4 + 2
+    let bzb = r_arenas[ba4z]
+    let bzi = bzb + ti
+    let bz2 = bzi << 1
+    let bzw = bz2 + which
+    v = r_zmaps[bzw]
+  }
+  if bop == opcode::CONSTF64 {
+    v = base::nt(r_nodes, p, 7)
+  }
+  return v
+}

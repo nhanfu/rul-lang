@@ -1,0 +1,126 @@
+# rux/tier2/t2/base.rux: the reads of the image and of the data file, the node table and the globals of tier2.rux,
+# and the opcode classes.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rux.softf64
+use rul.opcode
+
+fn in8(r_image: arena u8, o: i64) -> i64 {
+  return i64(r_image[o])
+}
+
+fn in16(r_image: arena u8, o: i64) -> i64 {
+  return in8(r_image, o) | (in8(r_image, o + 1) << 8)
+}
+
+fn in32(r_image: arena u8, o: i64) -> i64 {
+  return in16(r_image, o) | (in16(r_image, o + 2) << 16)
+}
+
+# 8 bytes of the data file at byte offset `off`, little-endian, as an i64 bit pattern
+fn dat8(r_data: arena u8, o: i64) -> i64 {
+  return i64(r_data[o])
+}
+
+fn dat64(r_data: arena u8, o: i64) -> i64 {
+  return dat8(r_data, o) | (dat8(r_data, o + 1) << 8) | (dat8(r_data, o + 2) << 16) | (dat8(r_data, o + 3) << 24) | (dat8(r_data, o + 4) << 32) | (dat8(r_data, o + 5) << 40) | (dat8(r_data, o + 6) << 48) | (dat8(r_data, o + 7) << 56)
+}
+
+# unsup(op, idx): records the unsupported node (globals 18, 19). Nothing is printed: the planner may
+# fail on a node that the Tier 1 route (t2::whole) then runs. t2::unsup_print prints the record.
+fn unsup(r_g: arena i64, op: i64, idx: i64) -> i64 {
+  r_g[18] = op
+  r_g[19] = idx
+  return 0
+}
+
+# node table (region 6, 8 i64 per node): field 0 opcode, 1 in_a, 2 in_b, 3 live, 4 phase flags,
+# 5 base element offset of an ArenaInput, 6 all-false flag of the current tile (masks), 7 ConstF64 bits
+fn nt(r_nodes: arena i64, i: i64, f: i64) -> i64 {
+  return r_nodes[(i << 3) + f]
+}
+
+fn nset(r_nodes: arena i64, i: i64, f: i64, v: i64) -> i64 {
+  r_nodes[(i << 3) + f] = v
+  return 0
+}
+
+# globals (region 9): 0 nodes, 1 domain length, 2 arena count, 3 output node, 4 prune flag,
+# 5 tiles per arena, 6 byte offset of the node table in the image, 7 reduction count, 8 length set,
+# 9 lanes of the current evaluation (the tile length, or 1 for the post-reduce scalars), 10 the
+# whole-column lane shape (see the header)
+fn gget(r_g: arena i64, k: i64) -> i64 {
+  return r_g[k]
+}
+
+fn gset(r_g: arena i64, k: i64, v: i64) -> i64 {
+  r_g[k] = v
+  return 0
+}
+
+# isbin(op): 1 for the binary opcodes 16..25 (Add .. CmpEq), 37 and 38 (MaskAnd, MaskOr)
+fn isbin(op: i64) -> i64 {
+  let x = (15 < op) && (op < 26)
+  let y = (op == 37) || (op == 38)
+  return i64(x || y)
+}
+
+# iscmp(op): 1 for CmpGt, CmpLt, CmpEq
+fn iscmp(op: i64) -> i64 {
+  return i64((op == opcode::CMPGT) || (op == opcode::CMPLT) || (op == opcode::CMPEQ))
+}
+
+# isvarith(op): 1 for Add, Sub, Mul, Div, Min, Max
+fn isvarith(op: i64) -> i64 {
+  let x = (15 < op) && (op < 20)
+  let y = (op == opcode::MIN) || (op == opcode::MAX)
+  return i64(x || y)
+}
+
+# isun(op): 1 for the elementwise unary math opcodes Abs, Sqrt, Floor, Ceil, Ln, Exp
+fn isun(op: i64) -> i64 {
+  let u = (op == opcode::ABS) || (op == opcode::FLOOR) || (op == opcode::CEIL) || (op == opcode::SQRT) || (op == opcode::LN) || (op == opcode::EXP)
+  return i64(u)
+}
+
+# isred(op): 1 for the reductions ReduceSum, ReduceMax, ReduceMin
+fn isred(op: i64) -> i64 {
+  return i64((op == opcode::REDUCESUM) || (op == opcode::REDUCEMAX) || (op == opcode::REDUCEMIN))
+}
+
+# ismask(op): 1 for the opcodes whose result is a mask (compares, MaskAnd, MaskOr)
+fn ismask(op: i64) -> i64 {
+  let cm = iscmp(op) == 1
+  let b = (op == opcode::MASKAND) || (op == opcode::MASKOR)
+  return i64(cm || b)
+}
+
+# isnan(x): 1 if the f64 bits x are a NaN (x is not equal to itself)
+fn isnan(x: i64) -> i64 {
+  let c = softf64::fcmp(x, x, 2)
+  return i64(c == 0)
+}
+
+# pgt(lmax, rmin): 1 if `l > r` is false for every l in [lmin, lmax] and r in [rmin, rmax] (CmpGt:
+# lmax <= rmin); NaN compares false, so a NaN bound proves it too
+fn pgt(a: i64, b: i64) -> i64 {
+  return i64(softf64::fcmp(a, b, 0) == 0)
+}
+
+# plt(lmin, rmax): 1 if `l < r` is false for every pair (CmpLt: lmin >= rmax)
+fn plt(a: i64, b: i64) -> i64 {
+  return i64(softf64::fcmp(a, b, 1) == 0)
+}
+
+# peq(lmin, lmax, rmin, rmax): 1 if `l == r` is false for every pair (CmpEq: lmax < rmin or
+# lmin > rmax), and also when a bound is NaN
+fn peq(lmin: i64, lmax: i64, rmin: i64, rmax: i64) -> i64 {
+  let e1 = softf64::fcmp(lmax, rmin, 1) == 1
+  let e2 = softf64::fcmp(lmin, rmax, 0) == 1
+  let n1 = isnan(lmin) == 1
+  let n2 = isnan(lmax) == 1
+  let n3 = isnan(rmin) == 1
+  let n4 = isnan(rmax) == 1
+  return i64(e1 || e2 || n1 || n2 || n3 || n4)
+}

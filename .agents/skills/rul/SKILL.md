@@ -57,10 +57,10 @@ first or number sequentially after them.
 
 Canonical references (read before non-trivial programs):
 
-- `docs/rul_isa_card_v1.md` — full opcode/proof/directive reference (v1.0, 105 opcodes)
-- `docs/rul_spec_v1.md` — frozen spec
-- `bench/rul50/ref/RUL50-*.rul` — 50 example programs
-- `perf/v0_*_exit/*.rul`, `examples/desktop_host/` — real multi-module programs & hosts
+- `doc/rul_isa_card_v1.md` — full opcode/proof/directive reference (v1.0, 105 opcodes)
+- `doc/rul_spec_v1.md` — frozen spec
+- `tools/bench/rul50/ref/RUL50-*.rul` — 50 example programs
+- `tools/perf/v0_*_exit/*.rul`, `examples/desktop_host/` — real multi-module programs & hosts
 - `stdlib/*.rul` — built-in stdlib modules (`vec`, `string`, `str_buf`, `hashmap`, `io`, `http`, `sqlite`, `sqlite_stmt`, `slab`, `json_tape`, `http_client`, `ws_frame`, `tls`, `hex`, `base64`, `sha256`)
 
 ## Data files

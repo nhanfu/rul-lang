@@ -1,0 +1,458 @@
+# rux/wasm/w/enc.rux: the WebAssembly encoding of wasm.rux: reading the .rl image, writing bytes and LEB128 numbers to the module
+# buffer, the stack of blocks, the checks it writes into the code (fuel, division, loop bounds), the start and end of a
+# function, and the messages of an error.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use w.defs
+
+const G_SIZEPOS = 4
+const G_CNTPOS = 5
+
+fn b8(image: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  if p0 < 0 {
+    sys_write(2, msg, E_IMG, E_IMG_LEN)
+    sys_exit(1)
+  }
+  if p0 >= len(image) {
+    sys_write(2, msg, E_IMG, E_IMG_LEN)
+    sys_exit(1)
+  }
+  let b = image[p0]
+  let v = i64(b)
+  return v
+}
+
+fn b16(image: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  let lo = b8(image, glob, msg, p0)
+  let o1 = (p0 + 1)
+  let hi = b8(image, glob, msg, o1)
+  let sh = (hi << 8)
+  let v = (lo | sh)
+  return v
+}
+
+fn b32(image: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  let lo = b16(image, glob, msg, p0)
+  let o2 = (p0 + 2)
+  let hi = b16(image, glob, msg, o2)
+  let sh = (hi << 16)
+  let v = (lo | sh)
+  return v
+}
+
+fn nbase(glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  let nb = glob[defs::G_NBASE]
+  let r = (p0 * 16)
+  let b = (nb + r)
+  return b
+}
+
+fn emit(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  let n = glob[defs::G_MODLEN]
+  let c = truncate_u8(p0)
+  if n < 0 {
+    sys_write(2, msg, E_MOD, E_MOD_LEN)
+    sys_exit(1)
+  }
+  if n >= len(modbuf) {
+    sys_write(2, msg, E_MOD, E_MOD_LEN)
+    sys_exit(1)
+  }
+  modbuf[n] = c
+  let n1 = (n + 1)
+  glob[defs::G_MODLEN] = n1
+  return 0
+}
+
+fn st(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64, p1: i64) -> i64 {
+  let c = truncate_u8(p1)
+  if p0 < 0 {
+    sys_write(2, msg, E_MOD, E_MOD_LEN)
+    sys_exit(1)
+  }
+  if p0 >= len(modbuf) {
+    sys_write(2, msg, E_MOD, E_MOD_LEN)
+    sys_exit(1)
+  }
+  modbuf[p0] = c
+  return 0
+}
+
+fn uleb(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  var l_v = 0
+  l_v = p0
+  loop {
+    let low = (l_v & 127)
+    l_v = (l_v >> 7)
+    let more = (l_v > 0)
+    let stop_ = !more
+    if stop_ {
+      emit(modbuf, glob, msg, low)
+      break
+    }
+    let hb = (low | 128)
+    emit(modbuf, glob, msg, hb)
+  }
+  return 0
+}
+
+fn sleb(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  var l_v = 0
+  l_v = p0
+  loop {
+    let low = (l_v & 127)
+    l_v = (l_v >>s 7)
+    let sgn = (low & 64)
+    let z = (l_v == 0)
+    let m1 = (l_v == -1)
+    let pos = (sgn == 0)
+    let neg = !pos
+    let t1 = (z && pos)
+    let t2 = (m1 && neg)
+    let stop_ = (t1 || t2)
+    if stop_ {
+      emit(modbuf, glob, msg, low)
+      break
+    }
+    let hb = (low | 128)
+    emit(modbuf, glob, msg, hb)
+  }
+  return 0
+}
+
+fn patch(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64, p1: i64) -> i64 {
+  let b0 = (p1 & 127)
+  let c0 = (b0 | 128)
+  st(modbuf, glob, msg, p0, c0)
+  let v1 = (p1 >> 7)
+  let b1 = (v1 & 127)
+  let c1 = (b1 | 128)
+  let at1 = (p0 + 1)
+  st(modbuf, glob, msg, at1, c1)
+  let v2 = (p1 >> 14)
+  let b2 = (v2 & 127)
+  let c2 = (b2 | 128)
+  let at2 = (p0 + 2)
+  st(modbuf, glob, msg, at2, c2)
+  let v3 = (p1 >> 21)
+  let b3 = (v3 & 127)
+  let c3 = (b3 | 128)
+  let at3 = (p0 + 3)
+  st(modbuf, glob, msg, at3, c3)
+  let v4 = (p1 >> 28)
+  let b4 = (v4 & 127)
+  let at4 = (p0 + 4)
+  st(modbuf, glob, msg, at4, b4)
+  return 0
+}
+
+fn lebslot(modbuf: arena u8, glob: arena i64, msg: arena u8) -> i64 {
+  let p = glob[defs::G_MODLEN]
+  emit(modbuf, glob, msg, 0)
+  emit(modbuf, glob, msg, 0)
+  emit(modbuf, glob, msg, 0)
+  emit(modbuf, glob, msg, 0)
+  emit(modbuf, glob, msg, 0)
+  return p
+}
+
+fn lget(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  emit(modbuf, glob, msg, 32)
+  let ix = (p0 + 64)
+  uleb(modbuf, glob, msg, ix)
+  return 0
+}
+
+fn lset(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  emit(modbuf, glob, msg, 33)
+  let ix = (p0 + 64)
+  uleb(modbuf, glob, msg, ix)
+  return 0
+}
+
+fn bin(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  lget(modbuf, glob, msg, p1)
+  lget(modbuf, glob, msg, p2)
+  emit(modbuf, glob, msg, p0)
+  lset(modbuf, glob, msg, p3)
+  return 0
+}
+
+fn cmp(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  lget(modbuf, glob, msg, p1)
+  lget(modbuf, glob, msg, p2)
+  emit(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 173)
+  lset(modbuf, glob, msg, p3)
+  return 0
+}
+
+fn ldbool(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  lget(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 66)
+  emit(modbuf, glob, msg, 0)
+  emit(modbuf, glob, msg, 82)
+  return 0
+}
+
+fn ctl_push(glob: arena i64, msg: arena u8, ctl: arena i64, p0: i64, p1: i64) -> i64 {
+  var l_d = 2
+  l_d = glob[defs::G_CTL]
+  if l_d < 0 {
+    sys_write(2, msg, E_IDX, E_IDX_LEN)
+    sys_exit(1)
+  }
+  let need = (l_d + 1)
+  if need > 1048576 {
+    sys_write(2, msg, E_GROW, E_GROW_LEN)
+    sys_exit(1)
+  }
+  if len(ctl) < need {
+    grow(ctl, need - len(ctl))
+  }
+  if l_d >= len(ctl) {
+    sys_write(2, msg, E_IDX, E_IDX_LEN)
+    sys_exit(1)
+  }
+  let e4 = (p0 * 4)
+  let ent = (e4 + p1)
+  ctl[l_d] = ent
+  glob[defs::G_CTL] = need
+  return 0
+}
+
+fn ctl_pop(glob: arena i64, msg: arena u8, ctl: arena i64) -> i64 {
+  let d = glob[defs::G_CTL]
+  let d1 = (d - 1)
+  glob[defs::G_CTL] = d1
+  if d1 < 0 || d1 >= len(ctl) {
+    sys_write(2, msg, E_IDX, E_IDX_LEN)
+    sys_exit(1)
+  }
+  let h = ctl[d1]
+  let hr = (h >> 2)
+  return hr
+}
+
+fn ctl_top(glob: arena i64, msg: arena u8, ctl: arena i64) -> i64 {
+  let d = glob[defs::G_CTL]
+  let d1 = (d - 1)
+  if d1 < 0 {
+    sys_write(2, msg, E_IDX, E_IDX_LEN)
+    sys_exit(1)
+  }
+  if d1 >= len(ctl) {
+    sys_write(2, msg, E_IDX, E_IDX_LEN)
+    sys_exit(1)
+  }
+  let h = ctl[d1]
+  let hr = (h >> 2)
+  return hr
+}
+
+fn ctl_at(glob: arena i64, msg: arena u8, ctl: arena i64, p0: i64) -> i64 {
+  let d = glob[defs::G_CTL]
+  let d1 = (d - 1)
+  let ix = (d1 - p0)
+  if ix < 0 {
+    sys_write(2, msg, E_IDX, E_IDX_LEN)
+    sys_exit(1)
+  }
+  if ix >= len(ctl) {
+    sys_write(2, msg, E_IDX, E_IDX_LEN)
+    sys_exit(1)
+  }
+  let v = ctl[ix]
+  return v
+}
+
+fn loop_bound(image: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  let k0 = (p0 - 1)
+  let pr = (k0 * 16)
+  let pbase = glob[defs::G_PBASE]
+  let pb = (pbase + pr)
+  let pb8 = (pb + 8)
+  let hi = b32(image, glob, msg, pb8)
+  return hi
+}
+
+# exit_if(code): if the i32 on the stack is not 0, call the trap function with the code
+fn exit_if(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  emit(modbuf, glob, msg, 4)
+  emit(modbuf, glob, msg, 64)
+  emit(modbuf, glob, msg, 65)
+  sleb(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 16)
+  uleb(modbuf, glob, msg, glob[defs::G_TRAPFN])
+  emit(modbuf, glob, msg, 11)
+  return 0
+}
+
+fn fuel_check(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  lget(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 80)
+  exit_if(modbuf, glob, msg, 70)
+  lget(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 66)
+  sleb(modbuf, glob, msg, 1)
+  emit(modbuf, glob, msg, 125)
+  lset(modbuf, glob, msg, p0)
+  return 0
+}
+
+fn divcheck(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64, p1: i64) -> i64 {
+  let min_ = -9223372036854775808
+  lget(modbuf, glob, msg, p1)
+  emit(modbuf, glob, msg, 80)
+  exit_if(modbuf, glob, msg, 72)
+  lget(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 66)
+  sleb(modbuf, glob, msg, min_)
+  emit(modbuf, glob, msg, 81)
+  lget(modbuf, glob, msg, p1)
+  emit(modbuf, glob, msg, 66)
+  sleb(modbuf, glob, msg, -1)
+  emit(modbuf, glob, msg, 81)
+  emit(modbuf, glob, msg, 113)
+  exit_if(modbuf, glob, msg, 72)
+  return 0
+}
+
+fn mask8(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  lget(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 66)
+  sleb(modbuf, glob, msg, 255)
+  emit(modbuf, glob, msg, 131)
+  lset(modbuf, glob, msg, p0)
+  return 0
+}
+
+fn shift8(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  lget(modbuf, glob, msg, p1)
+  lget(modbuf, glob, msg, p2)
+  emit(modbuf, glob, msg, 66)
+  sleb(modbuf, glob, msg, 7)
+  emit(modbuf, glob, msg, 131)
+  emit(modbuf, glob, msg, p0)
+  lset(modbuf, glob, msg, p3)
+  return 0
+}
+
+fn ctl_fuel(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64, p1: i64) -> i64 {
+  emit(modbuf, glob, msg, 66)
+  sleb(modbuf, glob, msg, p1)
+  lset(modbuf, glob, msg, p0)
+  return 0
+}
+
+fn begin_func(modbuf: arena u8, glob: arena i64, msg: arena u8) -> i64 {
+  let sp = lebslot(modbuf, glob, msg)
+  glob[G_SIZEPOS] = sp
+  emit(modbuf, glob, msg, 1)
+  let cp = lebslot(modbuf, glob, msg)
+  glob[G_CNTPOS] = cp
+  emit(modbuf, glob, msg, 126)
+  return 0
+}
+
+fn end_func(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  emit(modbuf, glob, msg, 11)
+  let end_ = glob[defs::G_MODLEN]
+  let ar = glob[defs::G_ARITY]
+  let cr = (64 - ar)
+  let cnt = (cr + p0)
+  let cnt1 = (cnt + 1)
+  let cp = glob[G_CNTPOS]
+  patch(modbuf, glob, msg, cp, cnt1)
+  let sp = glob[G_SIZEPOS]
+  let sp5 = (sp + 5)
+  let sz = (end_ - sp5)
+  patch(modbuf, glob, msg, sp, sz)
+  return 0
+}
+
+# mputc: append one byte to the message (the first 250 bytes; msg is 1024 bytes, the limits' messages come after 512)
+fn mputc(glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  let l_p = glob[defs::G_ERRLEN]
+  if l_p < 0 {
+    sys_exit(2)
+  }
+  if l_p < 250 {
+    msg[l_p] = truncate_u8(p0)
+    glob[defs::G_ERRLEN] = l_p + 1
+  }
+  return 0
+}
+
+fn die(glob: arena i64, msg: arena u8) -> i64 {
+  mputc(glob, msg, 10)
+  let n = glob[defs::G_ERRLEN]
+  if n < 0 {
+    sys_exit(2)
+  }
+  if n > 250 {
+    sys_exit(2)
+  }
+  sys_write(2, msg, 0, n)
+  sys_exit(2)
+  return 0
+}
+
+# The limits of this backend (an input too large for a table, a region or the module: the message is printed and
+# the program exits 1). The messages are in msg from 512 on: wg::lim_init (wasm.rux) copies them there at the start.
+# A limit's branch only writes its message (sys_write) and exits: a call in that branch would hide the exit from the
+# checker, so none is made there.
+const E_IDX = 512
+const E_IDX_LEN = 68
+const E_GROW = 580
+const E_GROW_LEN = 70
+const E_MOD = 650
+const E_MOD_LEN = 71
+const E_IMG = 721
+const E_IMG_LEN = 51
+const E_NEG = 772
+const E_NEG_LEN = 65
+
+
+fn i32c(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  emit(modbuf, glob, msg, 65)
+  sleb(modbuf, glob, msg, p0)
+  return 0
+}
+
+fn i64c(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  emit(modbuf, glob, msg, 66)
+  sleb(modbuf, glob, msg, p0)
+  return 0
+}
+
+fn ldi32(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  i32c(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 40)
+  emit(modbuf, glob, msg, 2)
+  emit(modbuf, glob, msg, 0)
+  return 0
+}
+
+fn ldi64(modbuf: arena u8, glob: arena i64, msg: arena u8, p0: i64) -> i64 {
+  i32c(modbuf, glob, msg, p0)
+  emit(modbuf, glob, msg, 41)
+  emit(modbuf, glob, msg, 3)
+  emit(modbuf, glob, msg, 0)
+  return 0
+}
+
+fn st32(modbuf: arena u8, glob: arena i64, msg: arena u8) -> i64 {
+  emit(modbuf, glob, msg, 54)
+  emit(modbuf, glob, msg, 2)
+  emit(modbuf, glob, msg, 0)
+  return 0
+}
+
+fn st64(modbuf: arena u8, glob: arena i64, msg: arena u8) -> i64 {
+  emit(modbuf, glob, msg, 55)
+  emit(modbuf, glob, msg, 3)
+  emit(modbuf, glob, msg, 0)
+  return 0
+}

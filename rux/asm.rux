@@ -1,0 +1,967 @@
+# rux/asm.rul: the `.rul` text assembler of the Rul compiler, written in Rul.
+#
+# Reads one `.rul` source on stdin and writes the `.rl` image on stdout, byte for byte the
+# image that `rul build` packs (assembly only: verification is a separate pass).
+# Errors print `ERR line <n>: <message>` on stderr and exit with code 1.
+#
+# Regions: 0 = source text, 1 = output image, 2 = globals (scalars, local slot lanes,
+# operand slots), 3 = nodes (2 words each: op | lane<<8 | sched<<16 | proof<<24 | tok<<32,
+# in_a | in_b<<32), 4 = proofs (2 words: rule | target<<16 | lo<<32, hi | witness<<32),
+# 5 = constant data, 6 = string pool of symbol names, 7 = symbol hash table (4 words per
+# entry: key offset + 1, key length | namespace<<16 | generation<<24, value, hash),
+# 8 = tokens of the current line (start, end), 9 = link_meta entries, 10 = stderr message,
+# 11 = function signatures by function id (1 + arity | params<<8, 0 when undeclared),
+# 12 = arena descriptors (2 words each: id | len<<32, lane | mut<<8 | align<<16 | ver<<32),
+# 13 = bignum scratch for float literals (4 numbers of 128 words, one 32-bit limb each),
+# 14 = ffi imports (4 words each: lib index | arity<<16 | ret<<24 | worker_safe<<32, packed
+# parameter kinds (8 bits each), symbol start, symbol length), 15 = ffi libraries (1 word each:
+# SONAME start | length<<32), both as offsets in region 17. 16 = Section 5d export table (RLFX v1 bytes,
+# built by dir_cexp; the 12-byte header is written by cx_finish). 17 = string pool: the decoded
+# ffi library and symbol names and c_export symbols, which region 14 and 15 point into.
+# 19 = the 1-based source line of each node (for `asm --lines`, the MCP server's line snippets).
+# 20 = the first command-line argument (16 bytes).
+#
+# Symbols of every kind share one table; a symbol's key is (namespace, generation, name).
+# Function-scoped names (node labels, local aliases) use the current generation, which
+# moves on whenever a function starts or ends, so leaving a function forgets them.
+#
+# Most of the assembler is in modules that take the regions of this program as region parameters
+# (doc/design/module-state.md sections 9 to 12): am/base.rux (errors, bytes, symbols, tokens, numbers), am/flt.rux
+# (float literals), am/expr.rux (constant expressions, nodes, operands), am/ops.rux (node lines, operand classes),
+# am/dirs.rux (directives, arenas), am/ffi.rux (ffi, c_export), am/decl.rux (records, const data, tables, proofs) and
+# am/out.rux (lines, output); am/defs.rux holds the global slots they share with this file. do_line and write_rl
+# stay here: each reaches more than the 13 regions of D-N31.
+
+cap STDIO|DIVERGE
+
+use zig.ascii
+use zig.bits
+use rul.opcode
+use am.defs
+use am.base
+use am.decl
+use am.dirs
+use am.expr
+use am.ffi
+use am.flt
+use am.ops
+use am.out
+
+arena r_src: u8 slot 0 min 0 max 268435456 input
+arena r_out: u8 slot 1 min 0 max 268435456
+arena r_globals: i64 slot 2 min 256 max 256
+arena r_nodes: i64 slot 3 min 0 max 2000000
+arena r_proofs: i64 slot 4 min 0 max 2000000
+arena r_cdata: u8 slot 5 min 0 max 67108864
+arena r_strpool: u8 slot 6 min 0 max 67108864
+arena r_symtab: i64 slot 7 min 1048576 max 1048576
+arena r_toks: i64 slot 8 min 0 max 1048576
+arena r_linkmeta: u8 slot 9 min 0 max 4194304
+arena r_errmsg: u8 slot 10 min 0 max 268435456
+arena r_funsigs: i64 slot 11 min 65536 max 65536
+arena r_arenas: i64 slot 12 min 0 max 2000000
+arena r_bignum: i64 slot 13 min 512 max 512
+arena r_ffiimp: i64 slot 14 min 0 max 2000000
+arena r_ffilib: i64 slot 15 min 0 max 2000000
+arena r_export: u8 slot 16 min 0 max 2000000
+arena r_pool: u8 slot 17 min 0 max 2000000
+arena r_rawffi: u8 slot 18 min 0 max 4194304
+arena r_srcline: i64 slot 19 min 0 max 1000000
+arena r_arg: u8 slot 20 min 16 max 16
+
+const G_SEGSTR = 129
+const G_SEGSTRL = 130
+const G_FSEEN = 170
+
+
+
+const NS_DIR = 15
+const NS_PFIRST = 22
+
+const HT_CAP = 262144
+
+# opcodes the assembler treats specially
+
+# operand classes of K_OPINFO (how `in_a` / `in_b` are resolved)
+const CL_VALVAL = 0
+
+# directive ids of NS_DIR
+const D_CONST = 1
+const D_RECORD = 2
+const D_DEFAULT = 3
+const D_LOCAL = 4
+const D_CAP = 5
+const D_ARENA = 6
+const D_DATA = 7
+const D_CONSTDATA = 8
+const D_LINKMETA = 9
+const D_EXPORT = 10
+const D_IMPORT = 11
+const D_FFIMETA = 12
+const D_FFI = 13
+const D_EXPORTMETA = 14
+const D_CEXPORT = 15
+const D_BRTABLE = 16
+const D_CALLTABLE = 17
+const D_CHAN = 18
+const D_PROOF = 19
+const D_FRE = 20
+const D_NODE = 21
+const D_OUTPUT = 22
+
+const K_B = 8
+const K_C = 9
+const K_D = 10
+const K_TBL = 11
+const K_IDX = 12
+
+
+# ---------------------------------------------------------------- constant data
+
+data d0 {
+K_ERR = "ERR line "
+K_E_LONGNAME = "name too long"
+K_E_FULL = "symbol table full"
+K_E_NODES = "too many nodes"
+K_LINESARG = "--lines"
+K_E_DUP = "duplicate name: "
+K_E_MISSOP = "missing opcode"
+K_E_UNKSYM = "unknown symbol: "
+K_E_LOCAL = "bad local slot: "
+K_E_IDX16 = "operand does not fit in 16 bits: "
+K_E_IMM = "bad immediate: "
+K_E_FUNC = "unknown function: "
+K_E_CONST = "bad constant expression: "
+K_E_ATTR = "bad attribute: "
+K_E_POL = "unknown policy: "
+K_E_TOK = "bad token: "
+K_E_MIX = "positional and keyed operands mixed"
+K_E_NOCONST = "operand takes no constant: "
+K_E_MANYPOS = "too many positional operands"
+K_E_PAREN = "bad call syntax"
+K_E_TRAIL = "trailing text: "
+K_E_ARGS = "too many call arguments"
+K_E_SEG = "unknown data segment: "
+K_E_FFIMODE = "unknown ffi mode: "
+K_E_IDENT = "bad identifier: "
+K_E_RESERVED = "reserved name: "
+K_E_CONSTEQ = "expected const NAME = expr"
+K_E_DEFAULT = "bad default directive"
+K_E_LOCALDIR = "bad local directive"
+K_E_CAP = "bad capability: "
+K_E_OUTPUT = "missing output node symbol or index"
+K_E_LINK = "bad link directive"
+K_E_STR = "bad string literal"
+K_E_HEX = "bad hex literal"
+K_E_DATA = "bad data segment"
+K_E_PROOF = "bad proof directive"
+K_E_ELEM = "bad element type: "
+K_E_EQ = "expected ="
+K_E_OPCODE = "unknown opcode: "
+K_E_UNSUP = "unsupported directive: "
+K_E_DIRECTIVE = "unknown directive: "
+K_E_EMPTY = "empty program"
+K_E_ARENA = "bad arena directive"
+K_E_CHAN = "bad chan directive"
+K_E_FFI = "bad ffi directive"
+K_E_CEXP = "bad c_export directive"
+K_CX_FUNC = "func"
+K_CX_SYM = "sym"
+K_CX_PARAMS = "params"
+K_CX_RET = "ret"
+K_CX_I64 = "i64"
+K_CX_F64 = "f64"
+K_CX_BRO = "buf_ro("
+K_CX_BMU = "buf_mut("
+K_CX_VOID = "void"
+K_CX_NONE = "none"
+K_CX_ZERO = "0"
+K_FF_LIB = "lib"
+K_FF_SYM = "sym"
+K_FF_PARAMS = "params"
+K_FF_RET = "ret"
+K_FF_WS = "worker_safe"
+K_FF_RO = "ptr_ro"
+K_FF_ROU = "PtrRo"
+K_FF_ROL = "ptrro"
+K_FF_NUL = "ptr_nul"
+K_FF_BYTES = "bytes"
+K_FF_NULU = "PtrNul"
+K_FF_NULL = "ptrnul"
+K_FF_MUT = "ptr_mut"
+K_FF_MUTU = "PtrMut"
+K_FF_MUTL = "ptrmut"
+K_VOIDU = "Void"
+K_CH_CAP = "cap"
+K_CH_KIND = "kind"
+K_CH_MAX = "max"
+K_CH_I64 = "i64"
+K_CH_SCALAR = "scalar"
+K_CH_REGION = "region"
+K_E_FLT = "bad float constant"
+K_AR_LEN = "len"
+K_AR_LANE = "lane"
+K_AR_MUT = "mut"
+K_AR_ALIGN = "align"
+K_AR_VER = "ver"
+K_TRUE = "true"
+K_FALSE = "false"
+K_ONE = "1"
+K_INF = "inf"
+K_INFTY = "infinity"
+K_NAN = "nan"
+K_NONE = "none"
+K_NONEU = "None"
+K_VOID = "void"
+K_ZERO = "0"
+K_PURE = "pure"
+K_READ = "read("
+K_CONSUME = "consume("
+K_DOTOFF = ".off"
+K_DOTLEN = ".len"
+K_KDEFAULT = "default"
+K_KTARGETS = "targets"
+K_KFUNCS = "funcs"
+K_E_TABLE = "bad br_table or call_table: "
+K_DOTSIZE = ".SIZE"
+K_DOTALIGN = ".ALIGN"
+K_SIZE = "SIZE"
+K_ALIGN = "ALIGN"
+K_T_U8 = "u8"
+K_T_U8U = "U8"
+K_T_MASK = "mask"
+K_T_MASKU = "Mask"
+K_T_BOOL = "bool"
+K_T_BOOLU = "Bool"
+K_T_BOOLMASK = "BoolMask"
+K_T_I64 = "i64"
+K_T_I64U = "I64"
+K_T_F64 = "f64"
+K_T_F64U = "F64"
+K_E_RECORD = "bad record declaration"
+K_E_RECFIELD = "bad record field: "
+K_E_RECTY = "unknown record field type: "
+K_FGW = "fg"
+K_POLW = "pol"
+K_SEG = "seg"
+K_HEX = "hex"
+K_EQ = "="
+K_US = "_"
+K_WORDS = "\x07\x01\x00\x0aArenaInput\x07\x02\x00\x08ConstF64\x07\x03\x00\x0aArenaSlice\x07\x04\x00\x0bArenaMutate\x07\x05\x00\x08ConstI64\x07\x06\x00\x08LocalGet\x07\x07\x00\x08LocalSet\x07\x08\x00\x0cConstDataLen\x07\x09\x00\x0dConstDataLoad\x07\x10\x00\x03Add\x07\x11\x00\x03Sub\x07\x12\x00\x03Mul\x07\x13\x00\x03Div\x07\x14\x00\x05CmpGt\x07\x15\x00\x0aSelectZero\x07\x16\x00\x03Min\x07\x17\x00\x03Max\x07\x18\x00\x05CmpLt\x07\x19\x00\x05CmpEq\x07\x1a\x00\x03Abs\x07\x1b\x00\x04Sqrt\x07\x1c\x00\x05Floor\x07\x1d\x00\x04Ceil\x07\x1e\x00\x02Ln\x07\x1f\x00\x03Exp\x07 \x00\x0dFilterCompact\x07!\x00\x09ReduceSum\x07\x22\x00\x09ReduceMax\x07#\x00\x06Gather\x07$\x00\x09ReduceMin\x07%\x00\x07MaskAnd\x07&\x00\x06MaskOr\x07'\x00\x03Fma\x07(\x00\x07MaskNot\x07)\x00\x04Cast\x07*\x00\x06BitAnd\x07+\x00\x05BitOr\x07,\x00\x06BitXor\x07-\x00\x03Shl\x07.\x00\x04ShrU\x07/\x00\x03Rem\x070\x00\x0bRingEnqueue\x078\x00\x04ShrS\x079\x00\x06CmpLtU\x07:\x00\x08RoundF32\x07@\x00\x0eAssertContract\x07P\x00\x05Block\x07Q\x00\x04Loop\x07R\x00\x02If\x07S\x00\x04Else\x07T\x00\x03End\x07U\x00\x02Br\x07V\x00\x04BrIf\x07W\x00\x04Func\x07X\x00\x06Return\x07Y\x00\x04Call\x07Z\x00\x07CallArg\x07[\x00\x07BrTable\x07\x5c\x00\x0cCallIndirect\x07`\x00\x09RegionNew\x07a\x00\x0aRegionGrow\x07b\x00\x09RegionLen\x07c\x00\x0aRegionLoad\x07d\x00\x0bRegionStore\x07e\x00\x0aRegionFree\x07f\x00\x0bRegionLease\x07g\x00\x0eRegionEndLease\x07h\x00\x0aRegionMove\x07i\x00\x0aRegionDrop\x07j\x00\x0cRegionColumn\x07k\x00\x11RegionColumnStore\x07`\x00\x08ArenaNew\x07a\x00\x09ArenaGrow\x07b\x00\x08ArenaLen\x07c\x00\x09ArenaLoad\x07d\x00\x0aArenaStore\x07e\x00\x09ArenaFree\x07f\x00\x0aArenaLease\x07g\x00\x0dArenaEndLease\x07h\x00\x09ArenaMove\x07i\x00\x09ArenaDrop\x07j\x00\x0bArenaColumn\x07k\x00\x10ArenaColumnStore\x07p\x00\x07SysArgc\x07q\x00\x07SysArgv\x07r\x00\x09SysOpenAt\x07s\x00\x07SysRead\x07t\x00\x08SysWrite\x07u\x00\x08SysClose\x07v\x00\x07SysStat\x07w\x00\x0fSysClockGettime\x07x\x00\x07SysExit\x07y\x00\x09SysSocket\x07z\x00\x0dSysSetsockopt\x07{\x00\x07SysBind\x07|\x00\x09SysListen\x07}\x00\x09SysAccept\x07~\x00\x0aSysConnect\x07\x7f\x00\x0eSysGetsockname\x07\x80\x00\x09SysSendTo\x07\x81\x00\x0bSysRecvFrom\x07\x82\x00\x0eSysEpollCreate\x07\x83\x00\x0bSysEpollCtl\x07\x84\x00\x0cSysEpollWait\x07\x85\x00\x08ChanSend\x07\x86\x00\x0bChanTrySend\x07\x87\x00\x08ChanRecv\x07\x88\x00\x0bChanTryRecv\x07\x89\x00\x0bChanRecvVal\x07\x8a\x00\x09ChanClose\x07\x8b\x00\x0aSysEventfd\x07\x8c\x00\x0fChanBindEventfd\x07\x8d\x00\x09TaskSpawn\x07\x8e\x00\x08TaskJoin\x07\x8f\x00\x08TaskSelf\x07\x90\x00\x0bSysCpuCount\x07\x91\x00\x06FfiBuf\x07\x92\x00\x07FfiCall\x07\x93\x00\x08FailExit\x07;\x00\x06MulHiU\x07<\x00\x04DivU\x07=\x00\x04RemU\x07>\x00\x08LoadLE32\x07?\x00\x08LoadLE64\x07A\x00\x08LoadBE32\x07B\x00\x08FindByte\x07C\x00\x09CountByte\x07\x44\x00\x09FindByte3\x07\x45\x00\x06RotR32\x07\x94\x00\x0bChanRecvRes\x07\x95\x00\x0eChanTryRecvRes\x08\x11\x00\x05f64x1\x08\x11\x00\x03f64\x08\x11\x00\x06scalar\x08\x14\x00\x05f64x4\x08\x18\x00\x05f64x8\x08!\x00\x05i64x1\x08!\x00\x03i64\x08$\x00\x05i64x4\x08(\x00\x05i64x8\x081\x00\x06maskx1\x081\x00\x04bool\x084\x00\x06maskx4\x088\x00\x06maskx8\x08Q\x00\x04u8x1\x08Q\x00\x02u8\x08T\x00\x04u8x4\x08X\x00\x04u8x8\x09\x01\x00\x0cslice_bounds\x09\x01\x00\x0bSliceBounds\x09\x01\x00\x011\x09\x02\x00\x0dgather_bounds\x09\x02\x00\x13GatherIndexInBounds\x09\x02\x00\x012\x09\x03\x00\x09block_sig\x09\x03\x00\x08BlockSig\x09\x03\x00\x013\x09\x04\x00\x0aloop_bound\x09\x04\x00\x09LoopBound\x09\x04\x00\x014\x09\x05\x00\x08func_sig\x09\x05\x00\x07FuncSig\x09\x05\x00\x015\x09\x06\x00\x0bregion_decl\x09\x06\x00\x0aRegionDecl\x09\x06\x00\x016\x09\x07\x00\x16region_index_in_bounds\x09\x07\x00\x13RegionIndexInBounds\x09\x07\x00\x017\x09\x08\x00\x12func_region_effect\x09\x08\x00\x10FuncRegionEffect\x09\x08\x00\x018\x09\x09\x00\x0econst_data_seg\x09\x09\x00\x0cConstDataSeg\x09\x09\x00\x019\x09\x0a\x00\x14const_data_in_bounds\x09\x0a\x00\x11ConstDataInBounds\x09\x0a\x00\x0210\x09\x0b\x00\x0dbr_table_spec\x09\x0b\x00\x0bBrTableSpec\x09\x0b\x00\x0211\x09\x0c\x00\x0acall_table\x09\x0c\x00\x09CallTable\x09\x0c\x00\x0212\x09\x0d\x00\x09chan_decl\x09\x0d\x00\x08ChanDecl\x09\x0d\x00\x0213\x09\x0e\x00\x0ffunc_proof_base\x09\x0e\x00\x0dFuncProofBase\x09\x0e\x00\x0214\x09\x0f\x00\x0bdepth_bound\x0a\x00\x00\x04none\x0a\x00\x00\x04NONE\x0a\x00\x00\x08CAP_NONE\x0a\x01\x00\x08net_ring\x0a\x01\x00\x08NET_RING\x0a\x01\x00\x0cCAP_NET_RING\x0a\x02\x00\x0bstorage_dma\x0a\x02\x00\x0bSTORAGE_DMA\x0a\x02\x00\x0fCAP_STORAGE_DMA\x0a\x04\x00\x0cgpu_dispatch\x0a\x04\x00\x0cGPU_DISPATCH\x0a\x04\x00\x10CAP_GPU_DISPATCH\x0a\x08\x00\x07diverge\x0a\x08\x00\x07DIVERGE\x0a\x08\x00\x0bCAP_DIVERGE\x0a\x10\x00\x07fs_read\x0a\x10\x00\x07FS_READ\x0a\x10\x00\x0bCAP_FS_READ\x0a \x00\x08fs_write\x0a \x00\x08FS_WRITE\x0a \x00\x0cCAP_FS_WRITE\x0a@\x00\x03net\x0a@\x00\x03NET\x0a@\x00\x07CAP_NET\x0a\x80\x00\x05clock\x0a\x80\x00\x05CLOCK\x0a\x80\x00\x09CAP_CLOCK\x0a\x00\x01\x05stdio\x0a\x00\x01\x05STDIO\x0a\x00\x01\x09CAP_STDIO\x0a\x00\x02\x04task\x0a\x00\x02\x04TASK\x0a\x00\x02\x08CAP_TASK\x0a\x00\x04\x03ffi\x0a\x00\x04\x03FFI\x0a\x00\x04\x07CAP_FFI\x0b\x00\x00\x02l1\x0b\x00\x00\x0aAutoL1Tile\x0b\x01\x00\x04simd\x0b\x01\x00\x0aSimdStream\x0b\x01\x00\x06scalar\x0b\x01\x00\x06Scalar\x0b\x02\x00\x09multicore\x0b\x02\x00\x09MultiCore\x0b\x03\x00\x06gpudma\x0b\x03\x00\x06GpuDma\x0c\x00\x00\x05owned\x0c\x00\x00\x05Owned\x0c\x01\x00\x06leased\x0c\x01\x00\x06Leased\x0c\x02\x00\x05moved\x0c\x02\x00\x05Moved\x0d\x01\x00\x03f64\x0d\x01\x00\x03F64\x0d\x02\x00\x03i64\x0d\x02\x00\x03I64\x0d\x03\x00\x04bool\x0d\x03\x00\x08BoolMask\x0d\x03\x00\x04mask\x0d\x05\x00\x02u8\x0d\x05\x00\x02U8\x0e\x01\x00\x02fg\x0e\x02\x00\x03pol\x0e\x03\x00\x05proof\x0e\x04\x00\x03tok\x0e\x05\x00\x05const\x0e\x06\x00\x09const_i64\x0e\x07\x00\x01a\x0e\x08\x00\x01b\x0e\x09\x00\x01c\x0e\x0a\x00\x01d\x0e\x0b\x00\x05table\x0e\x0c\x00\x03idx\x0f\x01\x00\x05const\x0f\x02\x00\x06record\x0f\x03\x00\x07default\x0f\x04\x00\x05local\x0f\x05\x00\x03cap\x0f\x06\x00\x05arena\x0f\x07\x00\x04data\x0f\x08\x00\x0aconst_data\x0f\x09\x00\x09link_meta\x0f\x0a\x00\x06export\x0f\x0b\x00\x06import\x0f\x0c\x00\x08ffi_meta\x0f\x0d\x00\x03ffi\x0f\x0e\x00\x0bexport_meta\x0f\x0f\x00\x08c_export\x0f\x10\x00\x08br_table\x0f\x11\x00\x0acall_table\x0f\x12\x00\x04chan\x0f\x13\x00\x05proof\x0f\x14\x00\x12func_region_effect\x0f\x15\x00\x04node\x0f\x16\x00\x06output\x10\x01\x00\x04rule\x10\x02\x00\x06target\x10\x02\x00\x04func\x10\x03\x00\x02lo\x10\x04\x00\x04slot\x10\x05\x00\x04base\x10\x06\x00\x05slots\x10\x07\x00\x02hi\x10\x07\x00\x03pre\x10\x07\x00\x03len\x10\x08\x00\x07witness\x10\x08\x00\x04post\x11\x00\x00\x05plain\x11\x00\x00\x05Plain\x11\x01\x00\x05input\x11\x01\x00\x05Input\x11\x02\x00\x06output\x11\x02\x00\x06Output\x13\x01\x00\x04none\x13\x01\x00\x04None\x13\x01\x00\x04true\x13\x01\x00\x05false\x13\x01\x00\x04void\x13\x01\x00\x05owned\x13\x01\x00\x05Owned\x13\x01\x00\x06leased\x13\x01\x00\x06Leased\x13\x01\x00\x05moved\x13\x01\x00\x05Moved\x13\x01\x00\x03cap\x13\x01\x00\x05arena\x13\x01\x00\x04data\x13\x01\x00\x05const\x13\x01\x00\x06record\x13\x01\x00\x05proof\x13\x01\x00\x04node\x13\x01\x00\x06output\x13\x01\x00\x06export\x13\x01\x00\x06import\x13\x01\x00\x03ffi\x13\x01\x00\x08c_export\x13\x01\x00\x04chan\x13\x01\x00\x08br_table\x13\x01\x00\x0acall_table\x13\x01\x00\x0aconst_data\x13\x01\x00\x09link_meta\x13\x01\x00\x08ffi_meta\x13\x01\x00\x0bexport_meta\x13\x01\x00\x03i64\x13\x01\x00\x03I64\x13\x01\x00\x03f64\x13\x01\x00\x03F64\x13\x01\x00\x02u8\x13\x01\x00\x02U8\x13\x01\x00\x04mask\x13\x01\x00\x04Mask\x13\x01\x00\x04bool\x13\x01\x00\x04Bool\x13\x01\x00\x08BoolMask\x13\x01\x00\x05plain\x13\x01\x00\x05Plain\x13\x01\x00\x05input\x13\x01\x00\x05Input\x13\x01\x00\x06Output\x13\x01\x00\x06scalar\x13\x01\x00\x06region\x13\x01\x00\x06ptr_ro\x13\x01\x00\x07ptr_nul\x13\x01\x00\x07ptr_mut\x14\x00\x00\x06ptr_ro\x14\x00\x00\x05PtrRo\x14\x00\x00\x05ptrro\x14\x01\x00\x07ptr_nul\x14\x01\x00\x06PtrNul\x14\x01\x00\x06ptrnul\x14\x02\x00\x07ptr_mut\x14\x02\x00\x06PtrMut\x14\x02\x00\x06ptrmut\x15\x00\x00\x04func\x15\x01\x00\x06region\x15\x01\x00\x05arena\x15\x02\x00\x04chan\x16\x08\x00\x12func_region_effect\x16\x08\x00\x10FuncRegionEffect\x16\x0e\x00\x0ffunc_proof_base\x16\x0e\x00\x0dFuncProofBase\x00"
+K_OPINFO = "\x00\x00!\x15\xb1\x1a!\x18\x22\x17!\x1b!\x12\x22\x121\x132\x13\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x22\x00\x22\x00\x22\x00\x22\x00b\x00\x22\x00\x22\x00\x22\x00b\x00b\x00!\x18!\x18!\x18!\x18!\x18!\x18\x22\x00!\x18!\x18\x22\x00!\x18b\x00b\x00#\x0ba\x18!\x18\x22\x00\x22\x00\x22\x00\x22\x00\x22\x00\x22\x00!\x18\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x22\x00b\x00!\x18\x22\x00\x22\x00\x22\x00\x22\x17\x22\x17!\x18\x22\x17$\x1a$\x1a$\x1a\x22\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x000\x160\x16!\x19\x22\x10\x22\x10!\x16\x22\x191\x14!\x0f3\x0e$\x02\x22\x194\x01\x00\x00\x00\x00\x00\x00\x22\x17\x22\x17!\x16\x22\x17#\x0c!\x16!\x16!\x16\x22\x16!\x16\x22\x0d#\x0a\x00\x00\x00\x00\x00\x00\x00\x000\x16$\x03\x22\x19$\x03$\x03!\x19$\x07!\x19!\x19#\x05#\x05$\x03\x22\x00$\x06$\x03$\x03$\x03$\x03!\x19#\x05#\x04\x22\x11\x22\x11\x22\x16\x22\x160\x16!\x16\x22\x00\x22\x173\x0e!\x190\x160\x16$\x084\x09\x00\x00\x22\x16\x22\x16\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+K_L0 = "ERR sym: "
+K_L1 = "unterminated double-quoted string in ffi directive"
+K_L2 = "unexpected trailing token '"
+K_L3 = "' in const expression '"
+K_L4 = "unknown or forward-referenced const symbol '"
+K_L5 = "unexpected character '"
+K_L6 = "' in const expression"
+K_L7 = "unexpected end of const expression"
+K_L8 = "integer overflow in hex literal '0x"
+K_L9 = "integer overflow in literal '"
+K_L10 = "const expression nesting exceeds maximum depth (64)"
+K_L11 = "i64 arithmetic overflow in const '+'"
+K_L12 = "i64 arithmetic overflow in const '-'"
+K_L13 = "i64 arithmetic overflow in const '*'"
+K_L14 = "division '/' and modulo '%' are forbidden in const expressions"
+K_L15 = "i64 literal overflow in const expression"
+K_L16 = "i64 arithmetic overflow in unary '-'"
+K_L17 = "expected closing ')' in const expression"
+K_L18 = "expected field name after '.' in const expression"
+K_L19 = "expected hex digits after '0x' in const expression"
+K_L20 = "duplicate symbolic label: "
+K_L21 = "unknown node symbol or index '"
+K_L22 = "expected '%<slot_or_name>', got '"
+K_L23 = "empty local slot reference '%'"
+K_L24 = "invalid numeric local slot '"
+K_L25 = "unknown local alias '"
+K_L26 = "local slot "
+K_L27 = " out of bounds (must be 0..63)"
+K_L28 = "unknown node symbol or immediate '"
+K_L29 = "ERR sym: Fma operand '"
+K_L30 = "' resolved to node index "
+K_L31 = ", exceeding u16::MAX (65535)"
+K_L32 = "expected numeric operand for "
+K_L33 = "=, got '"
+K_L34 = "expected numeric or symbolic func id, got '"
+K_L35 = "invalid f64 constant '"
+K_L36 = "invalid fusion_group '"
+K_L37 = "invalid proof_idx '"
+K_L38 = "invalid default fusion_group '"
+K_L39 = "unknown execution policy '"
+K_L40 = "unknown token op '"
+K_L41 = "invalid read token '"
+K_L42 = "invalid consume token '"
+K_L43 = "invalid arena_id in '"
+K_L44 = "invalid version in '"
+K_L45 = "unknown node attribute '"
+K_L46 = "unknown type lane '"
+K_L47 = "cannot mix positional operands with keyed operand attributes"
+K_L48 = "ConstF64 requires const=<f64>"
+K_L49 = "ConstI64 requires const_i64=<i64>"
+K_L50 = "ConstF64 expects a single f64 literal operand"
+K_L51 = "ConstI64 expects a single i64 literal or const operand"
+K_L52 = "CallIndirect accepts at most 4 positional operands, got "
+K_L53 = " accepts at most "
+K_L54 = " positional operand(s), got "
+K_L55 = "unclosed '(' in call argument list '"
+K_L56 = "' after call argument list"
+K_L57 = " supports at most 4 arguments, got "
+K_L58 = "trailing comma in call argument list '("
+K_L59 = "empty argument in call argument list '("
+K_L60 = ")'"
+K_L61 = "CallIndirect requires table=<u16> and idx=<node>"
+K_L62 = " requires a=, b=, c=, and d="
+K_L63 = "SysEpollWait requires a=, b=, and c="
+K_L64 = " requires a=, b=, and c="
+K_L65 = "SysAccept requires a=, b=, c=, and d="
+K_L66 = "SysStat requires a=, b=, c=, and d="
+K_L67 = "FfiBuf requires a=<slot>, b=<mode>, c=<off>, and d=<len>"
+K_L68 = "FfiCall requires a=<ffi_id>"
+K_L69 = "RegionColumnStore requires a=, b=, and c="
+K_L70 = "Fma requires a=, b=, and c="
+K_L71 = "RegionStore requires a=, b=, and c="
+K_L72 = "packed CallArg requires a=, b=, and c="
+K_L73 = "CallArg with d= also requires c="
+K_L74 = "invalid const identifier '"
+K_L75 = "const name '"
+K_L76 = "' is a reserved keyword or literal"
+K_L77 = "duplicate const symbol '"
+K_L78 = "const directive requires '=' (expected 'const <NAME> = <expr>')"
+K_L79 = "const '"
+K_L80 = "' requires a constant expression"
+K_L81 = "expected key=value in default directive, got '"
+K_L82 = "unknown default attribute '"
+K_L83 = "' (expected fg= or pol=)"
+K_L84 = "default directive requires at least one of fg=<u8> or pol=<policy>"
+K_L85 = "local directive requires '=' (expected 'local %name = <slot>')"
+K_L86 = "local alias must start with '%', got '"
+K_L87 = "invalid local alias identifier '"
+K_L88 = "duplicate local alias '"
+K_L89 = "' in current function scope"
+K_L90 = "local alias '"
+K_L91 = "' requires a slot index 0..63"
+K_L92 = "missing capability mask value"
+K_L93 = "invalid capability mask: "
+K_L94 = "export"
+K_L95 = "import"
+K_L96 = " requires kind ('func', 'region', or 'chan')"
+K_L97 = "invalid "
+K_L98 = " kind '"
+K_L99 = "' (expected 'func', 'region', or 'chan')"
+K_L100 = " requires symbol name"
+K_L101 = " symbol name '"
+K_L102 = "' (expected 1..=128 ASCII chars in [A-Za-z0-9_.:/-])"
+K_L103 = " '"
+K_L104 = "' requires local id"
+K_L105 = " local id '"
+K_L106 = "' in "
+K_L107 = " directive"
+K_L108 = "invalid arena len '"
+K_L109 = "invalid arena alignment '"
+K_L110 = "invalid arena initial version '"
+K_L111 = "missing arena id"
+K_L112 = "expected key=value in arena directive, got '"
+K_L113 = "invalid arena mutability '"
+K_L114 = "unknown arena attribute '"
+K_L115 = "arena directive requires len=<u32>"
+K_L116 = "chan directive requires <slot>"
+K_L117 = "invalid chan slot '"
+K_L118 = "expected key=value in chan directive, got '"
+K_L119 = "I64"
+K_L120 = "scalar:i64"
+K_L121 = "region:"
+K_L122 = "Region:"
+K_L123 = "invalid chan kind '"
+K_L124 = "' (expected 'i64' or 'region:<f64|i64|mask|u8>')"
+K_L125 = "unknown chan attribute '"
+K_L126 = "chan directive requires cap=<1..65536>"
+K_L127 = "chan directive requires kind=<i64|region:<f64|i64|mask|u8>>"
+K_L128 = "region chan directive requires max=<bound_hi>"
+K_L129 = "ffi lib SONAME must be valid ASCII/UTF-8"
+K_L130 = "ffi C symbol name must be valid ASCII/UTF-8"
+K_L131 = "c_export C symbol name must be valid ASCII/UTF-8"
+K_L132 = "invalid ffi library SONAME '"
+K_L133 = "invalid ffi C symbol identifier '"
+K_L134 = "invalid c_export C symbol identifier '"
+K_L135 = "invalid ffi return kind '"
+K_L136 = "' (expected void, i64, or f64)"
+K_L137 = "ffi directive supports at most 6 parameters"
+K_L138 = "invalid ffi parameter kind '"
+K_L139 = "' (expected i64, f64, ptr_ro, ptr_nul, or ptr_mut)"
+K_L140 = "ffi directive requires dense <id>"
+K_L141 = "invalid ffi import id '"
+K_L142 = "ffi import id "
+K_L143 = " must be dense and sequential (expected "
+K_L144 = "expected key=value in ffi directive, got '"
+K_L145 = "duplicate worker_safe attribute in ffi directive"
+K_L146 = "invalid ffi worker_safe value '"
+K_L147 = "' (expected true or false)"
+K_L148 = "unknown ffi attribute '"
+K_L149 = "ffi directive requires lib=\x22<soname>\x22"
+K_L150 = "ffi directive requires sym=\x22<c_symbol>\x22"
+K_L151 = "ffi directive requires params=<none|p0,p1,...>"
+K_L152 = "ffi directive requires ret=<void|i64|f64>"
+K_L153 = "duplicate ffi import ("
+K_L154 = "invalid c_export param '"
+K_L155 = "' (expected i64, f64, buf_ro(<slot>), or buf_mut(<slot>))"
+K_L156 = " slot '"
+K_L157 = "' in c_export params"
+K_L158 = "c_export "
+K_L159 = " slot "
+K_L160 = " out of bounds (must be 0..64)"
+K_L161 = "buf_ro"
+K_L162 = "buf_mut"
+K_L163 = "invalid c_export ret '"
+K_L164 = "c_export directive supports at most 6 parameters"
+K_L165 = "duplicate buffer slot "
+K_L166 = " in c_export params"
+K_L167 = "c_export directive requires dense <id>"
+K_L168 = "invalid c_export id '"
+K_L169 = "c_export id "
+K_L170 = "expected key=value in c_export directive, got '"
+K_L171 = "invalid c_export func id '"
+K_L172 = "unknown c_export attribute '"
+K_L173 = "c_export directive requires func=<func_id>"
+K_L174 = "c_export directive requires sym=\x22<c_symbol>\x22"
+K_L175 = "c_export directive requires params=<void|p0,p1,...>"
+K_L176 = "c_export directive requires ret=<void|i64|f64>"
+K_L177 = "duplicate c_export symbol '"
+K_L178 = "const_data"
+K_L179 = "link_meta"
+K_L180 = "ffi_meta"
+K_L181 = "export_meta"
+K_L182 = "expected 'hex' after '"
+K_L183 = "expected '"
+K_L184 = " hex \x22...\x22', got '"
+K_L185 = "expected quoted hex string in "
+K_L186 = "cannot mix raw link_meta directive with export/import directives"
+K_L187 = "cannot mix raw ffi_meta directive with ffi directives"
+K_L188 = "cannot mix raw export_meta directive with c_export directives"
+K_L189 = "cannot mix export/import directives with raw link_meta directive"
+K_L190 = "cannot mix ffi directives with raw ffi_meta directive"
+K_L191 = "cannot mix c_export directives with raw export_meta directive"
+K_L192 = "invalid field declaration '"
+K_L193 = "' in record '"
+K_L194 = "' ("
+K_L195 = "unexpected brace inside record '"
+K_L196 = "' body"
+K_L197 = "expected '<field>: <type>')"
+K_L198 = "unexpected extra ':')"
+K_L199 = "invalid field identifier '"
+K_L200 = "field name '"
+K_L201 = "' is reserved in record '"
+K_L202 = "duplicate field '"
+K_L203 = "unknown record field type '"
+K_L204 = "' (expected u8, mask, bool, i64, or f64)"
+K_L205 = "unexpected tokens after '}' closing record '"
+K_L206 = "': '"
+K_L207 = "record '"
+K_L208 = "' must declare at least one field"
+K_L209 = "record directive requires '{' (expected 'record <Name> { ... }')"
+K_L210 = "invalid record identifier '"
+K_L211 = "record name '"
+K_L212 = "duplicate record symbol '"
+K_L213 = "expected double-quoted string literal, got '"
+K_L214 = "unterminated double-quoted string literal in data seg block"
+K_L215 = "unescaped '\x22' inside string literal"
+K_L216 = "unterminated escape sequence in string literal"
+K_L217 = "truncated \x5cxHH escape in string literal"
+K_L218 = "invalid hex digit in \x5cxHH escape"
+K_L219 = "unknown string escape '\x5c"
+K_L220 = "invalid hex byte in '"
+K_L221 = "hex literal must have an even number of hex digits"
+K_L222 = "expected whitespace and quoted hex string after 'hex'"
+K_L223 = "expected 'seg' after 'data'"
+K_L224 = "expected 'data seg <id> ...', got 'data "
+K_L225 = "missing segment id after 'data seg'"
+K_TYPES = "types"
+K_L226 = "expected quoted hex string, got '"
+K_L227 = "invalid data seg entry identifier '"
+K_L228 = "' in data seg "
+K_L229 = "data seg entry name '"
+K_L230 = "duplicate data seg entry '"
+K_L231 = "duplicate data seg symbol '"
+K_L232 = "unexpected tokens after '}' closing data seg "
+K_L233 = ": '"
+K_L234 = "unexpected '{' inside data seg "
+K_L235 = " block"
+K_L236 = "expected '=' after data seg entry '"
+K_L237 = "invalid br_table target depth '"
+K_L238 = "invalid call_table func_id '"
+K_L239 = "missing br_table id"
+K_L240 = "invalid br_table id '"
+K_L241 = "expected key=value in br_table directive, got '"
+K_L242 = "invalid br_table default depth '"
+K_L243 = "unknown br_table attribute '"
+K_L244 = "br_table requires default=<u16>"
+K_L245 = "br_table requires targets=<d0,d1,...>"
+K_L246 = "missing call_table id"
+K_L247 = "invalid call_table id '"
+K_L248 = "expected key=value in call_table directive, got '"
+K_L249 = "unknown call_table attribute '"
+K_L250 = "call_table requires funcs=<f0,f1,...>"
+K_L251 = "' evaluated to "
+K_L252 = ", outside 0..=u32::MAX"
+K_L253 = "bound_lo"
+K_L254 = "slot"
+K_L255 = "chan capacity"
+K_L256 = "chan max_len"
+K_L257 = "local slot"
+K_L258 = "bound_hi"
+K_L259 = "unknown element type '"
+K_L260 = "unknown region element type '"
+K_L261 = "invalid region state '"
+K_L262 = "unknown region state '"
+K_L263 = "expected key=value in proof directive, got '"
+K_L264 = "unknown proof attribute '"
+K_L265 = "unknown proof rule '"
+K_L266 = "func_region_effect cannot specify both slot= and slots="
+K_L267 = "slots= attribute is only valid on func_region_effect"
+K_L268 = "proof directive requires hi=<u32>"
+K_L269 = "invalid target arena '"
+K_L270 = "invalid bound_hi '"
+K_L271 = "FuncSig supports at most 4 parameters, got '"
+K_L272 = "invalid witness_node '"
+K_L273 = "unknown region role '"
+K_L274 = "func_region_effect requires pre=<owned|leased|moved>"
+K_L275 = "func_region_effect requires post=<owned|leased|moved>"
+K_L276 = "empty slot entry in slots='"
+K_L277 = "invalid inclusive slot range '"
+K_L278 = "' (must satisfy 0 <= lo <= hi < 64)"
+K_L279 = "invalid exclusive slot range '"
+K_L280 = "' (must satisfy 0 <= lo < hi <= 64)"
+K_L281 = "expected '=' after local target '"
+K_L282 = "missing value expression after '"
+K_L283 = " ='"
+K_L284 = "', got '"
+K_L285 = "expected '=' after node label"
+K_L286 = "expected '=' after '"
+K_L287 = "missing opcode"
+K_L288 = "unknown opcode '"
+K_L289 = "missing proof index"
+K_L290 = "missing node label"
+K_L291 = "unknown directive '"
+K_L292 = "ERR empty"
+K_L293 = "unknown symbolic label: "
+K_L294 = "unclosed record '"
+K_L295 = "' block (missing '}')"
+K_L296 = "unclosed data seg "
+K_L298 = "bytes(k): k must name another parameter of this extern declaration"
+K_L299 = "bytes(k): parameter k must be ptr_ro or ptr_mut"
+K_L297 = " block (missing '}')"
+}
+
+# ---------------------------------------------------------------- function table
+
+# ---------------------------------------------------------------- errors
+
+# ---------------------------------------------------------------- bytes
+
+# ---------------------------------------------------------------- symbol table
+
+# ---------------------------------------------------------------- lines and tokens
+
+# ---------------------------------------------------------------- numbers
+
+# ---------------------------------------------------------------- constant expressions
+
+# ---------------------------------------------------------------- nodes
+
+# ---------------------------------------------------------------- operands
+
+# ---------------------------------------------------------------- float literals
+#
+# f64v parses a float the way Rust's `str::parse::<f64>` does, correctly rounded (ties to
+# even). The digits go into a big integer A and a power of ten E (value = A * 10^E); then
+# N = A * 10^E, D = 10^-E (whichever is whole) are scaled by a power of two so that N / D
+# has 54 or 55 bits, and the long division gives the mantissa, its round bit and a sticky
+# bit. Big integers live in region 13: number b is 128 words from b*128, one 32-bit limb
+# per word, least significant first. Up to 768 significant digits are taken.
+
+# ---------------------------------------------------------------- node lines
+
+# ---------------------------------------------------------------- operand classes
+
+# ---------------------------------------------------------------- directives
+
+# ---------------------------------------------------------------- arenas
+
+# ---------------------------------------------------------------- ffi
+
+# ---------------------------------------------------------------- c_export (Section 5d, RLFX v1)
+
+# ---------------------------------------------------------------- raw sections
+
+# ---------------------------------------------------------------- record declarations
+
+# ---------------------------------------------------------------- const data and proofs
+
+# ---------------------------------------------------------------- br_table and call_table
+
+# ---------------------------------------------------------------- proof lines
+
+# ---------------------------------------------------------------- lines
+
+# do_line(): assemble the current line
+fn as::do_line() -> i64 {
+  var s = 0
+  var e = 0
+  var d = 0
+  var c = 0
+  if r_globals[defs::G_SEGOPEN] == 1 {
+    let ls = r_globals[defs::G_LS]
+    decl::seg_chunk(r_src, r_globals, r_proofs, r_cdata, r_strpool, r_symtab, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, ls, r_globals[defs::G_LE])
+    return 0
+  }
+  if r_globals[defs::G_RECOPEN] == 1 {
+    let rls = r_globals[defs::G_LS]
+    decl::rec_body(r_src, r_globals, r_strpool, r_symtab, r_errmsg, rls, r_globals[defs::G_LE])
+    return 0
+  }
+  let ls2 = r_globals[defs::G_LS]
+  base::tokenize(r_src, r_globals, r_toks, r_errmsg, ls2, r_globals[defs::G_LE])
+  if r_globals[defs::G_NT] == 0 {
+    return 0
+  }
+  s = base::ts(r_toks, 0)
+  e = base::te(r_toks, 0)
+  d = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_DIR", s, e)
+  if r_globals[defs::G_OK] == 1 {
+    if d == "D_CONST" {
+      dirs::dir_const(r_src, r_globals, r_strpool, r_symtab, r_errmsg)
+      return 0
+    }
+    if d == "D_DEFAULT" {
+      dirs::dir_default(r_src, r_globals, r_strpool, r_symtab, r_toks, r_errmsg)
+      return 0
+    }
+    if d == "D_LOCAL" {
+      dirs::dir_local(r_src, r_globals, r_strpool, r_symtab, r_errmsg)
+      return 0
+    }
+    if d == "D_CAP" {
+      dirs::dir_cap(r_src, r_globals, r_strpool, r_symtab, r_toks, r_errmsg)
+      return 0
+    }
+    if d == "D_RECORD" {
+      decl::dir_record(r_src, r_globals, r_strpool, r_symtab, r_errmsg)
+      return 0
+    }
+    if d == "D_BRTABLE" {
+      decl::dir_br_table(r_src, r_globals, r_proofs, r_cdata, r_strpool, r_symtab, r_toks, r_errmsg)
+      return 0
+    }
+    if d == "D_ARENA" {
+      dirs::dir_arena(r_src, r_globals, r_strpool, r_symtab, r_toks, r_errmsg, r_arenas)
+      return 0
+    }
+    if d == "D_CALLTABLE" {
+      decl::dir_call_table(r_src, r_globals, r_proofs, r_cdata, r_strpool, r_symtab, r_toks, r_errmsg)
+      return 0
+    }
+    if d == "D_DATA" {
+      decl::dir_data(r_src, r_globals, r_proofs, r_cdata, r_strpool, r_symtab, r_toks, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi)
+      return 0
+    }
+    if d == "D_CONSTDATA" {
+      decl::dir_raw(r_src, r_globals, r_cdata, r_toks, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, 0)
+      return 0
+    }
+    if d == "D_LINKMETA" {
+      decl::dir_raw(r_src, r_globals, r_cdata, r_toks, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, 1)
+      return 0
+    }
+    if d == "D_FFIMETA" {
+      decl::dir_raw(r_src, r_globals, r_cdata, r_toks, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, 2)
+      return 0
+    }
+    if d == "D_EXPORTMETA" {
+      decl::dir_raw(r_src, r_globals, r_cdata, r_toks, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi, 3)
+      return 0
+    }
+    if d == "D_EXPORT" {
+      decl::raw_mix(r_globals, r_errmsg, 1)
+      dirs::dir_link(r_src, r_globals, r_strpool, r_symtab, r_toks, r_linkmeta, r_errmsg, 0)
+      return 0
+    }
+    if d == "D_IMPORT" {
+      decl::raw_mix(r_globals, r_errmsg, 1)
+      dirs::dir_link(r_src, r_globals, r_strpool, r_symtab, r_toks, r_linkmeta, r_errmsg, 1)
+      return 0
+    }
+    if d == "D_PROOF" {
+      if r_globals[defs::G_NT] < 2 {
+        base::fail(r_globals, r_errmsg, "K_L289.off", "K_L289.len")
+      }
+      let fs = base::ts(r_toks, 1)
+      let r = base::get(r_src, r_globals, r_strpool, r_symtab, "NS_PFIRST", fs, base::te(r_toks, 1))
+      out::proof_line(r_src, r_globals, r_proofs, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, r * r_globals[defs::G_OK], 2)
+      return 0
+    }
+    if d == "D_FRE" {
+      out::proof_line(r_src, r_globals, r_proofs, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, 8, 1)
+      return 0
+    }
+    if d == "D_NODE" {
+      if r_globals[defs::G_NT] < 2 {
+        base::fail(r_globals, r_errmsg, "K_L290.off", "K_L290.len")
+      }
+      let ls3 = base::ts(r_toks, 1)
+      let le3 = base::te(r_toks, 1)
+      if base::seq(r_src, ls3, le3, "K_US.off", "K_US.len") == 1 {
+        out::assigned(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, r_bignum, r_srcline, -1, -1, 2)
+      } else {
+        out::assigned(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, r_bignum, r_srcline, ls3, le3, 2)
+      }
+      return 0
+    }
+    if d == "D_CHAN" {
+      dirs::dir_chan(r_src, r_globals, r_proofs, r_strpool, r_symtab, r_toks, r_errmsg)
+      return 0
+    }
+    if d == "D_FFI" {
+      decl::raw_mix(r_globals, r_errmsg, 2)
+      ffi::dir_ffi(r_src, r_globals, r_cdata, r_toks, r_linkmeta, r_errmsg, r_ffiimp, r_ffilib, r_export, r_pool, r_rawffi)
+      return 0
+    }
+    if d == "D_CEXPORT" {
+      decl::raw_mix(r_globals, r_errmsg, 3)
+      ffi::dir_cexp(r_src, r_globals, r_cdata, r_strpool, r_symtab, r_toks, r_linkmeta, r_errmsg, r_export, r_pool, r_rawffi)
+      return 0
+    }
+    if d == "D_OUTPUT" {
+      dirs::dir_output(r_globals, r_toks, r_errmsg)
+      return 0
+    }
+    base::fail_tok(r_src, r_globals, r_errmsg, "K_E_UNSUP.off", "K_E_UNSUP.len", s, e)
+  }
+  c = base::src(r_src, s)
+  if c == 36 {
+    out::assigned(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, r_bignum, r_srcline, s, e, 1)
+    return 0
+  }
+  if base::seq(r_src, s, e, "K_US.off", "K_US.len") == 1 {
+    out::assigned(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, r_bignum, r_srcline, -1, -1, 1)
+    return 0
+  }
+  if c == 37 {
+    out::local_set(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, r_bignum, r_srcline)
+    return 0
+  }
+  let op = base::get(r_src, r_globals, r_strpool, r_symtab, "defs::NS_OP", s, e)
+  if r_globals[defs::G_OK] == 1 {
+    r_globals[defs::G_OPCS] = s
+    r_globals[defs::G_OPCE] = e
+    dirs::node_body(r_src, r_globals, r_nodes, r_strpool, r_symtab, r_toks, r_errmsg, r_funsigs, r_bignum, r_srcline, -1, -1, op, 1)
+    return 0
+  }
+  base::fq(r_src, r_globals, r_errmsg, "K_L291.off", "K_L291.len", s, e)
+  return 0
+}
+
+# ---------------------------------------------------------------- output
+
+# write_rl(): lay out the .rl image in region 1 and write it to stdout
+fn as::write_rl() -> i64 {
+  var np = 0
+  var nn = 0
+  var cdl = 0
+  var lnk = 0
+  var ln = 0
+  var total = 0
+  var p = 0
+  var h = 0
+  var out = 0
+  var v1 = 0
+  var na = 0
+  var ffl = 0
+  var ffs = 0
+  var cxn = 0
+  var cxl = 0
+  var cxs = 0
+  na = r_globals[defs::G_NA]
+  np = r_globals[defs::G_NP]
+  nn = r_globals[defs::G_NN]
+  cdl = r_globals[defs::G_CDL]
+  ln = r_globals[defs::G_LNKN]
+  lnk = 0
+  if r_globals[defs::G_RAWL] == 1 {
+    lnk = r_globals[defs::G_LNK]
+  }
+  if 0 < ln {
+    lnk = r_globals[defs::G_LNK]
+    dirs::lnk_put(r_linkmeta, 0, 82)
+    dirs::lnk_put(r_linkmeta, 1, 76)
+    dirs::lnk_put(r_linkmeta, 2, 77)
+    dirs::lnk_put(r_linkmeta, 3, 75)
+    dirs::lnk_put(r_linkmeta, 4, 1)
+    dirs::lnk_put(r_linkmeta, 5, 0)
+    dirs::lnk_put(r_linkmeta, 6, ln & 255)
+    dirs::lnk_put(r_linkmeta, 7, ln >> 8)
+  }
+  if nn == 0 {
+    base::mstr(r_globals, r_errmsg, "K_L292.off", "K_L292.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  # output node
+  out = nn - 1
+  if r_globals[defs::G_HASOUT] == 1 {
+    let os = r_globals[defs::G_OUTS]
+    let oe = r_globals[defs::G_OUTE]
+    r_globals[defs::G_FSTART] = 0
+    out = base::get(r_src, r_globals, r_strpool, r_symtab, "defs::NS_GLOBAL", os, oe)
+    if r_globals[defs::G_OK] == 0 {
+      out = base::pu32(r_src, r_globals, os, oe)
+      if r_globals[defs::G_OK] == 0 {
+        base::fsym(r_src, r_globals, r_errmsg, "K_L293.off", "K_L293.len", os, oe)
+      }
+    }
+  }
+  let fr = ((np + nn) + na) << 4
+  total = ((64 + fr) + cdl) + lnk
+  ffl = ffi::ffi_bytes(r_globals, r_ffiimp, r_ffilib)
+  if r_globals[defs::G_RAWF] == 1 {
+    if out::rlff2(r_globals, r_rawffi) == 1 {
+      r_globals[defs::G_VER] = 1
+    }
+  }
+  let hasf = 0 < ffl
+  total = total + ffl
+  cxn = r_globals[defs::G_NCX]
+  let hasc0 = 0 < cxn
+  cxl = 0
+  if hasc0 {
+    cxl = r_globals[defs::G_CXL]
+    ffi::cx_finish(r_globals, r_export)
+  }
+  if r_globals[defs::G_RAWX] == 1 {
+    cxl = r_globals[defs::G_CXL]
+    if 0 < cxl {
+      r_globals[defs::G_VER] = 1
+    }
+  }
+  let hasc = 0 < cxl
+  let hasl = 0 < lnk
+  total = total + cxl
+  let len = len(r_out)
+  if len < total {
+    grow(r_out, total - len)
+  }
+  # header
+  var w = 0
+  while w < nn {
+    let o2 = r_nodes[w * 2] & 255
+    if (0x3B <= o2 && o2 <= 0x3F) || (0x41 <= o2 && o2 <= 0x45) {
+      r_globals[defs::G_VER] = 2
+    }
+    w += 1
+  }
+  v1 = r_globals[defs::G_VER]
+  out::o32(r_out, 0, "0x004C5552")
+  out::o32(r_out, 4, 1 | (v1 << 8))
+  out::o64(r_out, 16, r_globals[defs::G_CAP])
+  out::o32(r_out, 24, na)
+  out::o32(r_out, 28, np)
+  out::o32(r_out, 32, nn)
+  out::o32(r_out, 36, out)
+  out::o32(r_out, 40, cdl)
+  out::o32(r_out, 44, lnk)
+  out::o32(r_out, 48, ffl)
+  out::o32(r_out, 52, cxl)
+  out::o64(r_out, 56, 0)
+  # sections
+  p = 64
+  out::ins_arenas(r_out, r_arenas, p, na << 1)
+  p = p + (na << 4)
+  out::ins_proofs(r_out, r_proofs, p, np << 1)
+  p = p + (np << 4)
+  out::ins_nodes(r_out, r_nodes, p, nn << 1)
+  p = p + (nn << 4)
+  let cds = p + 0
+  out::ins_cdata(r_out, r_cdata, p, cdl)
+  p = p + cdl
+  let lks = p + 0
+  out::ins_link(r_out, r_linkmeta, p, lnk)
+  ffs = p + lnk
+  if hasf {
+    ffi::ins_ffi(r_out, r_globals, r_ffiimp, r_ffilib, r_pool, r_rawffi, ffs)
+  }
+  cxs = ffs + ffl
+  if hasc {
+    ffi::ins_cexp(r_out, r_export, cxs, cxl)
+  }
+  # graph hash
+  h = out::fnv(r_out, "0xcbf29ce484222325", 64, fr)
+  if 0 < cdl {
+    h = out::fnv_sec(r_out, h, "0xD5", cds, cdl)
+  }
+  if hasl {
+    h = out::fnv_sec(r_out, h, "0xD6", lks, lnk)
+  }
+  if hasf {
+    h = out::fnv_sec(r_out, h, "0xD7", ffs, ffl)
+  }
+  if hasc {
+    h = out::fnv_sec(r_out, h, "0xD8", cxs, cxl)
+  }
+  out::o64(r_out, 8, h)
+  sys_write(1, r_out, 0, total)
+  return 0
+}
+# main: read the .rul source from stdin, write the .rl image to stdout
+entry fn as::main() -> i64 {
+  r_globals[defs::G_STRL] = 0
+  r_globals[defs::G_GEN] = 1
+  r_globals[defs::G_DFG] = 1
+  r_globals[defs::G_DPOL] = 1
+  r_globals[defs::G_LNK] = 8
+  base::load_words(r_globals, r_strpool, r_symtab, r_errmsg)
+  let argc = sys_argc()
+  let one = (argc == 1)
+  if one {
+    let al = sys_argv(0, r_arg, 0, 16)
+    let is7 = (al == 7)
+    if is7 {
+      out::is_lines(r_globals, r_arg)
+    }
+  }
+  let n = len(r_src)
+  r_globals[defs::G_SRCLEN] = n
+    loop {
+      let more = base::next_line(r_src, r_globals)
+      let eof = (more == 0)
+      if eof { break }
+      as::do_line()
+      continue
+    }
+  let ropen = r_globals[defs::G_RECOPEN]
+  let runcl = (ropen == 1)
+  if runcl {
+    let rl = r_globals[defs::G_RECLINE]
+    r_globals[defs::G_LINE] = rl
+    base::mbeg(r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L294.off", "K_L294.len")
+    decl::rname(r_src, r_globals, r_errmsg)
+    base::mstr(r_globals, r_errmsg, "K_L295.off", "K_L295.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  let open = r_globals[defs::G_SEGOPEN]
+  let unclosed = (open == 1)
+  if unclosed {
+    let sl = r_globals[defs::G_SEGLINE]
+    r_globals[defs::G_LINE] = sl
+    decl::seg_msg(r_globals, r_errmsg, "K_L296.off", "K_L296.len")
+    base::mstr(r_globals, r_errmsg, "K_L297.off", "K_L297.len")
+    base::mend(r_globals, r_errmsg)
+  }
+  let want = r_globals[defs::G_LINES]
+  let wl = (want == 1)
+  if wl {
+    out::put_lines(r_out, r_globals, r_srcline)
+    sys_exit(0)
+  }
+  as::write_rl()
+  sys_exit(0)
+  return 0
+}

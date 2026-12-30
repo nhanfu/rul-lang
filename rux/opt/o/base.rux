@@ -1,0 +1,996 @@
+# rux/opt/o/base.rux: the reading and the passes of opt.rux: input bytes, frame words, output bytes, scratch arrays, operand
+# visit and remap, globals, element types, dead-code elimination and constant pooling.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use o.defs
+
+const HT_MASK = 524287
+const SENT = 0xFFFF
+const OPT_DCE = 1
+const OPT_POOL = 1
+const K_ERR_OFF = 0
+const K_ERR_LEN = 8
+const K_HEXDIGITS_OFF = 8
+const K_CLS_OFF = 297
+const K_DCE_OFF = 553
+const K_ELEM_OFF = 809
+
+data optd {
+}
+
+# b8(off) -> byte at `off` of the input image
+fn b8(r_in: arena u8, off: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  if off < 0 {
+    fail(r_out, r_g, 7)
+  }
+  if off < 0 {
+    sys_exit(1)
+  }
+  if off >= len(r_in) {
+    fail(r_out, r_g, 7)
+  }
+  if off >= len(r_in) {
+    sys_exit(1)
+  }
+  return i64(r_in[off])
+}
+
+# b16(off) -> little-endian u16 at `off`
+fn b16(r_in: arena u8, off: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let lo = b8(r_in, off, r_out, r_g)
+  let hi = b8(r_in, off + 1, r_out, r_g)
+  return lo | (hi << 8)
+}
+
+# b32(off) -> little-endian u32 at `off`
+fn b32(r_in: arena u8, off: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let lo = b16(r_in, off, r_out, r_g)
+  let hi = b16(r_in, off + 2, r_out, r_g)
+  return lo | (hi << 16)
+}
+
+# fget(i, f) -> word f of frame i
+fn fget(r_f: arena i64, i: i64, f: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let ix = i * 8 + f
+  if ix < 0 {
+    fail(r_out, r_g, 9)
+  }
+  if ix < 0 {
+    sys_exit(1)
+  }
+  if ix >= len(r_f) {
+    fail(r_out, r_g, 9)
+  }
+  if ix >= len(r_f) {
+    sys_exit(1)
+  }
+  return r_f[ix]
+}
+
+# fset(i, f, v): store word f of frame i
+fn fset(r_f: arena i64, i: i64, f: i64, v: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let ix = i * 8 + f
+  if ix < 0 {
+    fail(r_out, r_g, 9)
+  }
+  if ix < 0 {
+    sys_exit(1)
+  }
+  if ix >= len(r_f) {
+    fail(r_out, r_g, 9)
+  }
+  if ix >= len(r_f) {
+    sys_exit(1)
+  }
+  r_f[ix] = v
+  return 0
+}
+
+# put8(pos, v): store the low byte of v at `pos` of the output image
+fn put8(r_out: arena u8, pos: i64, v: i64, r_g: arena i64) -> i64 {
+  if pos < 0 {
+    fail(r_out, r_g, 8)
+  }
+  if pos < 0 {
+    sys_exit(1)
+  }
+  if pos >= len(r_out) {
+    fail(r_out, r_g, 8)
+  }
+  if pos >= len(r_out) {
+    sys_exit(1)
+  }
+  r_out[pos] = truncate_u8(v)
+  return 0
+}
+
+# fail(code): print `ERR opt <code>` on stderr and exit 1
+# codes: 1-6 argument and input checks (pre-existing); 7-17 the bounds checks added for the
+# prover (7 b8, 8 put8/putc, 9 fget/fset, 10 scget/scset, 11 chanscalar/gget/gset/opos/setpos,
+# 12 enget/enset, 13 hget/hset, 14 r7 checks, 15 grow, 16 argv and flush ranges, 17 putnum).
+# Each check is written twice: `if c { fail(...) }` prints the message, and the following
+# `if c { sys_exit(1) }` is the form the prover can use after the call.
+fn fail(r_out: arena u8, r_g: arena i64, code: i64) -> i64 {
+  # the message goes to the start of region 1 and of region 2 words: both are grown to hold it first
+  if len(r_g) < 129 {
+    grow(r_g, 129 - len(r_g))
+  }
+  if len(r_out) < 128 {
+    grow(r_out, 128 - len(r_out))
+  }
+  if len(r_g) < 129 {
+    sys_exit(1)
+  }
+  r_g[128] = 0
+  puts(r_out, r_g, K_ERR_OFF, K_ERR_LEN)
+  hx(r_out, r_g, code)
+  putnl(r_out, r_g)
+  let len = opos(r_g, r_out)
+  if len < 0 {
+    sys_exit(1)
+  }
+  if len > len(r_out) {
+    sys_exit(1)
+  }
+  sys_write(2, r_out, 0, len)
+  sys_exit(1)
+  return 0
+}
+
+# puts(off, len): append `len` bytes of constant data at `off` to the output buffer
+fn puts(r_out: arena u8, r_g: arena i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  while i < len {
+    putc(r_out, r_g, i64(optd[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# putc(c): append one byte to the output buffer (region 1; position in region 2 word 128)
+fn putc(r_out: arena u8, r_g: arena i64, c: i64) -> i64 {
+  let p = opos(r_g, r_out)
+  if p < 0 {
+    fail(r_out, r_g, 8)
+  }
+  if p < 0 {
+    sys_exit(1)
+  }
+  if p >= len(r_out) {
+    fail(r_out, r_g, 8)
+  }
+  if p >= len(r_out) {
+    sys_exit(1)
+  }
+  r_out[p] = truncate_u8(c)
+  setpos(r_g, p + 1, r_out)
+  return 0
+}
+
+# opos(): the output position (region 2 word 128); setpos(v): store it. Region 2 is grown to 129 words in fail.
+fn opos(r_g: arena i64, r_out: arena u8) -> i64 {
+  if len(r_g) < 129 {
+    fail(r_out, r_g, 11)
+  }
+  if len(r_g) < 129 {
+    sys_exit(1)
+  }
+  return r_g[128]
+}
+
+fn setpos(r_g: arena i64, v: i64, r_out: arena u8) -> i64 {
+  if len(r_g) < 129 {
+    fail(r_out, r_g, 11)
+  }
+  if len(r_g) < 129 {
+    sys_exit(1)
+  }
+  r_g[128] = v
+  return 0
+}
+
+# putnl(): one newline
+fn putnl(r_out: arena u8, r_g: arena i64) -> i64 {
+  putc(r_out, r_g, 10)
+  return 0
+}
+
+# hx(v): 16 lowercase hex digits of v
+fn hx(r_out: arena u8, r_g: arena i64, v: i64) -> i64 {
+  var i = 15
+  while i >= 0 {
+    let d4 = (v >> (i * 4)) & 15
+    putc(r_out, r_g, i64(optd[K_HEXDIGITS_OFF + d4]))
+    i = i - 1
+  }
+  return 0
+}
+
+# scget(base, k): scratch word base+k
+fn scget(r_s: arena i64, base: i64, k: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let ix = base + k
+  if ix < 0 {
+    fail(r_out, r_g, 10)
+  }
+  if ix < 0 {
+    sys_exit(1)
+  }
+  if ix >= len(r_s) {
+    fail(r_out, r_g, 10)
+  }
+  if ix >= len(r_s) {
+    sys_exit(1)
+  }
+  return r_s[ix]
+}
+
+# scset(base, k, v): store scratch word base+k
+fn scset(r_s: arena i64, base: i64, k: i64, v: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let ix = base + k
+  if ix < 0 {
+    fail(r_out, r_g, 10)
+  }
+  if ix < 0 {
+    sys_exit(1)
+  }
+  if ix >= len(r_s) {
+    fail(r_out, r_g, 10)
+  }
+  if ix >= len(r_s) {
+    sys_exit(1)
+  }
+  r_s[ix] = v
+  return 0
+}
+
+# vis(mode, o, n): one operand o of the current node. mode 1 marks o live, mode 2 counts a use.
+# An o >= n is ignored, as the Rust code ignores an index outside its array.
+fn vis(r_s: arena i64, mode: i64, o: i64, n: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  if o < n {
+    if mode == 1 {
+      scset(r_s, defs::SC_LIVE, o, 1, r_out, r_g)
+    }
+    if mode == 2 {
+      let u = scget(r_s, defs::SC_USE, o, r_out, r_g)
+      scset(r_s, defs::SC_USE, o, u + 1, r_out, r_g)
+    }
+  }
+  return 0
+}
+
+# visns(mode, o, n): vis unless o is the CallArg sentinel
+fn visns(r_s: arena i64, mode: i64, o: i64, n: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  if o != SENT {
+    vis(r_s, mode, o, n, r_out, r_g)
+  }
+  return 0
+}
+
+# nextop(sb, k, n): opcode of node k+1 of the unit, or K_NOOP past its end
+fn nextop(r_f: arena i64, sb: i64, k: i64, n: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = defs::K_NOOP
+  let nx = k + 1
+  if nx < n {
+    r = fget(r_f, sb + nx, 0, r_out, r_g)
+  }
+  return r
+}
+
+# chanscalar(slot): 1 when channel slot is a scalar channel (region 2 words 64..127), else 0
+fn chanscalar(r_g: arena i64, slot: i64, r_out: arena u8) -> i64 {
+  var r = 0
+  if slot < 64 {
+    if slot < 0 {
+      fail(r_out, r_g, 11)
+    }
+    if slot < 0 {
+      sys_exit(1)
+    }
+    if 64 + slot >= len(r_g) {
+      fail(r_out, r_g, 11)
+    }
+    if 64 + slot >= len(r_g) {
+      sys_exit(1)
+    }
+    r = r_g[64 + slot]
+  }
+  return r
+}
+
+# visit(mode, sb, k, n): visit the SSA operands of node k of the set at sb (unit size n).
+# The arm is K_CLS[opcode] (20 arms, same order as for_each_ssa_operand); fields as in the Rust code.
+fn visit(r_g: arena i64, r_f: arena i64, r_s: arena i64, mode: i64, sb: i64, k: i64, n: i64, r_out: arena u8) -> i64 {
+  let fi = sb + k
+  let op = fget(r_f, fi, 0, r_out, r_g)
+  let pidx = fget(r_f, fi, 3, r_out, r_g)
+  let ina = fget(r_f, fi, 5, r_out, r_g)
+  let inb = fget(r_f, fi, 6, r_out, r_g)
+  let nop = nextop(r_f, sb, k, n, r_out, r_g)
+  let cls = i64(optd[K_CLS_OFF + op])
+  if cls == 1 {
+    vis(r_s, mode, ina, n, r_out, r_g)
+    vis(r_s, mode, inb & 65535, n, r_out, r_g)
+    vis(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 2 {
+    vis(r_s, mode, inb & 65535, n, r_out, r_g)
+    vis(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 3 {
+    visns(r_s, mode, inb, n, r_out, r_g)
+  }
+  if cls == 4 {
+    visns(r_s, mode, ina >> 16, n, r_out, r_g)
+    vis(r_s, mode, inb, n, r_out, r_g)
+  }
+  if cls == 5 {
+    visns(r_s, mode, inb & 65535, n, r_out, r_g)
+    visns(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 6 {
+    vis(r_s, mode, ina >> 16, n, r_out, r_g)
+    visns(r_s, mode, inb & 65535, n, r_out, r_g)
+    visns(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 7 {
+    var sel = 0
+    if nop == opcode::SYSOPENAT {
+      sel = 1
+    }
+    if nop == opcode::SYSSTAT {
+      sel = 2
+    }
+    let r7 = (nop == opcode::SYSSENDTO) || (nop == opcode::SYSRECVFROM)
+    if r7 {
+      sel = 3
+    }
+    let p7 = pidx == 1
+    if p7 {
+      visns(r_s, mode, ina & 65535, n, r_out, r_g)
+      visns(r_s, mode, ina >> 16, n, r_out, r_g)
+      visns(r_s, mode, inb & 65535, n, r_out, r_g)
+      visns(r_s, mode, inb >> 16, n, r_out, r_g)
+    }
+    if !p7 && sel == 1 {
+      vis(r_s, mode, ina & 65535, n, r_out, r_g)
+      vis(r_s, mode, ina >> 16, n, r_out, r_g)
+      vis(r_s, mode, inb & 65535, n, r_out, r_g)
+      vis(r_s, mode, inb >> 16, n, r_out, r_g)
+    }
+    if !p7 && sel == 2 {
+      visns(r_s, mode, ina & 65535, n, r_out, r_g)
+      visns(r_s, mode, ina >> 16, n, r_out, r_g)
+      visns(r_s, mode, inb, n, r_out, r_g)
+    }
+    if !p7 && sel == 3 {
+      visns(r_s, mode, ina >> 16, n, r_out, r_g)
+      visns(r_s, mode, inb, n, r_out, r_g)
+    }
+    if !p7 && sel == 0 {
+      visns(r_s, mode, ina, n, r_out, r_g)
+      visns(r_s, mode, inb, n, r_out, r_g)
+    }
+  }
+  if cls == 8 {
+    vis(r_s, mode, inb & 65535, n, r_out, r_g)
+    vis(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 9 {
+    visns(r_s, mode, ina >> 16, n, r_out, r_g)
+    visns(r_s, mode, inb & 65535, n, r_out, r_g)
+    visns(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 10 {
+    vis(r_s, mode, ina & 65535, n, r_out, r_g)
+    vis(r_s, mode, inb & 65535, n, r_out, r_g)
+    vis(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 11 {
+    vis(r_s, mode, ina & 65535, n, r_out, r_g)
+    vis(r_s, mode, ina >> 16, n, r_out, r_g)
+    vis(r_s, mode, inb, n, r_out, r_g)
+  }
+  if cls == 12 {
+    vis(r_s, mode, ina & 65535, n, r_out, r_g)
+    visns(r_s, mode, inb & 65535, n, r_out, r_g)
+    vis(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 13 {
+    vis(r_s, mode, ina & 65535, n, r_out, r_g)
+    vis(r_s, mode, inb, n, r_out, r_g)
+  }
+  if cls == 14 {
+    vis(r_s, mode, ina & 65535, n, r_out, r_g)
+    vis(r_s, mode, inb >> 16, n, r_out, r_g)
+  }
+  if cls == 15 {
+    if ina != 0 {
+      vis(r_s, mode, ina, n, r_out, r_g)
+    }
+  }
+  if cls == 16 {
+    vis(r_s, mode, inb, n, r_out, r_g)
+  }
+  if cls == 17 {
+    if chanscalar(r_g, ina, r_out) == 1 {
+      vis(r_s, mode, inb, n, r_out, r_g)
+    }
+  }
+  if cls == 18 {
+    vis(r_s, mode, ina, n, r_out, r_g)
+  }
+  if cls == 19 {
+    if inb != 0 {
+      vis(r_s, mode, ina, n, r_out, r_g)
+    }
+  }
+  if cls == 20 {
+    vis(r_s, mode, ina, n, r_out, r_g)
+    vis(r_s, mode, inb, n, r_out, r_g)
+  }
+  return 0
+}
+
+# pk(lo, hi) = lo | hi << 16
+fn pk(lo: i64, hi: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  return lo | (hi << 16)
+}
+
+# mapv(mb, o, rn): new index of operand o through the map at scratch base mb (rn = map length).
+# Fails when o is out of range or was eliminated (Rust: OperandIndexOverflow).
+fn mapv(r_out: arena u8, r_g: arena i64, r_s: arena i64, mb: i64, o: i64, rn: i64) -> i64 {
+  var r = defs::K_NOOP
+  if o < rn {
+    r = scget(r_s, mb, o, r_out, r_g)
+  }
+  if r < 0 {
+    fail(r_out, r_g, 1)
+  }
+  return r
+}
+
+# mp16(mb, o, rn): mapv, and the result must stay below the 16-bit sentinel
+fn mp16(r_out: arena u8, r_g: arena i64, r_s: arena i64, mb: i64, o: i64, rn: i64) -> i64 {
+  let v = mapv(r_out, r_g, r_s, mb, o, rn)
+  if !(v < SENT) {
+    fail(r_out, r_g, 2)
+  }
+  return v
+}
+
+# mp16s(mb, o, rn): mp16 unless o is the sentinel (kept as is)
+fn mp16s(r_out: arena u8, r_g: arena i64, r_s: arena i64, mb: i64, o: i64, rn: i64) -> i64 {
+  var r = SENT
+  if o != SENT {
+    r = mp16(r_out, r_g, r_s, mb, o, rn)
+  }
+  return r
+}
+
+# mp32s(mb, o, rn): mapv unless o is the sentinel (kept as is)
+fn mp32s(r_out: arena u8, r_g: arena i64, r_s: arena i64, mb: i64, o: i64, rn: i64) -> i64 {
+  var r = SENT
+  if o != SENT {
+    r = mapv(r_out, r_g, r_s, mb, o, rn)
+  }
+  return r
+}
+
+# remap(sb, k, m, mb): rewrite the operands of node k of the set at sb (set length m) through the
+# map at scratch base mb; the map length (operand range) is G_RN. Next opcode from the same set.
+fn remap(r_out: arena u8, r_g: arena i64, r_f: arena i64, r_s: arena i64, sb: i64, k: i64, m: i64, mb: i64) -> i64 {
+  let rn = gget(r_g, defs::G_RN, r_out)
+  let fi = sb + k
+  let op = fget(r_f, fi, 0, r_out, r_g)
+  let pidx = fget(r_f, fi, 3, r_out, r_g)
+  let ina = fget(r_f, fi, 5, r_out, r_g)
+  let inb = fget(r_f, fi, 6, r_out, r_g)
+  var ina2 = ina
+  var inb2 = inb
+  let nop = nextop(r_f, sb, k, m, r_out, r_g)
+  let cls = i64(optd[K_CLS_OFF + op])
+  if cls == 1 {
+    let nb = mp16(r_out, r_g, r_s, mb, inb & 65535, rn)
+    let nc = mp16(r_out, r_g, r_s, mb, inb >> 16, rn)
+    ina2 = mapv(r_out, r_g, r_s, mb, ina, rn)
+    inb2 = pk(nb, nc, r_out, r_g)
+  }
+  if cls == 2 {
+    let ni = mp16(r_out, r_g, r_s, mb, inb & 65535, rn)
+    let nv = mp16(r_out, r_g, r_s, mb, inb >> 16, rn)
+    inb2 = pk(ni, nv, r_out, r_g)
+  }
+  if cls == 3 {
+    if inb != SENT {
+      inb2 = mapv(r_out, r_g, r_s, mb, inb, rn)
+    }
+  }
+  if cls == 4 {
+    let sl4 = ina & 65535
+    let nl4 = mp16s(r_out, r_g, r_s, mb, ina >> 16, rn)
+    ina2 = pk(sl4, nl4, r_out, r_g)
+    inb2 = mapv(r_out, r_g, r_s, mb, inb, rn)
+  }
+  if cls == 5 {
+    let n5a = mp16s(r_out, r_g, r_s, mb, inb & 65535, rn)
+    let n5b = mp16s(r_out, r_g, r_s, mb, inb >> 16, rn)
+    inb2 = pk(n5a, n5b, r_out, r_g)
+  }
+  if cls == 6 {
+    let t6 = ina & 65535
+    let ni6 = mp16(r_out, r_g, r_s, mb, ina >> 16, rn)
+    ina2 = pk(t6, ni6, r_out, r_g)
+    let n6a = mp16s(r_out, r_g, r_s, mb, inb & 65535, rn)
+    let n6b = mp16s(r_out, r_g, r_s, mb, inb >> 16, rn)
+    inb2 = pk(n6a, n6b, r_out, r_g)
+  }
+  if cls == 7 {
+    var sel = 0
+    if nop == opcode::SYSOPENAT {
+      sel = 1
+    }
+    if nop == opcode::SYSSTAT {
+      sel = 2
+    }
+    let r7 = (nop == opcode::SYSSENDTO) || (nop == opcode::SYSRECVFROM)
+    if r7 {
+      sel = 3
+    }
+    let p7 = pidx == 1
+    if p7 {
+      let na7 = mp16s(r_out, r_g, r_s, mb, ina & 65535, rn)
+      let nb7 = mp16s(r_out, r_g, r_s, mb, ina >> 16, rn)
+      let nc7 = mp16s(r_out, r_g, r_s, mb, inb & 65535, rn)
+      let nd7 = mp16s(r_out, r_g, r_s, mb, inb >> 16, rn)
+      ina2 = pk(na7, nb7, r_out, r_g)
+      inb2 = pk(nc7, nd7, r_out, r_g)
+    }
+    if !p7 && sel == 0 {
+      ina2 = mp32s(r_out, r_g, r_s, mb, ina, rn)
+      inb2 = mp32s(r_out, r_g, r_s, mb, inb, rn)
+    }
+    if !p7 && sel == 1 {
+      let na8 = mp16(r_out, r_g, r_s, mb, ina & 65535, rn)
+      let nb8 = mp16(r_out, r_g, r_s, mb, ina >> 16, rn)
+      let nc8 = mp16(r_out, r_g, r_s, mb, inb & 65535, rn)
+      let nd8 = mp16(r_out, r_g, r_s, mb, inb >> 16, rn)
+      ina2 = pk(na8, nb8, r_out, r_g)
+      inb2 = pk(nc8, nd8, r_out, r_g)
+    }
+    if !p7 && sel == 2 {
+      let na9 = mp16s(r_out, r_g, r_s, mb, ina & 65535, rn)
+      let nb9 = mp16s(r_out, r_g, r_s, mb, ina >> 16, rn)
+      ina2 = pk(na9, nb9, r_out, r_g)
+      inb2 = mp32s(r_out, r_g, r_s, mb, inb, rn)
+    }
+    if !p7 && sel == 3 {
+      let nh10 = mp16s(r_out, r_g, r_s, mb, ina >> 16, rn)
+      ina2 = pk(ina & 65535, nh10, r_out, r_g)
+      inb2 = mp32s(r_out, r_g, r_s, mb, inb, rn)
+    }
+  }
+  if cls == 8 {
+    let n8a = mp16(r_out, r_g, r_s, mb, inb & 65535, rn)
+    let n8b = mp16(r_out, r_g, r_s, mb, inb >> 16, rn)
+    inb2 = pk(n8a, n8b, r_out, r_g)
+  }
+  if cls == 9 {
+    let nh9 = mp16s(r_out, r_g, r_s, mb, ina >> 16, rn)
+    ina2 = pk(ina & 65535, nh9, r_out, r_g)
+    let n9a = mp16s(r_out, r_g, r_s, mb, inb & 65535, rn)
+    let n9b = mp16s(r_out, r_g, r_s, mb, inb >> 16, rn)
+    inb2 = pk(n9a, n9b, r_out, r_g)
+  }
+  if cls == 10 {
+    let n10a = mp16(r_out, r_g, r_s, mb, ina & 65535, rn)
+    ina2 = pk(n10a, ina >> 16, r_out, r_g)
+    let n10c = mp16(r_out, r_g, r_s, mb, inb & 65535, rn)
+    let n10d = mp16(r_out, r_g, r_s, mb, inb >> 16, rn)
+    inb2 = pk(n10c, n10d, r_out, r_g)
+  }
+  if cls == 11 {
+    let n11a = mp16(r_out, r_g, r_s, mb, ina & 65535, rn)
+    let n11b = mp16(r_out, r_g, r_s, mb, ina >> 16, rn)
+    ina2 = pk(n11a, n11b, r_out, r_g)
+    inb2 = mapv(r_out, r_g, r_s, mb, inb, rn)
+  }
+  if cls == 12 {
+    let nf12 = mp16(r_out, r_g, r_s, mb, ina & 65535, rn)
+    ina2 = pk(nf12, ina >> 16, r_out, r_g)
+    let na12 = mp16s(r_out, r_g, r_s, mb, inb & 65535, rn)
+    let nl12 = mp16(r_out, r_g, r_s, mb, inb >> 16, rn)
+    inb2 = pk(na12, nl12, r_out, r_g)
+  }
+  if cls == 13 {
+    let nep13 = mp16(r_out, r_g, r_s, mb, ina & 65535, rn)
+    ina2 = pk(nep13, ina >> 16, r_out, r_g)
+    inb2 = mapv(r_out, r_g, r_s, mb, inb, rn)
+  }
+  if cls == 14 {
+    let nfd14 = mp16(r_out, r_g, r_s, mb, ina & 65535, rn)
+    ina2 = pk(nfd14, ina >> 16, r_out, r_g)
+    let noo14 = mp16(r_out, r_g, r_s, mb, inb >> 16, rn)
+    inb2 = pk(inb & 65535, noo14, r_out, r_g)
+  }
+  if cls == 15 {
+    if ina != 0 {
+      ina2 = mapv(r_out, r_g, r_s, mb, ina, rn)
+    }
+  }
+  if cls == 16 {
+    inb2 = mapv(r_out, r_g, r_s, mb, inb, rn)
+  }
+  if cls == 17 {
+    if chanscalar(r_g, ina, r_out) == 1 {
+      inb2 = mapv(r_out, r_g, r_s, mb, inb, rn)
+    }
+  }
+  if cls == 18 {
+    ina2 = mapv(r_out, r_g, r_s, mb, ina, rn)
+  }
+  if cls == 19 {
+    if inb != 0 {
+      ina2 = mapv(r_out, r_g, r_s, mb, ina, rn)
+    }
+  }
+  if cls == 20 {
+    ina2 = mapv(r_out, r_g, r_s, mb, ina, rn)
+    inb2 = mapv(r_out, r_g, r_s, mb, inb, rn)
+  }
+  fset(r_f, fi, 5, ina2, r_out, r_g)
+  fset(r_f, fi, 6, inb2, r_out, r_g)
+  return 0
+}
+
+# gget(i) / gset(i, v): global word i
+fn gget(r_g: arena i64, i: i64, r_out: arena u8) -> i64 {
+  if i < 0 {
+    fail(r_out, r_g, 11)
+  }
+  if i < 0 {
+    sys_exit(1)
+  }
+  if i >= len(r_g) {
+    fail(r_out, r_g, 11)
+  }
+  if i >= len(r_g) {
+    sys_exit(1)
+  }
+  return r_g[i]
+}
+
+fn gset(r_g: arena i64, i: i64, v: i64, r_out: arena u8) -> i64 {
+  if i < 0 {
+    fail(r_out, r_g, 11)
+  }
+  if i < 0 {
+    sys_exit(1)
+  }
+  if i >= len(r_g) {
+    fail(r_out, r_g, 11)
+  }
+  if i >= len(r_g) {
+    sys_exit(1)
+  }
+  r_g[i] = v
+  return 0
+}
+
+# cpf(src, dst): copy the seven words of frame src (set-relative index) to frame dst
+fn cpf(r_f: arena i64, src: i64, dst: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var w = 0
+  while w < 7 {
+    fset(r_f, dst, w, fget(r_f, src, w, r_out, r_g), r_out, r_g)
+    w = w + 1
+  }
+  return 0
+}
+
+# infer(s, k): element type of node k of the unit at frame s, using the entries already in SC_ELEM
+fn infer(r_in: arena u8, r_g: arena i64, r_f: arena i64, r_s: arena i64, s: i64, k: i64, r_out: arena u8) -> i64 {
+  let fi = s + k
+  let op = fget(r_f, fi, 0, r_out, r_g)
+  let ln = fget(r_f, fi, 1, r_out, r_g)
+  let own = ln >> 4
+  var r = own
+  let cls = i64(optd[K_ELEM_OFF + op])
+  let ina = fget(r_f, fi, 5, r_out, r_g)
+  let inb = fget(r_f, fi, 6, r_out, r_g)
+  var ea = own
+  var eb = own
+  if ina < k {
+    ea = scget(r_s, defs::SC_ELEM, ina, r_out, r_g)
+  }
+  if inb < k {
+    eb = scget(r_s, defs::SC_ELEM, inb, r_out, r_g)
+  }
+  if cls == 1 {
+    r = 1
+  }
+  if cls == 2 {
+    r = 2
+  }
+  if cls == 3 {
+    r = 3
+  }
+  if cls == 4 {
+    r = 1
+    let nar = gget(r_g, defs::G_NA, r_out)
+    if ina < nar {
+      let ao = ina * 16 + 72
+      let al = b8(r_in, ao, r_out, r_g)
+      r = al >> 4
+    }
+  }
+  if cls == 5 {
+    r = ea
+  }
+  if cls == 6 {
+    r = eb
+  }
+  if cls == 7 {
+    if inb != 0 {
+      r = ea
+    }
+  }
+  scset(r_s, defs::SC_ELEM, k, r, r_out, r_g)
+  return 0
+}
+
+# elems(s, n): element types of the whole unit
+fn elems(r_in: arena u8, r_g: arena i64, r_f: arena i64, r_s: arena i64, s: i64, n: i64, r_out: arena u8) -> i64 {
+  var k = 0
+  while k < n {
+    infer(r_in, r_g, r_f, r_s, s, k, r_out)
+    k = k + 1
+  }
+  return 0
+}
+
+# elig(sb, k, n): 1 when node k of the set at sb is pure, non-trapping and has no proof or token
+fn elig(r_f: arena i64, r_s: arena i64, sb: i64, k: i64, n: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 0
+  let fi = sb + k
+  let tok = fget(r_f, fi, 4, r_out, r_g)
+  let pidx = fget(r_f, fi, 3, r_out, r_g)
+  let pure = tok == 0 && pidx == 0
+  if pure {
+    let op = fget(r_f, fi, 0, r_out, r_g)
+    let dce = i64(optd[K_DCE_OFF + op])
+    if dce == 1 {
+      r = 1
+    }
+    if dce == 2 {
+      let ek = scget(r_s, defs::SC_ELEM, k, r_out, r_g)
+      if ek == 1 {
+        r = 1
+      }
+    }
+    if dce == 3 {
+      let ln = fget(r_f, fi, 1, r_out, r_g)
+      let own = ln >> 4
+      if own == 1 {
+        r = 1
+      }
+      let ina = fget(r_f, fi, 5, r_out, r_g)
+      if ina < n {
+        let sel = scget(r_s, defs::SC_ELEM, ina, r_out, r_g)
+        if sel != 1 {
+          r = 1
+        }
+      }
+    }
+  }
+  return r
+}
+
+# live(s, n, root): backward liveness over the unit (SC_LIVE)
+fn live(r_g: arena i64, r_f: arena i64, r_s: arena i64, s: i64, n: i64, root: i64, r_out: arena u8) -> i64 {
+  var k = 0
+  while k < n {
+    scset(r_s, defs::SC_LIVE, k, 0, r_out, r_g)
+    k = k + 1
+  }
+  if root < n && defs::K_NOOP < root {
+    scset(r_s, defs::SC_LIVE, root, 1, r_out, r_g)
+  }
+  k = 0
+  while k < n {
+    let e = elig(r_f, r_s, s, k, n, r_out, r_g)
+    if e == 0 || OPT_DCE == 0 {
+      scset(r_s, defs::SC_LIVE, k, 1, r_out, r_g)
+    }
+    k = k + 1
+  }
+  k = n
+  while 0 < k {
+    k = k - 1
+    let lv = scget(r_s, defs::SC_LIVE, k, r_out, r_g)
+    if lv == 1 {
+      visit(r_g, r_f, r_s, 1, s, k, n, r_out)
+    }
+  }
+  k = 0
+  while k < n {
+    let lv = scget(r_s, defs::SC_LIVE, k, r_out, r_g)
+    if lv == 0 {
+      gset(r_g, defs::G_DEAD, gget(r_g, defs::G_DEAD, r_out) + 1, r_out)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# enget(f, e) / enset(f, e, v): entry word f + e (f = EN_COUNT, EN_SRC, EN_DEPTH, EN_CANON, EN_SEEN)
+fn enget(r_e: arena i64, f: i64, e: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let ix = f + e
+  if ix < 0 {
+    fail(r_out, r_g, 12)
+  }
+  if ix < 0 {
+    sys_exit(1)
+  }
+  if ix >= len(r_e) {
+    fail(r_out, r_g, 12)
+  }
+  if ix >= len(r_e) {
+    sys_exit(1)
+  }
+  return r_e[ix]
+}
+
+fn enset(r_e: arena i64, f: i64, e: i64, v: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let ix = f + e
+  if ix < 0 {
+    fail(r_out, r_g, 12)
+  }
+  if ix < 0 {
+    sys_exit(1)
+  }
+  if ix >= len(r_e) {
+    fail(r_out, r_g, 12)
+  }
+  if ix >= len(r_e) {
+    sys_exit(1)
+  }
+  r_e[ix] = v
+  return 0
+}
+
+# ckey(s, k): 1 when node k is a ConstI64 or ConstF64 with proof 0 and the PURE token
+fn ckey(r_f: arena i64, s: i64, k: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 0
+  let fi = s + k
+  let op = fget(r_f, fi, 0, r_out, r_g)
+  let cc = op == opcode::CONSTI64 || op == opcode::CONSTF64
+  let pidx = fget(r_f, fi, 3, r_out, r_g)
+  let tok = fget(r_f, fi, 4, r_out, r_g)
+  if cc && pidx == 0 && tok == 0 && OPT_POOL == 1 {
+    r = 1
+  }
+  return r
+}
+
+# samekey(i, j): 1 when frames i and j have the same opcode, type lane, schedule and operands
+fn samekey(r_f: arena i64, i: i64, j: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 0
+  if fget(r_f, i, 0, r_out, r_g) == fget(r_f, j, 0, r_out, r_g) && fget(r_f, i, 1, r_out, r_g) == fget(r_f, j, 1, r_out, r_g) && fget(r_f, i, 2, r_out, r_g) == fget(r_f, j, 2, r_out, r_g) && fget(r_f, i, 5, r_out, r_g) == fget(r_f, j, 5, r_out, r_g) && fget(r_f, i, 6, r_out, r_g) == fget(r_f, j, 6, r_out, r_g) {
+    r = 1
+  }
+  return r
+}
+
+# hashkey(s, k): hash slot of the constant key of node k, masked to the table size
+fn hashkey(r_f: arena i64, s: i64, k: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let fi = s + k
+  let op = fget(r_f, fi, 0, r_out, r_g)
+  let ln = fget(r_f, fi, 1, r_out, r_g)
+  let sc = fget(r_f, fi, 2, r_out, r_g)
+  let a = fget(r_f, fi, 5, r_out, r_g)
+  let b = fget(r_f, fi, 6, r_out, r_g)
+  let s4 = op * 7919 + ln * 104729 + sc * 1299709 + a * 40503 + b * 2654435761
+  return s4 & HT_MASK
+}
+
+# hget(ix) / hset(ix, v): word ix of region 5 (the constant-pool hash table)
+fn hget(r_h: arena i64, ix: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  if ix < 0 {
+    fail(r_out, r_g, 13)
+  }
+  if ix < 0 {
+    sys_exit(1)
+  }
+  if ix >= len(r_h) {
+    fail(r_out, r_g, 13)
+  }
+  if ix >= len(r_h) {
+    sys_exit(1)
+  }
+  return r_h[ix]
+}
+
+fn hset(r_h: arena i64, ix: i64, v: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  if ix < 0 {
+    fail(r_out, r_g, 13)
+  }
+  if ix < 0 {
+    sys_exit(1)
+  }
+  if ix >= len(r_h) {
+    fail(r_out, r_g, 13)
+  }
+  if ix >= len(r_h) {
+    sys_exit(1)
+  }
+  r_h[ix] = v
+  return 0
+}
+
+# cins(s, k, depth): entry of the constant key of node k in this unit; a new entry when unseen.
+# Table region 5: slot h holds (stamp, entry); a slot whose stamp is not the unit serial is empty.
+fn cins(r_g: arena i64, r_f: arena i64, r_h: arena i64, r_e: arena i64, s: i64, k: i64, depth: i64, r_out: arena u8) -> i64 {
+  var e = 0
+  var h = hashkey(r_f, s, k, r_out, r_g)
+  let serial = gget(r_g, defs::G_SERIAL, r_out)
+  let ik = s + k
+  loop {
+    let si = h * 2
+    let stamp = hget(r_h, si, r_out, r_g)
+    let empty = stamp != serial
+    break if empty
+    let ent = hget(r_h, si + 1, r_out, r_g)
+    let src = enget(r_e, defs::EN_SRC, ent, r_out, r_g)
+    let same = samekey(r_f, s + src, ik, r_out, r_g)
+    break if same == 1
+    h = (h + 1) & HT_MASK
+  }
+  let si2 = h * 2
+  let f2 = hget(r_h, si2, r_out, r_g) == serial
+  if f2 {
+    e = hget(r_h, si2 + 1, r_out, r_g)
+    let cnt = enget(r_e, defs::EN_COUNT, e, r_out, r_g)
+    enset(r_e, defs::EN_COUNT, e, cnt + 1, r_out, r_g)
+  }
+  if !f2 {
+    let ne = gget(r_g, defs::G_NENT, r_out)
+    e = ne
+    gset(r_g, defs::G_NENT, ne + 1, r_out)
+    hset(r_h, si2, serial, r_out, r_g)
+    hset(r_h, si2 + 1, e, r_out, r_g)
+    enset(r_e, defs::EN_COUNT, e, 1, r_out, r_g)
+    enset(r_e, defs::EN_SRC, e, k, r_out, r_g)
+    enset(r_e, defs::EN_DEPTH, e, depth, r_out, r_g)
+    enset(r_e, defs::EN_CANON, e, defs::K_NOOP, r_out, r_g)
+    enset(r_e, defs::EN_SEEN, e, 0, r_out, r_g)
+  }
+  return e
+}
+
+# cpass(s, n): pass 2 over the live nodes of the unit: entries per constant key, ENTOF per node
+fn cpass(r_g: arena i64, r_f: arena i64, r_s: arena i64, r_h: arena i64, r_e: arena i64, s: i64, n: i64, r_out: arena u8) -> i64 {
+  var k = 0
+  var depth = 0
+  gset(r_g, defs::G_NENT, 0, r_out)
+  let sr = gget(r_g, defs::G_SERIAL, r_out)
+  gset(r_g, defs::G_SERIAL, sr + 1, r_out)
+  while k < n {
+    let lv = scget(r_s, defs::SC_LIVE, k, r_out, r_g)
+    if lv == 1 {
+      if ckey(r_f, s, k, r_out, r_g) == 1 {
+        let e = cins(r_g, r_f, r_h, r_e, s, k, depth, r_out)
+        scset(r_s, defs::SC_ENTOF, k, e, r_out, r_g)
+      }
+    }
+    let op = fget(r_f, s + k, 0, r_out, r_g)
+    if op == opcode::BLOCK || op == opcode::LOOP || op == opcode::IF {
+      depth = depth + 1
+    }
+    if op == opcode::END {
+      depth = depth - 1
+    }
+    k = k + 1
+  }
+  return 0
+}

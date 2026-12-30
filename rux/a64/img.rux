@@ -1,0 +1,194 @@
+# rux/a64/img.rux: the reads of aarch64.rux: the .rl image and its nodes, the segments, the function table and the region
+# declarations.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use a64.defs
+
+const COL_SLOT0 = 256
+
+fn in8(r_image: arena u8, p0: i64) -> i64 {
+  return i64(r_image[p0])
+}
+
+fn in16(r_image: arena u8, p0: i64) -> i64 {
+  let b0 = r_image[p0]
+  let b1 = r_image[p0 + 1]
+  let v0 = i64(b0)
+  return v0 | (i64(b1) << 8)
+}
+
+fn in32(r_image: arena u8, p0: i64) -> i64 {
+  let lo = in16(r_image, p0)
+  return lo | (in16(r_image, p0 + 2) << 16)
+}
+
+# node fields: op, lane, proof index, in_a, in_b of absolute node `i`
+fn nbase(r_globals: arena i64, p0: i64) -> i64 {
+  let n = r_globals[defs::G_NODES]
+  return n + (p0 << 4)
+}
+
+fn nop(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0))
+}
+
+fn nlane(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0) + 1)
+}
+
+# element type of node `i` (high nibble of its lane: 1 f64, 2 i64, 3 mask, 5 u8)
+fn nelem(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return nlane(r_image, r_globals, p0) >> 4
+}
+
+fn nproof(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in8(r_image, nbase(r_globals, p0) + 3)
+}
+
+fn na(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in32(r_image, nbase(r_globals, p0) + 8)
+}
+
+fn nb(r_image: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  return in32(r_image, nbase(r_globals, p0) + 12)
+}
+
+# proof fields of 0-based proof entry `k`: field 0 rule, 1 target, 2 lo, 3 hi, 4 witness
+fn pf(r_image: arena u8, r_globals: arena i64, p0: i64, p1: i64) -> i64 {
+  var r
+  let pb = r_globals[defs::G_PROOFS]
+  let base = pb + (p0 << 4)
+  if p1 == 0 {
+    r = in16(r_image, base)
+  } else {
+    if p1 == 1 {
+      let o2 = base + 2
+      r = in16(r_image, o2)
+    } else {
+      let o3 = base + ((p1 - 1) << 2)
+      r = in32(r_image, o3)
+    }
+  }
+  return r
+}
+
+# rd(slot, field): read field 0 present, 1 elem, 2 role, 3 min_len, 4 max_len of region `slot`
+fn rd(r_regdecl: arena i64, slot: i64, field: i64) -> i64 {
+  return r_regdecl[(slot * 5) + field]
+}
+
+# res(slot): element size in bytes of region `slot` (u8 and mask 1, i64 and f64 8)
+fn res(r_regdecl: arena i64, slot: i64) -> i64 {
+  var r = 8
+  let e = rd(r_regdecl, slot, 1)
+  let is_u8 = e == 5
+  if is_u8 || (e == 3) {
+    r = 1
+  }
+  return r
+}
+
+# seg(seg_id, field): constant data segment `seg_id` field 2 offset or 3 length (-1 if absent)
+fn seg(r_image: arena u8, r_globals: arena i64, seg_id: i64, field: i64) -> i64 {
+  var k
+  var np
+  var r = -1
+  np = r_globals[defs::G_NP]
+  k = 0
+  loop {
+    break if k == np
+    if pf(r_image, r_globals, k, 0) == 9 {
+      if pf(r_image, r_globals, k, 1) == seg_id {
+        r = pf(r_image, r_globals, k, field)
+        break
+      }
+    }
+    k = k + 1
+  }
+  return r
+}
+
+# ft(fid, field): function table field 0 start node, 1 end node, 2 code offset,
+# 3 proof window base, 4 proof window length
+fn ft(r_funcs: arena i64, fid: i64, field: i64) -> i64 {
+  return r_funcs[(fid * 5) + field]
+}
+
+fn ft_set(r_funcs: arena i64, p0: i64, p1: i64, p2: i64) -> i64 {
+  var need
+  var len
+  let b = p0 * 5
+  need = b + 5
+  len = len(r_funcs)
+  if len < need {
+    grow(r_funcs, need - len)
+  }
+  r_funcs[b + p1] = p2
+  return 0
+}
+
+# scan_windows(): apply func_proof_base entries (rule 14) to the function table
+fn scan_windows(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64) -> i64 {
+  var k
+  var np = r_globals[defs::G_NP]
+  k = 0
+  loop {
+    break if k == np
+    if pf(r_image, r_globals, k, 0) == 14 {
+      let fid = pf(r_image, r_globals, k, 1)
+      let lo = pf(r_image, r_globals, k, 2)
+      let hi = pf(r_image, r_globals, k, 3)
+      ft_set(r_funcs, fid, 3, lo)
+      ft_set(r_funcs, fid, 4, hi)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# nd(rel): frame offset of the value slot of function-relative node `rel`
+fn nd(rel: i64) -> i64 effects(none) {
+  return (rel + 64) << 3
+}
+
+fn is_bin(p0: i64) -> i64 effects(none) {
+  var r = 0
+  let ge10 = "0x0F" < p0
+  let arith0 = ge10 && (p0 < "0x15")
+  let arith = arith0 && (!(p0 == opcode::DIV))
+  let c18 = p0 == opcode::CMPLT
+  let c19 = p0 == opcode::CMPEQ
+  let c25 = p0 == opcode::MASKAND
+  let c26 = p0 == opcode::MASKOR
+  let c28 = p0 == opcode::MASKNOT
+  let ge2a = "0x29" < p0
+  let bits = ge2a && (p0 < "0x2F")
+  let c38 = p0 == opcode::SHRS
+  let c39 = p0 == opcode::CMPLTU
+  if (((((((arith || c18) || c19) || c25) || c26) || c28) || bits) || c38) || c39 {
+    r = 1
+  }
+  return r
+}
+
+# is_col(nn): 1 when the program reads an arena (ArenaInput node), which selects col_body
+fn is_col(r_image: arena u8, r_globals: arena i64, nn: i64) -> i64 {
+  var i
+  var r = 0
+  i = 0
+  loop {
+    break if i == nn
+    if nop(r_image, r_globals, i) == opcode::ARENAINPUT {
+      r = 1
+    }
+    i = i + 1
+  }
+  return r
+}
+
+# col_slot(i): frame offset of the value slot of node i
+fn col_slot(i: i64) -> i64 effects(none) {
+  return (i << 6) + "COL_SLOT0"
+}

@@ -1,0 +1,1277 @@
+# rux/rx/gen2.rux: generics, io, coroutines, region parameters and ffi helpers of the Rux compiler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.gen1
+use rx.size
+
+const ED_MAX = 256
+const PK_EMAX = 65536
+const PK_PMAX = 24
+const EDGE_CAP = 380
+const T_MINUSEQ = 42
+const T_STAREQ = 43
+const T_SLASHEQ = 44
+const T_PERCENTEQ = 45
+const T_AMPEQ = 46
+const T_PIPEEQ = 47
+const T_CARETEQ = 48
+const T_SHLEQ = 49
+const T_SHREQ = 50
+
+data d0 {
+K_RP_OWN = "an arena parameter belongs to the caller: the function it is given to does not drop, new, move, free, send or receive it:"
+K_S24 = "i64"
+K_S26 = "f64"
+K_S52 = "let"
+K_S67 = " = "
+K_S113 = "fn"
+K_S163 = "::"
+K_S195 = "ChanSend"
+K_S196 = "ChanTrySend"
+K_S197 = "ChanRecv"
+K_S198 = "ChanTryRecv"
+K_S199 = "ChanRecvVal"
+K_S200 = "ChanClose"
+K_S201 = "ChanBindEventfd"
+K_CHRR = "ChanRecvRes"
+K_CHTRR = "ChanTryRecvRes"
+K_S209 = " i64x1 a="
+K_S210 = " b="
+K_S228 = "ConstI64 0"
+K_S232 = "Sub"
+K_S250 = "CmpEq"
+K_S264 = "Cast"
+K_S276 = "an argument has the wrong type in a call to"
+K_S286 = "use of an arena that was dropped or moved:"
+K_S299 = "Sqrt"
+K_S300 = "Floor"
+K_S301 = "Ceil"
+K_S302 = "Ln"
+K_S303 = "Exp"
+K_S304 = "Fma"
+K_S305 = "Min"
+K_S306 = "Max"
+K_S307 = "Abs"
+K_S308 = "Loop"
+K_S309 = " proof="
+K_S322 = "ro"
+K_S323 = "mut"
+K_S324 = "nul"
+K_S337 = "ptr_ro"
+K_S338 = "ptr_mut"
+K_S339 = "ptr_nul"
+K_S352 = "FfiBuf i64x1 a="
+K_S353 = " c="
+K_S354 = " d="
+K_S383 = "proof "
+K_S387 = " witness=0"
+K_S420 = " 0"
+K_S430 = "End"
+K_S431 = "more than 255 proofs (regions and loop bounds) in one program"
+K_S432 = "the loop bound is above 1000000, the most vfy accepts:"
+K_S433 = " rule=loop_bound target=0 lo=0 hi="
+K_S434 = "a loop needs `@bound(N)` or `cap DIVERGE`"
+K_S435 = "Block"
+K_S436 = "Br 0"
+K_S498 = "ConstI64 "
+K_S510 = "Add "
+K_S511 = "CallArg"
+K_S512 = "SysOpenAt a="
+K_S513 = "SysStat a="
+K_S514 = " b=none c="
+K_S563 = " rule=block_sig target=0 lo=0 hi=0 witness="
+K_S564 = "If proof="
+K_S566 = "End "
+K_S581 = "io_async"
+K_S592 = "a future can only be awaited, cancelled or checked:"
+K_S593 = "a future was already awaited or cancelled:"
+K_S603 = "ConstI64 "
+K_S624 = "BitAnd "
+K_S640 = "io_coroutine runs only on Io.evented:"
+K_S646 = "io_coroutine"
+K_S672 = "bytes"
+K_GN_MANY = "too many generic declarations or uses:"
+K_GN_MIX = "the arguments give two different types for the type parameter:"
+K_GN_VAL = "a value of a type parameter is i64 or u8:"
+K_GN_POOL = "this argument is not an arena of the generic struct that the function takes:"
+K_GN_BND = "the type parameter of the caller has no such bound, it is needed by:"
+K_GN_NOIMP = "the type of this call has no impl of a trait that bounds the type parameter of:"
+K_PK_CALLS = "the program has too many calls to compute the capabilities of its packages:"
+}
+
+# data_nseg(): the number of data segments written for the blocks: those of the program, and segment 0 for the blocks of
+# the modules when the program has none (D-N35)
+fn data_nseg(r_globals: arena i64, r_ob: arena i64) -> i64 {
+  var j = 0
+  var c = 0
+  loop {
+    break if !(j < r_globals[defs::G_NDATA])
+    if r_ob[defs::OB_DU + j] == 1 {
+      c = c + 1
+    }
+    j = j + 1
+  }
+  if c == 0 && 0 <= md_first(r_globals, r_ob) {
+    return 1
+  }
+  return c
+}
+
+# md_first(): the first data block of a module, -1 when none
+fn md_first(r_globals: arena i64, r_ob: arena i64) -> i64 {
+  var j = 0
+  loop {
+    break if !(j < r_globals[defs::G_NDATA])
+    if 1 < r_ob[defs::OB_DU + j] {
+      return j
+    }
+    j = j + 1
+  }
+  return -1
+}
+
+# let_coro(at, name): 1 when the enclosing fn of token `at` has `let name = io_coroutine` before it
+fn let_coro(r_src: arena u8, r_toks: arena i64, at: i64, name: i64) -> i64 {
+  var t = at
+  loop {
+    break if !(0 < t)
+    t = t - 1
+    break if base::tkeq(r_src, r_toks, t, "K_S113.off", "K_S113.len") == 1
+    if base::tkeq(r_src, r_toks, t, "K_S52.off", "K_S52.len") == 1 {
+      if (base::tkeqt(r_src, r_toks, t + 1, name) == 1) && (base::tkeq(r_src, r_toks, t + 3, "K_S646.off", "K_S646.len") == 1) {
+        return 1
+      }
+    }
+  }
+  return 0
+}
+
+# handle_worker(f): 1 when some io_async of the program passes a coroutine handle to the worker fn f
+fn handle_worker(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_funs: arena i64, f: i64) -> i64 {
+  if !(r_funs[(f << 4) + defs::FN_WORK] == 1) {
+    return 0
+  }
+  let name = r_funs[(f << 4) + defs::FN_TOK]
+  let n = r_globals[defs::G_NT]
+  var t = 0
+  loop {
+    break if !((t + 1) < n)
+    if (base::tkeq(r_src, r_toks, t, "K_S581.off", "K_S581.len") == 1) && (r_toks[((t + 1) << 2) + defs::TK_KIND] == defs::T_LPAREN) {
+      var u = t + 2
+      var depth = 0
+      loop {
+        break if !(u < n)
+        let k = r_toks[(u << 2) + defs::TK_KIND]
+        break if (depth == 0) && (k == defs::T_COMMA)
+        if k == defs::T_LPAREN {
+          depth = depth + 1
+        }
+        if k == defs::T_RPAREN {
+          depth = depth - 1
+        }
+        u = u + 1
+      }
+      if ((u + 3) < n) && (base::tkeqt(r_src, r_toks, u + 1, name) == 1) {
+        u = u + 3
+        loop {
+          break if !(u < n)
+          break if !(r_toks[(u << 2) + defs::TK_KIND] == defs::T_LPAREN)
+          u = u + 1
+        }
+        if let_coro(r_src, r_toks, t, u) == 1 {
+          return 1
+        }
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+fn pk_needs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, mask: i64) -> i64 {
+  let f = r_globals[defs::G_CURFN]
+  var i = 0
+  if (mask & (mask - 1)) == 0 {
+    r_mod[defs::PK_N + f] = r_mod[defs::PK_N + f] | mask
+    return 0
+  }
+  loop {
+    break if !(i < r_mod[defs::M_PMN])
+    break if r_mod[defs::M_PM + i] == mask
+    i = i + 1
+  }
+  if !(i < PK_PMAX) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_funs[(f << 4) + defs::FN_TOK], "K_PK_CALLS.off", "K_PK_CALLS.len")
+  }
+  if i == r_mod[defs::M_PMN] {
+    r_mod[defs::M_PM + i] = mask
+    r_mod[defs::M_PMN] = i + 1
+  }
+  r_mod[defs::PK_A + f] = r_mod[defs::PK_A + f] | (1 << i)
+  return 0
+}
+
+fn pk_edge(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, caller: i64, callee: i64, depth: i64) -> i64 {
+  if r_mod[defs::M_MAN] == 0 {
+    return 0
+  }
+  let n = r_mod[defs::M_EN]
+  if !(n < PK_EMAX) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_funs[(caller << 4) + defs::FN_TOK], "K_PK_CALLS.off", "K_PK_CALLS.len")
+  }
+  r_mod[defs::PK_E + 2 * n] = caller
+  r_mod[defs::PK_E + 2 * n + 1] = 2 * callee + depth
+  r_mod[defs::M_EN] = n + 1
+  return 0
+}
+
+# put_fname(tok): a function name, with the module prefix
+fn put_fname(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_mod: arena i64, tok: i64) -> i64 {
+  let m = r_globals[defs::G_MODTOK]
+  let has0 = 0 < m
+  let ts = r_toks[(tok << 2) + defs::TK_START]
+  if has0 && (colcol_at(r_src, ts, r_toks[(tok << 2) + defs::TK_END]) < 0) {
+    base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, m - 1)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S163.off", "K_S163.len")
+  }
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, tok)
+  return 0
+}
+
+# put_rlane(type): the lane word of a function result, nothing for i64 and void
+fn put_rlane(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, type: i64) -> i64 {
+  let a = type == defs::Y_I64
+  if !(a || (type == defs::Y_VOID)) {
+    size::put_lane(r_hdr, r_body, r_globals, r_text, r_ob, type)
+  }
+  return 0
+}
+
+# colcol_at(start, end): the position of the first `::` in the source bytes [start, end), -1 when none
+fn colcol_at(r_src: arena u8, start: i64, end: i64) -> i64 {
+  var i = 0
+  i = start + 0
+  loop {
+    let nx = i + 1
+    break if !(nx < end)
+    let a = i64(r_src[i])
+    let b = i64(r_src[nx])
+    let ia = a == 58
+    if ia && (b == 58) {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# find_chan(tok): the index of the channel with that name, -1 when none
+fn find_chan(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, tok: i64) -> i64 {
+  var i = 0
+  i = 0 + 0
+  let n = r_globals[defs::G_NCHAN]
+  loop {
+    break if !(i < n)
+    let hid = (r_globals[(defs::G_CHB + (i * 5)) + 4] & 16) == 0
+    if hid && (base::tkeqt(r_src, r_toks, r_globals[defs::G_CHB + (i * 5)], tok) == 1) {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn chan_mark(r_globals: arena i64, ch: i64, which: i64) -> i64 {
+  let at = (defs::G_CHB + (ch * 5)) + 4
+  if which == 1 || (which == 2) {
+    r_globals[at] = r_globals[at] | 32
+  }
+  if which == 3 || (which == 4) {
+    r_globals[at] = r_globals[at] | 64
+  }
+  return 0
+}
+
+fn put_chan_op(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, p0: i64) -> i64 {
+  if p0 == 1 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S195.off", "K_S195.len")
+  }
+  if p0 == 2 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S196.off", "K_S196.len")
+  }
+  if p0 == 3 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S197.off", "K_S197.len")
+  }
+  if p0 == 4 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S198.off", "K_S198.len")
+  }
+  if p0 == 5 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S199.off", "K_S199.len")
+  }
+  if p0 == 6 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S200.off", "K_S200.len")
+  }
+  if p0 == 7 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S201.off", "K_S201.len")
+  }
+  # res_recv and res_try_recv of a region: no memory for it is the result -12
+  if p0 == 8 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_CHRR.off", "K_CHRR.len")
+  }
+  if p0 == 9 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_CHTRR.off", "K_CHTRR.len")
+  }
+  return 0
+}
+
+# io_cond(ik, iv): `$c = CmpEq io $zero`, the condition "the Io is Io.blocking"; the operand is left in G_RK/G_RV
+# The condition is true for the inline tags (0 Io.blocking and 2 Io.evented: a single thread), false for 1 (Io.threaded).
+fn io_cond(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ik: i64, iv: i64) -> i64 {
+  r_globals[defs::G_DEST] = defs::D_NONE
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S228.off", "K_S228.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  let zk = r_globals[defs::G_RV]
+  r_globals[defs::G_DEST] = defs::D_NONE
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S603.off", "K_S603.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, 1)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  let ok = r_globals[defs::G_RV]
+  r_globals[defs::G_DEST] = defs::D_NONE
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S624.off", "K_S624.len")
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, ik, iv)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_TMP, ok)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  let mk = r_globals[defs::G_RV]
+  r_globals[defs::G_DEST] = defs::D_NONE
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S250.off", "K_S250.len")
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_TMP, mk)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_TMP, zk)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  r_globals[defs::G_RT] = defs::Y_BOOL
+  return 0
+}
+
+# io_if_head(ck, cv): open a value `if` on the condition (ck, cv) with an i64 result; returns its proof index
+fn io_if_head(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ck: i64, cv: i64) -> i64 {
+  let k = r_globals[defs::G_NPROOF]
+  if 255 < k {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S431.off", "K_S431.len")
+  }
+  r_globals[defs::G_NPROOF] = k + 1
+  let dst = r_globals[defs::G_DST]
+  r_globals[defs::G_DST] = 0
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S383.off", "K_S383.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, k)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S563.off", "K_S563.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, 33)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  r_globals[defs::G_DST] = dst
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S564.off", "K_S564.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, pref(r_globals, r_ob, k))
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, ck, cv)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return k
+}
+
+# io_end(dest, bk, bv): close the value `if` with the else-arm value (bk, bv) into dest
+fn io_end(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, dest: i64, bk: i64, bv: i64) -> i64 {
+  r_globals[defs::G_DEST] = dest
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S566.off", "K_S566.len")
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, bk, bv)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+# io_bad(): the operand of an Io builtin that failed (its error is already reported)
+fn io_bad(r_globals: arena i64) -> i64 {
+  r_globals[defs::G_RT] = defs::Y_I64
+  r_globals[defs::G_RK] = defs::K_LIT
+  r_globals[defs::G_RV] = 0
+  return 0
+}
+
+# hidden_slot(nt): the slot of the hidden cancel channel of the worker whose name token is nt, -1 when it has none
+fn hidden_slot(r_globals: arena i64, nt: i64) -> i64 {
+  var i = 0
+  let n = r_globals[defs::G_NCHAN]
+  loop {
+    break if !(i < n)
+    let base = defs::G_CHB + (i * 5)
+    if (r_globals[base + 4] & 16) == 16 {
+      if r_globals[base] == nt {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# fut_slot(fv): the hidden cancel channel of the worker of future variable fv (its io_async or io_concurrent site), -1 when
+# none. The worker is kept in r_grp[fv * 17] (cell 0, unused by futures: a group uses the row of its own variable) as f + 1.
+fn fut_slot(r_globals: arena i64, r_funs: arena i64, r_grp: arena i64, fv: i64) -> i64 {
+  let wf = r_grp[fv * 17] - 1
+  if !(-1 < wf) {
+    return -1
+  }
+  return hidden_slot(r_globals, r_funs[(wf << 4) + defs::FN_TOK])
+}
+
+# cancel_drain(slot): a non-blocking receive that discards a token left by an earlier instance of the worker, so that each
+# instance starts with an empty cancel channel (one live instance per io_async site; a loop reuses the site)
+fn cancel_drain(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, slot: i64) -> i64 {
+  r_globals[defs::G_DEST] = defs::D_DISCARD
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  put_chan_op(r_hdr, r_body, r_globals, r_text, r_ob, 4)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S209.off", "K_S209.len")
+  base::putn(r_hdr, r_body, r_globals, r_text, r_ob, slot)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S210.off", "K_S210.len")
+  base::putc(r_hdr, r_body, r_globals, r_text, r_ob, 48)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+# coro_io_ok(a, tok): the Io argument a of a coroutine builtin is a let-bound Io made by io_evented (K_S640 at tok otherwise)
+fn coro_io_ok(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_grp: arena i64, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, a: i64, tok: i64) -> i64 {
+  var ok = 0
+  if r_ast[(a << 3) + defs::A_KIND] == defs::E_IDENT {
+    let e = size::var_find(r_src, r_globals, r_toks, r_vars, r_ast[(a << 3) + defs::A_TOK])
+    if (-1) < e {
+      if r_vars[(e << 3) + defs::V_KIND] == defs::VK_LET {
+        if r_vars[(e << 3) + defs::V_TYPE] == defs::Y_IO {
+          if r_grp[(e * 17) + 2] == 12 {
+            ok = 1
+          }
+        }
+      }
+    }
+  }
+  if ok == 0 {
+    base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_S640.off", "K_S640.len")
+  }
+  return ok
+}
+
+fn av_get(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, r: i64, src: i64, k: i64, v: i64) -> i64 {
+  let ty = r_regs[(r << 3) + defs::R_TYPE]
+  if 0 <= src {
+    gen1::reg_load_ty(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, r, k, v, ty)
+  } else if ty == defs::Y_F64 {
+    gn_cast(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::Y_F64, defs::K_LIT, gn_lit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), 0)
+  } else {
+    r_globals[defs::G_RK] = defs::K_LIT
+    r_globals[defs::G_RV] = gn_lit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0)
+  }
+  r_globals[defs::G_CORO_VK] = r_globals[defs::G_RK]
+  r_globals[defs::G_CORO_VV] = r_globals[defs::G_RV]
+  return 0
+}
+
+# coro_args_check(x): the arguments of io_async: a future other than a coroutine handle is K_S592
+fn coro_args_check(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, x0: i64) -> i64 {
+  var x = x0
+  loop {
+    break if x == 0
+    if r_ast[(x << 3) + defs::A_KIND] == defs::E_IDENT {
+      let e = size::var_find(r_src, r_globals, r_toks, r_vars, r_ast[(x << 3) + defs::A_TOK])
+      if (-1) < e {
+        if (r_vars[(e << 3) + defs::V_LIN] & 1) == 1 {
+          if !(r_vars[(e << 3) + defs::V_TYPE] == defs::Y_CORO) {
+            base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(x << 3) + defs::A_TOK], "K_S592.off", "K_S592.len")
+          }
+        }
+      }
+    }
+    x = r_ast[(x << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+# coro_args_move(x): a coroutine handle passed to io_async is moved into the worker: it is consumed (LIN bit 2)
+fn coro_arg(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, x0: i64) -> i64 {
+  var x = x0
+  loop {
+    break if x == 0
+    if r_ast[(x << 3) + defs::A_KIND] == defs::E_IDENT {
+      let e = size::var_find(r_src, r_globals, r_toks, r_vars, r_ast[(x << 3) + defs::A_TOK])
+      if (-1) < e {
+        if r_vars[(e << 3) + defs::V_TYPE] == defs::Y_CORO {
+          return 1
+        }
+      }
+    }
+    x = r_ast[(x << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+fn coro_args_move(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, x0: i64) -> i64 {
+  var x = x0
+  loop {
+    break if x == 0
+    if r_ast[(x << 3) + defs::A_KIND] == defs::E_IDENT {
+      let e = size::var_find(r_src, r_globals, r_toks, r_vars, r_ast[(x << 3) + defs::A_TOK])
+      if (-1) < e {
+        if r_vars[(e << 3) + defs::V_TYPE] == defs::Y_CORO {
+          if (r_vars[(e << 3) + defs::V_LIN] & 2) == 2 {
+            base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(x << 3) + defs::A_TOK], "K_S593.off", "K_S593.len")
+          }
+          r_vars[(e << 3) + defs::V_LIN] = r_vars[(e << 3) + defs::V_LIN] | 2
+        }
+      }
+    }
+    x = r_ast[(x << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+# rp_n(f): the number of region parameters of function f (0 for none and for f < 0)
+fn rp_n(r_ob: arena i64, f: i64) -> i64 {
+  if f < 0 {
+    return 0
+  }
+  return r_ob[defs::OB_RPN + f]
+}
+
+# rp_own(tok): refuses an operation that changes who owns a region, on a region parameter (D-N33)
+fn rp_own(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, tok: i64) -> i64 {
+  if 0 <= base::rp_sub(r_src, r_toks, r_ast, r_ob, tok) {
+    base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_RP_OWN.off", "K_RP_OWN.len")
+  }
+  return 0
+}
+
+# put_sname(tok, k): the name of a function, with `/K` for its copy K (D-N26)
+fn put_sname(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_mod: arena i64, tok: i64, k: i64) -> i64 {
+  put_fname(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, tok)
+  if 0 < k {
+    base::putc(r_hdr, r_body, r_globals, r_text, r_ob, 47)
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, k)
+  }
+  return 0
+}
+
+# rp_count(f): the number of copies of f
+fn rp_count(r_ob: arena i64, f: i64) -> i64 {
+  var s = 0
+  var c = 0
+  loop {
+    break if !(s < r_ob[defs::G_RSN])
+    if r_ob[defs::OB_RS + defs::RS_W * s] == f {
+      c = c + 1
+    }
+    s = s + 1
+  }
+  return c
+}
+
+# rp_weight(f): the number of functions f stands for in the output: 1, or the number of its copies when it has region parameters
+fn rp_weight(r_ob: arena i64, f: i64) -> i64 {
+  if 0 < rp_n(r_ob, f) {
+    return rp_count(r_ob, f)
+  }
+  return 1
+}
+
+# check_ptypes(base, count, packed types, tok): the pushed arguments against the parameter types
+fn check_ptypes(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_args: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  var i = 0
+  i = 0 + 0
+  loop {
+    break if !(i < p1)
+    if i < 4 {
+      let want = (p2 >> (i * 8)) & 255
+      if !(want == r_args[((p0 + i) << 2) + 2]) {
+        base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p3, "K_S276.off", "K_S276.len")
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# chk_live(tok, r): a region that was dropped or moved cannot be used
+fn chk_live(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, tok: i64, r: i64) -> i64 {
+  let m = r_globals[defs::G_MOVED]
+  let moved = 0 < (m & (1 << r))
+  if moved && (r_globals[defs::G_NOMV] == 0) {
+    base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_S286.off", "K_S286.len")
+  }
+  return 0
+}
+
+# regarg(n): the region index named by an identifier expression, -1 when it is not one
+fn regarg(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64) -> i64 {
+  if !(r_ast[(n << 3) + defs::A_KIND] == defs::E_IDENT) {
+    return -1
+  }
+  return gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(n << 3) + defs::A_TOK])
+}
+
+# put_fop_name(which): the node name of a float builtin
+fn put_fop_name(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, which: i64) -> i64 {
+  if which == 1 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S299.off", "K_S299.len")
+  }
+  if which == 2 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S300.off", "K_S300.len")
+  }
+  if which == 3 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S301.off", "K_S301.len")
+  }
+  if which == 4 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S307.off", "K_S307.len")
+  }
+  if which == 5 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S302.off", "K_S302.len")
+  }
+  if which == 6 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S303.off", "K_S303.len")
+  }
+  if which == 7 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S305.off", "K_S305.len")
+  }
+  if which == 8 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S306.off", "K_S306.len")
+  }
+  if which == 9 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S304.off", "K_S304.len")
+  }
+  return 0
+}
+
+# ffi_kind(tok): 1 ro, 2 mut, 3 nul, 4 i64, 5 f64, 0 otherwise
+fn ffi_kind(r_src: arena u8, r_toks: arena i64, tok: i64) -> i64 {
+  if base::tkeq(r_src, r_toks, tok, "K_S322.off", "K_S322.len") == 1 {
+    return 1
+  }
+  if base::tkeq(r_src, r_toks, tok, "K_S323.off", "K_S323.len") == 1 {
+    return 2
+  }
+  if base::tkeq(r_src, r_toks, tok, "K_S324.off", "K_S324.len") == 1 {
+    return 3
+  }
+  if base::tkeq(r_src, r_toks, tok, "K_S24.off", "K_S24.len") == 1 {
+    return 4
+  }
+  if base::tkeq(r_src, r_toks, tok, "K_S26.off", "K_S26.len") == 1 {
+    return 5
+  }
+  return 0
+}
+
+# ffi_ptok(st, j): the token of parameter j of an extern declaration whose first parameter is token st. A bytes(k)
+# parameter is five tokens with its comma (bytes ( k ) ,), any other parameter two (kind ,)
+fn ffi_ptok(r_src: arena u8, r_toks: arena i64, st: i64, j: i64) -> i64 {
+  var t = st
+  var i = 0
+  loop {
+    break if !(i < j)
+    if base::tkeq(r_src, r_toks, t, "K_S672.off", "K_S672.len") == 1 {
+      t = t + 5
+    } else {
+      t = t + 2
+    }
+    i = i + 1
+  }
+  return t
+}
+
+# ffi_pk(f, j): the kind of parameter j of extern fn f (ffi_kind's numbers); a bytes(k) parameter is an i64 (4)
+fn ffi_pk(r_src: arena u8, r_toks: arena i64, r_funs: arena i64, f: i64, j: i64) -> i64 {
+  let t = ffi_ptok(r_src, r_toks, r_funs[(f << 4) + defs::FN_EFF], j)
+  if base::tkeq(r_src, r_toks, t, "K_S672.off", "K_S672.len") == 1 {
+    return 4
+  }
+  return ffi_kind(r_src, r_toks, t)
+}
+
+# ffi_bk(f, j): k of parameter j of extern fn f when it is bytes(k), else -1
+fn ffi_bk(r_src: arena u8, r_toks: arena i64, r_funs: arena i64, f: i64, j: i64) -> i64 {
+  let t = ffi_ptok(r_src, r_toks, r_funs[(f << 4) + defs::FN_EFF], j)
+  if base::tkeq(r_src, r_toks, t, "K_S672.off", "K_S672.len") == 1 {
+    return base::tkint(r_src, r_toks, t + 2)
+  }
+  return -1
+}
+
+# nth_arg(n, k): the argument node k (0-based) of the call node n
+fn nth_arg(r_ast: arena i64, n: i64, k: i64) -> i64 {
+  var a = r_ast[(n << 3) + defs::A_A]
+  var m = 0
+  loop {
+    break if !(m < k)
+    a = r_ast[(a << 3) + defs::A_NEXT]
+    m = m + 1
+  }
+  return a
+}
+
+# bytes_sub(ak, av, bk, bv): a new i64 temporary `a - b`; returns its number
+fn bytes_sub(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ak: i64, av: i64, bk: i64, bv: i64) -> i64 {
+  r_globals[defs::G_DEST] = defs::D_NONE
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S232.off", "K_S232.len")
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, ak, av)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, bk, bv)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return r_globals[defs::G_RV]
+}
+
+# bytes_fbuf(mk, slot, ok, ov): one FfiBuf descriptor of region slot `slot` in the mode of the buffer's kind mk (1 ptr_ro,
+# 2 ptr_mut) at offset (ok, ov) and length 0; its slice check traps with 71 unless 0 <= off and off <= the region length
+fn bytes_fbuf(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, mk: i64, slot: i64, ok: i64, ov: i64) -> i64 {
+  gen1::io_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, 0)
+  let zl = r_globals[defs::G_RV]
+  r_globals[defs::G_DEST] = defs::D_NONE
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S352.off", "K_S352.len")
+  base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, slot)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S210.off", "K_S210.len")
+  put_ffikind(r_hdr, r_body, r_globals, r_text, r_ob, mk)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S353.off", "K_S353.len")
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, ok, ov)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S354.off", "K_S354.len")
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_TMP, zl)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+fn put_ffikind(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, p0: i64) -> i64 {
+  if p0 == 1 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S337.off", "K_S337.len")
+    return 0
+  }
+  if p0 == 2 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S338.off", "K_S338.len")
+    return 0
+  }
+  if p0 == 3 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S339.off", "K_S339.len")
+    return 0
+  }
+  if p0 == 4 {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S24.off", "K_S24.len")
+    return 0
+  }
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S26.off", "K_S26.len")
+  return 0
+}
+
+# fn_dense(i): the function id of table entry i (extern functions have no id): the number of functions (not FFI)
+# ranked before it by order_fns, so that a function's id is at least the id of every function it calls
+fn fn_dense(r_globals: arena i64, r_ast: arena i64, r_funs: arena i64, r_ob: arena i64, i: i64) -> i64 {
+  var j = 0
+  var c = 0
+  var ri = 0
+  let frec = r_funs[(i << 4) + defs::FN_NODE]
+  j = 0 + 0
+  c = 0 + 0
+  if frec == 0 {
+    loop {
+      break if !(j < i)
+      if r_funs[(j << 4) + defs::FN_FLAGS] == 4 {
+        c = c + 1
+      }
+      j = j + 1
+    }
+    return i - c
+  }
+  ri = r_ast[(frec << 3) + defs::A_C]
+  loop {
+    break if !(j < r_globals[defs::G_NFN])
+    let jrec = r_funs[(j << 4) + defs::FN_NODE]
+    if !(jrec == 0) {
+      if r_ast[(jrec << 3) + defs::A_C] < ri {
+        c = c + rp_weight(r_ob, j)
+      }
+    }
+    j = j + 1
+  }
+  return c
+}
+
+fn fn_depth(r_mod: arena i64, f: i64) -> i64 {
+  if f < 0 {
+    return 0
+  }
+  return r_mod[defs::MOD_DEPTH + f]
+}
+
+# emit_assign(entry): `%x = <operand>` from G_RK/G_RV
+fn emit_assign(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p0: i64) -> i64 {
+  let k = r_globals[defs::G_RK]
+  let v = r_globals[defs::G_RV]
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_LOC, p0)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S67.off", "K_S67.len")
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, k, v)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+# assign_op(kind): the binary operator of a compound assignment, 0 for `=`
+fn assign_op(kind: i64) -> i64 {
+  var r = 0
+  r = 0 + 0
+  if kind == defs::T_PLUSEQ {
+    r = defs::T_PLUS + 0
+  }
+  if kind == "T_MINUSEQ" {
+    r = defs::T_MINUS + 0
+  }
+  if kind == "T_STAREQ" {
+    r = defs::T_STAR + 0
+  }
+  if kind == "T_SLASHEQ" {
+    r = defs::T_SLASH + 0
+  }
+  if kind == "T_PERCENTEQ" {
+    r = defs::T_PERCENT + 0
+  }
+  if kind == "T_AMPEQ" {
+    r = defs::T_AMP + 0
+  }
+  if kind == "T_PIPEEQ" {
+    r = defs::T_PIPE + 0
+  }
+  if kind == "T_CARETEQ" {
+    r = defs::T_CARET + 0
+  }
+  if kind == "T_SHLEQ" {
+    r = defs::T_SHL + 0
+  }
+  if kind == "T_SHREQ" {
+    r = defs::T_SHR + 0
+  }
+  return r
+}
+
+# loop_proof(bound token + 1): the `proof=<k>` of a Loop (writes the proof line to the header); returns k or 0
+fn loop_proof(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p0: i64, p1: i64) -> i64 {
+  var k = 0
+  if 0 < p0 {
+    k = r_globals[defs::G_NPROOF]
+    if 255 < k {
+      base::cfail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p1, "K_S431.off", "K_S431.len")
+    }
+    r_globals[defs::G_NPROOF] = k + 1
+    let bt0 = p0 - 1
+    if 1000000 < base::tkint(r_src, r_toks, bt0) {
+      base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, bt0, "K_S432.off", "K_S432.len")
+    }
+    let dst = r_globals[defs::G_DST]
+    r_globals[defs::G_DST] = 0
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S383.off", "K_S383.len")
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, k)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S433.off", "K_S433.len")
+    base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, p0 - 1)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S387.off", "K_S387.len")
+    base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+    r_globals[defs::G_DST] = dst
+    return k
+  }
+  let no0 = (r_globals[defs::G_CAPMASK] & defs::CAP_DIVERGE) == 0
+  let nhd = r_globals[defs::G_HDRFN] == 0
+  if no0 && nhd {
+    base::cfail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p1, "K_S434.off", "K_S434.len")
+  }
+  if nhd {
+    need_cap(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, defs::CAP_DIVERGE)
+  }
+  return 0
+}
+
+fn lower_loop_head(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_frames: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p0: i64, p1: i64) -> i64 {
+  var k = 0
+  k = loop_proof(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, p0, p1)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S435.off", "K_S435.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S308.off", "K_S308.len")
+  if 0 < k {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S309.off", "K_S309.len")
+    base::putn(r_hdr, r_body, r_globals, r_text, r_ob, pref(r_globals, r_ob, k))
+  }
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  let sp = r_globals[defs::G_LSP]
+  let d = r_globals[defs::G_DEPTH]
+  r_frames[(sp << 2) + defs::L_DEPTH] = d
+  let lb = r_globals[defs::G_LLAB]
+  r_frames[(sp << 2) + defs::L_LABEL] = lb
+  r_globals[defs::G_LLAB] = 0
+  r_globals[defs::G_LSP] = sp + 1
+  r_globals[defs::G_DEPTH] = d + 2
+  return 0
+}
+
+fn lower_loop_tail(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64) -> i64 {
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S436.off", "K_S436.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S430.off", "K_S430.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S430.off", "K_S430.len")
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  r_globals[defs::G_LSP] = r_globals[defs::G_LSP] - 1
+  r_globals[defs::G_DEPTH] = r_globals[defs::G_DEPTH] - 2
+  return 0
+}
+
+# ast_count(a): number of nodes in the A_NEXT list that starts at a
+fn ast_count(r_ast: arena i64, p0: i64) -> i64 {
+  var n = 0
+  var a = 0
+  n = 0 + 0
+  a = p0 + 0
+  loop {
+    break if a == 0
+    n = n + 1
+    a = r_ast[(a << 3) + defs::A_NEXT]
+  }
+  return n
+}
+
+# need_cap(mask): record the capability a builtin needs; a mask with several bits needs any one of them
+fn need_cap(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, mask: i64) -> i64 {
+  var i = 0
+  if r_mod[defs::M_MAN] == 1 {
+    pk_needs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, mask)
+  }
+  if r_mod[defs::M_DEAD] == 1 {
+    return 0
+  }
+  if (mask & (mask - 1)) == 0 {
+    r_globals[defs::G_CAPUSE] = r_globals[defs::G_CAPUSE] | mask
+    return 0
+  }
+  let n = r_globals[defs::G_NCREQ]
+  i = 0 + 0
+  loop {
+    break if !(i < n)
+    if r_globals[i + defs::CAPREQ_TAB] == mask {
+      return 0
+    }
+    i = i + 1
+  }
+  if !(n < 24) {
+    return 0
+  }
+  r_globals[n + defs::CAPREQ_TAB] = mask
+  r_globals[defs::G_NCREQ] = n + 1
+  return 0
+}
+
+# add_edge(caller, callee): a call between two different functions, kept to find mutual recursion
+fn add_edge(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, caller: i64, callee: i64) -> i64 {
+  var i = 0
+  var code = 0
+  pk_edge(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, caller, callee, 0)
+  if r_mod[defs::M_DEAD] == 1 {
+    return 0
+  }
+  code = (caller * 100000) + callee
+  let n = r_globals[defs::G_NEDGE]
+  i = 0 + 0
+  loop {
+    break if !(i < n)
+    if r_globals[defs::G_EDGEB + i] == code {
+      return 0
+    }
+    i = i + 1
+  }
+  let full = "EDGE_CAP" < n
+  if full || (n == "EDGE_CAP") {
+    r_globals[defs::G_CAPUSE] = r_globals[defs::G_CAPUSE] | defs::CAP_DIVERGE
+    return 0
+  }
+  r_globals[defs::G_EDGEB + n] = code
+  r_globals[defs::G_NEDGE] = n + 1
+  return 0
+}
+
+# mat_arg(ix, mode): make the pushed argument ix a value node: literals always, locals too when mode is 1
+fn mat_arg(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_args: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ix: i64, mode: i64) -> i64 {
+  var k = 0
+  var v = 0
+  k = r_args[ix << 2]
+  v = r_args[(ix << 2) + 1]
+  let isl = k == defs::K_LIT
+  let isloc = k == defs::K_LOC
+  if !(isl || (isloc && (mode == 1))) {
+    return 0
+  }
+  r_globals[defs::G_DEST] = defs::D_NONE
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  if isl {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S498.off", "K_S498.len")
+  } else {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S510.off", "K_S510.len")
+  }
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, k, v)
+  if isloc {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S420.off", "K_S420.len")
+  }
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  let nk = r_globals[defs::G_RK]
+  let nv = r_globals[defs::G_RV]
+  r_args[ix << 2] = nk
+  r_args[(ix << 2) + 1] = nv
+  return 0
+}
+
+# emit_sysx(dest, base, cnt, which): sys_open_at (0), sys_stat (1) and sys_fstat (2) with their CallArg
+fn emit_sysx(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_args: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, dest: i64, base: i64, cnt: i64, which: i64) -> i64 {
+  let isopen = which == 0
+  let isstat = which == 1
+  let isf = which == 2
+  mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, base, 1)
+  let b1 = base + 1
+  let b2 = base + 2
+  let b3 = base + 3
+  let b4 = base + 4
+  let b5 = base + 5
+  let b6 = base + 6
+  if isf {
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b2, 1)
+  }
+  if isstat {
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b6, 1)
+  }
+  if isopen {
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b2, 0)
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b3, 0)
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b4, 0)
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b5, 0)
+    r_globals[defs::G_DEST] = defs::D_NONE
+    size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S511.off", "K_S511.len")
+    gen1::put_args(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b2, 4)
+    base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  }
+  if isstat {
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b2, 0)
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b3, 0)
+    mat_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b4, 0)
+    r_globals[defs::G_DEST] = defs::D_NONE
+    size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S511.off", "K_S511.len")
+    gen1::put_args(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_args, r_text, r_ob, r_path, r_mod, b2, 3)
+    base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  }
+  r_globals[defs::G_DEST] = dest
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  let a0 = r_args[base << 2]
+  let a1 = r_args[(base << 2) + 1]
+  if isopen {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S512.off", "K_S512.len")
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, a0, a1)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S210.off", "K_S210.len")
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_REG, r_args[(b1 << 2) + 1])
+  }
+  if isstat {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S513.off", "K_S513.len")
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, a0, a1)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S210.off", "K_S210.len")
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_REG, r_args[(b1 << 2) + 1])
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S353.off", "K_S353.len")
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_REG, r_args[(b5 << 2) + 1])
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S354.off", "K_S354.len")
+    let o0 = r_args[b6 << 2]
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, o0, r_args[(b6 << 2) + 1])
+  }
+  if isf {
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S513.off", "K_S513.len")
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, a0, a1)
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S514.off", "K_S514.len")
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::K_REG, r_args[(b1 << 2) + 1])
+    base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S354.off", "K_S354.len")
+    let o2 = r_args[b2 << 2]
+    size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, o2, r_args[(b2 << 2) + 1])
+  }
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  return 0
+}
+
+# pref(k): the position of proof k in the file: the data segments, call tables and branch tables before it take a place too
+fn pref(r_globals: arena i64, r_ob: arena i64, k: i64) -> i64 {
+  let nd0 = data_nseg(r_globals, r_ob)
+  let nd1 = r_globals[defs::G_NFNTAB]
+  let nd2 = r_globals[defs::G_BRID]
+  return k + ((nd0 + nd1) + nd2) + i64(0 < r_globals[defs::G_GNUSE])
+}
+
+fn gn_sig(r_ast: arena i64, r_funs: arena i64, r_ob: arena i64, f: i64) -> i64 {
+  if 0 < r_ob[defs::OB_GENT + f] {
+    return 1
+  }
+  var p = r_funs[(f << 4) + defs::FN_PARAMS]
+  loop {
+    break if p == 0
+    if !(r_ast[(p << 3) + defs::A_A] < defs::Y_POOL) {
+      return 1
+    }
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+fn gn_lit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, v: i64) -> i64 {
+  return size::vnum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v) << 1
+}
+
+fn gn_op(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, op: i64, k: i64, v: i64, lit: i64) -> i64 {
+  r_globals[defs::G_X2K] = defs::K_LIT
+  r_globals[defs::G_X2V] = lit
+  return gn_op2(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, op, k, v)
+}
+
+fn gn_op2(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, op: i64, k: i64, v: i64) -> i64 {
+  r_globals[defs::G_X1K] = k
+  r_globals[defs::G_X1V] = v
+  r_globals[defs::G_X1T] = defs::Y_I64
+  r_globals[defs::G_X2T] = defs::Y_I64
+  gen1::emit_bin(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, op, 0, 0)
+  return r_globals[defs::G_RV]
+}
+
+fn gn_cast(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ty: i64, k: i64, v: i64, dest: i64) -> i64 {
+  r_globals[defs::G_DEST] = dest
+  size::begin_def(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S264.off", "K_S264.len")
+  size::put_lane_opt(r_hdr, r_body, r_globals, r_text, r_ob, ty)
+  base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+  size::put_op(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, k, v)
+  base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  r_globals[defs::G_RT] = ty
+  return 0
+}
+
+fn gn_unify(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, have: i64, got: i64, at: i64) -> i64 {
+  if have < 0 || have == got {
+    return got
+  }
+  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, at, "K_GN_MIX.off", "K_GN_MIX.len")
+  return 0
+}
+
+fn gn_arg(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_args: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ix: i64, w: i64, have: i64, at: i64) -> i64 {
+  let g = r_args[(ix << 2) + 2]
+  if w == defs::Y_T {
+    if g == defs::Y_T {
+      return gn_unify(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, have, defs::TA_T, at)
+    }
+    if g == defs::Y_I64 {
+      return gn_unify(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, have, 0, at)
+    }
+    if g == defs::Y_U8 {
+      let k = r_args[ix << 2]
+      gn_cast(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::Y_I64, k, r_args[(ix << 2) + 1], 0)
+      r_args[ix << 2] = r_globals[defs::G_RK]
+      r_args[(ix << 2) + 1] = r_globals[defs::G_RV]
+      return gn_unify(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, have, 1, at)
+    }
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, at, "K_GN_VAL.off", "K_GN_VAL.len")
+  }
+  if !(w < defs::Y_POOL) {
+    if g < defs::Y_POOL || (g >> 6) != (w >> 6) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, at, "K_GN_POOL.off", "K_GN_POOL.len")
+    }
+    if (w & 63) == defs::TA_T {
+      return gn_unify(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, have, g & 63, at)
+    }
+  }
+  if w != g {
+    base::cfailt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, at, "K_S276.off", "K_S276.len")
+  }
+  return have
+}
+
+fn gn_marked(r_globals: arena i64, r_ob: arena i64, who: i64, callee: i64) -> i64 {
+  var j = 0
+  let n = r_globals[defs::G_NED]
+  loop {
+    break if !(j < n)
+    if r_ob[defs::OB_ED + 3 * j] == who && r_ob[defs::OB_ED + 3 * j + 1] == callee {
+      return 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+fn gn_mark(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, who: i64, callee: i64, tok: i64) -> i64 {
+  if gn_marked(r_globals, r_ob, who, callee) == 1 {
+    return 0
+  }
+  return gn_record_edge(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, who, callee, tok)
+}
+
+fn gn_edge(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, callee: i64, targ: i64, tok: i64) -> i64 {
+  var who = -1
+  if targ == defs::TA_T {
+    who = r_globals[defs::G_CURFN]
+  } else if targ == 1 {
+    return gn_mark(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, -2, callee, tok)
+  } else if targ < defs::TA_REC {
+    return 0
+  }
+  return gn_record_edge(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, who, callee, tok)
+}
+
+fn gn_record_edge(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, who: i64, callee: i64, tok: i64) -> i64 {
+  let n = r_globals[defs::G_NED]
+  if !(n < ED_MAX) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_GN_MANY.off", "K_GN_MANY.len")
+  }
+  r_ob[defs::OB_ED + 3 * n] = who
+  r_ob[defs::OB_ED + 3 * n + 1] = callee
+  r_ob[defs::OB_ED + 3 * n + 2] = tok
+  r_globals[defs::G_NED] = n + 1
+  return 0
+}
+
+fn gn_bound(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, f: i64, targ: i64, tok: i64) -> i64 {
+  let b = r_ob[defs::OB_GENB + f]
+  if b == 0 {
+    return 0
+  }
+  if targ == defs::TA_T {
+    if r_ob[defs::OB_GENB + r_globals[defs::G_CURFN]] != b {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_GN_BND.off", "K_GN_BND.len")
+    }
+    return 0
+  }
+  if targ < defs::TA_REC {
+    if 0 < r_ob[defs::OB_IM + 16 * (2 * (b - 1) + targ)] {
+      return 0
+    }
+  }
+  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_GN_NOIMP.off", "K_GN_NOIMP.len")
+  return 0
+}
+
+fn gn_result(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, ret: i64, dest: i64) -> i64 {
+  r_globals[defs::G_RT] = ret
+  if ret == defs::Y_T {
+    let targ = r_globals[defs::G_GNTA]
+    if targ == 0 {
+      r_globals[defs::G_RT] = defs::Y_I64
+    }
+    if targ == 1 {
+      gn_cast(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_regs, r_text, r_ob, r_path, r_mod, defs::Y_U8, r_globals[defs::G_RK], r_globals[defs::G_RV], dest)
+    }
+  }
+  return 0
+}

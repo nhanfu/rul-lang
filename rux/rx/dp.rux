@@ -1,0 +1,433 @@
+# rux/rx/dp.rux: the depth of a recursion is proved (chore plan B3, D-P110). `fn f(..) @depth(N)` stops with trap 70 when
+# more than N frames are on the stack from the entry of f. The functions of a circle of calls through f get one measure m over
+# their parameters: L <= m <= H follows from the `requires` of each of them, and m moves by one or more, always the same way, at each
+# call round the circle (obc::dp_call). So at most H - L + 1 of their frames are open, and with the longest chain of calls below them this
+# is at most N. Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.gen1
+use rx.gen2
+use rx.gen3
+use rx.hv
+use rx.ob1
+use rx.ob2
+use rx.ob4
+use rx.ob5
+use rx.ob7
+use rx.obc
+use rx.pkg
+use rx.rec
+
+const DP_FORMS = 20
+# the depth of a chain that has no limit
+const DP_FREE = 1048576
+
+# dp_mark(g, bit): bit is set for g; 1 when it was not
+fn dp_mark(r_ob: arena i64, g: i64, bit: i64) -> i64 {
+  let at = defs::OB_DP + 4 * g + 3
+  if (r_ob[at] & bit) != 0 {
+    return 0
+  }
+  r_ob[at] = r_ob[at] | bit
+  return 1
+}
+
+# dp_callee(n, i): the i-th function that the node n may call (a call, a name of a function, a call through a table); -1: none
+fn dp_callee(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64, i: i64) -> i64 {
+  let k = r_ast[(n << 3) + defs::A_KIND]
+  let t = r_ast[(n << 3) + defs::A_TOK]
+  if k == defs::E_CALL || k == defs::E_IDENT {
+    let f = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, t)
+    if i == 0 || f < 0 {
+      return f
+    }
+    # a function of a trait stands for the ones of its impls
+    if r_funs[(f << 4) + defs::FN_FLAGS] == 6 && i < 3 {
+      let k6 = r_ob[defs::OB_GENB + f] - 1
+      let m = gen3::gn_impl_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, k6, i - 1, f - r_ob[defs::OB_TR + 4 * k6 + 1])
+      if m < 0 {
+        return f
+      }
+      return m
+    }
+    return -1
+  }
+  if k == defs::E_CCALL {
+    let ft = rec::ft_find(r_src, r_globals, r_toks, t)
+    if 0 <= ft {
+      if i < r_globals[(ft * 4) + defs::FT_TAB + 2] {
+        return gen3::ft_member(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, ft, i)
+      }
+    }
+  }
+  return -1
+}
+
+# dp_reach(f, to): 1 when a call of f leads to the function to (or to itself); bit 1 marks the functions seen
+fn dp_reach(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, f: i64, to: i64) -> i64 {
+  let frec = r_funs[(f << 4) + defs::FN_NODE]
+  if frec == 0 {
+    return 0
+  }
+  var n = r_ast[(frec << 3) + defs::A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + defs::A_B])
+    var i = 0
+    loop {
+      let c = dp_callee(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, n, i)
+      break if c < 0
+      if c == to {
+        return 1
+      }
+      if dp_mark(r_ob, c, 1) == 1 {
+        if dp_reach(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, c, to) == 1 {
+          return 1
+        }
+      }
+      i = i + 1
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+# dp_round(f, to): dp_reach with no function seen
+fn dp_round(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, f: i64, to: i64) -> i64 {
+  var g = 0
+  loop {
+    break if g == r_globals[defs::G_NFN]
+    let at = defs::OB_DP + 4 * g + 3
+    r_ob[at] = r_ob[at] & -2
+    g = g + 1
+  }
+  return dp_reach(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, to)
+}
+
+# dp_high(f, set): the most frames of the chains of calls from f that do not enter the circle `set`, f not counted. A function
+# on another circle counts as many as its own @depth, DP_FREE when it has none (its frames are bounded by nothing).
+fn dp_high(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, f: i64, set: i64) -> i64 {
+  let frec = r_funs[(f << 4) + defs::FN_NODE]
+  if frec == 0 {
+    return 0
+  }
+  var most = 0
+  var n = r_ast[(frec << 3) + defs::A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + defs::A_B])
+    var i = 0
+    loop {
+      let c = dp_callee(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, n, i)
+      break if c < 0
+      if r_ob[defs::OB_DP + 4 * c] != set || set == 0 {
+        let h = dp_frames(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, c, set)
+        if most < h {
+          most = h
+        }
+      }
+      i = i + 1
+    }
+    n = n + 1
+  }
+  return most
+}
+
+# dp_frames(c, set): the most frames from the entry of c, c counted (kept in the upper bits of the mark word)
+fn dp_frames(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, c: i64, set: i64) -> i64 {
+  let at = defs::OB_DP + 4 * c + 3
+  let known = r_ob[at] >> 4
+  if 0 < known {
+    return known
+  }
+  var h = 1
+  if gen2::fn_depth(r_mod, c) != 0 {
+    h = gen2::fn_depth(r_mod, c)
+  } else if dp_round(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, c, c) == 1 {
+    h = DP_FREE
+  } else {
+    h = 1 + dp_high(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, c, set)
+    if DP_FREE < h {
+      h = DP_FREE
+    }
+  }
+  r_ob[at] = (r_ob[at] & 15) | (h << 4)
+  return h
+}
+
+# dp_params(f): the rows of the parameters of f that are in scope, at OB_TMP + 208
+fn dp_params(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, f: i64) -> i64 {
+  var j = 0
+  var p = r_funs[(f << 4) + defs::FN_PARAMS]
+  loop {
+    break if j == 4
+    r_ob[defs::OB_TMP + 208 + j] = -1
+    if p != 0 {
+      let vi = ob5::ob_var_find(r_src, r_globals, r_toks, r_ob, r_ast[(p << 3) + defs::A_TOK])
+      if 0 <= vi {
+        r_ob[defs::OB_TMP + 208 + j] = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_VAR + 2 * vi + 1])
+      }
+      p = r_ast[(p << 3) + defs::A_NEXT]
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# dp_const(a, b, f): the constant of a + f * b when it is one, else DP_FREE
+fn dp_const(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, f: i64) -> i64 {
+  let r = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, f)
+  if r < 0 {
+    return DP_FREE
+  }
+  if r_ob[defs::OB_LIN + r * 32] != 0 {
+    return DP_FREE
+  }
+  return r_ob[defs::OB_LIN + r * 32 + 1]
+}
+
+# dp_limits(f, form): the least and the greatest value of the measure of f that one part of its requires states, in
+# OB_TMP + 212 and 213; 0: one of them is missing
+fn dp_limits(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, f: i64, form: i64) -> i64 {
+  r_globals[defs::G_OBNF] = 0
+  r_globals[defs::G_OBNV] = 0
+  r_globals[defs::G_OBRQ] = f
+  r_globals[defs::G_OBCF] = f
+  var p = r_funs[(f << 4) + defs::FN_PARAMS]
+  loop {
+    break if p == 0
+    let t = r_ast[(p << 3) + defs::A_TOK]
+    ob7::ob_var_add(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 1, t, hv::ob_nextver(r_globals)))
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  var c = r_ob[defs::OB_REQ + f]
+  loop {
+    break if c == 0
+    if ob5::ob_simple(r_ast, r_ast[(c << 3) + defs::A_A]) == 1 {
+      r_globals[defs::G_OBTAG] = 1
+      obc::ob_cond_math(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(c << 3) + defs::A_A])
+    }
+    c = r_ast[(c << 3) + defs::A_NEXT]
+  }
+  dp_params(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_text, r_ob, r_path, r_mod, f)
+  let m = obc::dp_row(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, form, 208)
+  if m < 0 {
+    return 0
+  }
+  var lo = DP_FREE
+  var hi = DP_FREE
+  var i = 0
+  loop {
+    break if i == r_globals[defs::G_OBNF]
+    # m + d >= 0: m >= -d; d - m >= 0: m <= d
+    let up = dp_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_FACT + i], m, 1)
+    let dn = dp_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_FACT + i], m, -1)
+    if dn != DP_FREE && (lo == DP_FREE || lo < 0 - dn) {
+      lo = 0 - dn
+    }
+    if up != DP_FREE && (hi == DP_FREE || up < hi) {
+      hi = up
+    }
+    i = i + 1
+  }
+  r_ob[defs::OB_TMP + 212] = lo
+  r_ob[defs::OB_TMP + 213] = hi
+  return i64(lo != DP_FREE && hi != DP_FREE)
+}
+
+# dp_same(x, f, j): the argument x is the parameter j of f itself: no fall
+fn dp_same(r_src: arena u8, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, x: i64, f: i64, j: i64) -> i64 {
+  var p = r_funs[(f << 4) + defs::FN_PARAMS]
+  var i = 0
+  loop {
+    break if i == j || p == 0
+    p = r_ast[(p << 3) + defs::A_NEXT]
+    i = i + 1
+  }
+  if p == 0 || r_ast[(x << 3) + defs::A_KIND] != defs::E_IDENT {
+    return 0
+  }
+  return base::tkeqt(r_src, r_toks, r_ast[(x << 3) + defs::A_TOK], r_ast[(p << 3) + defs::A_TOK])
+}
+
+# dp_turns(f, set, form): 1 when no call of f round the circle passes on the parameter of the form 0..3 as it is
+fn dp_turns(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_ob: arena i64, f: i64, set: i64, form: i64) -> i64 {
+  if 3 < form {
+    return 1
+  }
+  let frec = r_funs[(f << 4) + defs::FN_NODE]
+  var n = r_ast[(frec << 3) + defs::A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + defs::A_B])
+    if r_ast[(n << 3) + defs::A_KIND] == defs::E_CALL {
+      let c = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, r_ast[(n << 3) + defs::A_TOK])
+      if 0 <= c {
+        if r_ob[defs::OB_DP + 4 * c] == set {
+          var x = r_ast[(n << 3) + defs::A_A]
+          var j = form + 0
+          loop {
+            break if x == 0 || j == 0
+            x = r_ast[(x << 3) + defs::A_NEXT]
+            j = j - 1
+          }
+          if x == 0 {
+            return 0
+          }
+          if dp_same(r_src, r_toks, r_ast, r_funs, x, f, form) == 1 {
+            return 0
+          }
+        }
+      }
+    }
+    n = n + 1
+  }
+  return 1
+}
+
+# dp_try(set, form): the most frames of the circle by the form, with its limits left in OB_TMP + 214, 215; DP_FREE: none
+fn dp_try(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, set: i64, form: i64) -> i64 {
+  var lo = DP_FREE
+  var hi = 0 - DP_FREE
+  var g = 0
+  loop {
+    break if g == r_globals[defs::G_NFN]
+    if r_ob[defs::OB_DP + 4 * g] == set {
+      if dp_turns(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, g, set, form) == 0 {
+        return DP_FREE
+      }
+      if dp_limits(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, g, form) == 0 {
+        return DP_FREE
+      }
+      if r_ob[defs::OB_TMP + 212] < lo {
+        lo = r_ob[defs::OB_TMP + 212]
+      }
+      if hi < r_ob[defs::OB_TMP + 213] {
+        hi = r_ob[defs::OB_TMP + 213]
+      }
+    }
+    g = g + 1
+  }
+  r_ob[defs::OB_TMP + 214] = lo
+  r_ob[defs::OB_TMP + 215] = hi
+  if hi < lo {
+    return 1
+  }
+  return hi - lo + 1
+}
+
+# dp_circle(f): the circle of f gets its number and the first form that fits @depth of f (or the first that has limits)
+fn dp_circle(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, f: i64) -> i64 {
+  let set = f + 1
+  var g = 0
+  loop {
+    break if g == r_globals[defs::G_NFN]
+    if g == f {
+      r_ob[defs::OB_DP + 4 * g] = set
+    } else if dp_round(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, g) == 1 {
+      if dp_round(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, g, f) == 1 {
+        r_ob[defs::OB_DP + 4 * g] = set
+      }
+    }
+    g = g + 1
+  }
+  var below = 0
+  g = 0
+  loop {
+    break if g == r_globals[defs::G_NFN]
+    if r_ob[defs::OB_DP + 4 * g] == set {
+      let h = dp_high(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, g, set)
+      if below < h {
+        below = h
+      }
+    }
+    g = g + 1
+  }
+  var pick = -1
+  var most = DP_FREE
+  var form = 0
+  loop {
+    break if form == DP_FORMS
+    if form < 4 || (form - 4) / 4 < form % 4 {
+      let n = dp_try(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, set, form)
+      if n < most {
+        pick = form
+        most = n
+      }
+    }
+    break if most + below <= gen2::fn_depth(r_mod, f)
+    form = form + 1
+  }
+  if 0 <= pick {
+    dp_try(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, set, pick)
+  }
+  g = 0
+  loop {
+    break if g == r_globals[defs::G_NFN]
+    let at = defs::OB_DP + 4 * g
+    if r_ob[at] == set {
+      r_ob[at + 1] = pick
+      r_ob[at + 2] = most + below
+      r_ob[defs::OB_DPL + 3 * g] = r_ob[defs::OB_TMP + 214]
+      r_ob[defs::OB_DPL + 3 * g + 1] = r_ob[defs::OB_TMP + 215]
+    }
+    g = g + 1
+  }
+  return 0
+}
+
+# dp_start(): the circles of the functions with @depth, before the obligations of the functions
+fn dp_start(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64) -> i64 {
+  var f = 0
+  loop {
+    break if f == r_globals[defs::G_NFN]
+    r_ob[defs::OB_DP + 4 * f] = 0
+    r_ob[defs::OB_DP + 4 * f + 3] = 0
+    r_ob[defs::OB_DPL + 3 * f + 2] = 0
+    f = f + 1
+  }
+  f = 0
+  loop {
+    break if f == r_globals[defs::G_NFN]
+    if gen2::fn_depth(r_mod, f) != 0 && r_ob[defs::OB_DP + 4 * f] == 0 && pkg::fn_dead(r_mod, f) == 0 && r_funs[(f << 4) + defs::FN_NODE] != 0 {
+      if dp_round(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, f) == 1 {
+        dp_circle(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f)
+      }
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+# dp_enter(f): at the start of the obligations of f, its requires known: the measure of its parameters is within its limits,
+# and a function with @depth has room for all the frames
+fn dp_enter(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, f: i64) -> i64 {
+  let at = defs::OB_DP + 4 * f
+  let t = r_funs[(f << 4) + defs::FN_TOK]
+  let n = gen2::fn_depth(r_mod, f)
+  r_ob[defs::DP_ROW] = -1
+  if n != 0 && r_ob[at] == 0 {
+    # without `cap DIVERGE` the verifier refuses a chain outside the circles that is deeper than N
+    var caps = r_globals[defs::G_CAPMASK]
+    if r_globals[defs::G_CAPAUTO] == 1 {
+      caps = r_globals[defs::G_CAPUSE]
+    }
+    if (caps & defs::CAP_DIVERGE) == 0 {
+      return 0
+    }
+    return obc::dp_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n - 1 - dp_high(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, 0)), t)
+  }
+  if r_ob[at] == 0 {
+    return 0
+  }
+  if n != 0 {
+    obc::dp_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n - r_ob[at + 2]), t)
+  }
+  if r_ob[at + 1] < 0 {
+    return 0
+  }
+  dp_params(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_text, r_ob, r_path, r_mod, f)
+  let m = obc::dp_row(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[at + 1], 208)
+  r_ob[defs::DP_ROW] = m
+  obc::dp_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, m, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_DPL + 3 * f]), -1), t)
+  return obc::dp_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_DPL + 3 * f + 1]), m, -1), t)
+}

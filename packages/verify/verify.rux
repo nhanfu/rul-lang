@@ -1,0 +1,642 @@
+# verify: an explicit-state model checker (breadth first), learn-from-blood E, V0.
+#
+# A model is an ordinary Rux program that drives the search. A state is a vector of `width` i64 fields
+# (width <= 32).
+#
+#   verify::start(width, max_states)
+#   verify::set(j, v) for the fields of the first state, then verify::init()
+#   while rounds < N @bound(N) { break if verify::take() == 0; rounds += 1     # takes the next state; N = max_states
+#     for every action a: read the state with verify::get(j); when a is enabled, call verify::begin()
+#       (the successor starts as a copy), change it with verify::set(j, v), call verify::emit(a)
+#       (1: the successor is new), and check the invariants of a new state with verify::peek(j):
+#       verify::violate(code)
+#     verify::close(ok)                             # ok = 1: a state with no successor is fine here
+#   }
+#   let r = verify::report()
+#
+# Liveness (V2): "after P, eventually Q" (P ~> Q) under weak fairness. In the loop, verify::label(x) gives the
+# labels of the current state: 1 when P holds in it, 2 when Q holds. verify::fair(mask) names the actions (0..62, one
+# bit each) that are weakly fair: an action that stays enabled for ever is taken for ever. After report() gave
+# PROVED, `let l = verify::live()` answers PROVED, or VIOLATED when a fair run reaches a state of P and never one of Q
+# (it prints the path and the states of the loop), or BOUNDED when there were too many transitions to keep.
+# `<> Q` is P in the first state only; `[]<> Q` is P in every state.
+#
+# The strength of the answer:
+#   0 PROVED    every reachable state of the MODEL was visited (this says nothing about the code it models)
+#   1 BOUNDED   the limit of states was reached first; never a proof
+#   2 VIOLATED  an invariant failed or a state is stuck; the shortest trace is printed
+#   3 UNKNOWN   the model said it left the range it can represent (verify::unknown)
+
+cap STDIO
+
+const PROVED = 0
+const BOUNDED = 1
+const VIOLATED = 2
+const UNKNOWN = 3
+
+# at most MAXS states of at most 32 fields
+const MAXS = 262144
+const MAXE = 1048576
+const EMASK = 1048575
+const SMASK = 262143
+const CMASK = 8388607
+const HSIZE = 524288
+const HMASK = 524287
+
+arena cells: [i64; 8388608]
+arena table: [i64; 524288]
+arena parent: [i64; 262144]
+arena via: [i64; 262144]
+arena cur: [i64; 32]
+arena nxt: [i64; 32]
+# ctl: 0 width, 1 limit, 2 states, 3 head, 4 state being expanded, 5 successors of it, 6 result, 7 code,
+# 8 the state that failed, 9 limit was hit, 10 transitions, 11 the state of the last intern, 12 transitions kept,
+# 13 fair actions, 14 a transition was not kept; liveness: 15 next number, 16 size of members, 17 depth of calls,
+# 18 next component, 19 the P state of the current search, 20 found, 21 state of the loop, 22 component of the loop
+arena ctl: [i64; 32]
+arena line: [u8; 64]
+arena path: [i64; 262144]
+# liveness: the transitions (target | action << 20), the first one and the number of each state's, the enabled
+# actions and the labels of each state, and the arrays of Tarjan's components
+arena edge: [i64; 1048576]
+arena efirst: [i64; 262144]
+arena ecount: [i64; 262144]
+arena enabled: [i64; 262144]
+arena labels: [i64; 262144]
+arena num_: [i64; 262144]
+arena low: [i64; 262144]
+arena comp: [i64; 262144]
+arena members: [i64; 262144]
+arena calls: [i64; 262144]
+arena cpos: [i64; 262144]
+
+# ---------------------------------------------------------------- the search
+
+export fn start(width: i64, limit: i64) -> i64 {
+  var i = 0
+  while i < HSIZE @bound(524288) {
+    table[i] = 0
+    i += 1
+  }
+  i = 0
+  while i < 32 @bound(32) {
+    cur[i] = 0
+    nxt[i] = 0
+    i += 1
+  }
+  i = 0
+  while i < 32 @bound(32) {
+    ctl[i] = 0
+    i += 1
+  }
+  i = 0
+  while i < MAXS @bound(262144) {
+    efirst[i] = 0
+    ecount[i] = 0
+    enabled[i] = 0
+    labels[i] = 0
+    i += 1
+  }
+  var w = width
+  if w < 1 {
+    w = 1
+  }
+  if w > 32 {
+    w = 32
+  }
+  var n = limit
+  if n < 1 {
+    n = 1
+  }
+  if n > MAXS {
+    n = MAXS
+  }
+  ctl[0] = w
+  ctl[1] = n
+  return 0
+}
+
+export fn set(j: i64, v: i64) -> i64 {
+  nxt[j & 31] = v
+  return 0
+}
+
+export fn get(j: i64) -> i64 {
+  return cur[j & 31]
+}
+
+# field j of the successor being built, to check an invariant before or after emit
+export fn peek(j: i64) -> i64 {
+  return nxt[j & 31]
+}
+
+export fn begin() -> i64 {
+  var j = 0
+  while j < 32 @bound(32) {
+    nxt[j] = cur[j]
+    j += 1
+  }
+  return 0
+}
+
+fn hash() -> i64 {
+  var h = 1469598103934665603
+  var j = 0
+  while j < 32 @bound(32) {
+    if j < ctl[0] {
+      h = (h ^ nxt[j]) * 1099511628211
+      h = h ^ (h >> 29)
+    }
+    j += 1
+  }
+  return h & HMASK
+}
+
+# 1 when state s equals the scratch state
+fn same(s: i64) -> i64 {
+  var j = 0
+  var eq = 1
+  while j < 32 @bound(32) {
+    if j < ctl[0] {
+      if cells[(((s & SMASK) << 5) + j) & CMASK] != nxt[j] {
+        eq = 0
+      }
+    }
+    j += 1
+  }
+  return eq
+}
+
+# looks the scratch state up and adds it when it is new: its number plus one is in table.
+# Result: the number of a new state, or -1 (seen, or no room).
+fn intern(from: i64, action: i64) -> i64 {
+  var h = hash()
+  var probe = 0
+  while probe < HSIZE @bound(524288) {
+    let e = table[h & HMASK]
+    if e == 0 {
+      let n = ctl[2]
+      if n >= ctl[1] || n >= MAXS || n < 0 {
+        ctl[9] = 1
+        return -1
+      }
+      var j = 0
+      while j < 32 @bound(32) {
+        cells[(((n & SMASK) << 5) + j) & CMASK] = nxt[j]
+        j += 1
+      }
+      table[h & HMASK] = n + 1
+      parent[n & SMASK] = from
+      via[n & SMASK] = action
+      ctl[2] = n + 1
+      ctl[11] = n
+      return n
+    }
+    if same(e - 1) == 1 {
+      ctl[11] = e - 1
+      return -1
+    }
+    h = (h + 1) & HMASK
+    probe += 1
+  }
+  ctl[9] = 1
+  return -1
+}
+
+export fn init() -> i64 {
+  let n = intern(-1, -1)
+  if n >= 0 {
+    ctl[4] = n
+  }
+  return 0
+}
+
+# the next state to expand: 1 and its fields are current, or 0 when the search is over
+export fn take() -> i64 {
+  if ctl[6] == VIOLATED {
+    return 0
+  }
+  if ctl[6] == UNKNOWN {
+    return 0
+  }
+  let h = ctl[3]
+  if h >= ctl[2] || h < 0 {
+    return 0
+  }
+  var j = 0
+  while j < 32 @bound(32) {
+    cur[j] = cells[(((h & SMASK) << 5) + j) & CMASK]
+    j += 1
+  }
+  ctl[3] = h + 1
+  ctl[4] = h
+  ctl[5] = 0
+  return 1
+}
+
+# keeps the transition from the current state to state `to`, for liveness
+fn keep(to: i64, action: i64) -> i64 {
+  let from = ctl[4] & SMASK
+  enabled[from] = enabled[from] | (1 << (action & 63))
+  let k = ctl[12]
+  if k < 0 || k >= MAXE || to < 0 {
+    ctl[14] = 1
+    return 0
+  }
+  if ecount[from] == 0 {
+    efirst[from] = k
+  }
+  edge[k] = (to & SMASK) | ((action & 63) << 20)
+  ecount[from] = ecount[from] + 1
+  ctl[12] = k + 1
+  return 0
+}
+
+export fn emit(action: i64) -> i64 {
+  ctl[5] = ctl[5] + 1
+  ctl[10] = ctl[10] + 1
+  ctl[11] = -1
+  let n = intern(ctl[4], action)
+  keep(ctl[11], action)
+  if n >= 0 {
+    ctl[8] = n
+    return 1
+  }
+  return 0
+}
+
+# the new state of the last emit breaks invariant `code`
+export fn violate(code: i64) -> i64 {
+  if ctl[6] == 0 {
+    ctl[6] = VIOLATED
+    ctl[7] = code
+  }
+  return 0
+}
+
+export fn unknown() -> i64 {
+  if ctl[6] == 0 {
+    ctl[6] = UNKNOWN
+  }
+  return 0
+}
+
+# the current state has had all its actions tried; stuck (no successor) is allowed when ok == 1
+export fn close(ok: i64) -> i64 {
+  if ctl[5] == 0 && ok == 0 && ctl[6] == 0 {
+    ctl[6] = VIOLATED
+    ctl[7] = -1
+    ctl[8] = ctl[4]
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- the report
+# A word is at most 8 bytes packed into an i64, the first byte lowest.
+
+fn put(n: i64, c: i64) -> i64 {
+  line[n & 63] = u8(c & 255)
+  return n + 1
+}
+
+fn word(n: i64, w: i64) -> i64 {
+  var k = n
+  var x = w
+  var i = 0
+  while i < 8 @bound(8) {
+    if (x & 255) != 0 {
+      k = put(k, x & 255)
+    }
+    x = x >> 8
+    i += 1
+  }
+  return k
+}
+
+fn num(n: i64, v: i64) -> i64 {
+  var k = n
+  var x = v
+  if x < 0 {
+    k = put(k, 45)
+    x = 0 - x
+  }
+  var p = 1
+  var i = 0
+  while i < 18 @bound(18) {
+    if p <= x / 10 {
+      p = p * 10
+    }
+    i += 1
+  }
+  i = 0
+  while i < 19 @bound(19) {
+    if p > 0 {
+      k = put(k, 48 + (x / p) % 10)
+      p = p / 10
+    }
+    i += 1
+  }
+  return k
+}
+
+fn flush(n: i64) -> i64 {
+  let k = put(n, 10)
+  if k > 0 && k <= 64 {
+    let w = sys_write(1, line, 0, k)
+  }
+  return 0
+}
+
+# the fields of state s on one line
+fn show(s: i64) -> i64 {
+  var j = 0
+  var k = word(0, 538976288)
+  while j < 32 @bound(32) {
+    if j < ctl[0] {
+      if k > 40 {
+        let f = flush(k)
+        k = word(0, 538976288)
+      }
+      k = put(k, 32)
+      k = num(k, cells[(((s & SMASK) << 5) + j) & CMASK])
+    }
+    j += 1
+  }
+  return flush(k)
+}
+
+fn trace(last: i64) -> i64 {
+  var s = last
+  var n = 0
+  while n < MAXS @bound(262144) invariant 0 <= n && n <= 262144 {
+    if s >= 0 {
+      path[n & SMASK] = s
+      s = parent[s & SMASK]
+      n += 1
+    } else {
+      break
+    }
+  }
+  var i = 0
+  while i < n @bound(262144) {
+    let q = path[(n - 1 - i) & SMASK]
+    if i > 0 {
+      var k = word(0, 121424789660513)
+      k = put(k, 32)
+      k = num(k, via[q & SMASK])
+      let f = flush(k)
+    }
+    let g = show(q)
+    i += 1
+  }
+  return 0
+}
+
+export fn report() -> i64 {
+  var r = ctl[6]
+  if r == 0 && ctl[9] == 1 {
+    r = BOUNDED
+  }
+  var k = 0
+  if r == PROVED {
+    k = word(0, 75064591471184)
+  }
+  if r == BOUNDED {
+    k = word(0, 19216458090630978)
+  }
+  if r == VIOLATED {
+    k = word(0, 4919430807402006870)
+    if ctl[7] == -1 {
+      k = put(k, 32)
+      k = word(k, 461230142579)
+    } else {
+      k = put(k, 32)
+      k = num(k, ctl[7])
+    }
+  }
+  if r == UNKNOWN {
+    k = word(0, 22051046311022165)
+  }
+  k = put(k, 32)
+  k = num(k, ctl[2])
+  k = put(k, 32)
+  k = num(k, ctl[10])
+  let f = flush(k)
+  if r == VIOLATED {
+    let t = trace(ctl[8])
+  }
+  return r
+}
+
+# ---------------------------------------------------------------- liveness (V2)
+
+export fn label(bits: i64) -> i64 {
+  labels[ctl[4] & SMASK] = bits
+  return 0
+}
+
+export fn fair(mask: i64) -> i64 {
+  ctl[13] = mask
+  return 0
+}
+
+fn visit(s: i64) -> i64 {
+  let v = s & SMASK
+  let k = ctl[15] + 1
+  ctl[15] = k
+  num_[v] = k
+  low[v] = k
+  comp[v] = 0
+  members[ctl[16] & SMASK] = v
+  ctl[16] = ctl[16] + 1
+  calls[ctl[17] & SMASK] = v
+  cpos[ctl[17] & SMASK] = 0
+  ctl[17] = ctl[17] + 1
+  return 0
+}
+
+# the component with root v is complete: its states are on top of members. A run can stay in it for ever and be fair
+# when it has a transition of its own (or no action at all), and every fair action is taken inside it or disabled in one
+# of its states.
+fn component(v: i64) -> i64 {
+  let c = ctl[18] + 1
+  ctl[18] = c
+  let top = ctl[16]
+  var at = top
+  var everywhere = -1
+  var i = 0
+  var done = 0
+  while i < MAXS @bound(262144) {
+    if done == 0 && at > 0 {
+      at -= 1
+      let m = members[at & SMASK] & SMASK
+      comp[m] = c
+      everywhere = everywhere & enabled[m]
+      if m == v {
+        done = 1
+      }
+    }
+    i += 1
+  }
+  var taken = 0
+  var loops = 0
+  var stuck = 0
+  i = at
+  var k = 0
+  while k < MAXS @bound(262144) {
+    if i < top {
+      let m = members[i & SMASK] & SMASK
+      if enabled[m] == 0 {
+        stuck = 1
+      }
+      var j = 0
+      while j < 64 @bound(64) {
+        if j < ecount[m] {
+          let e = edge[(efirst[m] + j) & EMASK]
+          let to = e & SMASK
+          if comp[to] == c {
+            loops = 1
+            taken = taken | (1 << ((e >> 20) & 63))
+          }
+        }
+        j += 1
+      }
+      i += 1
+    }
+    k += 1
+  }
+  ctl[16] = at
+  if (loops == 1 || stuck == 1) && ((everywhere & ctl[13]) & (taken ^ -1)) == 0 && ctl[20] == 0 {
+    ctl[20] = 1
+    ctl[21] = v
+    ctl[22] = c
+  }
+  return 0
+}
+
+# one step of the depth first search: the next transition of the state on top, or the end of that state
+fn step() -> i64 {
+  let d = ctl[17] - 1
+  if d < 0 {
+    return 0
+  }
+  let v = calls[d & SMASK] & SMASK
+  let p = cpos[d & SMASK]
+  if p < ecount[v] {
+    cpos[d & SMASK] = p + 1
+    let to = edge[(efirst[v] + p) & EMASK] & SMASK
+    if (labels[to] & 2) == 0 {
+      if num_[to] == 0 {
+        visit(to)
+      } else {
+        if comp[to] == 0 && num_[to] < low[v] {
+          low[v] = num_[to]
+        }
+      }
+    }
+    return 1
+  }
+  ctl[17] = d
+  if d > 0 {
+    let up = calls[(d - 1) & SMASK] & SMASK
+    if low[v] < low[up] {
+      low[up] = low[v]
+    }
+  }
+  if low[v] == num_[v] {
+    component(v)
+  }
+  return 1
+}
+
+# the path to the P state, then states of the loop
+fn show_loop() -> i64 {
+  var k = word(0, 4919430807402006870)
+  k = put(k, 32)
+  k = word(k, 138602236236)
+  k = num(k, ctl[2])
+  k = put(k, 32)
+  k = num(k, ctl[12])
+  let f = flush(k)
+  let t = trace(ctl[19])
+  k = word(0, 435610155363)
+  let g = flush(k)
+  let n = ctl[2]
+  let c = ctl[22]
+  var shown = 0
+  var i = 0
+  while i < MAXS @bound(262144) {
+    if i < n && comp[i & SMASK] == c && shown < 16 {
+      let h = show(i)
+      shown += 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+export fn live() -> i64 {
+  var r = PROVED
+  if ctl[6] == VIOLATED {
+    r = UNKNOWN
+  }
+  if ctl[6] == UNKNOWN || ctl[9] == 1 || ctl[14] == 1 {
+    r = BOUNDED
+  }
+  if r == PROVED {
+    let n = ctl[2]
+    var i = 0
+    while i < MAXS @bound(262144) {
+      num_[i] = 0
+      comp[i] = 0
+      i += 1
+    }
+    ctl[15] = 0
+    ctl[16] = 0
+    ctl[17] = 0
+    ctl[18] = 0
+    ctl[20] = 0
+    i = 0
+    while i < MAXS @bound(262144) {
+      if i < n && ctl[20] == 0 {
+        let l = labels[i & SMASK]
+        if (l & 1) == 1 && (l & 2) == 0 && num_[i & SMASK] == 0 {
+          ctl[19] = i
+          visit(i)
+          # at most 1310720 transitions and states
+          var a = 0
+          while a < 4 @bound(4) {
+            var b = 0
+            while b < 1000000 @bound(1000000) {
+              if step() == 0 {
+                break
+              }
+              b += 1
+            }
+            a += 1
+          }
+        }
+      }
+      i += 1
+    }
+    if ctl[20] == 1 {
+      r = VIOLATED
+    }
+  }
+  if r == VIOLATED {
+    let s = show_loop()
+    return r
+  }
+  var k = word(0, 138602236236)
+  if r == PROVED {
+    k = word(k, 75064591471184)
+  }
+  if r == BOUNDED {
+    k = word(k, 19216458090630978)
+  }
+  if r == UNKNOWN {
+    k = word(k, 22051046311022165)
+  }
+  let f = flush(k)
+  return r
+}

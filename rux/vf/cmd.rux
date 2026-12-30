@@ -1,0 +1,923 @@
+# rux/vf/cmd.rux: the command line and summary, tables (BrTable, CallIndirect), static cost and main loop of the verifier.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use vf.defs
+use vf.ctl
+use vf.errs
+use vf.load
+use vf.out
+use vf.regs
+use vf.tabs
+
+const CAP_NET = 64
+const CAP_STDIO = 256
+const G_FGMAX = 209
+const G_UNPROV = 210
+
+data d0 {
+K_N_ION = "InvalidOutputNode"
+K_N_UFN = "UnknownFunction"
+K_N_SVE = "ScopedValueEscaped { input_node: "
+K_N_UBT = "UnknownBrTable"
+K_N_UCT = "UnknownCallTable"
+K_N_DBT = "DuplicateBrTableUse { br_table_id: "
+K_S290 = "Call requires proof_idx == 0"
+K_S291 = "Call is only valid inside a Func"
+K_S292 = "Call arg1 provided without arg0"
+K_S293 = "CallArg provided when Call has fewer than 2 arguments"
+K_S294 = "Call argument count does not match callee FuncSig arity"
+K_S295 = "BrTable relative depth exceeds open control stack"
+K_S296 = "BrTable cannot target a Func scope; use Return"
+K_S297 = "BrTable cannot target value-returning block; use typed locals for early exits"
+K_S298 = "BrTable cannot target a bounded Loop or any Loop without CAP_DIVERGE"
+K_S299 = "BrTable requires proof_idx == 0"
+K_S300 = "CallIndirect requires proof_idx == 0"
+K_S301 = "CallIndirect is only valid inside a Func"
+K_S302 = "CallIndirect arg1 provided without arg0"
+K_S303 = "CallArg provided when CallIndirect has fewer than 2 arguments"
+K_S304 = "CallIndirect argument count does not match CallTable FuncSig arity"
+K_S305 = "--summary"
+K_S306 = "--module"
+K_S307 = "--shared"
+K_S308 = "--diag"
+K_S309 = "--diag-detached"
+K_S310 = "none"
+K_S311 = "nodes="
+K_S312 = " fg="
+K_S313 = " shape="
+K_S314 = " elem="
+K_S315 = " zbc="
+K_S316 = "true"
+K_S317 = "false"
+K_S318 = " cost="
+K_S319 = " cap="
+K_S320 = " ffi="
+K_S392 = "unclosed structured control block at end of program"
+K_S393 = "Func count does not match FuncSig proof count"
+K_S394 = "function program must declare at least one Func"
+K_S395 = "entry function must have arity 0"
+K_S396 = "entry function must have a non-void return type"
+K_S397 = "FfiBuf slice descriptor cannot be used as program output"
+}
+
+fn s_call(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_funcs: arena i64, r_linkmeta: arena i64, r_shape: arena i64, r_ffi0: arena i64, r_ffi1: arena i64) -> i64 {
+  var argc = 0
+  var e0 = 0
+  var e1 = 0
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S290.off", "K_S290.len")
+  let cf = r_globals[defs::G_CURF]
+  if cf == 0 {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S291.off", "K_S291.len")
+  }
+  let me = cf - 1
+  let n = tabs::node(r_globals)
+  let tg = regs::ina(r_globals)
+  if !(tg < r_globals[defs::G_NF]) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_UFN.off", "K_N_UFN.len", tg)
+  }
+  let local = errs::fn_get(r_msg, r_globals, r_funcs, tg, defs::FN_IMPORT) == 0
+  let fwd = !(tg < me)
+  let nod = (r_globals[defs::G_CAP] & defs::CAP_DIVERGE) == 0
+  if (local && fwd) && nod && (errs::fn_get(r_msg, r_globals, r_funcs, tg, defs::FN_BOUND) == 0) {
+    errs::e_cap(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::CAP_DIVERGE)
+  }
+  let pend = r_globals[defs::G_PEND]
+  r_globals[defs::G_PEND] = 0
+  let b = regs::inb(r_globals)
+  let r0 = b & 65535
+  let r1 = b >> 16
+  argc = 0 + 0
+  e0 = 0 + 0
+  e1 = 0 + 0
+  if !(r0 == defs::SENT) {
+    e0 = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r0)
+    argc = 1 + 0
+  }
+  if !(r1 == defs::SENT) {
+    if argc == 0 {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S292.off", "K_S292.len")
+    }
+    e1 = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r1)
+    argc = 2 + 0
+  }
+  if pend == 1 {
+    if !(argc == 2) {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S293.off", "K_S293.len")
+    }
+    argc = 3 + 0
+    if 0 < r_globals[defs::G_PA3] {
+      argc = 4 + 0
+    }
+  }
+  let ar = errs::fn_get(r_msg, r_globals, r_funcs, tg, defs::FN_ARITY)
+  if !(argc == ar) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S294.off", "K_S294.len")
+  }
+  let ps = errs::fn_get(r_msg, r_globals, r_funcs, tg, defs::FN_PARAMS)
+  ctl::call_param(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ps, 0, e0, ar)
+  ctl::call_param(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ps, 1, e1, ar)
+  ctl::call_param(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ps, 2, r_globals[defs::G_PA2], ar)
+  ctl::call_param(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ps, 3, r_globals[defs::G_PA3], ar)
+  let cdom = errs::fn_get(r_msg, r_globals, r_funcs, tg, defs::FN_DOM)
+  let extra = cdom & (errs::fn_get(r_msg, r_globals, r_funcs, me, defs::FN_DOM) ^ (-1))
+  if !(extra == 0) {
+    errs::e_cfe(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, tg, extra)
+  }
+  if regs::reach(r_globals) == 1 {
+    ctl::call_state(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0, r_ffi1, tg)
+    ctl::cost_call(r_msg, r_globals, r_funcs, tg)
+  }
+  let ret = errs::fn_get(r_msg, r_globals, r_funcs, tg, defs::FN_RET)
+  if 0 < ret {
+    tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ret)
+  }
+  return ret
+}
+
+# bt_get(id, field): field of the dense BrTable `id` (BT_SIZE words per id in region 12)
+fn bt_get(r_msg: arena u8, r_globals: arena i64, r_brtab: arena i64, id: i64, field: i64) -> i64 {
+  return out::aget(r_msg, r_globals, 12, r_brtab, (id * defs::BT_SIZE) + field)
+}
+
+# brt_target(depth): one target of a BrTable, with the checks of `check_depth` in verifier.rs
+fn brt_target(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_ctl: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, r_arenaver: arena i64, depth: i64) -> i64 {
+  let csp = r_globals[defs::G_CSP]
+  if !(depth < csp) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S295.off", "K_S295.len")
+  }
+  let t = (csp - 1) - depth
+  let kind = errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_KIND)
+  if kind == defs::K_FUNC {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S296.off", "K_S296.len")
+  }
+  if 0 < errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_RES) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S297.off", "K_S297.len")
+  }
+  let isl = kind == defs::K_LOOP
+  let bounded = 0 < errs::cf_get(r_msg, r_globals, r_ctl, t, defs::F_LOOPB)
+  if isl && (bounded || ((r_globals[defs::G_CAP] & defs::CAP_DIVERGE) == 0)) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S298.off", "K_S298.len")
+  }
+  if regs::reach(r_globals) == 1 {
+    if isl {
+      regs::loop_inv(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t)
+    } else {
+      errs::cf_set(r_msg, r_globals, r_ctl, t, defs::F_BRJOIN, 1)
+      regs::join_cur(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, t)
+    }
+  }
+  return 0
+}
+
+# s_brtable(): BrTable: in_a = selector (i64 or u8), in_b = BrTableSpec id; every case target
+# and then the default depth must be a valid branch target
+fn s_brtable(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_ctl: arena i64, r_linkmeta: arena i64, r_brtab: arena i64, r_shape: arena i64, r_ffi0: arena i64, r_ffi1: arena i64, r_arenaver: arena i64) -> i64 {
+  var j = 0
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S299.off", "K_S299.len")
+  let n = tabs::node(r_globals)
+  let se = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, regs::ina(r_globals))
+  if regs::is_int(se) == 0 {
+    errs::e_elem(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::E_I64, se)
+  }
+  let bid = regs::inb(r_globals)
+  if !(bid < r_globals[defs::G_NBR]) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_UBT.off", "K_N_UBT.len", bid)
+  }
+  if bt_get(r_msg, r_globals, r_brtab, bid, 4) == 1 {
+    errs::e_f1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_DBT.off", "K_N_DBT.len", bid)
+  }
+  out::aset(r_msg, r_globals, 12, r_brtab, (bid * defs::BT_SIZE) + 4, 1)
+  let off = bt_get(r_msg, r_globals, r_brtab, bid, 1)
+  let cnt = bt_get(r_msg, r_globals, r_brtab, bid, 2)
+  let def = bt_get(r_msg, r_globals, r_brtab, bid, 3)
+  let obase = r_globals[defs::G_CDOFF] + off
+  loop {
+    break if !(j < cnt)
+    brt_target(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, out::u32(r_msg, r_globals, r_image, obase + (j * 4)))
+    j = j + 1
+  }
+  brt_target(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver, def)
+  r_globals[defs::G_REACH] = 0
+  return 0
+}
+
+# s_calli(): CallIndirect: in_a = CallTable id | index node << 16, in_b = arg0 | arg1 << 16
+# (0xFFFF: no argument); the callee is any function of the table
+fn s_calli(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_funcs: arena i64, r_linkmeta: arena i64, r_cttab: arena i64, r_shape: arena i64, r_ffi0: arena i64, r_ffi1: arena i64) -> i64 {
+  var argc = 0
+  var e0 = 0
+  var e1 = 0
+  tabs::pure(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  regs::noproof(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S300.off", "K_S300.len")
+  let cf = r_globals[defs::G_CURF]
+  if cf == 0 {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S301.off", "K_S301.len")
+  }
+  let me = cf - 1
+  let n = tabs::node(r_globals)
+  let ia = regs::ina(r_globals)
+  let tid = ia & 65535
+  let tix = ia >> 16
+  if !(tid < r_globals[defs::G_NCT]) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, "K_N_UCT.off", "K_N_UCT.len", tid)
+  }
+  regs::gx(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, tix, defs::E_I64)
+  let nod = (r_globals[defs::G_CAP] & defs::CAP_DIVERGE) == 0
+  if nod && (me < load::ct_get(r_msg, r_globals, r_cttab, tid, 12)) {
+    errs::e_cap(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, defs::CAP_DIVERGE)
+  }
+  let pend = r_globals[defs::G_PEND]
+  r_globals[defs::G_PEND] = 0
+  let b = regs::inb(r_globals)
+  let r0 = b & 65535
+  let r1 = b >> 16
+  argc = 0 + 0
+  e0 = 0 + 0
+  e1 = 0 + 0
+  if !(r0 == defs::SENT) {
+    e0 = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r0)
+    argc = 1 + 0
+  }
+  if !(r1 == defs::SENT) {
+    if argc == 0 {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S302.off", "K_S302.len")
+    }
+    e1 = regs::ge(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, r1)
+    argc = 2 + 0
+  }
+  if pend == 1 {
+    if !(argc == 2) {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S303.off", "K_S303.len")
+    }
+    argc = 3 + 0
+    if 0 < r_globals[defs::G_PA3] {
+      argc = 4 + 0
+    }
+  }
+  let ar = load::ct_get(r_msg, r_globals, r_cttab, tid, 4)
+  if !(argc == ar) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S304.off", "K_S304.len")
+  }
+  let ps = load::ct_get(r_msg, r_globals, r_cttab, tid, 5)
+  ctl::call_param(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ps, 0, e0, ar)
+  ctl::call_param(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ps, 1, e1, ar)
+  ctl::call_param(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ps, 2, r_globals[defs::G_PA2], ar)
+  ctl::call_param(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ps, 3, r_globals[defs::G_PA3], ar)
+  let cdom = load::ct_get(r_msg, r_globals, r_cttab, tid, 7)
+  let extra = cdom & (errs::fn_get(r_msg, r_globals, r_funcs, me, defs::FN_DOM) ^ (-1))
+  if !(extra == 0) {
+    errs::e_cfe(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, n, load::ct_get(r_msg, r_globals, r_cttab, tid, 1), extra)
+  }
+  if regs::reach(r_globals) == 1 {
+    let cpo = load::ct_get(r_msg, r_globals, r_cttab, tid, 8)
+    let cpl = load::ct_get(r_msg, r_globals, r_cttab, tid, 9)
+    let cqo = load::ct_get(r_msg, r_globals, r_cttab, tid, 10)
+    let cql = load::ct_get(r_msg, r_globals, r_cttab, tid, 11)
+    r_globals[defs::G_PQO] = cqo
+    r_globals[defs::G_PQL] = cql
+    ctl::call_v(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, r_ffi1, cdom, cpo, cpl)
+    cost_calli(r_msg, r_globals, r_image, r_funcs, r_cttab, tid)
+  }
+  let ret = load::ct_get(r_msg, r_globals, r_cttab, tid, 6)
+  if 0 < ret {
+    tabs::lane(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ret)
+  }
+  return ret
+}
+
+# shsteps(c): steps of a value of shape code `c` (Scalar 1, n-element shapes n, 0 counts as 1)
+fn shsteps(c: i64) -> i64 {
+  var n = 0
+  if c == 0 {
+    return 1
+  }
+  if (c >> 61) == 0 {
+    n = c - 1
+  } else {
+    n = errs::sh_fld(c) - 1
+  }
+  if n == 0 {
+    return 1
+  }
+  return n + 0
+}
+
+# cost_node(i, wasreach): the per-node step charge after node `i` verified
+fn cost_node(r_msg: arena u8, r_globals: arena i64, r_shape: arena i64, i: i64, wasreach: i64) -> i64 {
+  var src = 0
+  var st = 0
+  if !(wasreach == 1) {
+    return 0
+  }
+  let op = r_globals[defs::G_OP]
+  let c1 = op < "0x50"
+  let ctl = !(c1 || ("0x54" < op))
+  let f = op == "0x57"
+  let cl = op == "0x59"
+  let ci = op == "0x5C"
+  let x1 = ctl || f
+  if x1 || (cl || ci) {
+    return 0
+  }
+  let sh = regs::m_shape(r_msg, r_globals, r_shape, i)
+  st = shsteps(sh)
+  let r1 = op == "0x21"
+  let r2 = op == "0x22"
+  let r3 = op == "0x24"
+  let cs = op == "0x6B"
+  if ((r1 || r2) || r3) || cs {
+    src = r_globals[defs::G_INA]
+    if cs {
+      src = r_globals[defs::G_INB]
+    }
+    if 0 < r_globals[defs::G_CURF] {
+      src = src + r_globals[defs::G_FSTART]
+    }
+    st = 1 + 0
+    if src <u i {
+      let ss = regs::m_shape(r_msg, r_globals, r_shape, src)
+      st = shsteps(ss)
+    }
+  }
+  r_globals[defs::G_STEPS] = regs::sadd(r_globals[defs::G_STEPS], st)
+  return 0
+}
+
+# ct_set(id, field, v): field of the dense CallTable `id`
+fn ct_set(r_msg: arena u8, r_globals: arena i64, r_cttab: arena i64, id: i64, field: i64, v: i64) -> i64 {
+  out::aset(r_msg, r_globals, 13, r_cttab, (id * defs::CT_SIZE) + field, v)
+  return 0
+}
+
+# cost_calli(table): a reachable CallIndirect through table `table`; the maxima over the
+# table's completed functions are cached on first use (CT fields 14 cached, 15..17)
+fn cost_calli(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, r_funcs: arena i64, r_cttab: arena i64, table: i64) -> i64 {
+  var j = 0
+  var ms = 0
+  var md = 0
+  var mu = 0
+  if ctl::sandboxed(r_globals) == 0 {
+    return 0
+  }
+  if !(load::ct_get(r_msg, r_globals, r_cttab, table, 14) == 1) {
+    let off = load::ct_get(r_msg, r_globals, r_cttab, table, 2)
+    let cnt = load::ct_get(r_msg, r_globals, r_cttab, table, 3)
+    let base = r_globals[defs::G_CDOFF] + off
+    let nf = r_globals[defs::G_NF]
+    loop {
+      break if !(j < cnt)
+      let fid = out::u32(r_msg, r_globals, r_image, base + (j * 4))
+      if fid < nf {
+        if errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_DONE) == 1 {
+          ms = ctl::umax(ms, errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_STEPS))
+          md = ctl::umax(md, errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_DEPTH))
+          mu = ctl::umax(mu, errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_UNITS))
+          if errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_OPEN) == 1 {
+            r_globals[defs::G_OPEN] = 1
+          } else {
+            r_globals[defs::G_CCLOSED] = ctl::umax(r_globals[defs::G_CCLOSED], errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_DEPTH))
+          }
+        }
+      }
+      j = j + 1
+    }
+    ct_set(r_msg, r_globals, r_cttab, table, 15, ms)
+    ct_set(r_msg, r_globals, r_cttab, table, 16, md)
+    ct_set(r_msg, r_globals, r_cttab, table, 17, mu)
+    ct_set(r_msg, r_globals, r_cttab, table, 14, 1)
+  }
+  let s = load::ct_get(r_msg, r_globals, r_cttab, table, 15)
+  let d = load::ct_get(r_msg, r_globals, r_cttab, table, 16)
+  ctl::cost_callee(r_globals, s, d, load::ct_get(r_msg, r_globals, r_cttab, table, 17))
+  return 0
+}
+
+# cost_kern(): columnar-kernel counters of a node inside a Func (reductions, vector math)
+fn cost_kern(r_globals: arena i64) -> i64 {
+  let op = r_globals[defs::G_OP]
+  let r1 = op == "0x21"
+  let r2 = op == "0x22"
+  let r3 = op == "0x24"
+  if (r1 || r2) || r3 {
+    r_globals[defs::G_KRED] = r_globals[defs::G_KRED] + 1
+  }
+  let l = op == "0x1E"
+  if l || (op == "0x1F") {
+    r_globals[defs::G_KVM] = 1
+  }
+  return 0
+}
+
+# args(): `--summary`, `--module`, `--shared`, `--diag` and `--diag-detached` (any order) set
+# G_SUMM / G_MODE / G_DIAG
+fn args(r_msg: arena u8, r_globals: arena i64, r_arg: arena u8) -> i64 {
+  var i = 0
+  let n = sys_argc()
+  loop {
+    break if !(i < n)
+    let len = sys_argv(i, r_arg, 0, 4096)
+    if arg_is(r_msg, r_globals, r_arg, len, "K_S305.off", "K_S305.len") == 1 {
+      r_globals[defs::G_SUMM] = 1
+    }
+    if arg_is(r_msg, r_globals, r_arg, len, "K_S306.off", "K_S306.len") == 1 {
+      r_globals[defs::G_MODE] = 1
+    }
+    if arg_is(r_msg, r_globals, r_arg, len, "K_S307.off", "K_S307.len") == 1 {
+      r_globals[defs::G_MODE] = 2
+    }
+    if arg_is(r_msg, r_globals, r_arg, len, "K_S308.off", "K_S308.len") == 1 {
+      r_globals[defs::G_DIAG] = 1
+    }
+    if arg_is(r_msg, r_globals, r_arg, len, "K_S309.off", "K_S309.len") == 1 {
+      r_globals[defs::G_DIAG] = 2
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# arg_is(len, off, k): 1 when the argument in region 19 (length `len`) equals constant data
+# bytes [off, off + k)
+fn arg_is(r_msg: arena u8, r_globals: arena i64, r_arg: arena u8, len: i64, off: i64, k: i64) -> i64 {
+  var j = 0
+  if !(len == k) {
+    return 0
+  }
+  loop {
+    break if !(j < k)
+    let a = out::agetb(r_msg, r_globals, 19, r_arg, j)
+    let b = d0[off + j]
+    let ai = a
+    if !(ai == i64(b)) {
+      return 0
+    }
+    j = j + 1
+  }
+  return 1
+}
+
+# hex(v): append `0x` and `v` in lowercase hexadecimal
+fn hex(r_msg: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  var sh = 0
+  var on = 0
+  out::putc(r_msg, r_globals, 48)
+  out::putc(r_msg, r_globals, 120)
+  sh = 60 + 0
+  loop {
+    break if sh < 0
+    let d = (p0 >> sh) & 15
+    let nz = 0 < d
+    let last = sh == 0
+    let on1 = on == 1
+    if (nz || last) || on1 {
+      on = 1 + 0
+      if d < 10 {
+        out::putc(r_msg, r_globals, d + 48)
+      } else {
+        out::putc(r_msg, r_globals, d + 87)
+      }
+    }
+    sh = sh - 4
+  }
+  return 0
+}
+
+# put_cost(steps, depth, units, stack_bytes): `steps,depth,units,stack_bytes,` (region bytes follow)
+fn put_cost(r_msg: arena u8, r_globals: arena i64, steps: i64, depth: i64, units: i64, stack_bytes: i64) -> i64 {
+  out::dec(r_msg, r_globals, steps)
+  out::putc(r_msg, r_globals, 44)
+  out::dec(r_msg, r_globals, depth)
+  out::putc(r_msg, r_globals, 44)
+  out::dec(r_msg, r_globals, units)
+  out::putc(r_msg, r_globals, 44)
+  out::dec(r_msg, r_globals, stack_bytes)
+  out::putc(r_msg, r_globals, 44)
+  return 0
+}
+
+# sbytes(units): max_stack_bytes of a function program (units * 8 + 4096, saturating)
+fn sbytes(units: i64) -> i64 {
+  return regs::sadd(ctl::smul(units, 8), 4096)
+}
+
+# region_bytes(): max_region_bytes (compute_max_region_bytes) for a sandboxed program
+fn region_bytes(r_msg: arena u8, r_globals: arena i64, r_image: arena u8, r_regdecl: arena i64, r_chans: arena i64) -> i64 {
+  var t = 0
+  var s = 0
+  var r15 = 0
+  var ch = 0
+  var i = 0
+  var vfd = 0
+  var path = 0
+  var any = 0
+  let dm = r_globals[defs::G_DECL]
+  loop {
+    break if !(s < 64)
+    if !((dm & errs::bit(s)) == 0) {
+      let mx = errs::rd_max(r_msg, r_globals, r_regdecl, s)
+      t = regs::sadd(t, align4k(ctl::smul(mx, errs::elem_bytes(errs::rd_get(r_msg, r_globals, r_regdecl, s, 1)))))
+    }
+    s = s + 1
+  }
+  # channel blocks: 64-byte aligned (64 + capacity * 32), then the whole arena page aligned
+  s = 0 + 0
+  loop {
+    break if !(s < 64)
+    let cb = s * 8
+    if r_chans[cb] == 1 {
+      ch = regs::sadd(ch, (((r_chans[cb + 3] * 32) + 127) >> 6) << 6)
+    }
+    s = s + 1
+  }
+  ch = align4k(ch)
+  # sys / chan / task opcodes
+  let nn = r_globals[defs::G_NN]
+  loop {
+    break if !(i < nn)
+    let op = out::n_op(r_msg, r_globals, r_image, i)
+    let o1 = op < "0x70"
+    let oin = (!(o1 || ("0x90" < op))) || (op == "0x94") || (op == "0x95")
+    let o3 = op == "0x91"
+    let off = o3 || (op == "0x92")
+    if oin {
+      any = 1 + 0
+    }
+    let v1 = op == "0x72"
+    let v2 = op == "0x79"
+    let v3 = op == "0x7D"
+    let v4 = op == "0x82"
+    let v5 = op == "0x8B"
+    let v12 = v1 || v2
+    let v34 = v3 || v4
+    if (v12 || v5) || v34 {
+      vfd = 1 + 0
+    }
+    if v1 || (op == "0x76") {
+      path = 1 + 0
+    }
+    i = i + 1
+  }
+  let hr = !(dm == 0)
+  let an = any == 1
+  let chn = 0 < ch
+  if (hr || an) || chn {
+    r15 = 4096 + 0
+    if path == 1 {
+      r15 = 8192 + 0
+    }
+    if vfd == 1 {
+      r15 = 16384 + 0
+    }
+    t = regs::sadd(t, r15)
+  }
+  t = regs::sadd(t, ch)
+  # arenas: element_count * element bytes
+  i = 0 + 0
+  let na = r_globals[defs::G_NA]
+  loop {
+    break if !(i < na)
+    let aa = (i * 16) + 64
+    let cnt = out::u32(r_msg, r_globals, r_image, aa + 4)
+    t = regs::sadd(t, ctl::smul(cnt, errs::elem_bytes(out::b8(r_msg, r_globals, r_image, aa + 8) >> 4)))
+    i = i + 1
+  }
+  return t + 0
+}
+
+# align4k(v): round up to a multiple of 4096, saturating
+fn align4k(v: i64) -> i64 {
+  let a = regs::sadd(v, 4095)
+  let m = a & (-4096)
+  if a == (-1) {
+    if 0 < v {
+      return -1
+    }
+  }
+  return m
+}
+
+# summary(): print the VerifiedSummary line used by `rul check` and exit 0:
+# `nodes=N fg=G shape=S elem=E zbc=B cost=none|steps,depth,units,stack_bytes,region_bytes cap=0x.. ffi=K`
+fn summary(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_funcs: arena i64, r_regdecl: arena i64, r_shape: arena i64, r_chans: arena i64) -> i64 {
+  var i = 0
+  var fg = 0
+  var unp = 0
+  var gat = 0
+  var shape = 0
+  var elem = 0
+  var cost = 0
+  var fid = 0
+  let nn = r_globals[defs::G_NN]
+  let base = r_globals[defs::G_NOFF]
+  loop {
+    break if !(i < nn)
+    let a = base + (i * 16)
+    let op = out::b8(r_msg, r_globals, r_image, a)
+    let g = out::b8(r_msg, r_globals, r_image, a + 2) >> 4
+    if fg < g {
+      fg = g + 0
+    }
+    if op == "0x23" {
+      gat = 1 + 0
+    }
+    let p0 = out::b8(r_msg, r_globals, r_image, a + 3) == 0
+    let l1 = op == "0x63"
+    let l2 = op == "0x64"
+    let l3 = op == "0x09"
+    let ldu = ((l1 || l2) || l3) && p0
+    let u1 = op == "0x6A"
+    let u2 = op == "0x6B"
+    let u3 = op == "0x71"
+    let u4 = op == "0x72"
+    let u5 = op == "0x73"
+    let u6 = op == "0x74"
+    let u7 = op == "0x76"
+    let u8 = op == "0x7B"
+    # SysAccept reads a region only with an addr_slot (the high u16 of in_a is not 0xFFFF)
+    let acc = op == "0x7D"
+    let as0 = out::b8(r_msg, r_globals, r_image, a + 10)
+    let u9 = acc && (!((as0 | (out::b8(r_msg, r_globals, r_image, a + 11) << 8)) == "0xFFFF"))
+    let u10 = op == "0x7E"
+    let u11 = op == "0x7F"
+    let u12 = op == "0x80"
+    let u13 = op == "0x81"
+    let u14 = op == "0x84"
+    let u15 = op == "0x91"
+    let w1 = u1 || u2
+    let w2 = u3 || u4
+    let w3 = u5 || u6
+    let w4 = u7 || u8
+    let w5 = u9 || u10
+    let w6 = u11 || u12
+    let w7 = u13 || u14
+    let w8 = u15 || ldu
+    let x1 = w1 || w2
+    let x2 = w3 || w4
+    let x3 = w5 || w6
+    let x4 = w7 || w8
+    let y1 = x1 || x2
+    if y1 || (x3 || x4) {
+      unp = 1 + 0
+    }
+    i = i + 1
+  }
+  r_globals[G_UNPROV] = unp | gat
+  r_globals[G_FGMAX] = fg
+  let sbx = ctl::sandboxed(r_globals) == 1
+  let rb = region_bytes(r_msg, r_globals, r_image, r_regdecl, r_chans)
+  let noimp = r_globals[defs::G_FIMP] == 0
+  let mode = r_globals[defs::G_MODE]
+  let fm = r_globals[defs::G_HASFN] == 1
+  cost = 0 + 0
+  elem = defs::E_I64 + 0
+  shape = 0 + 0
+  if fm {
+    let shm = mode == 2
+    let mdm = mode == 1
+    if shm {
+      summary_shared(r_image, r_msg, r_globals, r_funcs, rb)
+      return 0
+    }
+    fid = r_globals[defs::G_LASTF] - 1
+    let rt = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_RET)
+    let hr = 0 < rt
+    if hr {
+      elem = rt + 0
+    }
+    if mdm {
+      let dom = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_DOM)
+      let po = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_PREO)
+      let pl = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_PREL)
+      let own = (po & dom) == dom
+      let pre = own && (pl == 0)
+      let a0 = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_ARITY) == 0
+      let out = r_globals[defs::G_OUT]
+      let os = out == r_globals[defs::G_LASTS]
+      let c1 = pre && a0
+      let c3 = c1 && (os && hr)
+      if c3 && (sbx && noimp) {
+        cost = 1 + 0
+      }
+    } else {
+      if sbx {
+        cost = 1 + 0
+      }
+    }
+  } else {
+    let out2 = r_globals[defs::G_OUT]
+    shape = regs::m_shape(r_msg, r_globals, r_shape, out2)
+    elem = tabs::m_elem(r_msg, r_globals, r_meta, out2)
+    if sbx && noimp {
+      cost = 1 + 0
+    }
+  }
+  sum_head(r_msg, r_globals, shape, elem)
+  if cost == 1 {
+    if fm {
+      let s = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_STEPS)
+      let d = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_DEPTH)
+      let u = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_UNITS)
+      put_cost(r_msg, r_globals, s, d, u, sbytes(u))
+      out::dec(r_msg, r_globals, rb)
+    } else {
+      put_cost(r_msg, r_globals, r_globals[defs::G_STEPS], 1, 0, 0)
+      out::dec(r_msg, r_globals, rb)
+    }
+  } else {
+    out::puts(r_msg, r_globals, "K_S310.off", "K_S310.len")
+  }
+  sum_tail(r_msg, r_globals)
+  return 0
+}
+
+# summary_shared(rb): the shared-library summary (maxima over the exported functions)
+fn summary_shared(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_funcs: arena i64, rb: i64) -> i64 {
+  var e = 0
+  var ms = 0
+  var md = 0
+  var mu = 0
+  var elem = 0
+  var pos = 0
+  let exo = r_globals[defs::G_FFOFF]
+  let x = exo + r_globals[defs::G_FFL]
+  let n = out::u16(r_msg, r_globals, r_image, x + 6)
+  pos = x + 12
+  elem = defs::E_I64 + 0
+  loop {
+    break if !(e < n)
+    let fid = out::u16(r_msg, r_globals, r_image, pos)
+    if e == 0 {
+      let rt = errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_RET)
+      if 0 < rt {
+        elem = rt + 0
+      }
+    }
+    if errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_DONE) == 1 {
+      ms = ctl::umax(ms, errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_STEPS))
+      md = ctl::umax(md, errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_DEPTH))
+      mu = ctl::umax(mu, errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_UNITS))
+    }
+    let sl = out::u16(r_msg, r_globals, r_image, pos + 16)
+    pos = pos + 18
+    pos = pos + sl
+    e = e + 1
+  }
+  sum_head(r_msg, r_globals, 0, elem)
+  if ctl::sandboxed(r_globals) == 1 {
+    put_cost(r_msg, r_globals, ms, md, mu, sbytes(mu))
+    out::dec(r_msg, r_globals, rb)
+  } else {
+    out::puts(r_msg, r_globals, "K_S310.off", "K_S310.len")
+  }
+  sum_tail(r_msg, r_globals)
+  return 0
+}
+
+# sum_head(shape, elem): `nodes=.. fg=.. shape=.. elem=.. zbc=.. cost=` (fg and the
+# unproven-access flag come from G_FGMAX / G_UNPROV)
+fn sum_head(r_msg: arena u8, r_globals: arena i64, shape: i64, elem: i64) -> i64 {
+  out::puts(r_msg, r_globals, "K_S311.off", "K_S311.len")
+  out::dec(r_msg, r_globals, r_globals[defs::G_NN])
+  out::puts(r_msg, r_globals, "K_S312.off", "K_S312.len")
+  out::dec(r_msg, r_globals, r_globals[G_FGMAX])
+  out::puts(r_msg, r_globals, "K_S313.off", "K_S313.len")
+  errs::shp(r_msg, r_globals, shape)
+  out::puts(r_msg, r_globals, "K_S314.off", "K_S314.len")
+  out::elem(r_msg, r_globals, elem)
+  out::puts(r_msg, r_globals, "K_S315.off", "K_S315.len")
+  if r_globals[G_UNPROV] == 0 {
+    out::puts(r_msg, r_globals, "K_S316.off", "K_S316.len")
+  } else {
+    out::puts(r_msg, r_globals, "K_S317.off", "K_S317.len")
+  }
+  out::puts(r_msg, r_globals, "K_S318.off", "K_S318.len")
+  return 0
+}
+
+# sum_tail(): ` cap=0x.. ffi=K`, newline, print on stdout and exit 0
+fn sum_tail(r_msg: arena u8, r_globals: arena i64) -> i64 {
+  out::puts(r_msg, r_globals, "K_S319.off", "K_S319.len")
+  hex(r_msg, r_globals, r_globals[defs::G_CAP])
+  out::puts(r_msg, r_globals, "K_S320.off", "K_S320.len")
+  out::dec(r_msg, r_globals, r_globals[defs::G_NFI])
+  out::putc(r_msg, r_globals, 10)
+  out::flush(r_msg, r_globals, 1)
+  sys_exit(0)
+  return 0
+}
+
+# gate(): capability gate of the system opcodes in the ported core
+fn gate(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
+  var need = 0
+  let op = r_globals[defs::G_OP]
+  let cap = r_globals[defs::G_CAP]
+  let a1 = op == opcode::ARGC
+  let a2 = op == opcode::ARGV
+  let a3 = op == opcode::EXIT
+  if (a1 || a2) || a3 {
+    need = "CAP_STDIO" + 0
+  }
+  if op == opcode::READ {
+    need = 336 + 0
+  }
+  if op == opcode::WRITE {
+    need = 352 + 0
+  }
+  if op == "0x72" {
+    need = 48 + 0
+  }
+  if op == "0x75" {
+    need = 112 + 0
+  }
+  if op == "0x76" {
+    need = 16 + 0
+  }
+  if op == "0x77" {
+    need = 128 + 0
+  }
+  let ln1 = "0x78" < op
+  if ln1 && (op < "0x85") {
+    need = "CAP_NET" + 0
+  }
+  let none = (cap & need) == 0
+  if none && (0 < need) {
+    errs::e_cap(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, tabs::node(r_globals), need)
+  }
+  return 0
+}
+
+# avw(a): the live state of arena `a` (region 2): live version + 65536 * mutable flag
+fn avw(r_msg: arena u8, r_globals: arena i64, a: i64) -> i64 {
+  return out::aget(r_msg, r_globals, 2, r_globals, a + defs::G_AVER)
+}
+
+# finish(): end-of-program checks
+fn finish(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: arena i64, r_ctl: arena i64, r_funcs: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64, r_ffi1: arena i64) -> i64 {
+  let out = r_globals[defs::G_OUT]
+  let csp = r_globals[defs::G_CSP]
+  if 0 < csp {
+    errs::e_cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, errs::cf_get(r_msg, r_globals, r_ctl, csp - 1, defs::F_HDR), "K_S392.off", "K_S392.len")
+  }
+  if r_globals[defs::G_HASFN] == 1 {
+    let nf = r_globals[defs::G_NF]
+    let want = nf - r_globals[defs::G_NIMP]
+    if !(r_globals[defs::G_DONE] == want) {
+      errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, r_globals[defs::G_NEXTF], "K_S393.off", "K_S393.len")
+    }
+    # `--module` / `--shared`: no entry-function rules (verify_module / verify_shared_library)
+    if 0 < r_globals[defs::G_MODE] {
+      return 0
+    }
+    let lf = r_globals[defs::G_LASTF]
+    if lf == 0 {
+      errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, 0, 0, "K_S394.off", "K_S394.len")
+    }
+    let fid = lf - 1
+    let ls = r_globals[defs::G_LASTS]
+    if 0 < errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_ARITY) {
+      errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ls, fid, "K_S395.off", "K_S395.len")
+    }
+    if errs::fn_get(r_msg, r_globals, r_funcs, fid, defs::FN_RET) == 0 {
+      errs::e_fsig(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, ls, fid, "K_S396.off", "K_S396.len")
+    }
+    if !(out == ls) {
+      errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, out, "K_N_ION.off", "K_N_ION.len", out)
+    }
+    return 0
+  }
+  let f = errs::m_flags(r_msg, r_globals, r_meta, out)
+  if 0 < (f & defs::M_VOID) {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, out, "K_N_ION.off", "K_N_ION.len", out)
+  }
+  if 0 < tabs::ffi_flag(r_msg, r_globals, r_ffi1, out) {
+    errs::e_ffu(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, out, "K_S397.off", "K_S397.len")
+  }
+  if (f & defs::M_VIS) == 0 {
+    errs::e_f1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, out, "K_N_SVE.off", "K_N_SVE.len", out)
+  }
+  return 0
+}
+
+# emit(): copy the verified image to stdout
+fn emit(r_msg: arena u8, r_globals: arena i64, r_image: arena u8) -> i64 {
+  var off = 0
+  let len = len(r_image)
+  loop {
+    break if !(off < len)
+    if off < 0 {
+      out::oob(r_msg, r_globals, 0, off, len(r_image))
+      sys_exit(1)
+    } else {
+      let w = sys_write(1, r_image, off, len - off)
+      if w < 1 {
+        sys_exit(4)
+      }
+      off = off + w
+    }
+  }
+  return 0
+}

@@ -1,0 +1,851 @@
+# rux/tier0/t0/io.rux: the sockets, epoll, eventfd and channels of the programs that tier0.rux runs.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use t0.defs
+use t0.base
+
+const G_MONO0 = 27
+const G_MONOS = 28
+# channels (tr::chent): table base + 1, the value of the last scalar receive, free list + 1
+const G_CHT = 29
+const G_CHV = 30
+const G_CHFR = 31
+const G_CHGOT = 32
+# sockets: the largest payload of one native call, and the region 13 offset of a sockaddr
+const NETA = 1044480
+
+# to13o(base, n, at): heap words base.. (bytes) to region 13 [at, at + n)
+fn to13o(r_regwords: arena i64, r_arg: arena u8, base: i64, n: i64, at: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    let b = truncate_u8(r_regwords[base + k])
+    r_arg[at + k] = b
+    k = k + 1
+  }
+  return 0
+}
+
+# from13o(base, n, at): region 13 [at, at + n) to heap words base..
+fn from13o(r_regwords: arena i64, r_arg: arena u8, base: i64, n: i64, at: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < n)
+    let w = i64(r_arg[at + k])
+    r_regwords[base + k] = w
+    k = k + 1
+  }
+  return 0
+}
+
+# fdreg(fd, kind): records a descriptor that a native call opened (fd >= 0); returns fd
+fn fdreg(r_globals: arena i64, fd: i64, kind: i64) -> i64 {
+  if (-1) < fd {
+    r_globals[fd + defs::FDT] = kind
+    r_globals[defs::G_NOPEN] = r_globals[defs::G_NOPEN] + 1
+  }
+  return fd
+}
+
+# clampn(n, m): n, at most m
+fn clampn(n: i64, m: i64) -> i64 {
+  var r = n + 0
+  if m < n {
+    r = m + 0
+  }
+  return r
+}
+
+# pend(): the first operand of the CallArg before this node; fails when there is none
+fn pend(r_globals: arena i64, r_err: arena u8) -> i64 {
+  let pa = r_globals[defs::G_PENDA]
+  if pa < 0 {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  return pa
+}
+
+# saddr(fb, fs, pc, out): SysBind, SysConnect (out 0) or SysGetsockname (out 1):
+# a = fd | slot << 16, b = off | len << 16
+fn saddr(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, r_arg: arena u8, fb: i64, fs: i64, pc: i64, out: i64) -> i64 {
+  var r = 0
+  let op = base::nop(r_image, r_globals, pc)
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let fdr = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  let fd = base::nv(r_vals, fb, fs, fdr)
+  let off = base::nv(r_vals, fb, fs, offr)
+  let len = base::nv(r_vals, fb, fs, lenr)
+  let hb = base::span(r_globals, r_regdesc, r_err, sl, off, len) + off
+  base::g13(r_arg)
+  let cl = clampn(len, 4096)
+  to13o(r_regwords, r_arg, hb, cl, 0)
+  let z = 0
+  if op == "0x7B" {
+    r = sys_bind(fd, r_arg, z, cl) + 0
+  }
+  if op == "0x7E" {
+    r = sys_connect(fd, r_arg, z, cl) + 0
+  }
+  if op == "0x7F" {
+    r = sys_getsockname(fd, r_arg, z, cl) + 0
+  }
+  if out == 1 {
+    from13o(r_regwords, r_arg, hb, cl, 0)
+  }
+  return r
+}
+
+# sxfer(fb, fs, pc): SysSendTo or SysRecvFrom (a = fd | slot << 16, b = off | len << 16) with the
+# CallArg before it (address slot | offset node << 16 (slot 0xFFFF: none), address length node)
+fn sxfer(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, r_arg: arena u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var ab
+  var al
+  r = 0
+  ab = 0
+  al = 0
+  let pa = pend(r_globals, r_err)
+  let pb = r_globals[defs::G_PENDB]
+  r_globals[defs::G_PENDA] = -1
+  r_globals[defs::G_PENDB] = -1
+  let op = base::nop(r_image, r_globals, pc)
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let fdr = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  let fd = base::nv(r_vals, fb, fs, fdr)
+  let off = base::nv(r_vals, fb, fs, offr)
+  let len = base::nv(r_vals, fb, fs, lenr)
+  let hb = base::span(r_globals, r_regdesc, r_err, sl, off, len) + off
+  let asl = pa & 65535
+  let aoffr = pa >> 16
+  let hasa = asl < 65535
+  if hasa {
+    let aoff = base::nv(r_vals, fb, fs, aoffr)
+    let alen = base::nv(r_vals, fb, fs, pb)
+    ab = base::span(r_globals, r_regdesc, r_err, asl, aoff, alen) + aoff
+    al = clampn(alen, 4096)
+  }
+  base::g13(r_arg)
+  let pl = clampn(len, "NETA")
+  to13o(r_regwords, r_arg, hb, pl, 0)
+  let ao = "NETA"
+  let acl = al + 0
+  to13o(r_regwords, r_arg, ab, acl, "NETA")
+  let z = 0
+  let iss = op == "0x80"
+  let isr = !iss
+  let noa = !hasa
+  if iss && hasa {
+    r = sys_sendto(fd, r_arg, z, pl, r_arg, ao, acl) + 0
+  }
+  if iss && noa {
+    r = sys_sendto(fd, r_arg, z, pl) + 0
+  }
+  if isr && hasa {
+    r = sys_recvfrom(fd, r_arg, z, pl, r_arg, ao, acl) + 0
+  }
+  if isr && noa {
+    r = sys_recvfrom(fd, r_arg, z, pl) + 0
+  }
+  if isr && (0 < r) {
+    from13o(r_regwords, r_arg, hb, clampn(r, pl), 0)
+    from13o(r_regwords, r_arg, ab, acl, "NETA")
+  }
+  return r
+}
+
+# epwait(fb, fs, pc): SysEpollWait(epfd | slot << 16, out off) with the CallArg (max events,
+# timeout); the (token, events) pairs go straight to the heap words of the i64 output region
+fn epwait(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  let pa = pend(r_globals, r_err)
+  let pb = r_globals[defs::G_PENDB]
+  r_globals[defs::G_PENDA] = -1
+  r_globals[defs::G_PENDB] = -1
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let epr = a & 65535
+  let sl = a >> 16
+  let ep = base::nv(r_vals, fb, fs, epr)
+  let off = base::nv(r_vals, fb, fs, b)
+  let mx = base::nv(r_vals, fb, fs, pa)
+  let tmo = base::nv(r_vals, fb, fs, pb)
+  let lo = mx < 1
+  if lo || (1024 < mx) {
+    return -22
+  }
+  base::rchk(r_globals, r_regdesc, r_err, sl)
+  if !(base::dget(r_regdesc, sl, 5) == 2) {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  let wl = mx * 2
+  let rlen = base::dget(r_regdesc, sl, 1)
+  let oneg = off < 0
+  let ol = off + wl
+  if oneg || (rlen < ol) {
+    r_globals[defs::G_E1] = sl
+    r_globals[defs::G_E2] = ol
+    r_globals[defs::G_E3] = rlen
+    if oneg {
+      r_globals[defs::G_E2] = off
+    }
+    base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  let ho = base::dget(r_regdesc, sl, 0) + off
+  return sys_epoll_wait(ep, r_regwords, ho, mx, tmo)
+}
+
+# netop(fb, fs, pc): the socket and epoll opcodes (0x79..0x84)
+fn netop(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, r_arg: arena u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r = 0
+  let op = base::nop(r_image, r_globals, pc)
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let alo = a & 65535
+  let ahi = a >> 16
+  let blo = b & 65535
+  let bhi = b >> 16
+  let z = 0
+  if op == "0x79" {
+    let dom = base::nv(r_vals, fb, fs, alo)
+    let typ = base::nv(r_vals, fb, fs, ahi)
+    let sfl = base::nv(r_vals, fb, fs, b)
+    r = fdreg(r_globals, sys_socket(dom, typ, sfl), 16)
+  }
+  if op == "0x7A" {
+    let ofd = base::nv(r_vals, fb, fs, alo)
+    let ok = base::nv(r_vals, fb, fs, ahi)
+    let ov = base::nv(r_vals, fb, fs, b)
+    r = sys_setsockopt(ofd, ok, ov) + 0
+  }
+  let isb = op == "0x7B"
+  if isb || (op == "0x7E") {
+    r = saddr(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_arg, fb, fs, pc, 0)
+  }
+  if op == "0x7F" {
+    r = saddr(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_arg, fb, fs, pc, 1)
+  }
+  if op == "0x7C" {
+    let lfd = base::nv(r_vals, fb, fs, a)
+    let lbl = base::nv(r_vals, fb, fs, b)
+    r = sys_listen(lfd, lbl) + 0
+  }
+  if op == "0x7D" {
+    let afd = base::nv(r_vals, fb, fs, alo)
+    let afl = base::nv(r_vals, fb, fs, bhi)
+    let none = ahi == 65535
+    if none {
+      r = sys_accept(afd, afl) + 0
+    }
+    if !none {
+      let aoff = base::nv(r_vals, fb, fs, blo)
+      let ahb = base::span(r_globals, r_regdesc, r_err, ahi, aoff, 28) + aoff
+      base::g13(r_arg)
+      to13o(r_regwords, r_arg, ahb, 28, 0)
+      r = sys_accept(afd, r_arg, z, afl) + 0
+      from13o(r_regwords, r_arg, ahb, 28, 0)
+    }
+    fdreg(r_globals, r, 16)
+  }
+  let ist = op == "0x80"
+  if ist || (op == "0x81") {
+    r = sxfer(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_arg, fb, fs, pc)
+  }
+  if op == "0x82" {
+    let efl = base::nv(r_vals, fb, fs, a)
+    r = fdreg(r_globals, sys_epoll_create(efl), 32)
+  }
+  if op == "0x83" {
+    let cpa = pend(r_globals, r_err)
+    let cpb = r_globals[defs::G_PENDB]
+    r_globals[defs::G_PENDA] = -1
+    r_globals[defs::G_PENDB] = -1
+    let cev = base::nv(r_vals, fb, fs, cpa)
+    let ctk = base::nv(r_vals, fb, fs, cpb)
+    let cep = base::nv(r_vals, fb, fs, alo)
+    let cop = base::nv(r_vals, fb, fs, ahi)
+    let cfd = base::nv(r_vals, fb, fs, b)
+    r = sys_epoll_ctl(cep, cop, cfd, cev, ctk) + 0
+  }
+  if op == "0x84" {
+    r = epwait(r_image, r_globals, r_vals, r_regdesc, r_regwords, r_err, fb, fs, pc)
+  }
+  return r
+}
+
+# nfio(fd, base, len, wr): SysRead (wr 0) or SysWrite (wr 1) of a socket, epoll or eventfd
+# descriptor (needs NET; at most NETA bytes in one call)
+fn nfio(r_globals: arena i64, r_regwords: arena i64, r_arg: arena u8, fd: i64, base: i64, len: i64, wr: i64) -> i64 {
+  var r = 0
+  if (r_globals[defs::G_CAP] & 64) == 0 {
+    return -1
+  }
+  base::g13(r_arg)
+  let cl = clampn(len, "NETA")
+  let isw = wr == 1
+  if isw {
+    to13o(r_regwords, r_arg, base, cl, 0)
+    r = sys_write(fd, r_arg, 0, cl) + 0
+  }
+  if !isw {
+    let nr = sys_read(fd, r_arg, 0, cl)
+    r = nr + 0
+    if 0 < nr {
+      from13o(r_regwords, r_arg, base, nr, 0)
+    }
+  }
+  return r
+}
+
+# fio(fd, base, len, wr): SysRead (wr 0) or SysWrite (wr 1) of an fd above 2 after the checks of
+# eval_sys_op_tier0 (the region slice is checked by the caller)
+fn fio(r_globals: arena i64, r_regwords: arena i64, r_arg: arena u8, fd: i64, base: i64, len: i64, wr: i64) -> i64 {
+  let cap = r_globals[defs::G_CAP]
+  let cbit = 1 << (wr + 4)
+  if (cap & (cbit | 64)) == 0 {
+    return -1
+  }
+  let inf = base::fdi(r_globals, fd)
+  if inf == 0 {
+    return -9
+  }
+  if 0 < (inf & 112) {
+    return nfio(r_globals, r_regwords, r_arg, fd, base, len, wr)
+  }
+  if (cap & cbit) == 0 {
+    return -1
+  }
+  if (inf & (1 << (wr + 2))) == 0 {
+    return -9
+  }
+  if wr == 1 {
+    return base::fwrite(r_regwords, r_arg, fd, base, len)
+  }
+  if 0 < (inf & 2) {
+    return -21
+  }
+  return base::fread(r_regwords, r_arg, fd, base, len)
+}
+
+# span8(slot, off): the i64 region slice check of SysStat's output (8 words at `off`); heap base
+fn span8(r_globals: arena i64, r_regdesc: arena i64, r_err: arena u8, slot: i64, off: i64) -> i64 {
+  base::rchk(r_globals, r_regdesc, r_err, slot)
+  if !(base::dget(r_regdesc, slot, 5) == 2) {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  let rlen = base::dget(r_regdesc, slot, 1)
+  let oneg = off < 0
+  let ol = off + 8
+  if oneg || (rlen < ol) {
+    r_globals[defs::G_E1] = slot
+    r_globals[defs::G_E2] = ol
+    r_globals[defs::G_E3] = rlen
+    if oneg {
+      r_globals[defs::G_E2] = off
+    }
+    base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  return base::dget(r_regdesc, slot, 0)
+}
+
+# sysstat(fb, fs, pc): SysStat(fd or dirfd, path slot or none, out slot, out offset) with the
+# CallArg (path offset, length, flags); writes 8 i64 fields (size, mode, mtime, mtime_nsec, ino,
+# dev, nlink, uid << 32 | gid) and returns 0, or -errno
+fn sysstat(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, r_arg: arena u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var fl
+  var r
+  var pbase
+  var plen
+  var k
+  fl = 0
+  r = 0
+  pbase = 0
+  plen = 0
+  k = 0
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let fdr = a & 65535
+  let psl = a >> 16
+  let osl = b & 65535
+  let oor = b >> 16
+  let fd = base::nv(r_vals, fb, fs, fdr)
+  let oo = base::nv(r_vals, fb, fs, oor)
+  let fdm = psl == 65535
+  let pa = r_globals[defs::G_PENDA]
+  let pb = r_globals[defs::G_PENDB]
+  r_globals[defs::G_PENDA] = -1
+  r_globals[defs::G_PENDB] = -1
+  let has = (-1) < pa
+  if fdm {
+    if has && (pb < 65535) {
+      fl = base::nv(r_vals, fb, fs, pb)
+    }
+  } else {
+    if !has {
+      base::fail(r_globals, r_err, defs::ERR_STATE)
+    }
+    let por = pa & 65535
+    let plr = pa >> 16
+    let poff = base::nv(r_vals, fb, fs, por)
+    plen = base::nv(r_vals, fb, fs, plr)
+    fl = base::nv(r_vals, fb, fs, pb)
+    pbase = base::span(r_globals, r_regdesc, r_err, psl, poff, plen) + poff
+  }
+  let ob = span8(r_globals, r_regdesc, r_err, osl, oo)
+  let o64 = 64
+  if fdm {
+    if !(fl == 0) {
+      return -22
+    }
+    if fd < 3 {
+      return -9
+    }
+    if (base::fdi(r_globals, fd) & 1) == 0 {
+      return -9
+    }
+    r = sys_fstat(fd, r_globals, o64) + 0
+  } else {
+    if !((fl & 256) == fl) {
+      return -22
+    }
+    let pv = base::pathok(r_regwords, pbase, plen)
+    if pv < 0 {
+      return pv
+    }
+    let dv = base::dres(r_globals, r_regwords, fd, pbase)
+    if dv < 0 {
+      return dv
+    }
+    base::g13(r_arg)
+    base::to13(r_regwords, r_arg, pbase, plen)
+    let z = 0
+    let pl = plen + 0
+    let pf = fl + 0
+    r = sys_stat(fd, r_arg, z, pl, pf, r_globals, o64) + 0
+  }
+  if r == 0 {
+    let db = ob + oo
+    loop {
+      break if !(k < 8)
+      let w = r_globals[k + 64]
+      r_regwords[db + k] = w
+      k = k + 1
+    }
+  }
+  return r
+}
+
+# sysclock(fb, fs, pc): SysClockGettime(id): realtime nanoseconds (0), monotonic nanoseconds since
+# the first monotonic reading of the run (1), else -EINVAL
+fn sysclock(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, fb: i64, fs: i64, pc: i64) -> i64 {
+  let id = base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc))
+  if id == 0 {
+    return sys_clock(0)
+  }
+  if id == 1 {
+    # the origin is the first reading (OnceLock::get_or_init(Instant::now)); the result is a later one
+    if r_globals[G_MONOS] == 0 {
+      r_globals[G_MONO0] = sys_clock(1)
+      r_globals[G_MONOS] = 1
+    }
+    let m = sys_clock(1)
+    return m - r_globals[G_MONO0]
+  }
+  return -22
+}
+
+# syswrite(fb, fs, pc): SysWrite(fd, slot, off, len) of an interpreted region (u8); the result
+# is the number of bytes written, or -errno as in src/engine.rs
+fn syswrite(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, r_stderr: arena u8, r_arg: arena u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var k
+  r = 0
+  k = 0
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let fdr = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  let fd = base::nv(r_vals, fb, fs, fdr)
+  let off = base::nv(r_vals, fb, fs, offr)
+  let len = base::nv(r_vals, fb, fs, lenr)
+  base::rchk(r_globals, r_regdesc, r_err, sl)
+  if !(base::dget(r_regdesc, sl, 5) == 5) {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  let rlen = base::dget(r_regdesc, sl, 1)
+  let oneg = off < 0
+  let lneg = len < 0
+  let ol = off + len
+  let oob = rlen < ol
+  if (oneg || lneg) || oob {
+    # the index of check_region_slice_bounds: the offset, else the length, else the end
+    r_globals[defs::G_E1] = sl
+    r_globals[defs::G_E2] = ol
+    r_globals[defs::G_E3] = rlen
+    if lneg {
+      r_globals[defs::G_E2] = len
+    }
+    if oneg {
+      r_globals[defs::G_E2] = off
+    }
+    base::fail(r_globals, r_err, defs::ERR_BOUNDS)
+  }
+  if fd < 1 {
+    r = -9
+  }
+  let fdok = 0 < fd
+  if fdok && (fd < 3) {
+    let nostdio = (r_globals[defs::G_CAP] & 256) == 0
+    if nostdio {
+      r = -1
+    }
+    if !nostdio {
+      let base = base::dget(r_regdesc, sl, 0)
+      k = 0
+      loop {
+        break if !(k < len)
+        let w = r_regwords[base + (off + k)]
+        if fd == 1 {
+          base::obyte(r_out, r_globals, w)
+        }
+        if fd == 2 {
+          base::serrb(r_globals, r_stderr, w)
+        }
+        k = k + 1
+      }
+      r = len + 0
+    }
+  }
+  if 2 < fd {
+    r = fio(r_globals, r_regwords, r_arg, fd, base::dget(r_regdesc, sl, 0) + off, len, 1)
+  }
+  return r
+}
+
+# sysargv(fb, fs, pc): SysArgv(arg, slot, off, max): copy program argument `arg` into the region;
+# its length, -EINVAL (-22) for no such argument, -ERANGE (-34) when it does not fit
+fn sysargv(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, r_arg: arena u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var k
+  var l
+  r = 0
+  k = 0
+  l = 0
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let ir = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let mxr = b >> 16
+  let ix = base::nv(r_vals, fb, fs, ir)
+  let off = base::nv(r_vals, fb, fs, offr)
+  let mx = base::nv(r_vals, fb, fs, mxr)
+  let base = base::span(r_globals, r_regdesc, r_err, sl, off, mx)
+  r = -22
+  let na = r_globals[defs::G_NARG]
+  let ineg = ix < 0
+  let ihi = ix < na
+  if (!ineg) && ihi {
+    let ai = r_globals[defs::G_ABASE] + ix
+    let z = 0
+    let cap = 1048576
+    let need = cap - len(r_arg)
+    if 0 < need {
+      grow(r_arg, need)
+    }
+    l = sys_argv(ai, r_arg, z, cap) + 0
+    r = -34
+    let neg = l < 0
+    let fit = !(mx < l)
+    if fit && (!neg) {
+      let db = base + off
+      loop {
+        break if !(k < l)
+        let w = i64(r_arg[k])
+        r_regwords[db + k] = w
+        k = k + 1
+      }
+      r = l + 0
+    }
+  }
+  return r
+}
+
+# sysread(fb, fs, pc): SysRead(fd, slot, off, len): fd 0 copies the next stdin bytes (needs
+# CAP_STDIO, else -EPERM); fd 1, 2 and negative fds give -EBADF; fds above 2 read their file
+fn sysread(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, r_stdin: arena u8, r_arg: arena u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r
+  var n
+  r = 0
+  n = 0
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let fdr = a & 65535
+  let sl = a >> 16
+  let offr = b & 65535
+  let lenr = b >> 16
+  let fd = base::nv(r_vals, fb, fs, fdr)
+  let off = base::nv(r_vals, fb, fs, offr)
+  let len = base::nv(r_vals, fb, fs, lenr)
+  let base = base::span(r_globals, r_regdesc, r_err, sl, off, len)
+  let cap = r_globals[defs::G_CAP]
+  r = -9
+  if fd == 0 {
+    let nostd = (cap & 256) == 0
+    if nostd {
+      r = -1
+    }
+    if !nostd {
+      let sp = r_globals[defs::G_SPOS]
+      n = r_globals[defs::G_SLEN] - sp
+      if len < n {
+        n = len + 0
+      }
+      base::sfill(r_regwords, r_stdin, base + off, sp, n)
+      r_globals[defs::G_SPOS] = sp + n
+      r = n + 0
+    }
+  }
+  if 2 < fd {
+    r = fio(r_globals, r_regwords, r_arg, fd, base + off, len, 0)
+  }
+  return r
+}
+
+# routput(): the bytes of a u8 output region are appended to the stdout buffer (src/engine.rs
+# `take_output_region_bytes`; other element types write nothing)
+fn routput(r_out: arena u8, r_globals: arena i64, r_regdesc: arena i64, r_regwords: arena i64) -> i64 {
+  var i = 0
+  let os = r_globals[defs::G_OUTSLOT]
+  let none = os == (-1)
+  if none {
+    i = 0
+  }
+  if !none {
+    if base::dget(r_regdesc, os, 5) == 5 {
+      let len = base::dget(r_regdesc, os, 1)
+      let base = base::dget(r_regdesc, os, 0)
+      i = 0
+      loop {
+        break if !(i < len)
+        base::obyte(r_out, r_globals, r_regwords[base + i])
+        i = i + 1
+      }
+    }
+  }
+  return 0
+}
+
+# chent(slot): heap base of the table entry of a declared channel (else an operand state error)
+fn chent(r_image: arena u8, r_globals: arena i64, r_regwords: arena i64, r_err: arena u8, slot: i64) -> i64 {
+  var i
+  var t
+  i = 0
+  t = r_globals[G_CHT]
+  if t == 0 {
+    let tb = base::halloc(r_globals, r_regwords, 512)
+    base::hzero(r_regwords, tb, 512)
+    t = tb + 1
+    r_globals[G_CHT] = t
+    let np = r_globals[defs::G_NP]
+    loop {
+      break if i == np
+      if base::pf(r_image, r_globals, i, 0) == 13 {
+        let w = base::pf(r_image, r_globals, i, 4)
+        let whi = (w >> 16) == 0
+        let kind = w & 255
+        let kok = kind < 2
+        let el = (w >> 8) & 255
+        let e1 = el == 1
+        let e2 = el == 2
+        let e3 = el == 3
+        let e5 = el == 5
+        let e12 = e1 || e2
+        let eok = e12 || (e3 || e5)
+        let sl = base::pf(r_image, r_globals, i, 1)
+        let sok = sl < 64
+        let o1 = whi && kok
+        if o1 && (eok && sok) {
+          let eb = tb + (sl * 8)
+          let cap = base::pf(r_image, r_globals, i, 2)
+          r_regwords[eb] = 1
+          r_regwords[eb + 1] = cap
+          r_regwords[eb + 2] = kind
+          r_regwords[eb + 3] = el
+          r_regwords[eb + 4] = 0
+          r_regwords[eb + 5] = 0
+          r_regwords[eb + 6] = 0
+          r_regwords[eb + 7] = 0
+        }
+      }
+      i = i + 1
+    }
+  }
+  if 63 < slot {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  let t0 = t - 1
+  let e = t0 + (slot * 8)
+  if r_regwords[e] == 0 {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  return e
+}
+
+# chpush(e, v0, v1, v2): append a message to the queue of entry `e`
+fn chpush(r_globals: arena i64, r_regwords: arena i64, e: i64, v0: i64, v1: i64, v2: i64) -> i64 {
+  var m = 0
+  let fr = r_globals[G_CHFR]
+  if 0 < fr {
+    m = fr - 1
+    r_globals[G_CHFR] = r_regwords[m + 3]
+  }
+  if fr == 0 {
+    m = base::halloc(r_globals, r_regwords, 4)
+  }
+  r_regwords[m] = v0
+  r_regwords[m + 1] = v1
+  r_regwords[m + 2] = v2
+  r_regwords[m + 3] = 0
+  let mp = m + 1
+  let tx = e + 6
+  let tl = r_regwords[tx]
+  if tl == 0 {
+    r_regwords[e + 5] = mp
+  }
+  if 0 < tl {
+    r_regwords[tl + 2] = mp
+  }
+  r_regwords[tx] = mp
+  let cx = e + 7
+  r_regwords[cx] = r_regwords[cx] + 1
+  return 0
+}
+
+# chpop(e): heap base of the first message of entry `e` (the queue is not empty); the message
+# goes to the free list (its words stay readable until the next push)
+fn chpop(r_globals: arena i64, r_regwords: arena i64, e: i64) -> i64 {
+  let hx = e + 5
+  let h = r_regwords[hx]
+  let m = h - 1
+  let nx = m + 3
+  let n = r_regwords[nx]
+  r_regwords[hx] = n
+  if n == 0 {
+    r_regwords[e + 6] = 0
+  }
+  let cx = e + 7
+  r_regwords[cx] = r_regwords[cx] - 1
+  r_regwords[nx] = r_globals[G_CHFR]
+  r_globals[G_CHFR] = h
+  return m
+}
+
+# chanop(fb, fs, pc): ChanSend, ChanTrySend, ChanRecv, ChanTryRecv, ChanRecvVal, ChanClose
+# ChanRecvRes and ChanTryRecvRes are ChanRecv and ChanTryRecv here: a region moves with its memory, so no memory is asked for
+# (src/engine.rs eval_chan_op_tier0)
+fn chanop(r_image: arena u8, r_globals: arena i64, r_vals: arena i64, r_regdesc: arena i64, r_regwords: arena i64, r_err: arena u8, fb: i64, fs: i64, pc: i64) -> i64 {
+  var r = 0
+  var op = base::nop(r_image, r_globals, pc)
+  if op == "0x94" || (op == "0x95") {
+    op = op - 13
+  }
+  if op == "0x89" {
+    if r_globals[G_CHGOT] == 0 {
+      base::noval(r_globals, r_err)
+    }
+    return r_globals[G_CHV]
+  }
+  let a = base::na(r_image, r_globals, pc)
+  let b = base::nbb(r_image, r_globals, pc)
+  let e = chent(r_image, r_globals, r_regwords, r_err, a)
+  let isreg = r_regwords[e + 2] == 1
+  let clx = e + 4
+  let isc = r_regwords[clx] == 1
+  let cap = r_regwords[e + 1]
+  let cnt = r_regwords[e + 7]
+  if op == "0x8A" {
+    r_regwords[clx] = 1
+    return 0
+  }
+  let snd = op == "0x85"
+  if snd || (op == "0x86") {
+    if isreg {
+      base::rchk(r_globals, r_regdesc, r_err, b)
+    }
+    let isfull = !(cnt < cap)
+    if (snd && (!isc)) && isfull {
+      base::unsupported(r_globals, r_err, op, pc)
+    }
+    if isc {
+      if snd && isreg {
+        base::dset(r_regdesc, b, 0, 0)
+        base::dset(r_regdesc, b, 1, 0)
+        base::dset(r_regdesc, b, 2, 0)
+      }
+      return -32
+    }
+    if isfull {
+      return -11
+    }
+    if !isreg {
+      chpush(r_globals, r_regwords, e, base::nv(r_vals, fb, fs, b), 0, 0)
+    }
+    if isreg {
+      let rb = base::dget(r_regdesc, b, 0)
+      let rl = base::dget(r_regdesc, b, 1)
+      chpush(r_globals, r_regwords, e, rb, rl, base::dget(r_regdesc, b, 2))
+      base::dset(r_regdesc, b, 0, 0)
+      base::dset(r_regdesc, b, 1, 0)
+      base::dset(r_regdesc, b, 2, 0)
+    }
+    return 0
+  }
+  let rcv = op == "0x87"
+  if isreg {
+    base::rchk(r_globals, r_regdesc, r_err, b)
+  }
+  let empty = cnt == 0
+  if (rcv && (!isc)) && empty {
+    base::unsupported(r_globals, r_err, op, pc)
+  }
+  if !empty {
+    let m = chpop(r_globals, r_regwords, e)
+    let v0 = r_regwords[m]
+    if !isreg {
+      r_globals[G_CHV] = v0
+      r_globals[G_CHGOT] = 1
+    }
+    if isreg {
+      let v1 = r_regwords[m + 1]
+      let v2 = r_regwords[m + 2]
+      base::dset(r_regdesc, b, 0, v0)
+      base::dset(r_regdesc, b, 1, v1)
+      base::dset(r_regdesc, b, 2, v2)
+    }
+    return 1
+  }
+  r = -11
+  if isc {
+    r = 0
+  }
+  if !isreg {
+    r_globals[G_CHV] = 0
+    r_globals[G_CHGOT] = 0
+  }
+  if isreg {
+    base::dset(r_regdesc, b, 0, 0)
+    base::dset(r_regdesc, b, 1, 0)
+    base::dset(r_regdesc, b, 2, 0)
+  }
+  return r
+}

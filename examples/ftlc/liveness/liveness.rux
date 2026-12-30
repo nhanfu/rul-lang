@@ -1,0 +1,217 @@
+# Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
+# Rux port of the fixpoint loop of FTLC src/backend/liveness.h (solve_liveness): bit sets of live values
+# per block, a work stack and a queued flag. The graph is made here: block b goes to b + 1 and, for some
+# blocks, to one more block (a forward jump or a back edge).
+cap STDIO|DIVERGE
+
+arena live_in: i64 slot 0 len 128000
+arena live_out: i64 slot 1 len 128000
+arena use_s: i64 slot 2 len 128000
+arena def_s: i64 slot 3 len 128000
+arena succ: i64 slot 4 len 8000
+arena pred_at: i64 slot 5 len 4001
+arena pred: i64 slot 6 len 8000
+arena work: i64 slot 7 len 4000
+arena queued: u8 slot 8 len 4000
+arena outb: u8 slot 9 len 64
+
+const NB = 4000
+const WORDS = 32
+const ROUNDS = 30
+
+# The block numbers, list positions and stack depth that solve reads back from arenas are in range by
+# the way main builds the graph. The proof has no facts about what an arena holds, so each is tested:
+# a value out of range stops the program (exit 3).
+fn solve() -> i64 {
+  var i = 0
+  while i < NB * WORDS invariant 0 <= i {
+    live_in[i] = 0
+    live_out[i] = 0
+    i += 1
+  }
+  var top = 0
+  while top < NB invariant 0 <= top && top <= NB {
+    work[top] = top
+    queued[top] = u8(1)
+    top += 1
+  }
+  var visits = 0
+  while 0 < top invariant 0 <= top && top <= NB {
+    top -= 1
+    let b = work[top]
+    if b < 0 || NB <= b {
+      sys_exit(3)
+    }
+    queued[b] = u8(0)
+    visits += 1
+    let base = b * WORDS
+    var k = 0
+    while k < 2 @bound(2) invariant 0 <= k {
+      let x = succ[b * 2 + k]
+      if 0 <= x {
+        if NB <= x {
+          sys_exit(3)
+        }
+        var j = 0
+        while j < WORDS invariant 0 <= j {
+          live_out[base + j] = live_out[base + j] | live_in[x * WORDS + j]
+          j += 1
+        }
+      }
+      k += 1
+    }
+    var grew = 0
+    var j = 0
+    while j < WORDS invariant 0 <= j {
+      let nv = use_s[base + j] | (live_out[base + j] & (def_s[base + j] ^ -1))
+      if nv != live_in[base + j] {
+        live_in[base + j] = nv
+        grew = 1
+      }
+      j += 1
+    }
+    if grew != 0 {
+      var q = pred_at[b]
+      let end = pred_at[b + 1]
+      if q < 0 || NB * 2 < end {
+        sys_exit(3)
+      }
+      while q < end invariant 0 <= q && 0 <= top && top <= NB {
+        let p = pred[q]
+        q += 1
+        if p < 0 || NB <= p {
+          sys_exit(3)
+        }
+        if queued[p] == u8(0) {
+          if NB <= top {
+            sys_exit(3)
+          }
+          queued[p] = u8(1)
+          work[top] = p
+          top += 1
+        }
+      }
+    }
+  }
+  return visits
+}
+
+# xorshift64, the same generator as the C++ side.
+fn next(s: i64) -> i64 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+entry fn main() -> i64 {
+  var seed = 88172645463325252
+  var b = 0
+  while b < NB invariant 0 <= b {
+    var j = 0
+    while j < WORDS invariant 0 <= j {
+      seed = next(seed)
+      let x = seed
+      seed = next(seed)
+      let y = seed
+      seed = next(seed)
+      use_s[b * WORDS + j] = x & y & seed
+      seed = next(seed)
+      let z = seed
+      seed = next(seed)
+      def_s[b * WORDS + j] = z & seed
+      j += 1
+    }
+    seed = next(seed)
+    succ[b * 2] = -1
+    if b + 1 < NB {
+      succ[b * 2] = b + 1
+    }
+    succ[b * 2 + 1] = -1
+    let kind = seed & 15
+    if kind < 4 {
+      let far = b + 2 + ((seed >> 8) & 63)
+      if far < NB {
+        succ[b * 2 + 1] = far
+      }
+    }
+    if kind == 4 {
+      let back = b - ((seed >> 8) & 31)
+      if 0 <= back {
+        succ[b * 2 + 1] = back
+      }
+    }
+    b += 1
+  }
+  # predecessor lists
+  var i = 0
+  while i <= NB invariant 0 <= i {
+    pred_at[i] = 0
+    i += 1
+  }
+  i = 0
+  while i < NB * 2 invariant 0 <= i {
+    let x = succ[i]
+    if 0 <= x {
+      if NB <= x {
+        sys_exit(3)
+      }
+      pred_at[x + 1] += 1
+    }
+    i += 1
+  }
+  i = 0
+  while i < NB invariant 0 <= i {
+    pred_at[i + 1] += pred_at[i]
+    i += 1
+  }
+  i = 0
+  while i < NB * 2 invariant 0 <= i {
+    let x = succ[i]
+    if 0 <= x {
+      if NB <= x {
+        sys_exit(3)
+      }
+      var q = pred_at[x]
+      work[x] += 1
+      let at = q + work[x] - 1
+      if at < 0 || NB * 2 <= at {
+        sys_exit(3)
+      }
+      pred[at] = i / 2
+    }
+    i += 1
+  }
+  var acc = 0
+  var r = 0
+  while r < ROUNDS invariant 0 <= r && r <= ROUNDS {
+    use_s[(r * 131) % (NB * WORDS)] = use_s[(r * 131) % (NB * WORDS)] ^ (1 << (r & 63))
+    let visits = solve()
+    var h = visits
+    i = 0
+    while i < NB * WORDS invariant 0 <= i {
+      h = (h ^ live_in[i]) * 1099511628211
+      i += 1
+    }
+    acc = acc ^ h
+    r += 1
+  }
+  print_u(acc)
+  sys_exit(0)
+  return 0
+}

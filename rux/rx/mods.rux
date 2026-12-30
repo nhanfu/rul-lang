@@ -1,0 +1,1334 @@
+# rux/rx/mods.rux: modules, packages and parts of the Rux compiler.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.refine
+use rx.base
+use rx.tst
+use rx.gen2
+use rx.parse1
+use rx.parse2
+use rx.parse3
+use rx.parse4
+use rx.size
+
+const MOD_NMAX = 1024
+const MOD_BMAX = 4096
+const MOD_IMAX = 16384
+const M_NB = 3
+const M_LIBN = 9
+# M_STAT: 8 slots after the capability masks (M_PM + PK_PMAX), the result of sys_stat in rx::pk_islink
+const M_STAT = 56
+const MW_TRAIT = 6
+const MW_OTHER = 11
+
+data d0 {
+K_LEAK_DECL = "`declare` is not Rux: a function is declared by its definition"
+K_ST_REC = "`record` is not a word of Rux any more, write `struct NAME { .. }`:"
+K_S17 = "fg"
+K_S18 = "pol"
+K_S32 = "expected `(`"
+K_S33 = "expected `)`"
+K_S40 = "expected `}`"
+K_S42 = "expected a name"
+K_S107 = "expected a declaration: module, cap, const, arena or fn"
+K_S108 = "module"
+K_S109 = "duplicate `module`"
+K_S110 = "cap"
+K_S111 = "const"
+K_S112 = "pipeline"
+K_S113 = "fn"
+K_S114 = "expected `fn` after `pipeline`"
+K_S115 = "kernel"
+K_S116 = "expected `fn` after `kernel`"
+K_S117 = "arena"
+K_S89 = "len"
+K_S118 = "chan"
+K_S119 = "worker"
+K_S120 = "expected `fn` after `worker`"
+K_S121 = "arena"
+K_S122 = "record"
+K_S123 = "enum"
+K_S124 = "fntable"
+K_S125 = "data"
+K_S126 = "entry"
+K_S127 = "export"
+K_S128 = "default"
+K_S129 = "import"
+K_S130 = "expected `fn` after `import`"
+K_S131 = "extern"
+K_S132 = "declare"
+K_S133 = "expected `fn` after `declare`"
+K_S134 = "expected a declaration: module, cap, const, arena or fn; found"
+K_REGION_KW = "`region` is no longer a keyword: a region is declared with `arena` (`arena NAME: T slot S len N`), not"
+K_REGION_WORD = "region"
+K_SZ_SIG = "sized integers and f32 are not supported in a fntable, a c_export or a coroutine:"
+K_SPEC = "spec"
+K_PURE = "pure"
+K_CTR_E2 = "`pure` must be followed by `fn`, not"
+K_LEMMA = "lemma"
+K_MEM = "mem"
+K_MEM_TWICE = "the program has two budgets `mem`"
+K_USE = "use"
+K_S648 = "coro"
+K_S651 = "a coro fn must return i64:"
+K_S652 = "expected `fn` after `coro`"
+K_GN_TRAIT = "trait"
+K_TD_KW = "type"
+K_LINEAR = "linear"
+K_LINEAR_GEN = "a linear struct is a plain struct (not generic)"
+K_GN_IMPL = "impl"
+K_GN_STRUCT = "struct"
+K_MOD_AS = "as"
+K_MOD_EXT = ".rux"
+K_MOD_XOLD = ".rxi"
+K_MOD_OLD = "a module is a `.rux` file, rename the `.rxi` file of this module to `.rux`:"
+K_MOD_ROOT = "program"
+K_MOD_BIG = "the source text of the program and its modules is too large"
+K_MOD_LIBE = "`--lib=DIR` needs the name of a directory, and all of them together have at most 4000 bytes"
+K_MOD_MANY = "too many modules, uses or names in one program:"
+K_MOD_ALIAS = "the name after `as` is one word without `.` and `::`:"
+K_MOD_MISS = "no file for this module in the directory of the program or in a `--lib` directory:"
+K_MOD_BAD = "a module holds only use DIRECTORY.FILE, part DIRECTORY.FILE, const, arena, chan, data, extern, record, enum, struct, trait, impl, fn, worker fn and coro fn, not:"
+K_S177 = "kind"
+K_PRIVATE = "private"
+K_PRIV_FN = "expected fn, pure fn, spec fn, worker fn or coro fn after private"
+K_PART = "part"
+K_PART_BAD = "a part holds only fn, const, record, struct, enum, trait and impl, not:"
+K_PART_MISS = "no file for this part in the directory of the program or in a `--lib` directory:"
+K_PART_TWICE = "the module names this part twice:"
+K_PART_NAME = "a part is named DIRECTORY.FILE:"
+K_PART_MANY = "the program has too many parts and modules:"
+K_PART_USED = "this file is a part of a module; it is not used as a module:"
+K_PK_ROOT = "root"
+K_PK_BAD = "a package holds only what a module holds, and cap, `export fn` and extern, not:"
+K_PK_NODEP = "`[dependencies]` of the manifest has no package with this name:"
+K_PK_NOSRC = "no file for this package, it is PATH/NAME.rux:"
+K_PK_LIBX = "`externs` of package.toml does not list this library:"
+K_PK_LIBR = "`ffi.allow` of `[permissions.root]` does not have this library:"
+K_PK_LINK = "a part of the path of a package, or a file in its folder that is read, is a symbolic link:"
+K_PK_INDIR = "the file of this module lies in the folder of a package, and a package is used only by its name:"
+K_PK_BIG = "the manifests have too many tables or keys, or a program has too many packages:"
+}
+
+# parse_mem(t): `mem N`, the most bytes that the regions of the program may take (crash-proof-plan.md P2); N is a number or a
+# constant. One line, in the program.
+fn parse_mem(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64) -> i64 {
+  if parse1::mod_in(r_mod, r_mod[defs::M_CUR]) == 1 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_MOD_BAD.off", "K_MOD_BAD.len")
+  }
+  var n = r_globals[defs::G_IFIRST]
+  loop {
+    break if n == 0
+    if r_ast[(n << 3) + defs::A_KIND] == defs::D_MEM {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_MEM_TWICE.off", "K_MEM_TWICE.len")
+    }
+    n = r_ast[(n << 3) + defs::A_NEXT]
+  }
+  base::adv(r_globals, r_toks)
+  let nt = parse3::value_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  let node = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_MEM, t)
+  r_ast[(node << 3) + defs::A_A] = nt
+  return node
+}
+
+fn parse_item(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  # `private fn` (chore plan M4): the names of the item are made by mod_scan; the word itself has no other effect
+  if base::kw(r_src, r_globals, r_toks, "K_PRIVATE.off", "K_PRIVATE.len") == 1 && base::pk1(r_globals, r_toks) == defs::T_IDENT {
+    if mod_fnword(r_src, r_toks, r_mod, r_globals[defs::G_P]) < 0 {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P] + 1, "K_PRIV_FN.off", "K_PRIV_FN.len")
+    }
+    base::adv(r_globals, r_toks)
+  }
+  var n_v = 0
+  var fl_v = 1
+  n_v = 0
+  fl_v = 0
+  loop {
+    break if parse2::ow_head(r_src, r_toks, r_globals[defs::G_P]) == 0
+    base::adv(r_globals, r_toks)
+  }
+  # L1 (D-M16 section 2): `pure` is a modifier only before `fn` (it stays an identifier elsewhere, as in vfy.rux)
+  # D-M28: `spec fn` is a ghost function (see OB_SPEC). `spec` stays an identifier unless a fn follows it
+  if base::kw(r_src, r_globals, r_toks, "K_SPEC.off", "K_SPEC.len") == 1 && base::kw1(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len") == 1 {
+    base::adv(r_globals, r_toks)
+    r_globals[defs::G_SPECP] = 1
+  }
+  if base::kw(r_src, r_globals, r_toks, "K_PURE.off", "K_PURE.len") == 1 {
+    base::adv(r_globals, r_toks)
+    if !(base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len") == 1) {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_CTR_E2.off", "K_CTR_E2.len")
+    }
+    r_globals[defs::G_PUREP] = 1
+  }
+  let p = r_globals[defs::G_P]
+  let k = base::pk(r_globals, r_toks)
+  let id = (k == defs::T_IDENT)
+  let no = !id
+  if no {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, "K_S107.off", "K_S107.len")
+  }
+  # D-P25: `lemma NAME(x: i64) ensures x * x >= 0 {}` at item level (`lemma` followed by a name)
+  if base::kw(r_src, r_globals, r_toks, "K_LEMMA.off", "K_LEMMA.len") == 1 && r_toks[((r_globals[defs::G_P] + 1) << 2) + defs::TK_KIND] == defs::T_IDENT {
+    return parse4::parse_lemma(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  }
+  let nid = base::pk1(r_globals, r_toks) == defs::T_IDENT
+  if (nid || base::pk1(r_globals, r_toks) == defs::T_INT) && base::kw(r_src, r_globals, r_toks, "K_MEM.off", "K_MEM.len") == 1 {
+    return parse_mem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p)
+  }
+  if nid && base::kw(r_src, r_globals, r_toks, "K_TD_KW.off", "K_TD_KW.len") == 1 {
+    return refine::td_item(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod)
+  }
+  if nid && base::kw(r_src, r_globals, r_toks, "K_GN_TRAIT.off", "K_GN_TRAIT.len") == 1 {
+    return parse4::parse_trait(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+  }
+  if nid && base::kw(r_src, r_globals, r_toks, "K_GN_IMPL.off", "K_GN_IMPL.len") == 1 {
+    return parse4::parse_impl(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+  }
+  if nid && base::kw(r_src, r_globals, r_toks, "K_LINEAR.off", "K_LINEAR.len") == 1 && base::kw1(r_src, r_globals, r_toks, "K_GN_STRUCT.off", "K_GN_STRUCT.len") == 1 {
+    base::adv(r_globals, r_toks)
+    let at = r_globals[defs::G_P]
+    let rk = r_globals[defs::G_NREC]
+    let ln = parse2::parse_struct(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+    if r_globals[defs::G_NREC] != rk + 1 {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at, "K_LINEAR_GEN.off", "K_LINEAR_GEN.len")
+    }
+    r_ob[defs::OB_LREC] = r_ob[defs::OB_LREC] | (1 << rk)
+    r_ob[defs::OB_LRU + rk] = r_mod[defs::M_CUR]
+    return ln
+  }
+  if nid && base::kw(r_src, r_globals, r_toks, "K_GN_STRUCT.off", "K_GN_STRUCT.len") == 1 {
+    return parse2::parse_struct(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+  }
+  let ismod = base::kw(r_src, r_globals, r_toks, "K_S108.off", "K_S108.len")
+  let ym = (ismod == 1)
+  if ym {
+    base::adv(r_globals, r_toks)
+    let seen = r_globals[defs::G_MODTOK]
+    let dup = (0 < seen)
+    if dup {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, "K_S109.off", "K_S109.len")
+    }
+    let nt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+    let mt = (nt + 1)
+    r_globals[defs::G_MODTOK] = mt
+    let n = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_MODULE, nt)
+    return n
+  }
+  let iscap = base::kw(r_src, r_globals, r_toks, "K_S110.off", "K_S110.len")
+  let yc = (iscap == 1)
+  if yc {
+    base::adv(r_globals, r_toks)
+    let n__2 = parse3::parse_cap(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+    return n__2
+  }
+  let iscon = base::kw(r_src, r_globals, r_toks, "K_S111.off", "K_S111.len")
+  let ycn = (iscon == 1)
+  if ycn {
+    base::adv(r_globals, r_toks)
+    let n__3 = parse3::parse_const(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod)
+    return n__3
+  }
+  let isqn = base::kw(r_src, r_globals, r_toks, "K_S112.off", "K_S112.len")
+  let yqn = (isqn == 1)
+  if yqn {
+    base::adv(r_globals, r_toks)
+    let isf8 = base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len")
+    let nf8 = (isf8 == 0)
+    if nf8 {
+      let pk8 = r_globals[defs::G_P]
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pk8, "K_S114.off", "K_S114.len")
+    }
+    base::adv(r_globals, r_toks)
+    r_globals[defs::G_KERNEL] = 1
+    let n__4 = parse4::parse_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 0)
+    return n__4
+  }
+  let iskn = base::kw(r_src, r_globals, r_toks, "K_S115.off", "K_S115.len")
+  let ykn = (iskn == 1)
+  if ykn {
+    base::adv(r_globals, r_toks)
+    let isf8__2 = base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len")
+    let nf8__2 = (isf8__2 == 0)
+    if nf8__2 {
+      let pk8__2 = r_globals[defs::G_P]
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pk8__2, "K_S116.off", "K_S116.len")
+    }
+    base::adv(r_globals, r_toks)
+    let n__5 = parse4::parse_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 0)
+    let _g119 = (n__5 << 3)
+    let _g120 = (_g119 + defs::A_E)
+    let ixk = r_ast[_g120]
+    let _g1178 = (ixk << 4)
+    let _g1179 = (_g1178 + defs::FN_WORK)
+    r_funs[_g1179] = 2
+    return n__5
+  }
+  let isar = base::kw(r_src, r_globals, r_toks, "K_S117.off", "K_S117.len")
+  let yar = (isar == 1) && (base::tkeq(r_src, r_toks, r_globals[defs::G_P] + 3, "K_S89.off", "K_S89.len") == 1)
+  if yar {
+    base::adv(r_globals, r_toks)
+    let n__6 = parse4::parse_arena(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod)
+    return n__6
+  }
+  let ischn = base::kw(r_src, r_globals, r_toks, "K_S118.off", "K_S118.len")
+  let ycn__2 = (ischn == 1)
+  if ycn__2 {
+    base::adv(r_globals, r_toks)
+    let n__7 = parse4::parse_chan(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 0)
+    return n__7
+  }
+  let iswk = base::kw(r_src, r_globals, r_toks, "K_S119.off", "K_S119.len")
+  let ywk = (iswk == 1)
+  if ywk {
+    base::adv(r_globals, r_toks)
+    let isf9 = base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len")
+    let nf9 = (isf9 == 0)
+    if nf9 {
+      let pw = r_globals[defs::G_P]
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pw, "K_S120.off", "K_S120.len")
+    }
+    base::adv(r_globals, r_toks)
+    let n__8 = parse4::parse_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 0)
+    let _g121 = (n__8 << 3)
+    let _g122 = (_g121 + defs::A_E)
+    let ix9 = r_ast[_g122]
+    let _g1180 = (ix9 << 4)
+    let _g1181 = (_g1180 + defs::FN_WORK)
+    r_funs[_g1181] = 1
+    return n__8
+  }
+  # `coro fn` (rux-io-v2 section 3): FN_WORK 3 marks a coroutine body; it is started only by io_coroutine (K_S644)
+  let iscoro = base::kw(r_src, r_globals, r_toks, "K_S648.off", "K_S648.len")
+  let ycoro = (iscoro == 1)
+  if ycoro {
+    base::adv(r_globals, r_toks)
+    let isf10 = base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len")
+    let nf10 = (isf10 == 0)
+    if nf10 {
+      let pc = r_globals[defs::G_P]
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pc, "K_S652.off", "K_S652.len")
+    }
+    base::adv(r_globals, r_toks)
+    let n__10 = parse4::parse_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 0)
+    let ix10 = r_ast[(n__10 << 3) + defs::A_E]
+    if !(r_funs[(ix10 << 4) + defs::FN_RET] == defs::Y_I64) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_funs[(ix10 << 4) + defs::FN_TOK], "K_S651.off", "K_S651.len")
+    }
+    if size::sz_sig(r_ast, r_funs, ix10) == 1 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, r_funs[(ix10 << 4) + defs::FN_TOK], "K_SZ_SIG.off", "K_SZ_SIG.len")
+    }
+    r_funs[(ix10 << 4) + defs::FN_WORK] = 3
+    return n__10
+  }
+  # `arena` here is a region: the columnar declaration `arena NAME: len N` returned above (K_S121 is `arena` too)
+  let isreg = base::kw(r_src, r_globals, r_toks, "K_S121.off", "K_S121.len")
+  let yr = (isreg == 1)
+  if yr {
+    base::adv(r_globals, r_toks)
+    let n__9 = parse3::parse_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+    return n__9
+  }
+  if nid && base::kw(r_src, r_globals, r_toks, "K_S122.off", "K_S122.len") == 1 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_ST_REC.off", "K_ST_REC.len")
+  }
+  let isenum = base::kw(r_src, r_globals, r_toks, "K_S123.off", "K_S123.len")
+  let yenum = (isenum == 1)
+  if yenum {
+    base::adv(r_globals, r_toks)
+    let n__11 = parse3::parse_enum(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+    return n__11
+  }
+  let isft = base::kw(r_src, r_globals, r_toks, "K_S124.off", "K_S124.len")
+  let yft = (isft == 1)
+  if yft {
+    base::adv(r_globals, r_toks)
+    let n__12 = parse3::parse_fntable(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod)
+    return n__12
+  }
+  let isdata = base::kw(r_src, r_globals, r_toks, "K_S125.off", "K_S125.len")
+  let ydata = (isdata == 1)
+  if ydata {
+    base::adv(r_globals, r_toks)
+    let n__13 = parse3::parse_data(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod)
+    return n__13
+  }
+  fl_v = (0 + 0)
+  let isen = base::kw(r_src, r_globals, r_toks, "K_S126.off", "K_S126.len")
+  let ye = (isen == 1)
+  if ye {
+    base::adv(r_globals, r_toks)
+    fl_v = (1 + 0)
+  }
+  let isex = base::kw(r_src, r_globals, r_toks, "K_S127.off", "K_S127.len")
+  let yx = (isex == 1)
+  if yx {
+    base::adv(r_globals, r_toks)
+    fl_v = (2 + 0)
+    let isc1 = base::kw(r_src, r_globals, r_toks, "K_S118.off", "K_S118.len")
+    let yc1 = (isc1 == 1)
+    if yc1 {
+      base::adv(r_globals, r_toks)
+      let n__15 = parse4::parse_chan(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 4)
+      return n__15
+    }
+    let isr1 = base::kw(r_src, r_globals, r_toks, "K_S121.off", "K_S121.len")
+    let yr1 = (isr1 == 1)
+    if yr1 {
+      base::adv(r_globals, r_toks)
+      let n__16 = parse4::parse_region_link(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 4)
+      return n__16
+    }
+  }
+  let isdef = base::kw(r_src, r_globals, r_toks, "K_S128.off", "K_S128.len")
+  let ydef = (isdef == 1)
+  if ydef {
+    let dt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+      loop {
+        let pa = base::pk(r_globals, r_toks)
+        let nat = (pa == defs::T_AT)
+        let nat2 = !nat
+        if nat2 { break }
+        base::adv(r_globals, r_toks)
+        let an = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+        base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LPAREN, "K_S32.off", "K_S32.len")
+        let vt = r_globals[defs::G_P]
+        let vt1 = (vt + 1)
+        let isfgd = base::tkeq(r_src, r_toks, an, "K_S17.off", "K_S17.len")
+        let yfgd = (isfgd == 1)
+        if yfgd {
+          r_globals[defs::G_DFG] = vt1
+        }
+        let ispold = base::tkeq(r_src, r_toks, an, "K_S18.off", "K_S18.len")
+        let ypold = (ispold == 1)
+        if ypold {
+          r_globals[defs::G_DPOL] = vt1
+        }
+          loop {
+            let pb = base::pk(r_globals, r_toks)
+            let isr = (pb == defs::T_RPAREN)
+            if isr { break }
+            let ise = (pb == defs::T_EOF)
+            if ise {
+              let pe = r_globals[defs::G_P]
+              base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pe, "K_S33.off", "K_S33.len")
+            }
+            base::adv(r_globals, r_toks)
+            continue
+          }
+        base::adv(r_globals, r_toks)
+        continue
+      }
+    let n__17 = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, dt)
+    return n__17
+  }
+  let isimp = base::kw(r_src, r_globals, r_toks, "K_S129.off", "K_S129.len")
+  let yimp = (isimp == 1)
+  if yimp {
+    base::adv(r_globals, r_toks)
+    let isc2 = base::kw(r_src, r_globals, r_toks, "K_S118.off", "K_S118.len")
+    let yc2 = (isc2 == 1)
+    if yc2 {
+      base::adv(r_globals, r_toks)
+      let n__18 = parse4::parse_chan(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, 8)
+      return n__18
+    }
+    let isr2 = base::kw(r_src, r_globals, r_toks, "K_S121.off", "K_S121.len")
+    let yr2 = (isr2 == 1)
+    if yr2 {
+      base::adv(r_globals, r_toks)
+      let n__19 = parse4::parse_region_link(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 8)
+      return n__19
+    }
+    let isf3 = base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len")
+    let nf3 = (isf3 == 0)
+    if nf3 {
+      let pq3 = r_globals[defs::G_P]
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pq3, "K_S130.off", "K_S130.len")
+    }
+    base::adv(r_globals, r_toks)
+    let n__20 = parse4::parse_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 5)
+    return n__20
+  }
+  let isxt = base::kw(r_src, r_globals, r_toks, "K_S131.off", "K_S131.len")
+  let yxt = (isxt == 1)
+  if yxt {
+    base::adv(r_globals, r_toks)
+    let n__21 = parse4::parse_extern(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
+    return n__21
+  }
+  let isdl = base::kw(r_src, r_globals, r_toks, "K_S132.off", "K_S132.len")
+  let ydl = (isdl == 1)
+  if ydl {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_LEAK_DECL.off", "K_LEAK_DECL.len")
+    base::adv(r_globals, r_toks)
+    let isf2 = base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len")
+    let nf2 = (isf2 == 0)
+    if nf2 {
+      let pq = r_globals[defs::G_P]
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pq, "K_S133.off", "K_S133.len")
+    }
+    base::adv(r_globals, r_toks)
+    let n__22 = parse4::parse_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, 3)
+    return n__22
+  }
+  let isfn = base::kw(r_src, r_globals, r_toks, "K_S113.off", "K_S113.len")
+  let yf = (isfn == 1)
+  if yf {
+    base::adv(r_globals, r_toks)
+    let n__23 = parse4::parse_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, fl_v)
+    return n__23
+  }
+  if base::tkeq(r_src, r_toks, p, "K_REGION_WORD.off", "K_REGION_WORD.len") == 1 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_REGION_KW.off", "K_REGION_KW.len")
+  }
+  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_S134.off", "K_S134.len")
+  return 0
+}
+
+fn read_src(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, fd: i64) -> i64 {
+  var n = r_mod[defs::M_END]
+  loop {
+    if defs::SRC_CAP < n + 65536 {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_MOD_BIG.off", "K_MOD_BIG.len")
+    }
+    let r = sys_read(fd, r_src, n, 65536)
+    if r < 0 {
+      return r
+    }
+    break if r == 0
+    n = n + r
+  }
+  r_mod[defs::M_END] = n
+  return 0
+}
+
+fn mod_isuse(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  if base::mod_kind(r_toks, t) != defs::T_IDENT || base::mod_kind(r_toks, t + 1) != defs::T_IDENT {
+    return 0
+  }
+  if base::tkeq(r_src, r_toks, t, "K_USE.off", "K_USE.len") == 0 {
+    return 0
+  }
+  if r_mod[defs::M_MAN] == 1 && r_toks[(t << 2) + defs::TK_POS] >> 44 == 0 {
+    return 1
+  }
+  return i64(0 <= base::dot_at(r_src, base::mod_s(r_src, r_toks, r_mod, t + 1), base::mod_e(r_src, r_toks, r_mod, t + 1)))
+}
+
+fn mod_useend(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  var i = t + 2
+  if base::mod_kind(r_toks, i) == defs::T_IDENT && base::mod_kind(r_toks, i + 1) == defs::T_IDENT {
+    if base::tkeq(r_src, r_toks, i, "K_MOD_AS.off", "K_MOD_AS.len") == 1 {
+      i = i + 2
+    }
+  }
+  if base::mod_kind(r_toks, i) == defs::T_LBRACE {
+    loop {
+      break if base::mod_kind(r_toks, i) == defs::T_RBRACE || base::mod_kind(r_toks, i) == defs::T_EOF
+      i = i + 1
+    }
+    i = i + 1
+  }
+  return i
+}
+
+fn mod_word(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  let nk = base::mod_kind(r_toks, t + 1)
+  if base::tkeq(r_src, r_toks, t, "K_S131.off", "K_S131.len") == 1 && nk == defs::T_STR {
+    return defs::MW_LINK
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S128.off", "K_S128.len") == 1 && nk == defs::T_AT {
+    return defs::MW_HEAD
+  }
+  if nk != defs::T_IDENT {
+    return 0
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S113.off", "K_S113.len") == 1 {
+    return defs::MW_FN
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S111.off", "K_S111.len") == 1 {
+    return defs::MW_CONST
+  }
+  # `arena` at t starts a region unless it is the columnar declaration `arena NAME: len N` (its `len` is 3 tokens on)
+  # and not the kind of a channel, `chan NAME: cap N kind region T max M`
+  if base::tkeq(r_src, r_toks, t, "K_S121.off", "K_S121.len") == 1 && base::tkeq(r_src, r_toks, t + 3, "K_S89.off", "K_S89.len") == 0 {
+    if 0 < t {
+      if base::tkeq(r_src, r_toks, t - 1, "K_S177.off", "K_S177.len") == 1 {
+        return 0
+      }
+    }
+    return defs::MW_REGION
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S122.off", "K_S122.len") == 1 || base::tkeq(r_src, r_toks, t, "K_GN_STRUCT.off", "K_GN_STRUCT.len") == 1 {
+    return defs::MW_STRUCT
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S123.off", "K_S123.len") == 1 {
+    return defs::MW_ENUM
+  }
+  if base::tkeq(r_src, r_toks, t, "K_GN_TRAIT.off", "K_GN_TRAIT.len") == 1 {
+    return MW_TRAIT
+  }
+  if base::tkeq(r_src, r_toks, t, "K_GN_IMPL.off", "K_GN_IMPL.len") == 1 {
+    return defs::MW_IMPL
+  }
+  if base::tkeq(r_src, r_toks, t, "K_USE.off", "K_USE.len") == 1 {
+    if mod_isuse(r_src, r_toks, r_mod, t) == 1 {
+      return defs::MW_USE
+    }
+    return defs::MW_CERT
+  }
+  return mod_word2(r_src, r_toks, t)
+}
+
+fn mod_word2(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if base::tkeq(r_src, r_toks, t, "K_S129.off", "K_S129.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S132.off", "K_S132.len") == 1 {
+    return defs::MW_LINK
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S126.off", "K_S126.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S127.off", "K_S127.len") == 1 {
+    return defs::MW_KEEP
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S119.off", "K_S119.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S648.off", "K_S648.len") == 1 {
+    return defs::MW_KEEP
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S115.off", "K_S115.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S112.off", "K_S112.len") == 1 {
+    return defs::MW_KEEP
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S117.off", "K_S117.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S118.off", "K_S118.len") == 1 {
+    return MW_OTHER
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S125.off", "K_S125.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S124.off", "K_S124.len") == 1 {
+    return MW_OTHER
+  }
+  if base::tkeq(r_src, r_toks, t, "K_LEMMA.off", "K_LEMMA.len") == 1 {
+    return MW_OTHER
+  }
+  if base::tkeq(r_src, r_toks, t, "K_S110.off", "K_S110.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S108.off", "K_S108.len") == 1 {
+    return defs::MW_HEAD
+  }
+  return 0
+}
+
+fn mod_close(r_toks: arena i64, t: i64, end: i64) -> i64 {
+  var i = t
+  var d = 0
+  loop {
+    break if !(i < end)
+    let k = base::mod_kind(r_toks, i)
+    if k == defs::T_LBRACE || k == defs::T_LPAREN || k == defs::T_LBRACK {
+      d = d + 1
+    }
+    if k == defs::T_RBRACE || k == defs::T_RPAREN || k == defs::T_RBRACK {
+      d = d - 1
+    }
+    i = i + 1
+    break if d < 1
+  }
+  return i
+}
+
+fn mod_additem(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64, kind: i64, keep: i64) -> i64 {
+  parse2::sr_name(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t)
+  let n = r_mod[defs::M_NI]
+  if !(n < MOD_IMAX) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_MOD_MANY.off", "K_MOD_MANY.len")
+  }
+  r_mod[defs::MOD_I + 4 * n] = t
+  r_mod[defs::MOD_I + 4 * n + 1] = kind
+  r_mod[defs::MOD_I + 4 * n + 2] = keep
+  r_mod[defs::M_NI] = n + 1
+  return 0
+}
+
+fn mod_adduse(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64) -> i64 {
+  let n = r_mod[defs::M_NN]
+  if !(n < MOD_NMAX) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t + 1, "K_MOD_MANY.off", "K_MOD_MANY.len")
+  }
+  let b = defs::MOD_N + 4 * n
+  r_mod[b] = -1
+  r_mod[b + 1] = t + 1
+  r_mod[b + 2] = -1
+  r_mod[defs::M_NN] = n + 1
+  var i = t + 2
+  if base::mod_kind(r_toks, i) == defs::T_IDENT {
+    if base::tkeq(r_src, r_toks, i, "K_MOD_AS.off", "K_MOD_AS.len") == 1 {
+      if base::mod_kind(r_toks, i + 1) != defs::T_IDENT {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i + 1, "K_S42.off", "K_S42.len")
+      }
+      let as0 = base::mod_s(r_src, r_toks, r_mod, i + 1)
+      let ae0 = base::mod_e(r_src, r_toks, r_mod, i + 1)
+      if 0 <= base::dot_at(r_src, as0, ae0) || 0 <= gen2::colcol_at(r_src, as0, ae0) {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i + 1, "K_MOD_ALIAS.off", "K_MOD_ALIAS.len")
+      }
+      r_mod[b + 2] = i + 1
+      i = i + 2
+    }
+  }
+  if base::mod_kind(r_toks, i) == defs::T_LBRACE {
+    i = i + 1
+    loop {
+      break if base::mod_kind(r_toks, i) == defs::T_RBRACE
+      if base::mod_kind(r_toks, i) != defs::T_IDENT {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i, "K_S42.off", "K_S42.len")
+      }
+      let m = r_mod[M_NB]
+      if !(m < MOD_BMAX) {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, i, "K_MOD_MANY.off", "K_MOD_MANY.len")
+      }
+      r_mod[defs::MOD_B + 2 * m] = i
+      r_mod[defs::MOD_B + 2 * m + 1] = n
+      r_mod[M_NB] = m + 1
+      i = i + 1
+      if base::mod_kind(r_toks, i) == defs::T_COMMA {
+        i = i + 1
+      } else if base::mod_kind(r_toks, i) != defs::T_RBRACE {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i, "K_S40.off", "K_S40.len")
+      }
+    }
+  }
+  return 0
+}
+
+# the head `type NAME =` of a refined type
+fn mod_istype(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if base::mod_kind(r_toks, t + 1) != defs::T_IDENT || base::mod_kind(r_toks, t + 2) != defs::T_ASSIGN {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, "K_TD_KW.off", "K_TD_KW.len")
+}
+
+fn mod_isspec(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if base::mod_kind(r_toks, t) != defs::T_IDENT {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, "K_SPEC.off", "K_SPEC.len")
+}
+
+fn pk_allows(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64, w: i64) -> i64 {
+  if w == defs::MW_HEAD {
+    return base::tkeq(r_src, r_toks, t, "K_S110.off", "K_S110.len")
+  }
+  if w == defs::MW_LINK {
+    return base::tkeq(r_src, r_toks, t, "K_S131.off", "K_S131.len")
+  }
+  if w == defs::MW_KEEP && base::tkeq(r_src, r_toks, t, "K_S127.off", "K_S127.len") == 1 {
+    return i64(0 <= mod_fnword(r_src, r_toks, r_mod, t + 1))
+  }
+  return 0
+}
+
+fn mod_scan(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, u: i64) -> i64 {
+  let ub = defs::MOD_U + 16 * u
+  let end = r_mod[ub + defs::MU_T1]
+  let inm = parse1::mod_in(r_mod, u)
+  r_mod[ub + defs::MU_I0] = r_mod[defs::M_NI]
+  r_mod[ub + defs::MU_N0] = r_mod[defs::M_NN]
+  r_mod[ub + defs::MU_B0] = r_mod[M_NB]
+  var t = r_mod[ub + defs::MU_T0]
+  var keep = 0
+  var hid = 0
+  loop {
+    break if !(t < end)
+    let k = base::mod_kind(r_toks, t)
+    if k == defs::T_LBRACE || k == defs::T_LPAREN || k == defs::T_LBRACK {
+      t = mod_close(r_toks, t, end)
+      continue
+    }
+    var w = 0
+    if k == defs::T_IDENT {
+      w = mod_word(r_src, r_toks, r_mod, t)
+    }
+    if w == 0 {
+      if k == defs::T_IDENT && mod_istype(r_src, r_toks, t) == 1 {
+        mod_additem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t + 1, defs::MW_TYPE, keep)
+        t = t + 2
+        continue
+      }
+      t = t + 1
+      continue
+    }
+    # D-N34, D-N38: a module may hold `data` and `extern "LIB" fn` (its library functions are private to it, D-N39)
+    # chore plan M1 to M3: and `worker fn`, `coro fn` and `chan` (a channel is private to it, as a region)
+    if inm == 1 && base::pk_is(r_mod, u) == 0 && (mod_task(r_src, r_toks, t) == 1 || base::tkeq(r_src, r_toks, t, "K_S118.off", "K_S118.len") == 1) {
+      if mod_task(r_src, r_toks, t) == 0 {
+        mod_additem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t + 1, defs::MW_CHAN, 0)
+        t = t + 2
+        continue
+      }
+      t = t + 1
+      hid = mod_private(r_src, r_toks, t - 1)
+      continue
+    }
+    if inm == 1 && defs::MW_KEEP <= w && base::pk_is(r_mod, u) == 0 && base::tkeq(r_src, r_toks, t, "K_S125.off", "K_S125.len") == 0 && pk_extern(r_src, r_toks, t) == 0 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_MOD_BAD.off", "K_MOD_BAD.len")
+    }
+    if defs::MW_KEEP <= w && base::pk_is(r_mod, u) == 1 && pk_allows(r_src, r_toks, r_mod, t, w) == 0 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PK_BAD.off", "K_PK_BAD.len")
+    }
+    if w == defs::MW_USE {
+      mod_adduse(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t)
+      t = mod_useend(r_src, r_toks, t)
+      continue
+    }
+    if w == defs::MW_LINK && r_mod[defs::M_MAN] == 1 && pk_extern(r_src, r_toks, t) == 1 {
+      pk_library(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, u, t + 1)
+    }
+    if w == defs::MW_LINK || w == defs::MW_KEEP {
+      keep = 1
+      if w == defs::MW_LINK {
+        keep = 2
+      }
+      t = t + 1
+      continue
+    }
+    if w == defs::MW_HEAD {
+      t = t + 1
+      continue
+    }
+    if w == MW_OTHER {
+      keep = 1
+    }
+    if w == defs::MW_FN && inm == 1 && keep == 0 && (hid == 1 || mod_private(r_src, r_toks, t) == 1) {
+      # 3: private to the module
+      keep = 3
+    }
+    hid = 0
+    if w == defs::MW_FN && mod_isspec(r_src, r_toks, t - 1) == 1 {
+      mod_additem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t + 1, defs::MW_SPEC, keep * i64(keep == 3) + i64(keep != 3 && (keep != 0 || inm == 0)))
+    } else if w != defs::MW_IMPL && w != defs::MW_CERT {
+      mod_additem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t + 1, w, keep)
+    }
+    t = t + 2
+    if w == defs::MW_FN && keep != 2 {
+      loop {
+        break if !(t < end) || base::mod_kind(r_toks, t) == defs::T_LBRACE
+        t = t + 1
+      }
+      t = mod_close(r_toks, t, end)
+    }
+    if w == MW_TRAIT && base::mod_kind(r_toks, t) == defs::T_LBRACE {
+      let te = mod_close(r_toks, t, end)
+      loop {
+        break if !(t < te)
+        if base::mod_kind(r_toks, t) == defs::T_IDENT {
+          if mod_word(r_src, r_toks, r_mod, t) == defs::MW_FN {
+            mod_additem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t + 1, defs::MW_FN, keep)
+            r_mod[defs::MOD_I + 4 * r_mod[defs::M_NI] - 1] = 1
+          }
+        }
+        t = t + 1
+      }
+    }
+    keep = 0
+  }
+  r_mod[ub + defs::MU_I1] = r_mod[defs::M_NI]
+  r_mod[ub + defs::MU_N1] = r_mod[defs::M_NN]
+  r_mod[ub + defs::MU_B1] = r_mod[M_NB]
+  return 0
+}
+
+fn path_dir(r_globals: arena i64, r_text: arena u8, r_path: arena u8, r_mod: arena i64, d: i64) -> i64 {
+  var i = 0
+  r_mod[defs::M_PL] = defs::PTH_B
+  if d == 0 {
+    var n = 0
+    loop {
+      break if !(i < r_globals[defs::G_FNAMEL])
+      if i64(r_text[i]) == 47 {
+        n = i + 1
+      }
+      i = i + 1
+    }
+    i = 0
+    loop {
+      break if !(i < n)
+      base::path_add(r_path, r_mod, i64(r_text[i]))
+      i = i + 1
+    }
+    return 0
+  }
+  i = d - 1
+  loop {
+    break if i64(r_path[i]) == 0
+    base::path_add(r_path, r_mod, i64(r_path[i]))
+    i = i + 1
+  }
+  base::path_add(r_path, r_mod, 47)
+  return 0
+}
+
+fn mod_try(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_path: arena u8, r_mod: arena i64, t: i64, d: i64, x: i64, xl: i64) -> i64 {
+  path_dir(r_globals, r_text, r_path, r_mod, d)
+  var i = base::mod_s(r_src, r_toks, r_mod, t)
+  let e = base::mod_e(r_src, r_toks, r_mod, t)
+  loop {
+    break if !(i < e)
+    let c = i64(r_src[i])
+    if c == 46 {
+      base::path_add(r_path, r_mod, 47)
+    } else {
+      base::path_add(r_path, r_mod, c)
+    }
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < xl)
+    base::path_add(r_path, r_mod, i64(d0[x + i]))
+    i = i + 1
+  }
+  let z = defs::PTH_B + 0
+  let l = r_mod[defs::M_PL] - defs::PTH_B
+  let f = 0 + 0
+  let m = 0 + 0
+  let at = 0 - 100
+  return sys_open_at(at, r_path, z, l, f, m)
+}
+
+fn mod_seek(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_path: arena u8, r_mod: arena i64, t: i64, u: i64, x: i64, xl: i64) -> i64 {
+  var fd = -1
+  if r_mod[defs::M_SELF] == 0 {
+    fd = mod_try(r_src, r_globals, r_toks, r_text, r_path, r_mod, t, 0, x, xl)
+  }
+  var d = 0
+  loop {
+    break if 0 <= fd || !(d < r_mod[M_LIBN])
+    fd = mod_try(r_src, r_globals, r_toks, r_text, r_path, r_mod, t, d + 1, x, xl)
+    r_mod[defs::MOD_U + 16 * u + defs::MU_DIR] = d + 1
+    loop {
+      break if i64(r_path[d]) == 0
+      d = d + 1
+    }
+    d = d + 1
+  }
+  return fd
+}
+
+fn mod_open(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64, u: i64) -> i64 {
+  let fd = mod_seek(r_src, r_globals, r_toks, r_text, r_path, r_mod, t, u, "K_MOD_EXT.off", "K_MOD_EXT.len")
+  if fd < 0 {
+    if 0 <= mod_seek(r_src, r_globals, r_toks, r_text, r_path, r_mod, t, u, "K_MOD_XOLD.off", "K_MOD_XOLD.len") {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_MOD_OLD.off", "K_MOD_OLD.len")
+    }
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_MOD_MISS.off", "K_MOD_MISS.len")
+  }
+  return fd
+}
+
+fn mod_addlib(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, l: i64) -> i64 {
+  var i = 6
+  var n = r_mod[M_LIBN]
+  if l < 7 || defs::PTH_B < n + l {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_MOD_LIBE.off", "K_MOD_LIBE.len")
+  }
+  loop {
+    break if !(i < l)
+    r_path[n] = r_text[4096 + i]
+    n = n + 1
+    i = i + 1
+  }
+  r_path[n] = u8(0)
+  r_mod[M_LIBN] = n + 1
+  return 0
+}
+
+fn mod_isroot(r_src: arena u8, s: i64, e: i64) -> i64 {
+  var i = 0
+  if e - s != "K_MOD_ROOT.len" {
+    return 0
+  }
+  loop {
+    break if !(i < e - s)
+    if i64(r_src[s + i]) != i64(d0["K_MOD_ROOT.off" + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn mod_unit(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  var u = 1
+  loop {
+    break if !(u < r_mod[defs::M_NU])
+    let p = r_mod[defs::MOD_U + 16 * u + defs::MU_TOK]
+    if r_mod[defs::MOD_U + 16 * u + defs::MU_KIND] < defs::UK_PROGRAM && parse1::mod_eq(r_src, base::mod_s(r_src, r_toks, r_mod, p), base::mod_e(r_src, r_toks, r_mod, p), base::mod_s(r_src, r_toks, r_mod, t), base::mod_e(r_src, r_toks, r_mod, t)) == 1 {
+      return u
+    }
+    u = u + 1
+  }
+  return -1
+}
+
+# Parts of a module (doc/design/module-state.md section 13, D-N42 to D-N46). `part DIRECTORY.FILE` at the top level of a
+# module names a file found as a module file is; its text is read after the module's own, in the order of the `part`
+# lines, and its tokens join the module's (the EOF between them is dropped), so its items are items of the module. Only
+# the place of a token names the part (unit MOD_UMAX - 1 - k, kind 0), so that errors and the `# FILE:LINE` comments name
+# the part file. A part holds only fn, const, record, struct, enum, trait and impl. A program and a package have no parts.
+fn part_is(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if base::mod_kind(r_toks, t) != defs::T_IDENT || base::mod_kind(r_toks, t + 1) != defs::T_IDENT {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, "K_PART.off", "K_PART.len")
+}
+
+# part_find(t): k when part k has the name of token t, else -1
+fn part_find(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < r_mod[defs::M_PARTN])
+    let o = r_mod[defs::MOD_U + 16 * (defs::MOD_UMAX - 1 - k) + defs::MU_TOK]
+    if parse1::mod_eq(r_src, base::mod_s(r_src, r_toks, r_mod, o), base::mod_e(r_src, r_toks, r_mod, o), base::mod_s(r_src, r_toks, r_mod, t), base::mod_e(r_src, r_toks, r_mod, t)) == 1 {
+      return k
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# part_mod(u, t0): the parts that the text of unit u (tokens t0 to the EOF) names, read after it
+fn part_mod(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, u: i64, t0: i64) -> i64 {
+  let end = r_globals[defs::G_NT] - 1
+  let n0 = r_mod[defs::M_PARTN]
+  var t = t0 + 0
+  loop {
+    break if !(t < end)
+    let k = base::mod_kind(r_toks, t)
+    if k == defs::T_LBRACE || k == defs::T_LPAREN || k == defs::T_LBRACK {
+      t = mod_close(r_toks, t, end)
+      continue
+    }
+    if part_is(r_src, r_toks, t) == 1 {
+      let nt = t + 1
+      let s = base::mod_s(r_src, r_toks, r_mod, nt)
+      let e = base::mod_e(r_src, r_toks, r_mod, nt)
+      let d = base::dot_at(r_src, s, e)
+      let line = (r_toks[(nt << 2) + defs::TK_POS] >> 20) & 16777215
+      if d < 0 || 0 <= base::dot_at(r_src, d + 1, e) || 0 <= gen2::colcol_at(r_src, s, e) || ((r_toks[((nt + 1) << 2) + defs::TK_POS] >> 20) & 16777215) == line {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_PART_NAME.off", "K_PART_NAME.len")
+      }
+      let o = part_find(r_src, r_toks, r_mod, nt)
+      if n0 <= o {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_PART_TWICE.off", "K_PART_TWICE.len")
+      }
+      if 0 <= o || 0 <= mod_unit(r_src, r_toks, r_mod, nt) {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_PART_USED.off", "K_PART_USED.len")
+      }
+      if !(r_mod[defs::M_NU] < defs::MOD_UMAX - 1 - r_mod[defs::M_PARTN]) {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, nt, "K_PART_MANY.off", "K_PART_MANY.len")
+      }
+      let pu = defs::MOD_U + 16 * (defs::MOD_UMAX - 1 - r_mod[defs::M_PARTN])
+      r_mod[pu + defs::MU_TOK] = nt
+      r_mod[pu + defs::MU_KIND] = 0
+      r_mod[defs::M_PARTN] = r_mod[defs::M_PARTN] + 1
+      t = t + 2
+      continue
+    }
+    t = t + 1
+  }
+  var j = n0 + 0
+  loop {
+    break if !(j < r_mod[defs::M_PARTN])
+    part_read(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, defs::MOD_UMAX - 1 - j, u)
+    j = j + 1
+  }
+  return 0
+}
+
+# part_read(p, u): the tokens of part p of unit u, after the tokens read so far (the EOF before them is dropped)
+fn part_read(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64, u: i64) -> i64 {
+  let t = r_mod[defs::MOD_U + 16 * p + defs::MU_TOK]
+  let fd = mod_seek(r_src, r_globals, r_toks, r_text, r_path, r_mod, t, p, "K_MOD_EXT.off", "K_MOD_EXT.len")
+  if fd < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PART_MISS.off", "K_PART_MISS.len")
+  }
+  if r_mod[defs::MOD_U + 16 * p + defs::MU_DIR] == 0 && 0 <= pk_pathdep(r_src, r_toks, r_mod, base::mod_s(r_src, r_toks, r_mod, t), base::dot_at(r_src, base::mod_s(r_src, r_toks, r_mod, t), base::mod_e(r_src, r_toks, r_mod, t))) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PK_INDIR.off", "K_PK_INDIR.len")
+  }
+  let s0 = r_mod[defs::M_END]
+  if read_src(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, fd) < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PART_MISS.off", "K_PART_MISS.len")
+  }
+  sys_close(fd)
+  r_globals[defs::G_NT] = r_globals[defs::G_NT] - 1
+  let t0 = r_globals[defs::G_NT]
+  r_mod[defs::M_CUR] = p
+  base::lex(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s0, r_mod[defs::M_END])
+  tst::pass(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t0)
+  r_mod[defs::M_CUR] = u
+  part_check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t0, r_globals[defs::G_NT] - 1)
+  return 0
+}
+
+# part_check(t0, end): a part holds only fn, const, record, struct, enum, trait and impl (D-N43)
+fn part_check(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t0: i64, end: i64) -> i64 {
+  var t = t0 + 0
+  loop {
+    break if !(t < end)
+    let k = base::mod_kind(r_toks, t)
+    if k == defs::T_LBRACE || k == defs::T_LPAREN || k == defs::T_LBRACK {
+      t = mod_close(r_toks, t, end)
+      continue
+    }
+    if k == defs::T_IDENT {
+      let w = mod_word(r_src, r_toks, r_mod, t)
+      var bad = i64(w == defs::MW_REGION || w == defs::MW_USE || w == defs::MW_CERT || w == defs::MW_LINK || w == defs::MW_HEAD || w == MW_OTHER)
+      if base::tkeq(r_src, r_toks, t, "K_S125.off", "K_S125.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S126.off", "K_S126.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S127.off", "K_S127.len") == 1 || part_is(r_src, r_toks, t) == 1 {
+        bad = 1
+      }
+      if bad == 1 {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PART_BAD.off", "K_PART_BAD.len")
+      }
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# mod_task(t): 1 for the word `worker` or `coro` before `fn`
+fn mod_task(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if base::mod_kind(r_toks, t) != defs::T_IDENT || base::mod_kind(r_toks, t + 1) != defs::T_IDENT || base::tkeq(r_src, r_toks, t + 1, "K_S113.off", "K_S113.len") == 0 {
+    return 0
+  }
+  return i64(base::tkeq(r_src, r_toks, t, "K_S119.off", "K_S119.len") == 1 || base::tkeq(r_src, r_toks, t, "K_S648.off", "K_S648.len") == 1)
+}
+
+# mod_private(t): 1 when the function whose first word (`fn`, `pure`, `spec`, `worker` or `coro`) is t has `private` before it
+# (chore plan M4). After `=` or an operator the word is a value, `const a = private`.
+fn mod_private(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if base::mod_kind(r_toks, t - 1) != defs::T_IDENT {
+    return 0
+  }
+  if base::tkeq(r_src, r_toks, t - 1, "K_PURE.off", "K_PURE.len") == 1 || mod_isspec(r_src, r_toks, t - 1) == 1 {
+    return mod_private(r_src, r_toks, t - 1)
+  }
+  if base::tkeq(r_src, r_toks, t - 1, "K_PRIVATE.off", "K_PRIVATE.len") == 0 {
+    return 0
+  }
+  let k = base::mod_kind(r_toks, t - 2)
+  return i64(k == defs::T_EOF || k == defs::T_IDENT || k == defs::T_INT || k == defs::T_STR || k == defs::T_RBRACE || k == defs::T_RPAREN || k == defs::T_RBRACK || k == defs::T_GT)
+}
+
+fn mod_fnword(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  var i = t
+  if base::mod_kind(r_toks, i) == defs::T_IDENT && base::mod_kind(r_toks, i + 1) == defs::T_IDENT && base::tkeq(r_src, r_toks, i, "K_PRIVATE.off", "K_PRIVATE.len") == 1 {
+    i = i + 1
+  }
+  i = i + mod_task(r_src, r_toks, i)
+  if mod_isspec(r_src, r_toks, i) == 1 {
+    i = i + 1
+  }
+  if base::mod_kind(r_toks, i) == defs::T_IDENT && base::tkeq(r_src, r_toks, i, "K_PURE.off", "K_PURE.len") == 1 {
+    i = i + 1
+  }
+  if base::mod_kind(r_toks, i) == defs::T_IDENT {
+    if mod_word(r_src, r_toks, r_mod, i) == defs::MW_FN {
+      return i
+    }
+  }
+  return -1
+}
+
+fn pk_extern(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if base::mod_kind(r_toks, t) != defs::T_IDENT || base::mod_kind(r_toks, t + 1) != defs::T_STR {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, "K_S131.off", "K_S131.len")
+}
+
+fn pk_text(r_src: arena u8, s: i64, off: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    if i64(r_src[s + i]) != i64(d0[off + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn pk_unit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, kind: i64, d: i64, tok: i64) -> i64 {
+  let u = r_mod[defs::M_NU]
+  if !(u < defs::MOD_UMAX - r_mod[defs::M_PARTN]) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_PK_BIG.off", "K_PK_BIG.len")
+  }
+  let ub = defs::MOD_U + 16 * u
+  r_mod[defs::M_NU] = u + 1
+  r_mod[ub + defs::MU_KIND] = kind
+  r_mod[ub + defs::MU_DEP] = d
+  return u
+}
+
+# pk_lstat(s, e): the mode of the file named by r_path[s..e], without following a symbolic link at its end
+# (AT_SYMLINK_NOFOLLOW), or a negative error. C4 of the review of 9e8c2df8: a rux.toml that open does not find
+# but that exists is a link to no file, and is refused, not taken as no manifest.
+fn pk_lstat(r_path: arena u8, r_mod: arena i64, s: i64, e: i64) -> i64 {
+  let at = 0 - 100
+  let f = 256 + 0
+  let r = sys_stat(at, r_path, s, e - s, f, r_mod, M_STAT)
+  if r < 0 {
+    return r
+  }
+  return r_mod[M_STAT + 1]
+}
+
+# pk_islink(from): 1 when a part of the path in r_path after position from, or the whole path, is a symbolic
+# link. C3 of the review of 9e8c2df8: the path of a package is checked as text, and a link could lead out of the
+# folder of rux.toml, so no part of it and no file read in it may be a link (the target of a link is not read).
+fn pk_islink(r_path: arena u8, r_mod: arena i64, from: i64) -> i64 {
+  var i = from + 0
+  let e = r_mod[defs::M_PL]
+  loop {
+    break if !(i <= e)
+    if i == e || i64(r_path[i]) == 47 {
+      if from < i {
+        let m = pk_lstat(r_path, r_mod, defs::PTH_B, i)
+        if 0 <= m && (m & 61440) == 40960 {
+          return 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn pk_open(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, u: i64) -> i64 {
+  path_dir(r_globals, r_text, r_path, r_mod, 0)
+  let from = r_mod[defs::M_PL]
+  base::pk_file(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, u, 1)
+  if r_mod[defs::MOD_U + 16 * u + defs::MU_KIND] != defs::UK_PROGRAM && pk_islink(r_path, r_mod, from) == 1 {
+    return -40
+  }
+  let z = defs::PTH_B + 0
+  let l = r_mod[defs::M_PL] - defs::PTH_B
+  let f = 0 + 0
+  let m = 0 + 0
+  let at = 0 - 100
+  return sys_open_at(at, r_path, z, l, f, m)
+}
+
+fn pk_lex(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, u: i64, fd: i64) -> i64 {
+  let s0 = r_mod[defs::M_END]
+  if read_src(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, fd) < 0 {
+    return -1
+  }
+  sys_close(fd)
+  r_mod[defs::M_CUR] = u
+  r_mod[defs::MOD_U + 16 * u + defs::MU_F0] = r_globals[defs::G_NT]
+  base::lex(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s0, r_mod[defs::M_END])
+  tst::pass(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_mod[defs::MOD_U + 16 * u + defs::MU_F0])
+  r_mod[defs::MOD_U + 16 * u + defs::MU_F1] = r_globals[defs::G_NT] - 1
+  r_mod[defs::M_CUR] = 0
+  return 0
+}
+
+fn pk_item(r_toks: arena i64, v: i64, i: i64) -> i64 {
+  let t = v + 1 + 2 * i
+  if base::mod_kind(r_toks, t) != defs::T_STR || base::mod_kind(r_toks, t - 1) == defs::T_RBRACK {
+    return -1
+  }
+  return t
+}
+
+fn pk_rootperm(r_src: arena u8, r_toks: arena i64, r_mod: arena i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_mod[defs::M_TN])
+    if r_mod[defs::PK_T + 4 * i + 1] == defs::PT_PERM && base::pk_ne(r_src, r_toks, r_mod, i) - base::pk_ns(r_src, r_toks, r_mod, i) == "K_PK_ROOT.len" {
+      if pk_text(r_src, base::pk_ns(r_src, r_toks, r_mod, i), "K_PK_ROOT.off", "K_PK_ROOT.len") == 1 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn pk_dep(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, s: i64, e: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_mod[defs::M_TN])
+    if r_mod[defs::PK_T + 4 * i + 1] == defs::PT_DEP {
+      if parse1::mod_eq(r_src, base::pk_ns(r_src, r_toks, r_mod, i), base::pk_ne(r_src, r_toks, r_mod, i), s, e) == 1 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# C1 of the review of 9e8c2df8: a module file DIR/FILE.rux found in the folder of the program lies
+# in the folder of a dependency when the path of that dependency is DIR (a path has no `.`, `..` or
+# empty part, and DIR is one name). Such a file is part of the package, so no unit may use it as a module,
+# the package itself included.
+fn pk_pathdep(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, s: i64, e: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_mod[defs::M_TN])
+    if r_mod[defs::PK_T + 4 * i + 1] == defs::PT_DEP {
+      let p = base::pk_find(r_mod, i, defs::PI_PATH)
+      if 0 <= p && parse1::mod_eq(r_src, base::pk_s(r_src, r_toks, r_mod, p), base::pk_e(r_src, r_toks, r_mod, p), s, e) == 1 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+fn pk_new(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64) -> i64 {
+  let d = pk_dep(r_src, r_toks, r_mod, base::mod_s(r_src, r_toks, r_mod, t), base::mod_e(r_src, r_toks, r_mod, t))
+  if d < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PK_NODEP.off", "K_PK_NODEP.len")
+  }
+  let u = pk_unit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, defs::UK_PACKAGE, d, t)
+  r_mod[defs::MOD_U + 16 * u + defs::MU_TOK] = t
+  let fd = pk_open(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, u)
+  if fd == -40 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PK_LINK.off", "K_PK_LINK.len")
+  }
+  if fd < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PK_NOSRC.off", "K_PK_NOSRC.len")
+  }
+  if pk_lex(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, u, fd) < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PK_NOSRC.off", "K_PK_NOSRC.len")
+  }
+  r_mod[defs::MOD_U + 16 * u + defs::MU_T0] = r_mod[defs::MOD_U + 16 * u + defs::MU_F0]
+  r_mod[defs::MOD_U + 16 * u + defs::MU_T1] = r_mod[defs::MOD_U + 16 * u + defs::MU_F1]
+  return u
+}
+
+fn pk_has(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, v: i64, t: i64) -> i64 {
+  var i = 0
+  if v < 0 {
+    return 0
+  }
+  loop {
+    let c = pk_item(r_toks, v, i)
+    break if c < 0
+    if parse4::pk_same(r_src, r_toks, r_mod, c, t) == 1 {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn pk_library(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, u: i64, t: i64) -> i64 {
+  if u == 0 {
+    if pk_has(r_src, r_toks, r_mod, base::pk_find(r_mod, pk_rootperm(r_src, r_toks, r_mod), defs::PI_FFI), t) == 0 {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PK_LIBR.off", "K_PK_LIBR.len")
+    }
+    return 0
+  }
+  let top = r_mod[defs::PK_T + 4 * r_mod[defs::MOD_U + 16 * u + defs::MU_DEP] + 3]
+  if pk_has(r_src, r_toks, r_mod, base::pk_find(r_mod, top, defs::PI_EXTERNS), t) == 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_PK_LIBX.off", "K_PK_LIBX.len")
+  }
+  return 0
+}

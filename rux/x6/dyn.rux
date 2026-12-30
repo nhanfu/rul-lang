@@ -1,0 +1,1485 @@
+# rux/x6/dyn.rux: the shared library (ET_DYN, RLFX v1) of the x86_64 backend.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.ocom
+use x6.colf
+use x6.colkern
+use x6.gen
+use x6.pe
+use x6.rt
+
+const G_SHEPI = 58
+const G_SHINIT = 59
+# RT_TSLOT: the task table slot of this thread (rt_task_spawn), 0 in the thread that is not a task
+const RT_TSLOT = 2440
+# RT_UNB: the slots bound to a caller's buffer during a call of a --shared export (sh_bind, rt_unbind): 3 tag bytes, then
+# at +8 three records of 32 bytes; ends at 2560, where the epoll buffer of sys.S starts
+const RT_UNB = 2456
+# per-thread words of a --shared library (rt/sys.S SHT_*): the saved rbp of the export wrapper (for traps), the top of
+# the thread's Rul stack, the size of its channel block
+const RT_SHLAND = 3840
+const RT_SHSTK = 3848
+const RT_SHCHSZ = 3880
+const RTE_UNBIND = 7527
+const RTE_SH_LINK = 8052
+const RTE_SH_RECLAIM = 7729
+# shared object: data slots at file offsets, code starts at SH_HDRSZ. SH_LOCK: the lock word of the list of
+# per-thread blocks (rt_sh_reclaim, rt_sh_link), SH_LOCK + 8 its head. SH_TPOFF: the offset from the thread pointer of
+# the TLS word that holds this thread's runtime block, written by the loader (R_X86_64_TPOFF64). SH_TLS: the PT_TLS
+# segment (8 bytes, no file image).
+const SH_LOCK = 288
+const SH_TPOFF = 304
+const SH_TLS = 312
+
+data d0 {
+K_ARG_SH = "--shared"
+K_ARG_REP = "--report"
+K_ARG_PR = "--checks"
+K_ARG_USE = "ERR unsupported argument (usage: x64 [--shared] [--report] [--checks])"
+}
+
+# sh_unbind(): rt_unbind, with rax kept (the result or the trap code)
+fn sh_unbind(r_out: arena u8, r_globals: arena i64) -> i64 {
+  base::e1(r_out, r_globals, "0x50")
+  gen::rtcall(r_out, r_globals, "RTE_UNBIND")
+  base::e1(r_out, r_globals, "0x58")
+  return 0
+}
+
+# sh_trap(): the target of every trap of a library, eax = trap code. In the thread that called the export: the export
+# gives back the buffers of the library and returns the code as its status (falls into the shared epilogue, which must
+# follow). In a task: the process ends with
+# the line `trap NN: ...` on stderr and the code, as in an executable; the export's frame belongs to another thread. A
+# trap that becomes a status writes nothing: stderr belongs to the host. r15 = 0 while sh_init has no block yet:
+# the trap is then in sh_init itself, and rbp is still the wrapper's frame.
+fn sh_trap(r_out: arena u8, r_globals: arena i64) -> i64 {
+  r_globals[defs::G_SHTRAP] = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x4D85FF", 3)
+  let j0 = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x4983BF", 3)
+  base::e4(r_out, r_globals, "RT_TSLOT")
+  base::e1(r_out, r_globals, 0)
+  let j1 = base::jcc(r_out, r_globals, "0x84")
+  base::eh(r_out, r_globals, "0x89C7", 2)
+  base::trap_stub(r_out, r_globals)
+  base::patch_here(r_out, r_globals, j1)
+  base::ldg(r_out, r_globals, 5, "RT_SHLAND")
+  base::eh(r_out, r_globals, "0x488D65D8", 4)
+  sh_unbind(r_out, r_globals)
+  base::patch_here(r_out, r_globals, j0)
+  base::eh(r_out, r_globals, "0x488D65D8", 4)
+  base::eh(r_out, r_globals, "0x31D2", 2)
+  return 0
+}
+
+# shared epilogue: pop r15, r14, r13, r12, rbx, rbp; ret (rsp must be rbp-40 on entry)
+fn sh_epi(r_out: arena u8, r_globals: arena i64) -> i64 {
+  r_globals[G_SHEPI] = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x415F415E415D415C", 8)
+  base::eh(r_out, r_globals, "0x5B5DC3", 3)
+  return 0
+}
+
+# sh_rip(slot, extra): rel32 to the data slot at file offset `slot`; the instruction ends `extra`
+# bytes after the rel32
+fn sh_rip(r_out: arena u8, r_globals: arena i64, slot: i64, extra: i64) -> i64 {
+  base::e4(r_out, r_globals, slot - ((base::pos(r_globals) + 4) + extra))
+  return 0
+}
+
+# sh_mrbp(op, reg, disp): <rex> op modrm(10 reg 101) disp32, i.e. a 64-bit access to [rbp+disp]
+fn sh_mrbp(r_out: arena u8, r_globals: arena i64, op: i64, reg: i64, disp: i64) -> i64 {
+  base::e1(r_out, r_globals, ((reg >> 3) * 4) + "0x48")
+  base::e1(r_out, r_globals, op)
+  base::e1(r_out, r_globals, ((reg & 7) << 3) | "0x85")
+  base::e4(r_out, r_globals, disp)
+  return 0
+}
+
+# sh_xmm(j, disp): movsd [rbp+disp], xmm<j>
+fn sh_xmm(r_out: arena u8, r_globals: arena i64, j: i64, disp: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xF20F11", 3)
+  base::e1(r_out, r_globals, (j << 3) | "0x85")
+  base::e4(r_out, r_globals, disp)
+  return 0
+}
+
+# sh_jmp_epi(): jmp rel32 to the shared epilogue
+fn sh_jmp_epi(r_out: arena u8, r_globals: arena i64) -> i64 {
+  base::e1(r_out, r_globals, "0xE9")
+  let n = base::pos(r_globals) + 4
+  base::e4(r_out, r_globals, r_globals[G_SHEPI] - n)
+  return 0
+}
+
+# sh_init(): once per thread, on its first call (its TLS word is 0): the thread's runtime block (rt_init), Rul stack
+# (MAP_NORESERVE), regions and constant base, all private to the thread until the block is linked. Then, under the lock
+# of the library, the blocks of ended threads are unmapped (rt_sh_reclaim) and this one is linked (rt_sh_link, which
+# releases the lock); the lock is never held while code that can trap runs. Last, the TLS word gets the block. Returns
+# with r15 = the block.
+fn sh_init(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_12: arena i64) -> i64 {
+  r_globals[G_SHINIT] = base::pos(r_globals)
+  base::eh(r_out, r_globals, "0x4531FF", 3)
+  rt::mmap(r_out, r_globals, r_12, defs::RT_SIZE, "0x22")
+  base::eh(r_out, r_globals, "0x4989C7", 3)
+  base::stg(r_out, r_globals, 5, "RT_SHLAND")
+  pe::rt_init(r_image, r_out, r_globals, r_12)
+  let chtot = gen::chan_off(r_image, r_globals, -1)
+  if 0 < chtot {
+    base::movi(r_out, r_globals, defs::RAX, (chtot + 4095) & (-4096))
+    base::stg(r_out, r_globals, defs::RAX, "RT_SHCHSZ")
+  }
+  rt::mmap(r_out, r_globals, r_12, "0x4000000", "0x4022")
+  base::eh(r_out, r_globals, "0x4881C0", 3)
+  base::e4(r_out, r_globals, "0x4000000")
+  base::stg(r_out, r_globals, defs::RAX, "RT_SHSTK")
+  sh_regs(r_out, r_globals, r_regdecl, r_12)
+  base::eh(r_out, r_globals, "0x488D05", 3)
+  r_globals[defs::G_LEAPOS] = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_CDBASE)
+  base::eh(r_out, r_globals, "0x488D3D", 3)
+  sh_rip(r_out, r_globals, "SH_LOCK", 0)
+  gen::rtcall(r_out, r_globals, "RTE_SH_RECLAIM")
+  base::eh(r_out, r_globals, "0x488D3D", 3)
+  sh_rip(r_out, r_globals, "SH_LOCK", 0)
+  gen::rtcall(r_out, r_globals, "RTE_SH_LINK")
+  base::eh(r_out, r_globals, "0x488B05", 3)
+  sh_rip(r_out, r_globals, "SH_TPOFF", 0)
+  base::eh(r_out, r_globals, "0x644C8938", 4)
+  base::e1(r_out, r_globals, "0xC3")
+  return 0
+}
+
+# sh_regs(): the region descriptors of the declared regions, as the start-up of the executable writes
+# them (base: a fresh mapping; len: min; max; element size). Runs in sh_init with r15 = runtime block.
+# A buffer parameter of an export replaces its base, len and capacity on each call (sh_bind).
+fn sh_regs(r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_12: arena i64) -> i64 {
+  var s = 0
+  var sz = 0
+  loop {
+    break if s == 64
+    if base::rd(r_regdecl, s, 0) == 1 {
+      let es = base::res(r_regdecl, s)
+      let mx = base::rd(r_regdecl, s, 4)
+      let mn = base::rd(r_regdecl, s, 3)
+      sz = ((mx * es) + 4095) & (-4096)
+      if sz == 0 {
+        sz = 4096
+      }
+      rt::mmap(r_out, r_globals, r_12, sz, "0x4022")
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(s, 0))
+      base::movi(r_out, r_globals, defs::RAX, mn)
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(s, 1))
+      base::movi(r_out, r_globals, defs::RAX, mx)
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(s, 2))
+      base::movi(r_out, r_globals, defs::RAX, es)
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(s, 3))
+    }
+    s = s + 1
+  }
+  return 0
+}
+
+# sh_cdisp(rec, j): frame displacement of the C argument of parameter j of the export record at rec.
+# Integer arguments are the six registers saved at [rbp-160] (8 bytes each), float arguments the xmm
+# registers saved at [rbp-112]. A buffer parameter (kind 2 buf_ro, 3 buf_mut) takes two integer
+# registers: the pointer at the returned displacement and the byte length 8 bytes above it.
+fn sh_cdisp(r_image: arena u8, rec: i64, j: i64) -> i64 {
+  var i = 0
+  var ii = 0
+  var fi = 0
+  var d = 0
+  loop {
+    break if i == j
+    let ki = base::in8(r_image, rec + (4 + i))
+    if (ki == 2) || (ki == 3) {
+      ii = ii + 2
+    } else {
+      if ki == 1 {
+        fi = fi + 1
+      } else {
+        ii = ii + 1
+      }
+    }
+    i = i + 1
+  }
+  let kj = base::in8(r_image, rec + (4 + j))
+  if kj == 1 {
+    d = (fi * 8) - 112
+  } else {
+    d = (ii * 8) - 160
+  }
+  return d
+}
+
+# sh_fail(code): the export returns status `code` (< 0) at once, without running a node. The
+# shared epilogue is entered with rsp = rbp-40 and the result in rax:rdx (reserved and bits 0).
+fn sh_fail(r_out: arena u8, r_globals: arena i64, code: i64) -> i64 {
+  base::e1(r_out, r_globals, "0xB8")
+  base::e4(r_out, r_globals, code)
+  base::eh(r_out, r_globals, "0x31D2", 2)
+  base::eh(r_out, r_globals, "0x488D65D8", 4)
+  sh_jmp_epi(r_out, r_globals)
+  return 0
+}
+
+# sh_checks(rec, ca): the C-ABI checks of the buffer parameters, before any node runs (RFC 5d):
+# -1 a null pointer with a non-zero length (and -3 a buf_mut of more than 8 MiB, whose copy is on the Rul stack); -2 a pointer or length that is not a multiple of the
+# element size; -3 an element count outside the declared min..max of the region; -4 two buffers
+# whose address ranges overlap (or whose end wraps around). Also refuses (shape 55) an export whose
+# integer arguments do not fit the six integer registers.
+fn sh_checks(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_err: arena u8, rec: i64, ca: i64) -> i64 {
+  var j = 0
+  var ni = 0
+  var k2 = 0
+  var pa = 0
+  var pb = 0
+  var pd = 0
+  var ld = 0
+  var slot = 0
+  var es = 0
+  var mn = 0
+  var mx = 0
+  loop {
+    break if j == ca
+    let kj = base::in8(r_image, rec + (4 + j))
+    if kj != 1 {
+      ni = ni + 1
+    }
+    if 1 < kj {
+      ni = ni + 1
+    }
+    j = j + 1
+  }
+  if 6 < ni {
+    base::bad_shape(r_globals, r_err, 55)
+  }
+  j = 0
+  loop {
+    break if j == ca
+    let kj = base::in8(r_image, rec + (4 + j))
+    if 1 < kj {
+      pd = sh_cdisp(r_image, rec, j)
+      ld = pd + 8
+      slot = base::in8(r_image, rec + (10 + j))
+      es = base::res(r_regdecl, slot)
+      mn = base::rd(r_regdecl, slot, 3)
+      mx = base::rd(r_regdecl, slot, 4)
+      # -1: a null pointer with bytes
+      sh_mrbp(r_out, r_globals, "0x8B", defs::RCX, pd)
+      sh_mrbp(r_out, r_globals, "0x8B", defs::RAX, ld)
+      base::eh(r_out, r_globals, "0x4885C9", 3)
+      let pnz = base::jcc(r_out, r_globals, "0x85")
+      base::eh(r_out, r_globals, "0x4885C0", 3)
+      let pz = base::jcc(r_out, r_globals, "0x84")
+      sh_fail(r_out, r_globals, -1)
+      base::patch_here(r_out, r_globals, pnz)
+      base::patch_here(r_out, r_globals, pz)
+      # -2: alignment of the pointer and the length (8-byte elements)
+      if es == 8 {
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RDX, pd)
+        sh_mrbp(r_out, r_globals, "0x0B", defs::RDX, ld)
+        base::eh(r_out, r_globals, "0x4883E207", 4)
+        let aok = base::jcc(r_out, r_globals, "0x84")
+        sh_fail(r_out, r_globals, -2)
+        base::patch_here(r_out, r_globals, aok)
+      }
+      # -3: the element count within min..max
+      sh_mrbp(r_out, r_globals, "0x8B", defs::RAX, ld)
+      if es == 8 {
+        base::eh(r_out, r_globals, "0x48C1E803", 4)
+      }
+      if 0 < mn {
+        base::eh(r_out, r_globals, "0x483D", 2)
+        base::e4(r_out, r_globals, mn)
+        let cge = base::jcc(r_out, r_globals, "0x83")
+        sh_fail(r_out, r_globals, -3)
+        base::patch_here(r_out, r_globals, cge)
+      }
+      base::eh(r_out, r_globals, "0x483D", 2)
+      base::e4(r_out, r_globals, mx)
+      let cle = base::jcc(r_out, r_globals, "0x86")
+      sh_fail(r_out, r_globals, -3)
+      base::patch_here(r_out, r_globals, cle)
+      if kj == 3 {
+        # -3: the copy of a buf_mut is on the Rul stack (sh_copy_in): at most 8 MiB, rax = the element count
+        base::eh(r_out, r_globals, "0x483D", 2)
+        base::e4(r_out, r_globals, 8388608 / es)
+        let csz = base::jcc(r_out, r_globals, "0x86")
+        sh_fail(r_out, r_globals, -3)
+        base::patch_here(r_out, r_globals, csz)
+      }
+      # -4: no overlap with an earlier buffer parameter (a + la <= b or b + lb <= a, no wrap)
+      k2 = 0
+      loop {
+        break if k2 == j
+        let kk = base::in8(r_image, rec + (4 + k2))
+        if 1 < kk {
+          pa = sh_cdisp(r_image, rec, k2)
+          let la = pa + 8
+          sh_mrbp(r_out, r_globals, "0x8B", defs::RAX, pa)
+          sh_mrbp(r_out, r_globals, "0x03", defs::RAX, la)
+          let c1 = base::jcc(r_out, r_globals, "0x83")
+          sh_fail(r_out, r_globals, -4)
+          base::patch_here(r_out, r_globals, c1)
+          sh_mrbp(r_out, r_globals, "0x3B", defs::RAX, pd)
+          let ok1 = base::jcc(r_out, r_globals, "0x86")
+          sh_mrbp(r_out, r_globals, "0x8B", defs::RAX, pd)
+          sh_mrbp(r_out, r_globals, "0x03", defs::RAX, ld)
+          let c2 = base::jcc(r_out, r_globals, "0x83")
+          sh_fail(r_out, r_globals, -4)
+          base::patch_here(r_out, r_globals, c2)
+          sh_mrbp(r_out, r_globals, "0x3B", defs::RAX, pa)
+          let ok2 = base::jcc(r_out, r_globals, "0x86")
+          sh_fail(r_out, r_globals, -4)
+          base::patch_here(r_out, r_globals, ok1)
+          base::patch_here(r_out, r_globals, ok2)
+        }
+        k2 = k2 + 1
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# sh_save(slot, n): before the n-th buffer parameter (0..2) takes `slot`, keep the library's own buffer of the slot in the
+# record n of RT_UNB for rt_unbind: base, length, capacity, and the tag 0x80 | slot (0x40: its RT_OWN bit)
+fn sh_save(r_out: arena u8, r_globals: arena i64, slot: i64, n: i64) -> i64 {
+  var f = 0
+  loop {
+    break if f == 3
+    base::ldg(r_out, r_globals, defs::RAX, base::rdisp(slot, f))
+    base::stg(r_out, r_globals, defs::RAX, (("RT_UNB" + 16) + (n * 32)) + (f * 8))
+    f = f + 1
+  }
+  base::eh(r_out, r_globals, "0x41C687", 3)
+  base::e4(r_out, r_globals, "RT_UNB" + n)
+  base::e1(r_out, r_globals, slot | "0x80")
+  gen::own_bit(r_out, r_globals, "0xA7", slot)
+  let j = base::jcc(r_out, r_globals, "0x83")
+  base::eh(r_out, r_globals, "0x41808F", 3)
+  base::e4(r_out, r_globals, "RT_UNB" + n)
+  base::e1(r_out, r_globals, "0x40")
+  base::patch_here(r_out, r_globals, j)
+  return 0
+}
+
+# sh_copy_in(pd): the private copy of a buf_mut buffer (pointer at [rbp+pd], byte length at [rbp+pd+8]) on the Rul
+# stack, rounded to 16; rax = its address. The exported function never holds writable memory of the caller: it works
+# on the copy, which sh_copy_out gives back only when the call returns without a trap. rsp = the Rul stack.
+fn sh_copy_in(r_out: arena u8, r_globals: arena i64, pd: i64) -> i64 {
+  sh_mrbp(r_out, r_globals, "0x8B", defs::RCX, pd + 8)
+  base::eh(r_out, r_globals, "0x4889C8", 3)
+  base::eh(r_out, r_globals, "0x4883C00F", 4)
+  base::eh(r_out, r_globals, "0x4883E0F0", 4)
+  base::eh(r_out, r_globals, "0x4829C4", 3)
+  base::eh(r_out, r_globals, "0x4889E7", 3)
+  sh_mrbp(r_out, r_globals, "0x8B", defs::RSI, pd)
+  base::eh(r_out, r_globals, "0xF3A4", 2)
+  base::eh(r_out, r_globals, "0x4889E0", 3)
+  return 0
+}
+
+# sh_copy_out(rec, ca): each buf_mut copy back to the caller, after the function returned. rax (the result) is kept.
+fn sh_copy_out(r_image: arena u8, r_out: arena u8, r_globals: arena i64, rec: i64, ca: i64) -> i64 {
+  var j = 0
+  var n = 0
+  loop {
+    break if j == ca
+    let kj = base::in8(r_image, rec + (4 + j))
+    if 1 < kj {
+      if kj == 3 {
+        let pd = sh_cdisp(r_image, rec, j)
+        base::ldg(r_out, r_globals, defs::RSI, ("RT_UNB" + 8) + (n * 32))
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RDI, pd)
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RCX, pd + 8)
+        base::eh(r_out, r_globals, "0xF3A4", 2)
+      }
+      n = n + 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# sh_bind(rec, ca): each buffer parameter becomes its region: base = the pointer (buf_ro) or the copy (buf_mut), len and capacity = the
+# element count, so a new or grow past the caller's buffer traps (r15 = the calling thread's runtime block, so the bind
+# and its record in RT_UNB are the thread's own; the checks of sh_checks have passed).
+# The buffer the slot had is kept (sh_save) and given back when the export returns or traps (rt_unbind).
+fn sh_bind(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, rec: i64, ca: i64) -> i64 {
+  var j = 0
+  var pd = 0
+  var slot = 0
+  var es = 0
+  var n = 0
+  loop {
+    break if j == ca
+    let kj = base::in8(r_image, rec + (4 + j))
+    if 1 < kj {
+      pd = sh_cdisp(r_image, rec, j)
+      slot = base::in8(r_image, rec + (10 + j))
+      es = base::res(r_regdecl, slot)
+      sh_save(r_out, r_globals, slot, n)
+      if kj == 3 {
+        sh_copy_in(r_out, r_globals, pd)
+      } else {
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RAX, pd)
+      }
+      base::stg(r_out, r_globals, defs::RAX, ("RT_UNB" + 8) + (n * 32))
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(slot, 0))
+      n = n + 1
+      if 0 < gen::chan_off(r_image, r_globals, -1) {
+        gen::own_bit(r_out, r_globals, "0xB7", slot)
+      }
+      sh_mrbp(r_out, r_globals, "0x8B", defs::RAX, pd + 8)
+      if es == 8 {
+        base::eh(r_out, r_globals, "0x48C1E803", 4)
+      }
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(slot, 1))
+      base::stg(r_out, r_globals, defs::RAX, base::rdisp(slot, 2))
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# sh_args(rec, ca): the scalar parameters, in order, into the Rul argument registers RDI, RSI, RDX, RCX
+# (buffer parameters are not Rul arguments: the body reads them as regions). Scalars beyond four are
+# not passed, as before.
+fn sh_args(r_image: arena u8, r_out: arena u8, r_globals: arena i64, rec: i64, ca: i64) -> i64 {
+  var j = 0
+  var ra = 0
+  var d = 0
+  loop {
+    break if j == ca
+    let kj = base::in8(r_image, rec + (4 + j))
+    if kj < 2 {
+      d = sh_cdisp(r_image, rec, j)
+      if ra == 0 {
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RDI, d)
+      }
+      if ra == 1 {
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RSI, d)
+      }
+      if ra == 2 {
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RDX, d)
+      }
+      if ra == 3 {
+        sh_mrbp(r_out, r_globals, "0x8B", defs::RCX, d)
+      }
+      ra = ra + 1
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# sh_bufs(rec, ca): 1 when the export has a buffer parameter
+fn sh_bufs(r_image: arena u8, rec: i64, ca: i64) -> i64 {
+  var j = 0
+  var any = 0
+  loop {
+    break if j == ca
+    if 1 < base::in8(r_image, rec + (4 + j)) {
+      any = 1
+    }
+    j = j + 1
+  }
+  return any
+}
+
+# sh_wrap(rec): the C entry of the export whose RLFX record is at input offset `rec`
+fn sh_wrap(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_patches: arena i64, r_regdecl: arena i64, r_err: arena u8, rec: i64) -> i64 {
+  var ca
+  var rt
+  var fid = base::in16(r_image, rec)
+  let c2 = rec + 2
+  ca = base::in8(r_image, c2)
+  let c3 = rec + 3
+  rt = base::in8(r_image, c3)
+  base::eh(r_out, r_globals, "0x554889E5", 4)
+  base::e1(r_out, r_globals, "0x53")
+  base::eh(r_out, r_globals, "0x4154415541564157", 8)
+  base::eh(r_out, r_globals, "0x4881EC", 3)
+  base::e4(r_out, r_globals, 160)
+  sh_mrbp(r_out, r_globals, "0x89", defs::RDI, -160)
+  sh_mrbp(r_out, r_globals, "0x89", defs::RSI, -152)
+  sh_mrbp(r_out, r_globals, "0x89", defs::RDX, -144)
+  sh_mrbp(r_out, r_globals, "0x89", defs::RCX, -136)
+  sh_mrbp(r_out, r_globals, "0x89", 8, -128)
+  sh_mrbp(r_out, r_globals, "0x89", 9, -120)
+  sh_xmm(r_out, r_globals, 0, -112)
+  sh_xmm(r_out, r_globals, 1, -104)
+  sh_xmm(r_out, r_globals, 2, -96)
+  sh_xmm(r_out, r_globals, 3, -88)
+  sh_xmm(r_out, r_globals, 4, -80)
+  sh_xmm(r_out, r_globals, 5, -72)
+  sh_xmm(r_out, r_globals, 6, -64)
+  sh_xmm(r_out, r_globals, 7, -56)
+  base::eh(r_out, r_globals, "0x488B05", 3)
+  sh_rip(r_out, r_globals, "SH_TPOFF", 0)
+  base::eh(r_out, r_globals, "0x644C8B38", 4)
+  base::eh(r_out, r_globals, "0x4D85FF", 3)
+  let jne = base::jcc(r_out, r_globals, "0x85")
+  base::e1(r_out, r_globals, "0xE8")
+  let ni = base::pos(r_globals) + 4
+  base::e4(r_out, r_globals, r_globals[G_SHINIT] - ni)
+  base::patch_here(r_out, r_globals, jne)
+  base::stg(r_out, r_globals, 5, "RT_SHLAND")
+  sh_checks(r_image, r_out, r_globals, r_regdecl, r_err, rec, ca)
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_DEPTH)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_CUT)
+  # the optimizing generator counts frames and units in one word, which starts below zero (defs::W_START)
+  if r_globals[ocom::G_CHECKS] == 1 {
+    base::movi(r_out, r_globals, defs::RAX, defs::W_START)
+  }
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_UNITS)
+  base::ldg(r_out, r_globals, 4, "RT_SHSTK")
+  sh_bind(r_image, r_out, r_globals, r_regdecl, rec, ca)
+  sh_args(r_image, r_out, r_globals, rec, ca)
+  base::e1(r_out, r_globals, "0xE8")
+  let p = base::pos(r_globals)
+  base::e4(r_out, r_globals, 0)
+  base::call_add(r_globals, r_patches, p, fid)
+  sh_copy_out(r_image, r_out, r_globals, rec, ca)
+  if sh_bufs(r_image, rec, ca) == 1 {
+    sh_unbind(r_out, r_globals)
+  }
+  if rt == 0 {
+    base::eh(r_out, r_globals, "0x31D2", 2)
+  } else {
+    base::eh(r_out, r_globals, "0x4889C2", 3)
+  }
+  base::eh(r_out, r_globals, "0x31C0", 2)
+  base::eh(r_out, r_globals, "0x488D65D8", 4)
+  sh_jmp_epi(r_out, r_globals)
+  return 0
+}
+
+# sh_emit(): one wrapper per export record; region 10 gets (position, name offset, name length)
+fn sh_emit(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_patches: arena i64, r_regdecl: arena i64, r_err: arena u8, r_12: arena i64) -> i64 {
+  var k
+  var n
+  var rec
+  var slen
+  var need
+  var len
+  n = r_globals[defs::G_SHNEXP]
+  rec = r_globals[defs::G_SHEXO]
+  rec = rec + 12
+  k = 0
+  loop {
+    break if k == n
+    let w = base::pos(r_globals)
+    sh_wrap(r_image, r_out, r_globals, r_patches, r_regdecl, r_err, rec)
+    let r16 = rec + 16
+    slen = base::in16(r_image, r16)
+    let b = k * 3
+    len = len(r_12)
+    need = b + 3
+    if len < need {
+      grow(r_12, need - len)
+    }
+    r_12[b] = w
+    let b1 = b + 1
+    r_12[b1] = rec + 18
+    r_12[b + 2] = slen
+    rec = rec + (slen + 18)
+    k = k + 1
+  }
+  return 0
+}
+
+# col_node(i, mode, rk): evaluate node i for the current element. mode 0 runs in the loop, mode 1
+# after it (only reductions behave differently: accumulate in the loop, fold after it).
+fn col_node(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_regdecl: arena i64, r_err: arena u8, r_12: arena i64, i: i64, mode: i64, rk: i64) -> i64 {
+  var c117_bb
+  var c117_cc
+  var c117_done = 0
+  # pi is function-relative (frame slots); the node table is read at the absolute index pi + G_FSTART
+  let c117_ai = i + r_globals[defs::G_FSTART]
+  let c117_op = base::nop(r_image, r_globals, c117_ai)
+  let c117_a = base::na(r_image, r_globals, c117_ai)
+  let c117_b = base::nb(r_image, r_globals, c117_ai)
+  let c117_isfma = c117_op == opcode::FMA
+  let c117_bl = c117_b & 65535
+  let c117_bh = c117_b >> 16
+  c117_bb = c117_b
+  c117_cc = c117_bh
+  if c117_isfma {
+    c117_bb = c117_bl
+  }
+  let c117_da = base::nd(c117_a)
+  let c117_db = base::nd(c117_bb)
+  let c117_dc = base::nd(c117_cc)
+  let c117_dr = base::nd(i)
+  let c117_m0 = mode == 0
+  let c117_m1 = mode == 1
+  # leaves
+  if c117_op == opcode::CONSTF64 {
+    base::movi(r_out, r_globals, defs::RAX, c117_a | (c117_b << 32))
+    base::stn(r_out, r_globals, defs::RAX, i)
+    c117_done = 1
+  }
+  # binary f64
+  let c117_is_add = c117_op == opcode::ADD
+  let c117_is_sub = c117_op == opcode::SUB
+  let c117_is_mul = c117_op == opcode::MUL
+  let c117_is_div = c117_op == opcode::DIV
+  let c117_is_min = c117_op == opcode::MIN
+  let c117_is_max = c117_op == opcode::MAX
+  if c117_is_add {
+    colf::col_bin(r_out, r_globals, "0x58", i, c117_a, c117_b)
+    c117_done = 1
+  }
+  if c117_is_sub {
+    colf::col_bin(r_out, r_globals, "0x5C", i, c117_a, c117_b)
+    c117_done = 1
+  }
+  if c117_is_mul {
+    colf::col_bin(r_out, r_globals, "0x59", i, c117_a, c117_b)
+    c117_done = 1
+  }
+  if c117_is_div {
+    colf::col_bin(r_out, r_globals, "0x5E", i, c117_a, c117_b)
+    c117_done = 1
+  }
+  if c117_is_min {
+    colf::col_bin(r_out, r_globals, "0x5D", i, c117_a, c117_b)
+    c117_done = 1
+  }
+  if c117_is_max {
+    colf::col_bin(r_out, r_globals, "0x5F", i, c117_a, c117_b)
+    c117_done = 1
+  }
+  # comparisons (mask 0/1)
+  if c117_op == opcode::CMPGT {
+    colf::col_cmpgt(r_out, r_globals, i, c117_a, c117_b)
+    c117_done = 1
+  }
+  if c117_op == opcode::CMPLT {
+    colf::col_cmpgt(r_out, r_globals, i, c117_b, c117_a)
+    c117_done = 1
+  }
+  # selection and mask logic
+  if c117_op == opcode::SELECTZERO {
+    base::ldn(r_out, r_globals, defs::RAX, c117_a)
+    base::eh(r_out, r_globals, "0x48F7D8", 3)
+    base::ldn(r_out, r_globals, defs::RCX, c117_b)
+    base::eh(r_out, r_globals, "0x4821C8", 3)
+    base::stn(r_out, r_globals, defs::RAX, i)
+    c117_done = 1
+  }
+  if c117_op == opcode::MASKAND {
+    base::ldn(r_out, r_globals, defs::RAX, c117_a)
+    base::ldn(r_out, r_globals, defs::RCX, c117_b)
+    base::eh(r_out, r_globals, "0x4821C8", 3)
+    base::stn(r_out, r_globals, defs::RAX, i)
+    c117_done = 1
+  }
+  if c117_op == opcode::MASKOR {
+    base::ldn(r_out, r_globals, defs::RAX, c117_a)
+    base::ldn(r_out, r_globals, defs::RCX, c117_b)
+    base::eh(r_out, r_globals, "0x4809C8", 3)
+    base::stn(r_out, r_globals, defs::RAX, i)
+    c117_done = 1
+  }
+  if c117_op == opcode::MASKNOT {
+    base::ldn(r_out, r_globals, defs::RAX, c117_a)
+    base::eh(r_out, r_globals, "0x4883F001", 4)
+    base::stn(r_out, r_globals, defs::RAX, i)
+    c117_done = 1
+  }
+  # unary f64
+  if c117_op == opcode::ABS {
+    base::ldn(r_out, r_globals, defs::RAX, c117_a)
+    base::eh(r_out, r_globals, "0x480FBAF03F", 5)
+    base::stn(r_out, r_globals, defs::RAX, i)
+    c117_done = 1
+  }
+  if c117_op == opcode::SQRT {
+    colf::sdop(r_out, r_globals, "0x51", 0, c117_da)
+    colf::sdst(r_out, r_globals, 0, c117_dr)
+    c117_done = 1
+  }
+  if c117_op == opcode::FLOOR {
+    colf::col_round(r_out, r_globals, 9, i, c117_a)
+    c117_done = 1
+  }
+  if c117_op == opcode::CEIL {
+    colf::col_round(r_out, r_globals, 10, i, c117_a)
+    c117_done = 1
+  }
+  if c117_op == opcode::FMA {
+    colf::sdld(r_out, r_globals, 0, c117_da)
+    colf::sdld(r_out, r_globals, 1, c117_db)
+    base::eh(r_out, r_globals, "0xC4E2F1A985", 5)
+    base::e4(r_out, r_globals, c117_dc)
+    colf::sdst(r_out, r_globals, 0, c117_dr)
+    c117_done = 1
+  }
+  # reductions: accumulate in the loop (mode 0), fold after it (mode 1)
+  let c117_is_rs = c117_op == opcode::REDSUM
+  let c117_is_rx = c117_op == opcode::REDMAX
+  let c117_is_rn = c117_op == opcode::REDMIN
+  if (c117_is_rs || c117_is_rx) || c117_is_rn {
+    if c117_m0 {
+      if c117_is_rs {
+        colf::col_acc(r_out, r_globals, rk, c117_a, "0x58")
+      }
+      if c117_is_rx {
+        colf::col_acc(r_out, r_globals, rk, c117_a, "0x5F")
+      }
+      if c117_is_rn {
+        colf::col_acc(r_out, r_globals, rk, c117_a, "0x5D")
+      }
+    }
+    if c117_m1 {
+      if c117_is_rs {
+        colf::col_fold(r_out, r_globals, rk, "0x58", i)
+      }
+      if c117_is_rx {
+        colf::col_fold(r_out, r_globals, rk, "0x5F", i)
+      }
+      if c117_is_rn {
+        colf::col_fold(r_out, r_globals, rk, "0x5D", i)
+      }
+    }
+    c117_done = 1
+  }
+  # contract check: NaN or Inf exits with 70, the value passes through
+  if c117_op == opcode::ASSERT {
+    base::ldn(r_out, r_globals, defs::RAX, c117_a)
+    base::movi(r_out, r_globals, defs::RCX, "0x7FF0000000000000")
+    base::eh(r_out, r_globals, "0x4821C8", 3)
+    base::eh(r_out, r_globals, "0x4839C8", 3)
+    base::trap_if(r_out, r_globals, r_12, "0x84", 70)
+    base::ldn(r_out, r_globals, defs::RAX, c117_a)
+    base::stn(r_out, r_globals, defs::RAX, i)
+    c117_done = 1
+  }
+  # RegionColumn: element k of region slot a (f64 bits); RegionColumnStore: value b to element k of slot a
+  if c117_op == opcode::RCOL {
+    let c117_rdb = base::rdisp(c117_a, 0)
+    base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLK)
+    if base::res(r_regdecl, c117_a) == 8 {
+      base::eh(r_out, r_globals, "0x48C1E003", 4)
+      base::r15op(r_out, r_globals, "0x03", 0, c117_rdb)
+      base::eh(r_out, r_globals, "0x488B00", 3)
+    } else {
+      # a mask or u8 column has 1-byte elements: element k is byte k, zero-extended (0 or 1)
+      base::r15op(r_out, r_globals, "0x03", 0, c117_rdb)
+      base::eh(r_out, r_globals, "0x0FB600", 3)
+    }
+    base::stn(r_out, r_globals, defs::RAX, i)
+    c117_done = 1
+  }
+  if c117_op == opcode::RCOLST {
+    let c117_rdb2 = base::rdisp(c117_a & 65535, 0)
+    base::ldn(r_out, r_globals, defs::RCX, c117_b)
+    base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLK)
+    if base::res(r_regdecl, c117_a & 65535) == 8 {
+      base::eh(r_out, r_globals, "0x48C1E003", 4)
+      base::r15op(r_out, r_globals, "0x03", 0, c117_rdb2)
+      base::eh(r_out, r_globals, "0x488908", 3)
+    } else {
+      # a mask column has 1-byte elements
+      base::r15op(r_out, r_globals, "0x03", 0, c117_rdb2)
+      base::eh(r_out, r_globals, "0x8808", 2)
+    }
+    c117_done = 1
+  }
+  if c117_done == 0 {
+    base::unsupported(r_globals, r_err, c117_op, c117_ai)
+  }
+  return 0
+}
+
+# colfn_has(i): 1 when the Func at node `i` has a RegionColumn or RegionColumnStore in its body
+fn colfn_has(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, i: i64) -> i64 {
+  var j
+  var hit = 0
+  let end = base::ft(r_funcs, base::na(r_image, r_globals, i), 1)
+  j = i + 1
+  loop {
+    break if !(j < end)
+    let op = base::nop(r_image, r_globals, j)
+    let is_rc = op == opcode::RCOL
+    if is_rc || (op == opcode::RCOLST) {
+      hit = 1
+    }
+    j = j + 1
+  }
+  return hit
+}
+
+fn colfn_kind(r_image: arena u8, r_globals: arena i64, r_err: arena u8, p0: i64) -> i64 {
+  var kind = 0
+  let op = base::nop(r_image, r_globals, p0)
+  let f64 = base::nelem(r_image, r_globals, p0) == 1
+  let is_cf = op == opcode::CONSTF64
+  let is_rc = op == opcode::RCOL
+  let is_rcs = op == opcode::RCOLST
+  let e2 = (is_cf || is_rc) || is_rcs
+  let is_add = op == opcode::ADD
+  let is_sub = op == opcode::SUB
+  let is_mul = op == opcode::MUL
+  let is_div = op == opcode::DIV
+  let a1 = is_add || is_sub
+  if e2 || ((a1 || (is_mul || is_div)) && f64) {
+    kind = 1
+  }
+  if kind == 1 && colkern::post(r_image, r_globals, p0) == 1 {
+    kind = 0
+  }
+  if op == opcode::REDSUM {
+    kind = 2
+  }
+  let cb0 = op == opcode::REDMAX
+  let cb1 = op == opcode::REDMIN
+  # the ReduceMax and ReduceMin folds are kind 2 like ReduceSum (accumulators start at -inf and +inf);
+  # SelectZero is an element (kind 1): its mask a and value b are per-lane 0/1 and f64 bits
+  if cb0 || cb1 {
+    kind = 2
+  }
+  if op == opcode::SELECTZERO {
+    kind = 1
+  }
+  let cb2 = op == opcode::MIN
+  let cb3 = op == opcode::MAX
+  let cb4 = op == opcode::ABS
+  let cb5 = op == opcode::SQRT
+  let cb6 = op == opcode::FLOOR
+  let cb7 = op == opcode::CEIL
+  let cb8 = op == opcode::FMA
+  let cb9 = op == opcode::ASSERT
+  let cb10 = op == opcode::CMPGT
+  let cb11 = op == opcode::CMPLT
+  let cb12 = op == opcode::SELECTZERO
+  let cb13 = op == opcode::MASKAND
+  let cb14 = op == opcode::MASKOR
+  let cb15 = op == opcode::MASKNOT
+  let cb16 = op == opcode::BLOCK
+  let cb17 = op == opcode::LOOP
+  let cb18 = op == opcode::IF
+  let cb19 = op == opcode::ELSE
+  let cb20 = op == opcode::END
+  let cb21 = op == opcode::BR
+  let cb22 = op == opcode::BRIF
+  let cb23 = op == opcode::CALL
+  let cb24 = op == opcode::CALLARG
+  if cb2 || cb3 || cb4 || cb5 || cb6 || cb7 || cb8 || cb9 || cb10 || cb11 || cb13 || cb14 || cb15 || cb16 || cb17 || cb18 || cb19 || cb20 || cb21 || cb22 || cb23 || cb24 {
+    kind = 3
+    base::unsupported(r_globals, r_err, op, p0)
+  }
+  return kind
+}
+
+# colfn_opok(x, first): 1 when absolute node x is a scalar before `first` or an element value
+fn colfn_opok(r_image: arena u8, r_globals: arena i64, r_err: arena u8, x: i64, first: i64) -> i64 {
+  var r = 0
+  if x < first {
+    r = 1
+  }
+  if 0 < colfn_kind(r_image, r_globals, r_err, x) {
+    r = 1
+  }
+  return r
+}
+
+# colfn_need(x, fs, first): operand x (function-relative, 0xFFFF = none) must pass colfn_opok
+# None (0xFFFF) is no node: it is taken before colfn_opok, which reads the node table at x + fs. Rux && and ||
+# evaluate both sides, so the test cannot sit in the same condition as that read (a RegionColumn with
+# length none read node 65535 and trapped 71 in the checked backend).
+fn colfn_need(r_image: arena u8, r_globals: arena i64, r_err: arena u8, x: i64, fs: i64, first: i64) -> i64 {
+  if x == 65535 {
+    return 0
+  }
+  if colfn_opok(r_image, r_globals, r_err, x + fs, first) != 1 {
+    base::bad_shape(r_globals, r_err, 22)
+  }
+  return 0
+}
+
+# colfn_check(j, fs, first): the operands of element and reduction node j
+fn colfn_check(r_image: arena u8, r_globals: arena i64, r_err: arena u8, j: i64, fs: i64, first: i64) -> i64 {
+  if 0 < colfn_kind(r_image, r_globals, r_err, j) {
+    let op = base::nop(r_image, r_globals, j)
+    let a = base::na(r_image, r_globals, j)
+    let b = base::nb(r_image, r_globals, j)
+    let ab = a >> 16
+    let c_add = op == opcode::ADD
+    let c_sub = op == opcode::SUB
+    let c_mul = op == opcode::MUL
+    let c_div = op == opcode::DIV
+    let c_b1 = c_add || c_sub
+    let c_bin = c_b1 || (c_mul || c_div)
+    let c_rs = (op == opcode::REDSUM) || (op == opcode::REDMAX) || (op == opcode::REDMIN)
+    let c_sz = op == opcode::SELECTZERO
+    let c_rc = op == opcode::RCOL
+    let c_rcs = op == opcode::RCOLST
+    if c_bin || c_rs {
+      colfn_need(r_image, r_globals, r_err, a, fs, first)
+    }
+    if c_sz {
+      colfn_need(r_image, r_globals, r_err, a, fs, first)
+      colfn_need(r_image, r_globals, r_err, b, fs, first)
+    }
+    if c_bin {
+      colfn_need(r_image, r_globals, r_err, b, fs, first)
+    }
+    if c_rc {
+      colfn_need(r_image, r_globals, r_err, b, fs, first)
+    }
+    if c_rcs {
+      colfn_need(r_image, r_globals, r_err, ab, fs, first)
+      colfn_need(r_image, r_globals, r_err, b, fs, first)
+    }
+    if c_bin || c_rs || c_sz || c_rcs {
+      var x = fs
+      while x < j {
+        if colfn_kind(r_image, r_globals, r_err, x) == 2 && colkern::reads(r_image, r_globals, j, x - fs) == 1 {
+          base::bad_shape(r_globals, r_err, 22)
+        }
+        x = x + 1
+      }
+    }
+  }
+  return 0
+}
+
+# col_bchk(lo, sl): the kernel length in RT_COLN against the region of slot `sl` (oracle
+# ensure_tier0_columnar_bounds). lo is the length key of the first column of the kernel: an explicit
+# node (not 65535) means the length must lie in 0 .. len(sl); the sentinel means the length is the
+# first column's region length, so it must equal len(sl). Otherwise trap with 71.
+fn col_bchk(r_out: arena u8, r_globals: arena i64, r_12: arena i64, lo: i64, sl: i64) -> i64 {
+  let sent = lo == 65535
+  let expl = !sent
+  let rd = base::rdisp(sl, 1)
+  if expl {
+    base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLN)
+    base::eh(r_out, r_globals, "0x4885C0", 3)
+    base::trap_if(r_out, r_globals, r_12, "0x8C", 71)
+    base::r15op(r_out, r_globals, "0x3B", 0, rd)
+    base::trap_if(r_out, r_globals, r_12, "0x8F", 71)
+  }
+  if sent {
+    base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLN)
+    base::r15op(r_out, r_globals, "0x3B", 0, rd)
+    base::trap_if(r_out, r_globals, r_12, "0x85", 71)
+  }
+  return 0
+}
+
+# colfn_bounds(i, end, lo): col_bchk for every RegionColumn and RegionColumnStore of the columnar Func
+# at node i (nodes i+1 .. end-1); lo is the length key of the first column (pass 4 of colfn)
+fn colfn_bounds(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena i64, i: i64, end: i64, lo: i64) -> i64 {
+  var j
+  var sl
+  j = i + 1
+  loop {
+    break if !(j < end)
+    let opb = base::nop(r_image, r_globals, j)
+    let rb = opb == opcode::RCOL
+    if rb || (opb == opcode::RCOLST) {
+      let aw = base::na(r_image, r_globals, j)
+      if rb {
+        sl = aw
+      } else {
+        sl = aw & 65535
+      }
+      col_bchk(r_out, r_globals, r_12, lo, sl)
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# colfn(i): body and End of the columnar Func at node `i` (its Func node is already emitted)
+fn colfn(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_ctl: arena i64, r_fwd: arena i64, r_regdecl: arena i64, r_err: arena u8, r_10: arena i64, r_11: arena i64, r_12: arena i64, i: i64) -> i64 {
+  var j
+  var first
+  var rk
+  var kind
+  var got
+  var lo
+  var sl
+  var top
+  var ex
+  let end = base::ft(r_funcs, base::na(r_image, r_globals, i), 1)
+  # pass 1: the first element or reduction node
+  first = end
+  j = i + 1
+  loop {
+    break if !(j < end)
+    kind = colfn_kind(r_image, r_globals, r_err, j)
+    if 0 < kind {
+      if j < first {
+        first = j
+      }
+    }
+    j = j + 1
+  }
+  # pass 2: operands
+  j = i + 1
+  loop {
+    break if !(j < end)
+    colfn_check(r_image, r_globals, r_err, j, i, first)
+    j = j + 1
+  }
+  # pass 3: scalars before the first element node run before the loop
+  j = i + 1
+  loop {
+    break if !(j < first)
+    pe::node(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, j)
+    j = j + 1
+  }
+  # pass 4: loop length from the first RegionColumn or RegionColumnStore
+  got = 0
+  lo = 0
+  sl = 0
+  j = i + 1
+  loop {
+    break if !(j < end)
+    let op4 = base::nop(r_image, r_globals, j)
+    let r4 = op4 == opcode::RCOL
+    let rs4 = r4 || (op4 == opcode::RCOLST)
+    if rs4 && (got == 0) {
+      let aw = base::na(r_image, r_globals, j)
+      let bw = base::nb(r_image, r_globals, j)
+      if r4 {
+        lo = bw
+        sl = aw
+      } else {
+        lo = aw >> 16
+        sl = aw & 65535
+      }
+      got = 1
+    }
+    j = j + 1
+  }
+  if got == 1 {
+    if lo == 65535 {
+      base::r15op(r_out, r_globals, "0x8B", 0, base::rdisp(sl, 1))
+    } else {
+      base::ldn(r_out, r_globals, defs::RAX, lo)
+    }
+    base::stg(r_out, r_globals, defs::RAX, defs::RT_COLN)
+    colfn_bounds(r_image, r_out, r_globals, r_12, i, end, lo)
+  }
+  # pass 5: the accumulators of each reduction start at +0.0 (ReduceSum), -inf (ReduceMax) and +inf
+  # (ReduceMin), the oracle's redinit
+  rk = 0
+  j = i + 1
+  loop {
+    break if !(j < end)
+    kind = colfn_kind(r_image, r_globals, r_err, j)
+    if kind == 2 {
+      let op5 = base::nop(r_image, r_globals, j)
+      var bits5 = 0
+      if op5 == opcode::REDMAX {
+        bits5 = -4503599627370496
+      }
+      if op5 == opcode::REDMIN {
+        bits5 = 9218868437227405312
+      }
+      colf::col_initacc(r_out, r_globals, rk, bits5)
+      rk = rk + 1
+    }
+    j = j + 1
+  }
+  # pass 6: the element loop, k = 0 .. len-1
+  # The constants are in their slots before it, for the scalar code after a loop of no element; then whole
+  # steps of 8 and 4 elements in AVX2 where colkern can
+  j = i + 1
+  while j < end {
+    if base::nop(r_image, r_globals, j) == opcode::CONSTF64 {
+      col_node(r_image, r_out, r_globals, r_regdecl, r_err, r_12, j - i, 0, 0)
+    }
+    j = j + 1
+  }
+  if colkern::vloop(r_image, r_out, r_globals, r_regdecl) == 0 {
+    base::movi(r_out, r_globals, defs::RAX, 0)
+    base::r15op(r_out, r_globals, "0x89", 0, defs::RT_COLK)
+  }
+  top = base::pos(r_globals)
+  base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLK)
+  base::r15op(r_out, r_globals, "0x3B", 0, defs::RT_COLN)
+  ex = base::jcc(r_out, r_globals, "0x8D")
+  rk = 0
+  j = i + 1
+  loop {
+    break if !(j < end)
+    kind = colfn_kind(r_image, r_globals, r_err, j)
+    let rel6 = j - i
+    if kind == 1 {
+      col_node(r_image, r_out, r_globals, r_regdecl, r_err, r_12, rel6, 0, 0)
+    }
+    if kind == 2 {
+      col_node(r_image, r_out, r_globals, r_regdecl, r_err, r_12, rel6, 0, rk)
+      rk = rk + 1
+    }
+    j = j + 1
+  }
+  base::r15op(r_out, r_globals, "0x8B", 0, defs::RT_COLK)
+  base::eh(r_out, r_globals, "0x4883C001", 4)
+  base::r15op(r_out, r_globals, "0x89", 0, defs::RT_COLK)
+  base::patch(r_out, base::jmp(r_out, r_globals), top)
+  base::patch_here(r_out, r_globals, ex)
+  # pass 7: after the loop, from the first element node on: folds and the scalars that use them
+  rk = 0
+  j = first
+  loop {
+    break if !(j < end)
+    kind = colfn_kind(r_image, r_globals, r_err, j)
+    let rel7 = j - i
+    if kind == 2 {
+      col_node(r_image, r_out, r_globals, r_regdecl, r_err, r_12, rel7, 1, rk)
+      rk = rk + 1
+    }
+    if kind == 0 {
+      pe::node(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, j)
+    }
+    j = j + 1
+  }
+  # the End of the Func
+  pe::node(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, end)
+  return 0
+}
+
+# step(i): emit node i, or a whole columnar Func from its Func node; returns the next node index
+fn step(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_ctl: arena i64, r_fwd: arena i64, r_regdecl: arena i64, r_err: arena u8, r_10: arena i64, r_11: arena i64, r_12: arena i64, i: i64) -> i64 {
+  var nx = i + 1
+  if base::nop(r_image, r_globals, i) == opcode::FUNC {
+    if colfn_has(r_image, r_globals, r_funcs, i) == 1 {
+      pe::node(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, i)
+      colfn(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, i)
+      nx = base::ft(r_funcs, base::na(r_image, r_globals, i), 1) + 1
+    } else {
+      pe::node(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, i)
+    }
+  } else {
+    pe::node(r_image, r_out, r_globals, r_funcs, r_patches, r_ctl, r_fwd, r_regdecl, r_err, r_10, r_11, r_12, i)
+  }
+  return nx
+}
+
+# finish_so(ro): shared-object tail: hash, symbols, names, the relocation of SH_TPOFF (R_X86_64_TPOFF64, no symbol: the
+# loader writes the TLS offset of the library's PT_TLS segment), dynamic section (DF_STATIC_TLS), header, patches.
+# `ro` is the file offset of the rodata that follows the code.
+fn finish_so(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_10: arena i64, r_12: arena i64, ro: i64) -> i64 {
+  var n
+  var k
+  var h
+  var s
+  var t
+  var d
+  var ns
+  var noff
+  var j
+  var len
+  var src
+  var wp
+  var strsz
+  var sx
+  var shoff
+  n = r_globals[defs::G_SHNEXP]
+  ns = n + 1
+  pe::pad(r_out, r_globals, 8)
+  h = base::pos(r_globals)
+  base::e4(r_out, r_globals, 1)
+  base::e4(r_out, r_globals, ns)
+  base::e4(r_out, r_globals, ns - 1)
+  k = 0
+  loop {
+    break if k == ns
+    let cm1 = k - 1
+    if cm1 < 0 {
+      base::e4(r_out, r_globals, 0)
+    } else {
+      base::e4(r_out, r_globals, cm1)
+    }
+    k = k + 1
+  }
+  pe::pad(r_out, r_globals, 8)
+  s = base::pos(r_globals)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  k = 0
+  noff = 1
+  loop {
+    break if k == n
+    let kb = k * 3
+    wp = r_12[kb]
+    len = r_12[kb + 2]
+    base::e4(r_out, r_globals, noff)
+    base::eh(r_out, r_globals, "0x12", 1)
+    base::eh(r_out, r_globals, "0x000100", 3)
+    base::e8(r_out, r_globals, wp)
+    base::e8(r_out, r_globals, 0)
+    noff = noff + (len + 1)
+    k = k + 1
+  }
+  t = base::pos(r_globals)
+  base::e1(r_out, r_globals, 0)
+  k = 0
+  loop {
+    break if k == n
+    let kb3 = k * 3
+    src = r_12[kb3 + 1]
+    len = r_12[kb3 + 2]
+    j = 0
+    loop {
+      break if j == len
+      base::e1(r_out, r_globals, base::in8(r_image, src + j))
+      j = j + 1
+    }
+    base::e1(r_out, r_globals, 0)
+    k = k + 1
+  }
+  strsz = base::pos(r_globals) - t
+  pe::pad(r_out, r_globals, 8)
+  let ra = base::pos(r_globals)
+  base::e8(r_out, r_globals, "SH_TPOFF")
+  base::e8(r_out, r_globals, 18)
+  base::e8(r_out, r_globals, 0)
+  d = base::pos(r_globals)
+  base::e8(r_out, r_globals, 4)
+  base::e8(r_out, r_globals, h)
+  base::e8(r_out, r_globals, 5)
+  base::e8(r_out, r_globals, t)
+  base::e8(r_out, r_globals, 6)
+  base::e8(r_out, r_globals, s)
+  base::e8(r_out, r_globals, 10)
+  base::e8(r_out, r_globals, strsz)
+  base::e8(r_out, r_globals, 11)
+  base::e8(r_out, r_globals, 24)
+  base::e8(r_out, r_globals, 7)
+  base::e8(r_out, r_globals, ra)
+  base::e8(r_out, r_globals, 8)
+  base::e8(r_out, r_globals, 24)
+  base::e8(r_out, r_globals, 9)
+  base::e8(r_out, r_globals, 24)
+  base::e8(r_out, r_globals, 30)
+  base::e8(r_out, r_globals, 16)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  n = r_globals[defs::G_NCALL]
+  k = 0
+  loop {
+    break if k == n
+    let cb = k * 2
+    let cat = r_patches[cb]
+    base::patch(r_out, cat, base::ft(r_funcs, r_patches[cb + 1], 2))
+    k = k + 1
+  }
+  n = r_globals[defs::G_NTAB]
+  k = 0
+  loop {
+    break if k == n
+    let tb3 = k * 3
+    let tat = r_10[tb3]
+    let tfid = r_10[tb3 + 1]
+    let ttb = r_10[tb3 + 2]
+    base::w4at(r_out, tat, base::ft(r_funcs, tfid, 2) - ttb)
+    k = k + 1
+  }
+  let lp = r_globals[defs::G_LEAPOS]
+  sx = base::pos(r_globals)
+  base::e1(r_out, r_globals, 0)
+  base::eh(r_out, r_globals, "0x2E74657874", 5)
+  base::e1(r_out, r_globals, 0)
+  base::eh(r_out, r_globals, "0x2E68617368", 5)
+  base::e1(r_out, r_globals, 0)
+  base::eh(r_out, r_globals, "0x2E64796E73796D", 7)
+  base::e1(r_out, r_globals, 0)
+  base::eh(r_out, r_globals, "0x2E64796E737472", 7)
+  base::e1(r_out, r_globals, 0)
+  base::eh(r_out, r_globals, "0x2E64796E616D6963", 8)
+  base::e1(r_out, r_globals, 0)
+  base::eh(r_out, r_globals, "0x2E73687374", 5)
+  base::eh(r_out, r_globals, "0x72746162", 4)
+  base::e1(r_out, r_globals, 0)
+  pe::pad(r_out, r_globals, 8)
+  shoff = base::pos(r_globals)
+  let tsz = ro - defs::SH_HDRSZ
+  let hsz = s - h
+  let ssz = ns * 24
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e4(r_out, r_globals, 1)
+  base::e4(r_out, r_globals, 1)
+  base::e8(r_out, r_globals, 6)
+  base::e8(r_out, r_globals, defs::SH_HDRSZ)
+  base::e8(r_out, r_globals, defs::SH_HDRSZ)
+  base::e8(r_out, r_globals, tsz)
+  base::e4(r_out, r_globals, 0)
+  base::e4(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 16)
+  base::e8(r_out, r_globals, 0)
+  base::e4(r_out, r_globals, 7)
+  base::e4(r_out, r_globals, 5)
+  base::e8(r_out, r_globals, 2)
+  base::e8(r_out, r_globals, h)
+  base::e8(r_out, r_globals, h)
+  base::e8(r_out, r_globals, hsz)
+  base::e4(r_out, r_globals, 3)
+  base::e4(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 8)
+  base::e8(r_out, r_globals, 4)
+  base::e4(r_out, r_globals, 13)
+  base::e4(r_out, r_globals, 11)
+  base::e8(r_out, r_globals, 2)
+  base::e8(r_out, r_globals, s)
+  base::e8(r_out, r_globals, s)
+  base::e8(r_out, r_globals, ssz)
+  base::e4(r_out, r_globals, 4)
+  base::e4(r_out, r_globals, 1)
+  base::e8(r_out, r_globals, 8)
+  base::e8(r_out, r_globals, 24)
+  base::e4(r_out, r_globals, 21)
+  base::e4(r_out, r_globals, 3)
+  base::e8(r_out, r_globals, 2)
+  base::e8(r_out, r_globals, t)
+  base::e8(r_out, r_globals, t)
+  base::e8(r_out, r_globals, strsz)
+  base::e4(r_out, r_globals, 0)
+  base::e4(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 1)
+  base::e8(r_out, r_globals, 0)
+  base::e4(r_out, r_globals, 29)
+  base::e4(r_out, r_globals, 6)
+  base::e8(r_out, r_globals, 3)
+  base::e8(r_out, r_globals, d)
+  base::e8(r_out, r_globals, d)
+  base::e8(r_out, r_globals, 160)
+  base::e4(r_out, r_globals, 4)
+  base::e4(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 8)
+  base::e8(r_out, r_globals, 16)
+  base::e4(r_out, r_globals, 38)
+  base::e4(r_out, r_globals, 3)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, sx)
+  base::e8(r_out, r_globals, 48)
+  base::e4(r_out, r_globals, 0)
+  base::e4(r_out, r_globals, 0)
+  base::e8(r_out, r_globals, 1)
+  base::e8(r_out, r_globals, 0)
+  base::patch(r_out, lp, ro)
+  let total = base::pos(r_globals)
+  base::w8at(r_out, 0, "0x00010102464C457F")
+  base::w8at(r_out, 8, 0)
+  base::w8at(r_out, 16, "0x00000001003E0003")
+  base::w8at(r_out, 24, 0)
+  base::w8at(r_out, 32, 64)
+  base::w8at(r_out, 40, shoff)
+  base::w8at(r_out, 48, "0x0038004000000000")
+  base::w8at(r_out, 56, "0x400004")
+  base::w8at(r_out, 60, "0x60007")
+  base::w8at(r_out, 64, "0x0000000700000001")
+  base::w8at(r_out, 72, 0)
+  base::w8at(r_out, 80, 0)
+  base::w8at(r_out, 88, 0)
+  base::w8at(r_out, 96, total)
+  base::w8at(r_out, 104, total)
+  base::w8at(r_out, 112, "0x1000")
+  base::w8at(r_out, 120, "0x0000000600000002")
+  base::w8at(r_out, 128, d)
+  base::w8at(r_out, 136, d)
+  base::w8at(r_out, 144, d)
+  base::w8at(r_out, 152, 160)
+  base::w8at(r_out, 160, 160)
+  base::w8at(r_out, 168, 8)
+  base::w8at(r_out, 176, "0x000000066474E551")
+  base::w8at(r_out, 184, 0)
+  base::w8at(r_out, 192, 0)
+  base::w8at(r_out, 200, 0)
+  base::w8at(r_out, 208, 0)
+  base::w8at(r_out, 216, 0)
+  base::w8at(r_out, 224, 16)
+  base::w8at(r_out, 232, "0x0000000400000007")
+  base::w8at(r_out, 240, "SH_TLS")
+  base::w8at(r_out, 248, "SH_TLS")
+  base::w8at(r_out, 256, "SH_TLS")
+  base::w8at(r_out, 264, 0)
+  base::w8at(r_out, 272, 8)
+  base::w8at(r_out, 280, 8)
+  return 0
+}
+
+# is_shared(alen, off): 1 when the first alen bytes of argv[1] (region 13) equal the 8 bytes of
+# constant data at off (K_ARG_SH)
+fn is_shared(r_13: arena u8, p0: i64, p1: i64) -> i64 {
+  var i
+  var r = 0
+  if p0 == 8 {
+    r = 1
+    i = 0
+    loop {
+      break if !(i < 8)
+      let ac = i64(r_13[i])
+      if !(ac == i64(d0[p1 + i])) {
+        r = 0
+      }
+      i = i + 1
+    }
+  }
+  return r
+}
+
+# argmode(): the output kind from the command line, as `rul build` reads it. No argument: executable.
+# `--shared`: shared object (rul build --shared). Anything else: usage error, exit 2.
+fn argmode(r_globals: arena i64, r_err: arena u8, r_13: arena u8) -> i64 {
+  var i
+  r_globals[defs::G_ARGSHARED] = 0
+  r_globals[defs::G_ARGREP] = 0
+  r_globals[defs::G_CHECKED] = 0
+  let argc = sys_argc()
+  if 2 < argc {
+    base::mstr(r_globals, r_err, "K_ARG_USE.off", "K_ARG_USE.len")
+    base::die(r_globals, r_err)
+  }
+  i = 0
+  loop {
+    break if i == argc
+    let alen = sys_argv(i, r_13, 0, 16)
+    if alen < 0 {
+      base::mstr(r_globals, r_err, "K_ARG_USE.off", "K_ARG_USE.len")
+      base::die(r_globals, r_err)
+    }
+    let sh = is_shared(r_13, alen, "K_ARG_SH.off")
+    let rp = is_shared(r_13, alen, "K_ARG_REP.off")
+    let pr = is_shared(r_13, alen, "K_ARG_PR.off")
+    if (sh | rp | pr) == 0 {
+      base::mstr(r_globals, r_err, "K_ARG_USE.off", "K_ARG_USE.len")
+      base::die(r_globals, r_err)
+    }
+    if sh == 1 {
+      r_globals[defs::G_ARGSHARED] = 1
+    }
+    if rp == 1 {
+      r_globals[defs::G_ARGREP] = 1
+    }
+    if pr == 1 {
+      r_globals[defs::G_CHECKED] = 1
+    }
+    i = i + 1
+  }
+  return 0
+}

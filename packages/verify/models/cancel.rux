@@ -1,0 +1,254 @@
+# The hidden cancel channel (D-L5, rux-io.md sections 19 and 23), as a model for packages/verify.
+# main: twice on one io_async site { drain the channel; spawn the worker; io_cancel (try-send the token, then join) }.
+# The worker may finish at once, or: check inside io_protect, wait for the cancel, io_recancel, wait again, finish.
+# The channel has capacity 1. It holds the number of the instance its token was sent for (0: empty), which the model
+# uses to check that a token never reaches another instance. A failed io_cancelled() poll changes nothing, so a wait
+# loop is a step that is enabled only when the token is there: a worker never cancelled is a stuck state.
+#
+# MUTANT puts one known fault in; check_verify.sh runs each and expects VIOLATED. 0 is the design as written.
+#   1 no drain before the spawn (D-L5h)
+#   2 io_cancel joins without sending the token
+#   3 io_cancel sends after the join
+#   4 two live instances share the one channel (K_S633 and D-L5i not enforced)
+#   5 io_cancelled() sees the token inside a protected region (D-L5e)
+#   6 io_recancel() does not send
+#   7 the check inside a protected region consumes the token
+
+cap STDIO
+
+use verify
+
+const MUTANT = 0
+
+const F_CHAN = 0
+const F_MPC = 1
+const F_INST = 2
+const W_PC = 3
+const W_INST = 6
+const W_SEEN = 9
+
+# main
+const DRAIN = 1
+const SPAWN = 2
+const CANCEL = 3
+const JOIN = 4
+const LATE = 5
+const END = 6
+const SPAWN2 = 7
+const CANCEL2 = 8
+# a worker: 0 is not running
+const START = 1
+const PROTECTED = 2
+const POLL = 3
+const AGAIN = 4
+const POLL2 = 5
+const FINISHED = 6
+
+fn workers() -> i64
+  ensures result <= 2
+{
+  if MUTANT == 4 {
+    return 2
+  }
+  return 1
+}
+
+fn try_send(v: i64) -> i64 {
+  if verify::peek(F_CHAN) == 0 {
+    verify::set(F_CHAN, v)
+  }
+  return 0
+}
+
+fn spawn(w: i64, inst: i64) -> i64 {
+  verify::set(W_PC + w, START)
+  verify::set(W_INST + w, inst)
+  return 0
+}
+
+fn joined(inst: i64) -> i64 {
+  if inst >= 2 || MUTANT == 4 {
+    verify::set(F_MPC, END)
+    return 0
+  }
+  verify::set(F_INST, inst + 1)
+  verify::set(F_MPC, DRAIN)
+  return 0
+}
+
+fn main_step() -> i64 {
+  let pc = verify::get(F_MPC)
+  let inst = verify::get(F_INST)
+  if pc == DRAIN {
+    if MUTANT != 1 {
+      verify::set(F_CHAN, 0)
+    }
+    verify::set(F_MPC, SPAWN)
+    return 1
+  }
+  if pc == SPAWN {
+    spawn(0, inst)
+    if MUTANT == 4 {
+      verify::set(F_MPC, SPAWN2)
+    } else {
+      verify::set(F_MPC, CANCEL)
+    }
+    return 1
+  }
+  if pc == SPAWN2 {
+    spawn(1, inst)
+    verify::set(F_MPC, CANCEL)
+    return 1
+  }
+  if pc == CANCEL {
+    if MUTANT != 2 && MUTANT != 3 {
+      try_send(inst)
+    }
+    if MUTANT == 4 {
+      verify::set(F_MPC, CANCEL2)
+    } else {
+      verify::set(F_MPC, JOIN)
+    }
+    return 1
+  }
+  if pc == CANCEL2 {
+    try_send(inst)
+    verify::set(F_MPC, JOIN)
+    return 1
+  }
+  if pc == JOIN {
+    let count = workers()
+    var w = 0
+    while w < count @bound(2) {
+      if verify::get(W_PC + w) != FINISHED {
+        return 0
+      }
+      w += 1
+    }
+    if MUTANT == 3 {
+      verify::set(F_MPC, LATE)
+      return 1
+    }
+    joined(inst)
+    return 1
+  }
+  if pc == LATE {
+    try_send(inst)
+    joined(inst)
+    return 1
+  }
+  return 0
+}
+
+# choice c of worker w
+fn worker_step(w: i64, c: i64) -> i64 {
+  let pc = verify::get(W_PC + w)
+  let chan = verify::get(F_CHAN)
+  if pc == START {
+    if c == 0 {
+      verify::set(W_PC + w, FINISHED)
+    } else {
+      verify::set(W_PC + w, PROTECTED)
+    }
+    return 1
+  }
+  if c != 0 {
+    return 0
+  }
+  if pc == PROTECTED {
+    # io_protect(); io_cancelled() is the constant 0 and the token stays; io_unprotect()
+    if MUTANT == 5 && chan != 0 {
+      verify::set(W_SEEN + w, 1)
+      verify::set(F_CHAN, 0)
+    }
+    if MUTANT == 7 {
+      verify::set(F_CHAN, 0)
+    }
+    verify::set(W_PC + w, POLL)
+    return 1
+  }
+  if pc == POLL || pc == POLL2 {
+    if chan == 0 {
+      return 0
+    }
+    verify::set(F_CHAN, 0)
+    if chan != verify::get(W_INST + w) {
+      verify::violate(3)
+    }
+    if pc == POLL {
+      verify::set(W_PC + w, AGAIN)
+    } else {
+      verify::set(W_PC + w, FINISHED)
+    }
+    return 1
+  }
+  if pc == AGAIN {
+    if MUTANT != 6 {
+      try_send(verify::get(W_INST + w))
+    }
+    verify::set(W_PC + w, POLL2)
+    return 1
+  }
+  return 0
+}
+
+fn successor(action: i64) -> i64 {
+  if verify::emit(action) == 1 {
+    if verify::peek(W_SEEN) == 1 {
+      verify::violate(5)
+    }
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  verify::start(12, 262144)
+  var j = 0
+  while j < 32 @bound(32) {
+    verify::set(j, 0)
+    j += 1
+  }
+  verify::set(F_MPC, DRAIN)
+  verify::set(F_INST, 1)
+  verify::init()
+  # liveness: a cancel that was started is followed by the join, when every step of main and of the workers is fair
+  verify::fair(31)
+  var rounds = 0
+  while rounds < 262144 @bound(262144) {
+    break if verify::take() == 0
+    rounds += 1
+    let pc = verify::get(F_MPC)
+    var bits = 0
+    if pc == CANCEL || pc == CANCEL2 {
+      bits = 1
+    }
+    if pc == DRAIN || pc == END {
+      bits = 2
+    }
+    verify::label(bits)
+    verify::begin()
+    if main_step() == 1 {
+      successor(0)
+    }
+    let count = workers()
+    var w = 0
+    while w < count @bound(2) {
+      var c = 0
+      while c < 2 @bound(2) {
+        verify::begin()
+        if worker_step(w, c) == 1 {
+          successor(1 + w * 2 + c)
+        }
+        c += 1
+      }
+      w += 1
+    }
+    verify::close(i64(verify::get(F_MPC) == END))
+  }
+  let r = verify::report()
+  if r == 0 {
+    sys_exit(verify::live())
+  }
+  sys_exit(r)
+  return 0
+}

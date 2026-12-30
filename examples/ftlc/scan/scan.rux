@@ -1,0 +1,79 @@
+# Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
+# Rux port of FTLC src/support/scan.h (find_byte, count_byte). The C++ compares 16 bytes per step with
+# SSE2; in Rux these are the builtins find_byte3 and count_byte (.rl v1.2).
+cap STDIO|DIVERGE
+
+arena txt: u8 slot 0 len 4194304
+arena outb: u8 slot 1 len 64
+
+const N = 4194304
+const ROUNDS = 40
+const NL = 10
+const QUOTE = 34
+const BACK = 92
+const SPACE = 32
+
+# xorshift64, the same generator as the C++ side.
+fn next(s: i64) -> i64 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+entry fn main() -> i64 {
+  var seed = 88172645463325252
+  var i = 0
+  while i < N {
+    seed = next(seed)
+    var c = 97 + ((seed >> 8) & 15)
+    let d = seed & 255
+    if d < 3 {
+      c = NL
+    } else {
+      if d < 4 {
+        c = QUOTE
+      } else {
+        if d < 5 {
+          c = BACK
+        } else {
+          if d < 25 {
+            c = SPACE
+          }
+        }
+      }
+    }
+    txt[i] = u8(c & 255)
+    i += 1
+  }
+  var acc = 0
+  var r = 0
+  while r < ROUNDS invariant 0 <= r {
+    var at = r
+    while at < N invariant 0 <= at {
+      let q = find_byte3(txt, at, N, NL | (QUOTE << 8) | (BACK << 16))
+      acc = acc * 31 + q
+      at = q + 1
+    }
+    acc = acc * 31 + count_byte(txt, r, N, SPACE)
+    r += 1
+  }
+  print_u(acc)
+  sys_exit(0)
+  return 0
+}

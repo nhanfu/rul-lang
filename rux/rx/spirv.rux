@@ -1,0 +1,1221 @@
+# rux/rx/spirv.rux: the SPIR-V of the gpu kernels, for Vulkan (doc/design/gpu-rux.md, "SPIR-V").
+#
+# rux/rx/wgsl.rux checks a kernel and calls the functions here at each statement, so one walk of the body writes both
+# the WGSL and the SPIR-V, and nothing is checked twice. The module has the same entry points (`k_NAME`), bindings
+# (set 0: the arrays at their slots; set 1: the parameters at the kernel number) and block layouts as the WGSL.
+# Target: SPIR-V 1.3, Vulkan 1.1, capability Shader only.
+#
+# The module is built in word buffers and put together at the end, in the order SPIR-V asks for: entry points,
+# execution modes, decorations, types with constants and global variables, functions.
+
+use rx.defs
+use rx.base
+use rx.gpud
+use rx.gstruct
+use rx.spvf
+
+data s0 {
+K_V_BIG = "the SPIR-V of the gpu kernels is too large"
+K_V_FLT = "a float literal of a gpu kernel has at most 60 digits and fits in an f32"
+K_V_KPRE = "k_"
+}
+
+# ---------------------------------------------------------------- word buffers
+
+fn on(r_ob: arena i64) -> i64 {
+  return r_ob[gpud::SPVON]
+}
+
+fn count(r_ob: arena i64, b: i64) -> i64 {
+  if 0 <= b && b < 8 {
+    return r_ob[gpud::SPN + b]
+  }
+  return 0
+}
+
+fn put(r_ob: arena i64, b: i64, v: i64) -> i64 {
+  if 0 <= b && b < 8 {
+    let n = r_ob[gpud::SPN + b]
+    if 0 <= n && n < gpud::SPB_CAP {
+      r_ob[gpud::SPB + b * gpud::SPB_CAP + n] = v
+      r_ob[gpud::SPN + b] = n + 1
+    } else {
+      r_ob[gpud::SPOVER] = 1
+    }
+  }
+  return 0
+}
+
+fn at(r_ob: arena i64, b: i64, i: i64) -> i64 {
+  if 0 <= b && b < 8 && 0 <= i && i < gpud::SPB_CAP {
+    return r_ob[gpud::SPB + b * gpud::SPB_CAP + i]
+  }
+  return 0
+}
+
+# op(b, code): start an instruction; fin(b, pos) writes its length
+fn op(r_ob: arena i64, b: i64, code: i64) -> i64 {
+  let pos = count(r_ob, b)
+  put(r_ob, b, code)
+  return pos
+}
+
+fn fin(r_ob: arena i64, b: i64, pos: i64) -> i64 {
+  let len = count(r_ob, b) - pos
+  if 0 <= b && b < 8 && 0 <= pos && pos < gpud::SPB_CAP {
+    let i = gpud::SPB + b * gpud::SPB_CAP + pos
+    r_ob[i] = r_ob[i] + len * 65536
+  }
+  return 0
+}
+
+fn i1(r_ob: arena i64, b: i64, code: i64, x: i64) -> i64 {
+  let p = op(r_ob, b, code)
+  put(r_ob, b, x)
+  fin(r_ob, b, p)
+  return 0
+}
+
+fn i2(r_ob: arena i64, b: i64, x: i64, y: i64) -> i64 {
+  put(r_ob, b, x)
+  put(r_ob, b, y)
+  return 0
+}
+
+# ins(b, code, x, y): an instruction of two operands
+fn ins(r_ob: arena i64, b: i64, code: i64, x: i64) -> i64 {
+  let p = op(r_ob, b, code)
+  put(r_ob, b, x)
+  return p
+}
+
+fn newid(r_ob: arena i64) -> i64 {
+  let n = r_ob[gpud::SPNEXT]
+  r_ob[gpud::SPNEXT] = n + 1
+  return n
+}
+
+# rtype(b, code, ty, id): the start of an instruction with a result type and a result
+fn rtype(r_ob: arena i64, b: i64, code: i64, ty: i64) -> i64 {
+  let id = newid(r_ob)
+  put(r_ob, b, code)
+  put(r_ob, b, ty)
+  put(r_ob, b, id)
+  return id
+}
+
+# un(code, ty, x), bin2(code, ty, x, y): in the function body; the result id
+fn un(r_ob: arena i64, code: i64, ty: i64, x: i64) -> i64 {
+  let id = rtype(r_ob, gpud::B_FN, 4 * 65536 + code, ty)
+  put(r_ob, gpud::B_FN, x)
+  return id
+}
+
+fn bin2(r_ob: arena i64, code: i64, ty: i64, x: i64) -> i64 {
+  let id = rtype(r_ob, gpud::B_FN, 5 * 65536 + code, ty)
+  put(r_ob, gpud::B_FN, x)
+  return id
+}
+
+fn label(r_ob: arena i64, b: i64, id: i64) -> i64 {
+  return i1(r_ob, b, 248, id)
+}
+
+fn branch(r_ob: arena i64, b: i64, id: i64) -> i64 {
+  return i1(r_ob, b, 249, id)
+}
+
+fn cbranch(r_ob: arena i64, b: i64, c: i64, yes: i64) -> i64 {
+  put(r_ob, b, 4 * 65536 + 250)
+  put(r_ob, b, c)
+  put(r_ob, b, yes)
+  return 0
+}
+
+fn merge_sel(r_ob: arena i64, b: i64, m: i64) -> i64 {
+  put(r_ob, b, 3 * 65536 + 247)
+  put(r_ob, b, m)
+  put(r_ob, b, 0)
+  return 0
+}
+
+fn dec2(r_ob: arena i64, id: i64, deco: i64) -> i64 {
+  put(r_ob, gpud::B_DEC, 3 * 65536 + 71)
+  put(r_ob, gpud::B_DEC, id)
+  put(r_ob, gpud::B_DEC, deco)
+  return 0
+}
+
+fn dec3(r_ob: arena i64, id: i64, deco: i64, v: i64) -> i64 {
+  put(r_ob, gpud::B_DEC, 4 * 65536 + 71)
+  put(r_ob, gpud::B_DEC, id)
+  put(r_ob, gpud::B_DEC, deco)
+  put(r_ob, gpud::B_DEC, v)
+  return 0
+}
+
+fn offset_of(r_ob: arena i64, id: i64, member: i64, off: i64) -> i64 {
+  put(r_ob, gpud::B_DEC, 5 * 65536 + 72)
+  put(r_ob, gpud::B_DEC, id)
+  put(r_ob, gpud::B_DEC, member)
+  put(r_ob, gpud::B_DEC, 35)
+  put(r_ob, gpud::B_DEC, off)
+  return 0
+}
+
+# ---------------------------------------------------------------- types and constants
+
+# konst(ty, bits): the constant of type ty (int, uint or float) with these 32 bits; it goes into the types
+fn konst(r_ob: arena i64, ty: i64, bits: i64) -> i64 {
+  var v = bits
+  if v < 0 {
+    v = v + 4294967296
+  }
+  let n = r_ob[gpud::SPNC]
+  var i = 0
+  while i < n && i < gpud::CONST_MAX @bound(1024) {
+    let c = gpud::SPCONST + 3 * i
+    if r_ob[c] == ty && r_ob[c + 1] == v {
+      return r_ob[c + 2]
+    }
+    i += 1
+  }
+  let id = newid(r_ob)
+  put(r_ob, gpud::B_TYP, 4 * 65536 + 43)
+  put(r_ob, gpud::B_TYP, ty)
+  put(r_ob, gpud::B_TYP, id)
+  put(r_ob, gpud::B_TYP, v)
+  if 0 <= n && n < gpud::CONST_MAX {
+    let c = gpud::SPCONST + 3 * n
+    r_ob[c] = ty
+    r_ob[c + 1] = v
+    r_ob[c + 2] = id
+    r_ob[gpud::SPNC] = n + 1
+  }
+  return id
+}
+
+# tptr(id, class, ty): OpTypePointer
+fn tptr(r_ob: arena i64, id: i64, class: i64, ty: i64) -> i64 {
+  put(r_ob, gpud::B_TYP, 4 * 65536 + 32)
+  put(r_ob, gpud::B_TYP, id)
+  put(r_ob, gpud::B_TYP, class)
+  put(r_ob, gpud::B_TYP, ty)
+  return 0
+}
+
+fn gvar(r_ob: arena i64, ptr: i64, id: i64, class: i64) -> i64 {
+  put(r_ob, gpud::B_TYP, 4 * 65536 + 59)
+  put(r_ob, gpud::B_TYP, ptr)
+  put(r_ob, gpud::B_TYP, id)
+  put(r_ob, gpud::B_TYP, class)
+  return 0
+}
+
+fn tarray(r_ob: arena i64, id: i64, elem: i64, len: i64) -> i64 {
+  put(r_ob, gpud::B_TYP, 4 * 65536 + 28)
+  put(r_ob, gpud::B_TYP, id)
+  put(r_ob, gpud::B_TYP, elem)
+  put(r_ob, gpud::B_TYP, len)
+  return 0
+}
+
+fn type2(r_ob: arena i64, code: i64, id: i64, x: i64) -> i64 {
+  put(r_ob, gpud::B_TYP, 3 * 65536 + code)
+  put(r_ob, gpud::B_TYP, id)
+  put(r_ob, gpud::B_TYP, x)
+  return 0
+}
+
+# init(): the fixed types (ids 1 .. 23) and the two builtin inputs; the ids of gpud::ID_* are reserved
+fn init(r_ob: arena i64) -> i64 {
+  var i = 0
+  while i < 8 @bound(8) {
+    r_ob[gpud::SPN + i] = 0
+    i += 1
+  }
+  r_ob[gpud::SPNC] = 0
+  r_ob[gpud::SPOVER] = 0
+  r_ob[gpud::SPNEXT] = gpud::ID_FREE
+  let t = gpud::B_TYP
+  i1(r_ob, t, 19, 1)
+  type2(r_ob, 33, 2, 1)
+  i1(r_ob, t, 20, 3)
+  put(r_ob, t, 4 * 65536 + 21)
+  put(r_ob, t, 4)
+  i2(r_ob, t, 32, 1)
+  put(r_ob, t, 4 * 65536 + 21)
+  put(r_ob, t, 5)
+  i2(r_ob, t, 32, 0)
+  type2(r_ob, 22, 6, 32)
+  put(r_ob, t, 4 * 65536 + 23)
+  put(r_ob, t, 7)
+  i2(r_ob, t, 5, 3)
+  # Input 1, Uniform 2, Workgroup 4, Function 7, StorageBuffer 12
+  tptr(r_ob, 8, 1, 7)
+  gvar(r_ob, 8, 9, 1)
+  gvar(r_ob, 8, 10, 1)
+  tptr(r_ob, 11, 1, 5)
+  tptr(r_ob, 12, 7, 4)
+  tptr(r_ob, 13, 7, 6)
+  tptr(r_ob, 14, 7, 3)
+  tptr(r_ob, 15, 12, 6)
+  tptr(r_ob, 16, 12, 4)
+  tptr(r_ob, 17, 2, 6)
+  tptr(r_ob, 18, 2, 4)
+  tptr(r_ob, 19, 2, 5)
+  tptr(r_ob, 20, 4, 6)
+  type2(r_ob, 29, 21, 6)
+  type2(r_ob, 30, 22, 21)
+  tptr(r_ob, 23, 12, 22)
+  # ArrayStride 6, Block 2, Offset 35, BuiltIn 11 (GlobalInvocationId 28, LocalInvocationId 27)
+  dec3(r_ob, 21, 6, 4)
+  dec2(r_ob, 22, 2)
+  offset_of(r_ob, 22, 0, 0)
+  dec3(r_ob, 9, 11, 28)
+  dec3(r_ob, 10, 11, 27)
+  return 0
+}
+
+fn tid(ty: i64) -> i64 {
+  if ty == gpud::T_I {
+    return 4
+  }
+  if ty == gpud::T_B {
+    return 3
+  }
+  return 6
+}
+
+# ---------------------------------------------------------------- nodes
+
+fn nk(r_ob: arena i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n]
+}
+
+fn ntok(r_ob: arena i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 1]
+}
+
+fn na(r_ob: arena i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 2]
+}
+
+fn nb(r_ob: arena i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 3]
+}
+
+fn nty(r_ob: arena i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 4]
+}
+
+fn nreg(r_ob: arena i64, n: i64) -> i64 {
+  return r_ob[gpud::NODES + 8 * n + 7]
+}
+
+fn flags(r_ob: arena i64, r: i64) -> i64 {
+  return r_ob[gpud::REGS + 8 * r + 1]
+}
+
+# wgvar(r): the variable of the workgroup array at region r of the kernel being checked
+fn wgvar(r_ob: arena i64, r: i64) -> i64 {
+  var i = 0
+  while i < r_ob[gpud::NWG] && i < gpud::WG_MAX @bound(64) {
+    let g = gpud::WG + 8 * i
+    if r_ob[g] == r_ob[gpud::PEND] && r_ob[g + 1] == r_ob[gpud::REGS + 8 * r] {
+      return gpud::ID_WG + i
+    }
+    i += 1
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- expressions
+
+# the opcode of `a OP b` for operands of type ty; 0 when there is none
+fn opcode(o: i64, ty: i64) -> i64 {
+  if ty == gpud::T_B {
+    if o == defs::T_ANDAND {
+      return 167
+    }
+    if o == defs::T_OROR {
+      return 166
+    }
+    if o == defs::T_EQ {
+      return 164
+    }
+    return 165
+  }
+  if ty == gpud::T_I {
+    if o == defs::T_PLUS {
+      return 128
+    }
+    if o == defs::T_MINUS {
+      return 130
+    }
+    if o == defs::T_STAR {
+      return 132
+    }
+    if o == defs::T_SLASH {
+      return 135
+    }
+    if o == defs::T_PERCENT {
+      return 138
+    }
+    if o == defs::T_EQ {
+      return 170
+    }
+    if o == defs::T_NE {
+      return 171
+    }
+    if o == defs::T_LT {
+      return 177
+    }
+    if o == defs::T_LE {
+      return 179
+    }
+    if o == defs::T_GT {
+      return 173
+    }
+    return 175
+  }
+  if o == defs::T_PLUS {
+    return 129
+  }
+  if o == defs::T_MINUS {
+    return 131
+  }
+  if o == defs::T_STAR {
+    return 133
+  }
+  if o == defs::T_SLASH {
+    return 136
+  }
+  if o == defs::T_EQ {
+    return 180
+  }
+  # true when one side is a NaN, as in Rux and WGSL
+  if o == defs::T_NE {
+    return 183
+  }
+  if o == defs::T_LT {
+    return 184
+  }
+  if o == defs::T_LE {
+    return 188
+  }
+  if o == defs::T_GT {
+    return 186
+  }
+  return 190
+}
+
+fn is_arith(o: i64) -> i64 {
+  return i64(o == defs::T_PLUS || o == defs::T_MINUS || o == defs::T_STAR || o == defs::T_SLASH || o == defs::T_PERCENT)
+}
+
+fn apply(r_ob: arena i64, o: i64, ty: i64, x: i64, y: i64) -> i64 {
+  var rt = 3
+  if is_arith(o) == 1 {
+    rt = tid(ty)
+  }
+  let id = bin2(r_ob, opcode(o, ty), rt, x)
+  put(r_ob, gpud::B_FN, y)
+  # NoContraction: a * b + c is not fused, so f32 `+ - *` round as on the CPU
+  if ty == gpud::T_F && is_arith(o) == 1 {
+    dec2(r_ob, id, 42)
+  }
+  return id
+}
+
+fn load(r_ob: arena i64, ty: i64, ptr: i64) -> i64 {
+  return un(r_ob, 61, ty, ptr)
+}
+
+fn store(r_ob: arena i64, ptr: i64, v: i64) -> i64 {
+  put(r_ob, gpud::B_FN, 3 * 65536 + 62)
+  put(r_ob, gpud::B_FN, ptr)
+  put(r_ob, gpud::B_FN, v)
+  return 0
+}
+
+# chain(ptr type, base): OpAccessChain in the function body; the indices follow, then fin
+fn chain(r_ob: arena i64, ty: i64, base: i64) -> i64 {
+  let id = newid(r_ob)
+  let p = op(r_ob, gpud::B_FN, 65)
+  put(r_ob, gpud::B_FN, ty)
+  put(r_ob, gpud::B_FN, id)
+  put(r_ob, gpud::B_FN, base)
+  r_ob[gpud::SPPOS] = p
+  return id
+}
+
+# eptr(r, x): the pointer to element x (an int id) of the f32 array r
+fn eptr(r_ob: arena i64, r: i64, x: i64) -> i64 {
+  if (flags(r_ob, r) & gpud::F_WG) != 0 {
+    let id = chain(r_ob, 20, wgvar(r_ob, r))
+    put(r_ob, gpud::B_FN, x)
+    fin(r_ob, gpud::B_FN, r_ob[gpud::SPPOS])
+    return id
+  }
+  let zero = konst(r_ob, 4, 0)
+  let id = chain(r_ob, 15, gpud::ID_REG + r)
+  put(r_ob, gpud::B_FN, zero)
+  put(r_ob, gpud::B_FN, x)
+  fin(r_ob, gpud::B_FN, r_ob[gpud::SPPOS])
+  return id
+}
+
+fn die(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64, off: i64, len: i64) -> i64 {
+  base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, off, len)
+  return 0
+}
+
+# the token after the `]` that closes the `[` at t
+fn after_bracket(r_toks: arena i64, t: i64) -> i64 {
+  var d = 0
+  var i = t
+  loop {
+    let k = r_toks[(i << 2) + defs::TK_KIND]
+    break if k == defs::T_EOF
+    if k == defs::T_LBRACK {
+      d = d + 1
+    }
+    if k == defs::T_RBRACK {
+      d = d - 1
+      break if d == 0
+    }
+    i = i + 1
+  }
+  return i + 1
+}
+
+# sptr(n): the pointer to the value of an array of a gpu struct; SPLT is its type
+fn sptr(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64) -> i64 {
+  let r = nreg(r_ob, n)
+  let x = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, na(r_ob, n))
+  var k = -1
+  if 0 <= nb(r_ob, n) {
+    k = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nb(r_ob, n))
+  }
+  let s = r_ob[gpud::RSTRUCT + r] - 1
+  let uni = i64((flags(r_ob, r) & gpud::F_UNI) != 0)
+  gstruct::path(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s, after_bracket(r_toks, ntok(r_ob, n) + 1), uni)
+  # float or int in a StorageBuffer (15, 16) or a Uniform (17, 18)
+  var pt = 15 + 2 * uni
+  var lt = 6
+  if r_ob[gpud::PLEAF] == gpud::FK_I32 {
+    pt = pt + 1
+    lt = 4
+  }
+  let zero = konst(r_ob, 4, 0)
+  let id = chain(r_ob, pt, gpud::ID_REG + r)
+  put(r_ob, gpud::B_FN, zero)
+  put(r_ob, gpud::B_FN, x)
+  var cur = s
+  var i = 0
+  while i < r_ob[gpud::NPSEG] && i < gpud::PSEG_MAX @bound(8) {
+    let f = r_ob[gpud::PSEG + i]
+    let member = konst(r_ob, 4, f - r_ob[gpud::STRUCTS + 8 * cur + 1])
+    put(r_ob, gpud::B_FN, member)
+    cur = r_ob[gpud::FIELDS + 8 * f + 2]
+    i += 1
+  }
+  if 0 <= k {
+    put(r_ob, gpud::B_FN, k)
+  }
+  fin(r_ob, gpud::B_FN, r_ob[gpud::SPPOS])
+  r_ob[gpud::SPLT] = lt
+  return id
+}
+
+# val(n): the id of the value of expression node n, computed in the function body
+fn val(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64) -> i64 {
+  let k = nk(r_ob, n)
+  if k == gpud::N_INT {
+    return konst(r_ob, 4, r_ob[gpud::NODES + 8 * n + 5])
+  }
+  if k == gpud::N_FLT {
+    let bits = spvf::f32_bits(r_src, r_toks, r_ob, ntok(r_ob, n))
+    if bits < 0 {
+      die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ntok(r_ob, n), "K_V_FLT.off", "K_V_FLT.len")
+    }
+    return konst(r_ob, 6, bits)
+  }
+  if k == gpud::N_NAME {
+    let s = na(r_ob, n)
+    if (r_ob[gpud::SYMS + 8 * s + 4] & gpud::S_VAR) != 0 {
+      return load(r_ob, tid(nty(r_ob, n)), r_ob[gpud::SPSYM + s])
+    }
+    return r_ob[gpud::SPSYM + s]
+  }
+  if k == gpud::N_ID {
+    return r_ob[gpud::SPGID]
+  }
+  if k == gpud::N_LID {
+    return r_ob[gpud::SPLIDV]
+  }
+  if k == gpud::N_LEN {
+    let r = nreg(r_ob, n)
+    if (flags(r_ob, r) & (gpud::F_WG | gpud::F_STRUCT)) != 0 {
+      return konst(r_ob, 4, r_ob[gpud::REGS + 8 * r + 3])
+    }
+    # loaded from the parameters at the start of the function, see kend
+    if r_ob[gpud::SPLEN + r] == 0 {
+      r_ob[gpud::SPLEN + r] = newid(r_ob)
+    }
+    return r_ob[gpud::SPLEN + r]
+  }
+  if k == gpud::N_SLOAD {
+    let p = sptr(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n)
+    return load(r_ob, r_ob[gpud::SPLT], p)
+  }
+  if k == gpud::N_LOAD {
+    let x = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, na(r_ob, n))
+    let p = eptr(r_ob, nreg(r_ob, n), x)
+    return load(r_ob, 6, p)
+  }
+  if k == gpud::N_BIN {
+    let ot = nty(r_ob, na(r_ob, n))
+    let x = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, na(r_ob, n))
+    let y = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nb(r_ob, n))
+    return apply(r_ob, nreg(r_ob, n), ot, x, y)
+  }
+  let a = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, na(r_ob, n))
+  if k == gpud::N_F64 {
+    # f64(i) stands only inside f32(..): the conversion to f32 is done here
+    return un(r_ob, 111, 6, a)
+  }
+  if k == gpud::N_NEG {
+    if nty(r_ob, n) == gpud::T_I {
+      return un(r_ob, 126, 4, a)
+    }
+    # 0 - x, as on the CPU
+    let zero = konst(r_ob, 6, 0)
+    return apply(r_ob, defs::T_MINUS, gpud::T_F, zero, a)
+  }
+  if k == gpud::N_NOT {
+    return un(r_ob, 168, 3, a)
+  }
+  # N_CONV: the argument is already an f32
+  return a
+}
+
+# ---------------------------------------------------------------- statements
+
+# let_stmt(s, isvar, e): symbol s gets the value of node e
+fn let_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, isvar: i64, e: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  let v = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, e)
+  if isvar == 0 {
+    r_ob[gpud::SPSYM + s] = v
+    return 0
+  }
+  # a Function variable stands at the start of the function
+  let id = newid(r_ob)
+  put(r_ob, gpud::B_VAR, 4 * 65536 + 59)
+  var pt = 13
+  if nty(r_ob, e) == gpud::T_I {
+    pt = 12
+  } else if nty(r_ob, e) == gpud::T_B {
+    pt = 14
+  }
+  put(r_ob, gpud::B_VAR, pt)
+  i2(r_ob, gpud::B_VAR, id, 7)
+  r_ob[gpud::SPSYM + s] = id
+  store(r_ob, id, v)
+  return 0
+}
+
+# store_elem(r, ix, e, aop): r[ix] = e, or r[ix] aop= e when aop is not 0
+fn store_elem(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, r: i64, ix: i64, e: i64, aop: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  let x = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ix)
+  let p = eptr(r_ob, r, x)
+  var v = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, e)
+  if aop != 0 {
+    let old = load(r_ob, 6, p)
+    v = apply(r_ob, aop, gpud::T_F, old, v)
+  }
+  store(r_ob, p, v)
+  return 0
+}
+
+# store_path(n, e, aop): the same for the value of an array of a gpu struct that node n names
+fn store_path(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64, e: i64, aop: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  let p = sptr(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n)
+  let lt = r_ob[gpud::SPLT]
+  var v = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, e)
+  if aop != 0 {
+    # only an f32 takes `op=` (rux/rx/wgsl.rux)
+    let old = load(r_ob, lt, p)
+    v = apply(r_ob, aop, gpud::T_F, old, v)
+  }
+  store(r_ob, p, v)
+  return 0
+}
+
+# store_var(s, e, aop): the var s
+fn store_var(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, e: i64, aop: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  let p = r_ob[gpud::SPSYM + s]
+  var v = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, e)
+  if aop != 0 {
+    let ty = r_ob[gpud::SYMS + 8 * s + 1]
+    let old = load(r_ob, tid(ty), p)
+    v = apply(r_ob, aop, ty, old, v)
+  }
+  store(r_ob, p, v)
+  return 0
+}
+
+# if_begin(c, has_else): `if c {`; the merge label m, with m + 1 for the then block and m + 2 for the else block
+fn if_begin(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, c: i64, has_else: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  let v = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c)
+  let m = newid(r_ob)
+  let yes = newid(r_ob)
+  let no = newid(r_ob)
+  merge_sel(r_ob, gpud::B_FN, m)
+  cbranch(r_ob, gpud::B_FN, v, yes)
+  if has_else == 1 {
+    put(r_ob, gpud::B_FN, no)
+  } else {
+    put(r_ob, gpud::B_FN, m)
+  }
+  label(r_ob, gpud::B_FN, yes)
+  return m
+}
+
+fn if_else(r_ob: arena i64, m: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  branch(r_ob, gpud::B_FN, m)
+  label(r_ob, gpud::B_FN, m + 2)
+  return 0
+}
+
+fn if_end(r_ob: arena i64, m: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  branch(r_ob, gpud::B_FN, m)
+  label(r_ob, gpud::B_FN, m)
+  return 0
+}
+
+# loop_begin(): the header h of a loop, with h + 1 the condition, h + 2 the body, h + 3 the continue block and h + 4
+# the merge block
+fn loop_begin(r_ob: arena i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  let h = newid(r_ob)
+  r_ob[gpud::SPNEXT] = h + 5
+  branch(r_ob, gpud::B_FN, h)
+  label(r_ob, gpud::B_FN, h)
+  # OpLoopMerge merge continue None
+  put(r_ob, gpud::B_FN, 4 * 65536 + 246)
+  put(r_ob, gpud::B_FN, h + 4)
+  i2(r_ob, gpud::B_FN, h + 3, 0)
+  branch(r_ob, gpud::B_FN, h + 1)
+  label(r_ob, gpud::B_FN, h + 1)
+  return h
+}
+
+# loop_cond(h, c): the condition; gives the loop that `break` left before
+fn loop_cond(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, h: i64, c: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  let v = val(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, c)
+  cbranch(r_ob, gpud::B_FN, v, h + 2)
+  put(r_ob, gpud::B_FN, h + 4)
+  label(r_ob, gpud::B_FN, h + 2)
+  let old = r_ob[gpud::SPBRK]
+  r_ob[gpud::SPBRK] = h + 4
+  return old
+}
+
+fn loop_end(r_ob: arena i64, h: i64, old: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  branch(r_ob, gpud::B_FN, h + 3)
+  label(r_ob, gpud::B_FN, h + 3)
+  branch(r_ob, gpud::B_FN, h)
+  label(r_ob, gpud::B_FN, h + 4)
+  r_ob[gpud::SPBRK] = old
+  return 0
+}
+
+# `return` and `break` end a block; what follows them in the text goes into a block that nothing reaches
+fn ret(r_ob: arena i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  put(r_ob, gpud::B_FN, 65536 + 253)
+  label(r_ob, gpud::B_FN, newid(r_ob))
+  return 0
+}
+
+fn brk(r_ob: arena i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  branch(r_ob, gpud::B_FN, r_ob[gpud::SPBRK])
+  label(r_ob, gpud::B_FN, newid(r_ob))
+  return 0
+}
+
+# OpControlBarrier: scope Workgroup (2), semantics AcquireRelease | WorkgroupMemory (264), as workgroupBarrier()
+fn barrier_in(r_ob: arena i64, b: i64) -> i64 {
+  let scope = konst(r_ob, 5, 2)
+  let sem = konst(r_ob, 5, 264)
+  put(r_ob, b, 4 * 65536 + 224)
+  put(r_ob, b, scope)
+  i2(r_ob, b, scope, sem)
+  return 0
+}
+
+fn barrier(r_ob: arena i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  barrier_in(r_ob, gpud::B_FN)
+  return 0
+}
+
+# ---------------------------------------------------------------- a kernel
+
+# kbegin(k, np): empty the buffers of a function; symbols 0 .. np - 1 are the parameters
+fn kbegin(r_ob: arena i64, k: i64, np: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  r_ob[gpud::SPN + gpud::B_VAR] = 0
+  r_ob[gpud::SPN + gpud::B_PRE] = 0
+  r_ob[gpud::SPN + gpud::B_FN] = 0
+  r_ob[gpud::SPFID] = newid(r_ob)
+  r_ob[gpud::SPGID] = newid(r_ob)
+  r_ob[gpud::SPGIDU] = newid(r_ob)
+  r_ob[gpud::SPLIDV] = newid(r_ob)
+  r_ob[gpud::SPBRK] = 0
+  var i = 0
+  while i < np && i < 4 @bound(4) {
+    r_ob[gpud::SPSYM + i] = newid(r_ob)
+    i += 1
+  }
+  i = 0
+  while i < gpud::REG_MAX @bound(64) {
+    r_ob[gpud::SPLEN + i] = 0
+    i += 1
+  }
+  return 0
+}
+
+# member(ptr type, type, m, id): load member m of the parameter block of kernel k into id, in the prologue
+fn member(r_ob: arena i64, pt: i64, m: i64, id: i64) -> i64 {
+  let ix = konst(r_ob, 4, m)
+  let p = newid(r_ob)
+  put(r_ob, gpud::B_PRE, 5 * 65536 + 65)
+  i2(r_ob, gpud::B_PRE, pt, p)
+  i2(r_ob, gpud::B_PRE, gpud::ID_PARAMS + r_ob[gpud::PEND], ix)
+  var ty = 6
+  if pt == 18 {
+    ty = 4
+  } else if pt == 19 {
+    ty = 5
+  }
+  put(r_ob, gpud::B_PRE, 4 * 65536 + 61)
+  i2(r_ob, gpud::B_PRE, ty, id)
+  put(r_ob, gpud::B_PRE, p)
+  return 0
+}
+
+# builtin(var, uid, id): the x of a builtin input as a uint and as an int
+fn builtin(r_ob: arena i64, v: i64, uid: i64, id: i64) -> i64 {
+  let zero = konst(r_ob, 5, 0)
+  let p = newid(r_ob)
+  put(r_ob, gpud::B_PRE, 5 * 65536 + 65)
+  i2(r_ob, gpud::B_PRE, 11, p)
+  i2(r_ob, gpud::B_PRE, v, zero)
+  put(r_ob, gpud::B_PRE, 4 * 65536 + 61)
+  i2(r_ob, gpud::B_PRE, 5, uid)
+  put(r_ob, gpud::B_PRE, p)
+  put(r_ob, gpud::B_PRE, 4 * 65536 + 124)
+  i2(r_ob, gpud::B_PRE, 4, id)
+  put(r_ob, gpud::B_PRE, uid)
+  return 0
+}
+
+# params(k): the block type, pointer and variable of the parameters of kernel k
+fn params(r_ob: arena i64, k: i64) -> i64 {
+  let at = gpud::KERN + 16 * k
+  let np = r_ob[at + 1]
+  let st = newid(r_ob)
+  let pt = newid(r_ob)
+  let p = ins(r_ob, gpud::B_TYP, 30, st)
+  put(r_ob, gpud::B_TYP, 5)
+  var m = 1
+  var i = 0
+  while i < np && i < 4 @bound(4) {
+    put(r_ob, gpud::B_TYP, tid(r_ob[at + 6 + i]))
+    m += 1
+    i += 1
+  }
+  i = 0
+  while i < r_ob[gpud::NREG] && i < gpud::REG_MAX @bound(64) {
+    if (r_ob[gpud::REGS + 8 * i + 6] & gpud::U_LEN) != 0 {
+      put(r_ob, gpud::B_TYP, 4)
+      m += 1
+    }
+    i += 1
+  }
+  fin(r_ob, gpud::B_TYP, p)
+  tptr(r_ob, pt, 2, st)
+  gvar(r_ob, pt, gpud::ID_PARAMS + k, 2)
+  dec2(r_ob, st, 2)
+  i = 0
+  while i < m && i < 72 @bound(72) {
+    offset_of(r_ob, st, i, 4 * i)
+    i += 1
+  }
+  # DescriptorSet 34, Binding 33
+  dec3(r_ob, gpud::ID_PARAMS + k, 34, 1)
+  dec3(r_ob, gpud::ID_PARAMS + k, 33, k)
+  return 0
+}
+
+# zero_workgroup(k): the workgroup arrays of kernel k, set to 0 by the first invocation as WGSL does, then a barrier
+fn zero_workgroup(r_ob: arena i64, k: i64) -> i64 {
+  var any = 0
+  var i = 0
+  while i < r_ob[gpud::NWG] && i < gpud::WG_MAX @bound(64) {
+    if r_ob[gpud::WG + 8 * i] == k {
+      any = 1
+    }
+    i += 1
+  }
+  if any == 0 {
+    return 0
+  }
+  let zero = konst(r_ob, 4, 0)
+  let c = newid(r_ob)
+  let m = newid(r_ob)
+  let yes = newid(r_ob)
+  put(r_ob, gpud::B_PRE, 5 * 65536 + 170)
+  i2(r_ob, gpud::B_PRE, 3, c)
+  i2(r_ob, gpud::B_PRE, r_ob[gpud::SPLIDV], zero)
+  merge_sel(r_ob, gpud::B_PRE, m)
+  cbranch(r_ob, gpud::B_PRE, c, yes)
+  put(r_ob, gpud::B_PRE, m)
+  label(r_ob, gpud::B_PRE, yes)
+  i = 0
+  while i < r_ob[gpud::NWG] && i < gpud::WG_MAX @bound(64) {
+    if r_ob[gpud::WG + 8 * i] == k {
+      let size = konst(r_ob, 5, r_ob[gpud::WG + 8 * i + 2])
+      let arr = newid(r_ob)
+      let pt = newid(r_ob)
+      let nul = newid(r_ob)
+      tarray(r_ob, arr, 6, size)
+      tptr(r_ob, pt, 4, arr)
+      gvar(r_ob, pt, gpud::ID_WG + i, 4)
+      # OpConstantNull
+      put(r_ob, gpud::B_TYP, 3 * 65536 + 46)
+      i2(r_ob, gpud::B_TYP, arr, nul)
+      put(r_ob, gpud::B_PRE, 3 * 65536 + 62)
+      i2(r_ob, gpud::B_PRE, gpud::ID_WG + i, nul)
+    }
+    i += 1
+  }
+  branch(r_ob, gpud::B_PRE, m)
+  label(r_ob, gpud::B_PRE, m)
+  barrier_in(r_ob, gpud::B_PRE)
+  return 0
+}
+
+fn append(r_ob: arena i64, from: i64) -> i64 {
+  var i = 0
+  while i < count(r_ob, from) && i < gpud::SPB_CAP @bound(40000) {
+    put(r_ob, gpud::B_CODE, at(r_ob, from, i))
+    i += 1
+  }
+  return 0
+}
+
+# kend(k, grp): the parameters and the prologue of kernel k, then its function and entry point
+fn kend(r_src: arena u8, r_toks: arena i64, r_ob: arena i64, k: i64, grp: i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  let at = gpud::KERN + 16 * k
+  let np = r_ob[at + 1]
+  params(r_ob, k)
+  builtin(r_ob, 9, r_ob[gpud::SPGIDU], r_ob[gpud::SPGID])
+  let lidu = newid(r_ob)
+  builtin(r_ob, 10, lidu, r_ob[gpud::SPLIDV])
+  let count_id = newid(r_ob)
+  member(r_ob, 19, 0, count_id)
+  var m = 1
+  var i = 0
+  while i < np && i < 4 @bound(4) {
+    var pt = 17
+    if r_ob[at + 6 + i] == gpud::T_I {
+      pt = 18
+    }
+    member(r_ob, pt, m, r_ob[gpud::SPSYM + i])
+    m += 1
+    i += 1
+  }
+  i = 0
+  while i < r_ob[gpud::NREG] && i < gpud::REG_MAX @bound(64) {
+    if (r_ob[gpud::REGS + 8 * i + 6] & gpud::U_LEN) != 0 {
+      if r_ob[gpud::SPLEN + i] != 0 {
+        member(r_ob, 18, m, r_ob[gpud::SPLEN + i])
+      }
+      m += 1
+    }
+    i += 1
+  }
+  if grp == 0 {
+    # if gid.x >= count { return }
+    let c = newid(r_ob)
+    let done = newid(r_ob)
+    let out = newid(r_ob)
+    put(r_ob, gpud::B_PRE, 5 * 65536 + 174)
+    i2(r_ob, gpud::B_PRE, 3, c)
+    i2(r_ob, gpud::B_PRE, r_ob[gpud::SPGIDU], count_id)
+    merge_sel(r_ob, gpud::B_PRE, done)
+    cbranch(r_ob, gpud::B_PRE, c, out)
+    put(r_ob, gpud::B_PRE, done)
+    label(r_ob, gpud::B_PRE, out)
+    put(r_ob, gpud::B_PRE, 65536 + 253)
+    label(r_ob, gpud::B_PRE, done)
+  } else {
+    zero_workgroup(r_ob, k)
+  }
+  # OpFunction void None fn, the first block, variables, prologue, body, OpReturn, OpFunctionEnd
+  let c = gpud::B_CODE
+  put(r_ob, c, 5 * 65536 + 54)
+  i2(r_ob, c, 1, r_ob[gpud::SPFID])
+  i2(r_ob, c, 0, 2)
+  label(r_ob, c, newid(r_ob))
+  append(r_ob, gpud::B_VAR)
+  append(r_ob, gpud::B_PRE)
+  append(r_ob, gpud::B_FN)
+  put(r_ob, c, 65536 + 253)
+  put(r_ob, c, 65536 + 56)
+  entry(r_src, r_toks, r_ob, r_ob[at])
+  return 0
+}
+
+# entry(name): OpEntryPoint GLCompute `k_NAME` with its two inputs, and LocalSize 256 1 1
+fn entry(r_src: arena u8, r_toks: arena i64, r_ob: arena i64, name: i64) -> i64 {
+  let e = gpud::B_ENT
+  let p = ins(r_ob, e, 15, 5)
+  put(r_ob, e, r_ob[gpud::SPFID])
+  var word = 0
+  var mul = 1
+  var i = 0
+  while i < 2 @bound(2) {
+    word += i64(s0["K_V_KPRE.off" + i]) * mul
+    mul *= 256
+    i += 1
+  }
+  var j = r_toks[(name << 2) + defs::TK_START]
+  let end = r_toks[(name << 2) + defs::TK_END]
+  while j < end @bound(4096) {
+    word += i64(r_src[j]) * mul
+    mul *= 256
+    if mul == 4294967296 {
+      put(r_ob, e, word)
+      word = 0
+      mul = 1
+    }
+    j += 1
+  }
+  # the last word holds the closing zero byte
+  put(r_ob, e, word)
+  i2(r_ob, e, 9, 10)
+  fin(r_ob, e, p)
+  let x = gpud::B_EXE
+  put(r_ob, x, 6 * 65536 + 16)
+  i2(r_ob, x, r_ob[gpud::SPFID], 17)
+  i2(r_ob, x, 256, 1)
+  put(r_ob, x, 1)
+  return 0
+}
+
+# ---------------------------------------------------------------- the arrays and the whole module
+
+# sdecl(s, space): the type of gpu struct s with the layout of storage (space 0) or uniform (1)
+fn sdecl(r_ob: arena i64, s: i64, space: i64) -> i64 {
+  let f0 = r_ob[gpud::STRUCTS + 8 * s + 1]
+  let n = r_ob[gpud::STRUCTS + 8 * s + 2]
+  var i = 0
+  while i < n && i < gpud::FIELD_MAX @bound(128) {
+    let f = gpud::FIELDS + 8 * (f0 + i)
+    var t = 6
+    if r_ob[f + 1] == gpud::FK_I32 {
+      t = 4
+    } else if r_ob[f + 1] == gpud::FK_STRUCT {
+      t = gpud::ID_STRUCT + 2 * r_ob[f + 2] + space
+    }
+    if 0 < r_ob[f + 3] {
+      let len = konst(r_ob, 5, r_ob[f + 3])
+      let arr = newid(r_ob)
+      tarray(r_ob, arr, t, len)
+      # an f32 array of a uniform block has a stride of 16 bytes
+      dec3(r_ob, arr, 6, 4 + 12 * space)
+      t = arr
+    }
+    if f0 + i < gpud::FIELD_MAX {
+      r_ob[gpud::SPFT + f0 + i] = t
+    }
+    i += 1
+  }
+  let id = gpud::ID_STRUCT + 2 * s + space
+  let p = ins(r_ob, gpud::B_TYP, 30, id)
+  i = 0
+  while i < n && f0 + i < gpud::FIELD_MAX @bound(128) {
+    put(r_ob, gpud::B_TYP, r_ob[gpud::SPFT + f0 + i])
+    i += 1
+  }
+  fin(r_ob, gpud::B_TYP, p)
+  i = 0
+  while i < n && i < gpud::FIELD_MAX @bound(128) {
+    offset_of(r_ob, id, i, 4 * r_ob[gpud::FIELDS + 8 * (f0 + i) + 4 + space])
+    i += 1
+  }
+  return 0
+}
+
+# array(r): the variable of the array on gpu at region r
+fn array(r_ob: arena i64, r: i64) -> i64 {
+  let at = gpud::REGS + 8 * r
+  let fl = r_ob[at + 1]
+  let id = gpud::ID_REG + r
+  if (fl & gpud::F_STRUCT) == 0 {
+    gvar(r_ob, 23, id, 12)
+  } else {
+    let s = r_ob[gpud::RSTRUCT + r] - 1
+    let uni = i64((fl & gpud::F_UNI) != 0)
+    let elem = gpud::ID_STRUCT + 2 * s + uni
+    let arr = newid(r_ob)
+    if uni == 1 {
+      let len = konst(r_ob, 5, r_ob[at + 3])
+      tarray(r_ob, arr, elem, len)
+    } else {
+      type2(r_ob, 29, arr, elem)
+    }
+    dec3(r_ob, arr, 6, 4 * r_ob[gpud::STRUCTS + 8 * s + 3 + uni])
+    let blk = newid(r_ob)
+    type2(r_ob, 30, blk, arr)
+    dec2(r_ob, blk, 2)
+    offset_of(r_ob, blk, 0, 0)
+    let pt = newid(r_ob)
+    var class = 12
+    if uni == 1 {
+      class = 2
+    }
+    tptr(r_ob, pt, class, blk)
+    gvar(r_ob, pt, id, class)
+  }
+  dec3(r_ob, id, 34, 0)
+  dec3(r_ob, id, 33, r_ob[at + 4])
+  # NonWritable
+  if (fl & gpud::F_RO) != 0 && (fl & gpud::F_UNI) == 0 {
+    dec2(r_ob, id, 24)
+  }
+  return 0
+}
+
+# finish(): the struct types and the arrays, after the kernels and wgsl::bindings (which says which layouts a struct
+# needs)
+fn finish(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  if on(r_ob) != 1 {
+    return 0
+  }
+  var s = 0
+  while s < r_ob[gpud::NSTRUCT] && s < gpud::STRUCT_MAX @bound(16) {
+    if (r_ob[gpud::STRUCTS + 8 * s + 7] & 1) != 0 {
+      sdecl(r_ob, s, 0)
+    }
+    if (r_ob[gpud::STRUCTS + 8 * s + 7] & 2) != 0 {
+      sdecl(r_ob, s, 1)
+    }
+    s += 1
+  }
+  var r = 0
+  while r < r_ob[gpud::NREG] && r < gpud::REG_MAX @bound(64) {
+    let fl = r_ob[gpud::REGS + 8 * r + 1]
+    if (fl & gpud::F_GPU) != 0 && (fl & gpud::F_WG) == 0 {
+      array(r_ob, r)
+    }
+    r += 1
+  }
+  if r_ob[gpud::SPOVER] != 0 {
+    die(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_V_BIG.off", "K_V_BIG.len")
+  }
+  return 0
+}
+
+# words(): the length of the module in words
+fn words(r_ob: arena i64) -> i64 {
+  return 10 + count(r_ob, gpud::B_ENT) + count(r_ob, gpud::B_EXE) + count(r_ob, gpud::B_DEC) + count(r_ob, gpud::B_TYP) + count(r_ob, gpud::B_CODE)
+}
+
+# word(i): word i of the module
+fn word(r_ob: arena i64, i: i64) -> i64 {
+  # magic, version 1.3, generator, bound, schema, OpCapability Shader, OpMemoryModel Logical GLSL450
+  if i < 10 {
+    if i == 0 {
+      return 119734787
+    }
+    if i == 1 {
+      return 66304
+    }
+    if i == 3 {
+      return r_ob[gpud::SPNEXT]
+    }
+    if i == 5 {
+      return 2 * 65536 + 17
+    }
+    if i == 6 {
+      return 1
+    }
+    if i == 7 {
+      return 3 * 65536 + 14
+    }
+    if i == 9 {
+      return 1
+    }
+    return 0
+  }
+  var j = i - 10
+  var b = 0
+  while b < 8 @bound(8) {
+    # the buffers in the order of the module; B_VAR, B_PRE and B_FN are already in B_CODE
+    if b != gpud::B_VAR && b != gpud::B_PRE && b != gpud::B_FN {
+      if j < count(r_ob, b) {
+        return at(r_ob, b, j)
+      }
+      j = j - count(r_ob, b)
+    }
+    b += 1
+  }
+  return 0
+}

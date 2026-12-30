@@ -12,7 +12,7 @@ The following names, identifiers, and marks (collectively, the **"Rul Marks"**) 
 
 1. The wordmarks **"Rul"**, **"Rul Language"**, **"rul-lang"**, and **"Rul Engine"**.
 2. The official **"Rul Certified"** / **"Rul Conformant (.rl)"** compatibility designations.
-3. The canonical binary magic header **`RL_MAGIC` (`b"RUL\x00\x01\x00\x00\x00"`)** when used to claim conformance with the official Rul Binary Execution Specification ([`docs/rul_spec_v0.md`](./docs/rul_spec_v0.md)).
+3. The canonical binary magic header **`RL_MAGIC` (`b"RUL\x00\x01\x00\x00\x00"`)** when used to claim conformance with the official Rul Binary Execution Specification ([`doc/rul_spec_v0.md`](./doc/rul_spec_v0.md)).
 
 ---
 

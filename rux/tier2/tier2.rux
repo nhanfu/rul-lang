@@ -1,0 +1,682 @@
+# rux/tier2/tier2.rux: the Tier 2 columnar executor of the Rul compiler, written in Rul.
+#
+# Reads one `.rl` image of a columnar program (top-level `arena` nodes, no functions) on stdin and
+# runs it with the semantics of the Rust Tier 2 path (src/engine.rs, sequential, `execute_tier2_fused`
+# with no zone map). The arena data file is the first argument: its arenas are back to back, f64
+# little-endian, in arena id order. Prints the bits of the f64 result as 16 lowercase hex digits and
+# a newline (what `rul run --tier2-bits` prints as `[RUL RUN TIER2 BITS] 0x...`, without the prefix).
+# With `--tier0` after the data file it runs the Rust Tier 0 order instead (`execute_tier0_interpreter`,
+# what `rul run` checks Tier 2 against): every ReduceSum adds element i to lane i mod 8 over the whole
+# column, and the same 8-lane tree is applied once at the end; no zone map. With `--interm` it also
+# prints a second line, the intermediate bytes the Rust Tier 1 whole-column route counts (16 hex
+# digits; `rul run` telemetry `interm_alloc`), 0 when the program takes the tile route.
+# `--tier1` takes the whole-column route even when the tile plan exists (the Rust Tier 1 stencil,
+# execute_tier1_stencil: its `--interm` bytes are the Tier 1 telemetry), and `--every` takes it over
+# every node, live or dead (the Rust Tier 0 interpreter; its `--interm` bytes are the Tier 0
+# telemetry); rul_test_differential of the MCP server reports both.
+#
+# Stages: 1 ArenaInput and ReduceSum; 2 elementwise (Add, Sub, Mul, Div, Min, Max), compares (CmpGt,
+# CmpLt, CmpEq), masks (MaskAnd, MaskOr), SelectZero and ConstF64; 3 the L1 tile plan (liveness,
+# several reductions, post-reduce scalar nodes); 4 the tile loop over 1024-element tiles with the
+# column nodes fused per tile, and the ArenaZoneMap tile skip. The tile order (default): the arena is
+# cut into tiles of 1024 elements; inside a tile, element i goes to lane i mod 8 (in order, from
+# +0.0); the tile sum is (((l0+l1)+(l2+l3))+(l4+l5))+(l6+l7); tile sums are added in tile order from
+# +0.0. The exception is the whole-column lane shape, which the Rust oracle uses without a zone map
+# (its ExactPredicatedKernel): a single ReduceSum of SelectZero(CmpGt(column, constant), v), where v
+# is the column, column*column, column*c, c*column, column/c or column+c, and no post-reduce node.
+# Then the lane of element i is i mod 8 over the whole column, and the same 8-lane tree is applied
+# once at the end. Skipping a tile is exact in both shapes (adding +0.0 to a lane that is never -0.0
+# changes nothing). The f64 arithmetic is the soft-float code of `tier0.rul` (copied, lines for
+# `fbitlen` .. `fcast`), so the bits are the IEEE round-to-nearest-even bits.
+#
+# Ln, Exp and Fma are in the tile loop (stage 5). A program the tile plan does not take (the Rust
+# build_l1_tile_plan returns None: a live FilterCompact or Gather, or another shape) runs on the
+# whole-column route of the oracle's Tier 1 (t2::whole, at the end of this file): each node over its
+# whole column, a ReduceSum by the 8-lane stencil of the whole column. Not yet: multi-core (D-T3).
+# A node the route does not cover is an error (exit 2) when it is live; a dead one is not run.
+# ArenaMutate takes a column value only: a constant value is exit 2 (the oracle fails on it, with no
+# bits).
+
+# Exit codes (SysExit clamps to 0..=63): 0 result printed; 1 the image is not a valid columnar `.rl`,
+# or a Gather index is not an integer in [0, bound) (`ERR gather index out of bounds at node <8 hex>
+# index <f64 bits, 16 hex> bound <8 hex>`, the oracle's GatherIndexOutOfBounds error); 2 an opcode
+# or shape the stage does not cover (`ERR unsupported opcode <op> at node <index>`, hex); 3 no data
+# file argument; 4 the data file cannot be opened or is shorter than the arena.
+# The image is not verified (the verifier has no arena support yet); every region access is still
+# bounds-checked by the runtime (exit 71).
+#
+# Regions: 0 = stdin image (u8, grows), 1 = data file (u8, grows), 2 = tile lanes (i64 x 8),
+# 3 = path argument (u8 x 4096), 4 = output and messages (u8 x 128), 5 = tile registers (i64, grows),
+# 6 = node table (i64 x 8 per node), 7 = arena table (i64 x 4 per arena), 8 = zone maps (i64 min, max
+# per tile of each arena), 9 = globals (i64 x 16).
+
+cap STDIO|FS_READ|DIVERGE
+
+use rux.softf64
+use rul.opcode
+use t2.base
+use t2.plan
+use t2.tiles
+use t2.whole
+use t2.wide
+
+arena r_image: u8 slot 0 min 0 max 268435456
+arena r_data: u8 slot 1 min 0 max 268435456
+arena r_lanes: i64 slot 2 min 8 max 8
+arena r_path: u8 slot 3 min 4096 max 4096
+arena r_out: u8 slot 4 min 128 max 128
+arena r_tregs: i64 slot 5 min 0 max 33554432
+arena r_nodes: i64 slot 6 min 0 max 16777216
+arena r_arenas: i64 slot 7 min 0 max 16777216
+arena r_zmaps: i64 slot 8 min 0 max 16777216
+arena r_g: i64 slot 9 min 0 max 16777216
+
+# phase flags of a live node (node table field 4)
+const P_CONST = 1
+const P_COL = 2
+const P_RED = 4
+const P_POST = 8
+
+data d0 {
+  K_HEX = "0123456789abcdef"
+  K_ERR_OP = "ERR unsupported opcode "
+  K_AT = " at node "
+  K_ERR_RL = "ERR input is not a valid .rl image\n"
+  K_E_SHORT = "ERR arena data file is missing or too short\n"
+  K_USAGE = "usage: tier2 <arena data file> [--tier0] [--interm] [--trace] [--tier1] [--every] < image.rl\n"
+  K_NL = "\n"
+  K_ERR_CA = "ERR contract assertion failed at node "
+  K_OBS = " observed "
+  K_T0FLAG = "--tier0"
+  K_INFLAG = "--interm"
+  K_TRFLAG = "--trace"
+  K_T1FLAG = "--tier1"
+  K_EVFLAG = "--every"
+  K_SP = " "
+  K_ERR_GA = "ERR gather index out of bounds at node "
+  K_GIDX = " index "
+  K_GBND = " bound "
+}
+
+# ---------------------------------------------------------------- image bytes (region 0)
+
+# ---------------------------------------------------------------- image bytes (region 0)
+
+# ---------------------------------------------------------------- data bytes (region 1)
+
+# ---------------------------------------------------------------- Fma, Ln, Exp (stage 5): 128-bit helpers
+
+# ---------------------------------------------------------------- output and messages (region 4)
+
+# msg(off, len, fd): the data-seg bytes [off, off+len) written to file descriptor fd
+fn t2::msg(off: i64, len: i64, fd: i64) -> i64 {
+  var j = 0
+  loop {
+    break if j == len
+    r_out[j] = d0[off + j]
+    j = j + 1
+  }
+  return sys_write(fd, r_out, 0, len)
+}
+
+# hexw(v, nd, fd): the low nd hex digits of v (most significant first) written to fd
+fn t2::hexw(v: i64, nd: i64, fd: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < nd)
+    let t = nd - 1
+    let t2v = t - k
+    let sh4 = t2v << 2
+    let nb = v >> sh4
+    let nib = nb & 15
+    r_out[k] = d0[K_HEX.off + nib]
+    k = k + 1
+  }
+  return sys_write(fd, r_out, 0, nd)
+}
+
+# nl(fd): a newline on fd
+fn t2::nl(fd: i64) -> i64 {
+  return t2::msg("K_NL.off", "K_NL.len", fd)
+}
+
+# unsup_print: `ERR unsupported opcode <op> at node <idx>` on stderr (hex) for the recorded node, exit
+# code 2 by the caller
+fn t2::unsup_print() -> i64 {
+  let uop = r_g[18]
+  let uidx = r_g[19]
+  let a = t2::msg("K_ERR_OP.off", "K_ERR_OP.len", 2)
+  let b = t2::hexw(uop, 2, 2)
+  let c = t2::msg("K_AT.off", "K_AT.len", 2)
+  let d = t2::hexw(uidx, 8, 2)
+  let e = t2::nl(2)
+  return e
+}
+
+# ---------------------------------------------------------------- columnar executor (stages 2 to 4)
+
+# ---------------------------------------------------------------- whole-column route (Tier 1)
+#
+# When t2::plan returns 2 (the Rust build_l1_tile_plan returns None: a FilterCompact or Gather is
+# live, or another shape the tile loop does not take), the oracle runs its Tier 1 route
+# (execute_tier1_verified): every live node is evaluated over its whole column, in node order, and a
+# ReduceSum is the 8-lane stencil over the whole column (stencil_reduce_sum_f64x8: lane k & 7, then
+# the tree). t2::whole does the same. The length of a node is in node table field 6: n >= 0 for a
+# column of n elements, -1 for a scalar (reduction results and post-reduce values), -2 for a
+# ConstF64 (a scalar that broadcasts). The register stride is 2^sh with sh >= 10 and 2^sh at least
+# the longest arena, so t2::elemany runs on the whole length (global 9 = lanes). A ReduceSum of a
+# column is t2::tilesum over that length (the zero lanes start at +0.0, so the tree is never -0.0).
+
+# argeq(off, n): 1 when the argument in region 4 equals the n bytes of the constant data at off
+fn t2::argeq(off: i64, n: i64) -> i64 {
+  var r = 1
+  var j = 0
+  loop {
+    break if !(j < n)
+    let qc = i64(r_out[j])
+    let qk = i64(d0[off + j])
+    if qc != qk {
+      r = 0
+    }
+    j = j + 1
+  }
+  return r
+}
+
+# flag(k): the k-th argument: 0 none, 1 `--tier0`, 2 `--interm`, 4 `--trace`, 5 `--tier1`, 6
+# `--every`, 3 anything else
+fn t2::flag(k: i64) -> i64 {
+  var r = 0
+  let fa = sys_argv(k, r_out, 0, 128)
+  if 0 < fa {
+    r = 3
+    if fa == 7 {
+      if t2::argeq("K_T0FLAG.off", 7) == 1 {
+        r = 1
+      }
+      if t2::argeq("K_TRFLAG.off", 7) == 1 {
+        r = 4
+      }
+      if t2::argeq("K_T1FLAG.off", 7) == 1 {
+        r = 5
+      }
+      if t2::argeq("K_EVFLAG.off", 7) == 1 {
+        r = 6
+      }
+    }
+    if fa == 8 {
+      if t2::argeq("K_INFLAG.off", 8) == 1 {
+        r = 2
+      }
+    }
+  }
+  return r
+}
+
+# tdump(i): one line of the `--trace` dump for node i (after t2::wnode), what the Rust
+# summarize_eval_value keeps of its value: the kind (one hex digit: 0 ColumnF64, 1 ColumnMask,
+# 2 Scalar, 3 ScalarMask, plus 8 when the node is live), the opcode (2 hex digits), then, each as
+# 16 hex digits after a space: the length, min, max and
+# sum (f64 bits; a mask counts its true lanes), the non-finite count, the sample count and four
+# samples (f64 bits; 0 past the sample count). Field 4 is set to 1 for a mask value (a compare or
+# mask node, or an ArenaMutate or AssertContract of one).
+fn t2::tdump(i: i64) -> i64 {
+  var mk = 0
+  var len = 1
+  var mn = 0
+  var mx = 0
+  var sm = 0
+  var nf = 0
+  var j = 0
+  var kind = 2
+  var ns = 1
+  var trues = 0
+  var x = 0
+  let op = base::nt(r_nodes, i, 0)
+  let a = base::nt(r_nodes, i, 1)
+  let b = base::nt(r_nodes, i, 2)
+  if base::ismask(op) == 1 {
+    mk = 1
+  }
+  if op == opcode::ARENAMUTATE {
+    mk = base::nt(r_nodes, b, 4)
+  }
+  if (op == opcode::ASSERTCONTRACT) || (op == opcode::RINGENQUEUE) {
+    mk = base::nt(r_nodes, a, 4)
+  }
+  base::nset(r_nodes, i, 4, mk)
+  let sh = base::gget(r_g, 16)
+  let base = i << sh
+  let l = base::nt(r_nodes, i, 6)
+  let mask = mk == 1
+  if l < 0 {
+    x = r_tregs[base]
+    if mask {
+      kind = 3
+      if x == 1 {
+        x = 4607182418800017408
+      } else {
+        x = 0
+      }
+    } else {
+      let ex = (x >> 52) & 2047
+      if ex == 2047 {
+        nf = 1
+      }
+    }
+    mn = x
+    mx = x
+    sm = x
+  } else {
+    len = l
+    ns = l
+    if 4 < ns {
+      ns = 4
+    }
+    if mask {
+      kind = 1
+      loop {
+        break if !(j < len)
+        let mv = r_tregs[base + j]
+        if mv == 1 {
+          trues = trues + 1
+        }
+        j = j + 1
+      }
+      let all = trues == len
+      let nz = 0 < len
+      if all && nz {
+        mn = 4607182418800017408
+      }
+      if 0 < trues {
+        mx = 4607182418800017408
+      }
+      sm = softf64::fcast(trues)
+    } else {
+      kind = 0
+      mn = 9218868437227405312
+      mx = -4503599627370496
+      loop {
+        break if !(j < len)
+        let fv = r_tregs[base + j]
+        let fem = (fv >> 52) & 2047
+        if fem == 2047 {
+          nf = nf + 1
+        } else {
+          if softf64::fcmp(fv, mn, 1) == 1 {
+            mn = fv
+          }
+          if softf64::fcmp(fv, mx, 0) == 1 {
+            mx = fv
+          }
+        }
+        sm = softf64::fadd(sm, fv)
+        j = j + 1
+      }
+      if mn == 9218868437227405312 {
+        mn = 9221120237041090560
+        mx = 9221120237041090560
+      }
+    }
+  }
+  let lvb = base::nt(r_nodes, i, 3) & 1
+  let kd = kind + (lvb << 3)
+  t2::hexw(kd, 1, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(op, 2, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(len, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(mn, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(mx, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(sm, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(nf, 16, 1)
+  t2::msg("K_SP.off", "K_SP.len", 1)
+  t2::hexw(ns, 16, 1)
+  j = 0
+  loop {
+    break if !(j < 4)
+    x = 0
+    if j < ns {
+      x = r_tregs[base + j]
+      if l < 0 {
+        x = mn
+      }
+      if mask {
+        if x == 1 {
+          x = 4607182418800017408
+        }
+      }
+    }
+    t2::msg("K_SP.off", "K_SP.len", 1)
+    t2::hexw(x, 16, 1)
+    j = j + 1
+  }
+  t2::nl(1)
+  return 0
+}
+
+# ---------------------------------------------------------------- whole-column route (Tier 1), continued
+
+# whole(trace): the whole-column route for a program the tile plan does not take (main calls it when
+# t2::plan returns 2). Returns 0 (the output is in region 5 at out << sh), 1 (a Gather index out of
+# bounds; the caller prints nothing more), 2 (unsupported; the node is recorded for t2::unsup_print).
+# trace == 1 (`--trace`): the Rust `rul trace` of a columnar program (trace_program, the Tier 0 order):
+# every node, live or dead, is evaluated in node order and dumped by t2::tdump; the first failed
+# contract stops the run (returns 3, the caller prints the error).
+# trace == 2 (`--every`): the Rust Tier 0 interpreter (execute_tier0_interpreter): every node, live
+# or dead, in node order, no dump; the first failed contract stops the run; the output must be a
+# scalar, and global 27 counts the intermediate bytes of every node.
+fn t2::whole(trace: i64) -> i64 {
+  var st = 0
+  var maxl = 1
+  var sh = 10
+  base::gset(r_g, 11, 0)
+  base::gset(r_g, 27, 0)
+  # the longest arena sets the stride: 2^sh >= maxl, sh >= 10
+  let wna = base::gget(r_g, 2)
+  var i = 0
+  loop {
+    break if !(i < wna)
+    let wal = r_arenas[(i << 2) + 1]
+    if maxl < wal {
+      maxl = wal
+    }
+    i = i + 1
+  }
+  loop {
+    let wpw = 1 << sh
+    break if !(wpw < maxl)
+    sh = sh + 1
+  }
+  # the register file: region 5 held nn << 10 lanes (main); grow it to nn << sh
+  base::gset(r_g, 16, sh)
+  let wnn = base::gget(r_g, 0)
+  let wnsh = wnn << sh
+  let wn10 = wnn << 10
+  let wext = wnsh - wn10
+  if 0 < wext {
+    grow(r_tregs, wext)
+  }
+  whole::wlive(r_nodes, r_g)
+  i = 0
+  loop {
+    let wnn2 = base::gget(r_g, 0)
+    break if (!(i < wnn2)) || (0 < st)
+    let wlv1 = base::nt(r_nodes, i, 3) == 1
+    let wall = 0 < trace
+    if wlv1 || wall {
+      let wr = whole::wnode(r_image, r_data, r_lanes, r_tregs, r_nodes, r_arenas, r_g, i)
+      st = wr
+      if st == 0 {
+        whole::wbytes(r_nodes, r_g, i)
+        if trace == 1 {
+          if base::gget(r_g, 11) == 0 {
+            t2::tdump(i)
+          } else {
+            st = 3
+          }
+        }
+        if trace == 2 {
+          if base::gget(r_g, 11) != 0 {
+            st = 3
+          }
+        }
+      }
+      if st == 2 {
+        let wop = base::nt(r_nodes, i, 0)
+        base::unsup(r_g, wop, i)
+      }
+    }
+    i = i + 1
+  }
+  # the output is a scalar (a reduction or a post-reduce value); a trace prints every node instead
+  if (st == 0) && (trace != 1) {
+    let wout = base::gget(r_g, 3)
+    let wolen = base::nt(r_nodes, wout, 6)
+    if -1 < wolen {
+      let wout0 = base::nt(r_nodes, wout, 0)
+      base::unsup(r_g, wout0, wout)
+      st = 2
+    }
+  }
+  return st
+}
+
+# ---------------------------------------------------------------- file open (region 3 holds the path)
+
+# open(dirfd, len): SysOpenAt of the path in region 3 [0, len), read-only (returns the fd or -errno)
+fn t2::open(dirfd: i64, len: i64) -> i64 {
+  return sys_open_at(dirfd, r_path, 0, len, 0, 0)
+}
+
+# ---------------------------------------------------------------- entry
+
+entry fn main() -> i64 {
+  var off = 0
+  var dl = 0
+  var n = 0
+  var j = 1
+  var t0 = 0
+  var im = 0
+  var wm = 0
+  var trc = 0
+  # the image on stdin (region 0)
+  loop {
+    let l0 = len(r_image)
+    let need = off + 65536
+    if l0 < need {
+      grow(r_image, need - l0)
+    }
+    n = sys_read(0, r_image, off, 65536)
+    break if n < 1
+    off = off + n
+  }
+  let il = off
+  # the data file: first argument (path in region 3)
+  let pl = sys_argv(0, r_path, 0, 4096)
+  if pl < 1 {
+    t2::msg("K_USAGE.off", "K_USAGE.len", 2)
+    sys_exit(3)
+  }
+  # optional arguments after the data file: `--tier0` (the sums of the Rust Tier 0 interpreter,
+  # lanes_addn) and `--interm` (a second stdout line: the intermediate bytes of the whole-column route,
+  # 16 hex digits, as the Rust Tier 1 telemetry counts them; 0 for the tile route), in any order
+  loop {
+    let fl = t2::flag(j)
+    break if fl == 0
+    if fl == 1 {
+      t0 = 1
+    }
+    if fl == 2 {
+      im = 1
+    }
+    if fl == 5 {
+      wm = 3
+    }
+    if fl == 6 {
+      wm = 2
+    }
+    if fl == 4 {
+      trc = 1
+    }
+    if (fl == 3) || (2 < j) {
+      t2::msg("K_USAGE.off", "K_USAGE.len", 2)
+      sys_exit(3)
+    }
+    j = j + 1
+  }
+  let fd = t2::open(-100, pl)
+  if fd < 0 {
+    t2::msg("K_E_SHORT.off", "K_E_SHORT.len", 2)
+    sys_exit(4)
+  }
+  loop {
+    let l1 = len(r_data)
+    let need1 = dl + 65536
+    if l1 < need1 {
+      grow(r_data, need1 - l1)
+    }
+    n = sys_read(fd, r_data, dl, 65536)
+    break if n < 1
+    dl = dl + n
+  }
+  sys_close(fd)
+  # the header (see rl_reader.rux): magic, counts, output node
+  let magic = base::in32(r_image, 0)
+  if magic != 0x004C5552 {
+    t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
+    sys_exit(1)
+  }
+  let na = base::in32(r_image, 24)
+  let np = base::in32(r_image, 28)
+  let nn = base::in32(r_image, 32)
+  let out = base::in32(r_image, 36)
+  let pa = na << 4
+  let pp = np << 4
+  let nodes = (64 + pa) + pp
+  let nend = nodes + (nn << 4)
+  let shortimg = il < nend
+  let outbad = !(out < nn)
+  if shortimg || outbad {
+    t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
+    sys_exit(1)
+  }
+  # arena table (region 7, 4 i64 per arena: element base, element count, zone base, unused); the
+  # arenas are back to back in the data file, all of them, in arena id order
+  grow(r_arenas, na << 2)
+  var s = 0
+  j = 0
+  loop {
+    break if !(j < na)
+    let jb = 64 + (j << 4)
+    let cj = base::in32(r_image, jb + 4)
+    let j4 = j << 2
+    r_arenas[j4] = s
+    r_arenas[j4 + 1] = cj
+    s = s + cj
+    j = j + 1
+  }
+  let need_all = s << 3
+  if dl < need_all {
+    t2::msg("K_E_SHORT.off", "K_E_SHORT.len", 2)
+    sys_exit(4)
+  }
+  # globals, tile registers and the node table
+  grow(r_g, 32)
+  base::gset(r_g, 17, t0)
+  base::gset(r_g, 16, 10)
+  let sh13 = base::gget(r_g, 16)
+  let g5 = nn << sh13
+  grow(r_tregs, g5)
+  let g6 = nn << 3
+  grow(r_nodes, g6)
+  base::gset(r_g, 0, nn)
+  base::gset(r_g, 2, na)
+  base::gset(r_g, 3, out)
+  base::gset(r_g, 6, nodes)
+  base::gset(r_g, 15, 64 + pa)
+  var i = 0
+  loop {
+    break if !(i < nn)
+    let irec = nodes + (i << 4)
+    let iop = base::in8(r_image, irec)
+    let ia = base::in32(r_image, irec + 8)
+    let ib = base::in32(r_image, irec + 12)
+    let ni = i << 3
+    r_nodes[ni] = iop
+    r_nodes[ni + 1] = ia
+    r_nodes[ni + 2] = ib
+    if iop == opcode::CONSTF64 {
+      r_nodes[ni + 7] = ia | (ib << 32)
+    }
+    if iop == opcode::ARENAINPUT {
+      if !(ia < na) {
+        t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
+        sys_exit(1)
+      }
+      let a4 = ia << 2
+      r_nodes[ni + 5] = r_arenas[a4]
+    }
+    if iop == opcode::ARENASLICE {
+      r_nodes[ni + 5] = base::in8(r_image, irec + 3)
+    }
+    if iop == opcode::GATHER {
+      r_nodes[ni + 5] = base::in8(r_image, irec + 3)
+    }
+    if iop == opcode::FMA {
+      r_nodes[ni + 2] = ib & 65535
+      r_nodes[ni + 5] = ib >> 16
+    }
+    i = i + 1
+  }
+  # the plan (liveness, phases, checks) and the zone maps
+  let st = plan::plan(r_image, r_nodes, r_arenas, r_g)
+  if st == 1 {
+    t2::msg("K_ERR_RL.off", "K_ERR_RL.len", 2)
+    sys_exit(1)
+  }
+  # the tile plan is not built (the Rust build_l1_tile_plan returns None): the Tier 1 route (t2::whole)
+  let trm = trc == 1
+  let frc = trm || (0 < wm)
+  let st2 = (st == 2) || frc
+  if trm {
+    wm = 1
+  }
+  if wm == 3 {
+    wm = 0
+  }
+  if st2 {
+    let wr = t2::whole(wm)
+    if wr == 2 {
+      t2::unsup_print()
+      sys_exit(2)
+    }
+    if wr == 1 {
+      t2::msg("K_ERR_GA.off", "K_ERR_GA.len", 2)
+      t2::hexw(base::gget(r_g, 24), 8, 2)
+      t2::msg("K_GIDX.off", "K_GIDX.len", 2)
+      t2::hexw(base::gget(r_g, 25), 16, 2)
+      t2::msg("K_GBND.off", "K_GBND.len", 2)
+      t2::hexw(base::gget(r_g, 26), 8, 2)
+      t2::msg("K_NL.off", "K_NL.len", 2)
+      sys_exit(1)
+    }
+  }
+  if (st == 0) && (!frc) {
+    if base::gget(r_g, 4) == 1 {
+      tiles::zbuild(r_data, r_arenas, r_zmaps, r_g)
+    }
+    tiles::cfills(r_tregs, r_nodes, r_g)
+    tiles::tiles(r_data, r_lanes, r_tregs, r_nodes, r_arenas, r_zmaps, r_g)
+    tiles::posts(r_tregs, r_nodes, r_g)
+  }
+  # a failed contract (a non-finite AssertContract operand, the first in node order) is a runtime
+  # error: no result, exit 1 (the oracle's `rul run` error status), and the message
+  # `ERR contract assertion failed at node <index, 8 hex digits> observed <f64 bits, 16 hex digits>`
+  let cfail = base::gget(r_g, 11)
+  if cfail != 0 {
+    t2::msg("K_ERR_CA.off", "K_ERR_CA.len", 2)
+    t2::hexw(cfail - 1, 8, 2)
+    t2::msg("K_OBS.off", "K_OBS.len", 2)
+    t2::hexw(base::gget(r_g, 18), 16, 2)
+    t2::msg("K_NL.off", "K_NL.len", 2)
+    sys_exit(1)
+  }
+  # a trace has printed its dump
+  if trm {
+    sys_exit(0)
+  }
+  let oa = out << base::gget(r_g, 16)
+  t2::hexw(r_tregs[oa], 16, 1)
+  t2::nl(1)
+  if im == 1 {
+    t2::hexw(base::gget(r_g, 27), 16, 1)
+    t2::nl(1)
+  }
+  sys_exit(0)
+  return 0
+}

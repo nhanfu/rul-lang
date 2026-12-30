@@ -1,0 +1,1709 @@
+# rux/vfy.rul: the verifier of the Rul compiler, written in Rul.
+#
+# Port of `verify_program` (src/verifier.rs) for the scalar core that the selfhost sources
+# use: function programs and top-level programs without arenas, with i64 / u8 / mask / f64
+# scalars, locals, Block / Loop / If / Else / Br / BrIf, BrTable / CallIndirect with their
+# BrTableSpec / CallTable proofs, Func / Call / CallArg / Return, growable regions, constant
+# data, and SysArgc / SysArgv / SysRead / SysWrite / SysExit.
+#
+# Reads one `.rl` image on stdin. When the image verifies, it is copied unchanged to stdout
+# (exit code 0), so the verifier can sit in a pipe between the assembler and the backend.
+# Otherwise the first error is printed on stderr exactly like the Rust verifier prints it,
+# `verify error at node #<n>: <VerifyErrorKind as Debug>`, and the exit code is 1.
+# Images that use a feature outside the ported core print `ERR unsupported <what>` and exit
+# with code 2; a malformed image prints `ERR malformed image` and exits with code 3.
+#
+# Arguments: `--module` verifies like `verify_module` (imports may stay unresolved, no entry-function
+# rules), `--shared` like `verify_shared_library` (an export table is required, no entry-function
+# rules). `--summary` prints the VerifiedSummary of a verified image instead of the image, one line
+# `nodes=N fg=G shape=S elem=E zbc=true|false cost=none|steps,depth,units,stack_bytes,region_bytes
+# cap=0x.. ffi=K` (ValueShape / ElemType as Debug prints them), for the `rul check` driver.
+#
+# Regions: 0 = input image, 1 = message buffer, 2 = globals and per-local slot types,
+# 3 = node metadata (3 words per node: flags, constant value, non-negative upper bound),
+# 4 = scope stack (node indices of values defined in open blocks), 5 = control stack
+# (F_SIZE words per frame), 6 = functions (FN_SIZE words per func id), 7 = region
+# declarations (4 words per slot, then max_len per slot), 8 = constant data segments (3 words per seg id),
+# 9 = link_meta entries (4 words per entry), 10 / 11 = raw BrTableSpec / CallTable records,
+# 12 / 13 = BrTable / CallTable tables by id (8 / CT_SIZE words per id), 14 = shape and origin of
+# the value of each node (2 words per node: 0 scalar or elements + 1; origin arena + 1, 0 none).
+# 15 = channel declarations (8 words per channel slot: present, kind, elem, capacity, region max_len),
+# 16..18 = FFI tables, 19 = one command-line argument, 20 = arena versions of each open control
+# frame (128 words per frame: the live versions at entry, then at the first recorded exit).
+#
+# Most of the verifier is in modules that take the regions of this program as region parameters
+# (doc/design/module-state.md sections 9 to 12): vf/out.rux (output, --diag), vf/diag.rux and vf/errs.rux (diag.txt
+# cases, verify errors), vf/load.rux (loading the image, export and ffi tables), vf/tabs.rux (const data tables,
+# link_meta, pre-scans, region contracts), vf/regs.rux (regions, scopes, channels), vf/vals.rux (value instructions,
+# sockets, kernels), vf/ctl.rux (control flow, functions, tasks, system calls) and vf/cmd.rux (command line, tables,
+# static cost); vf/defs.rux holds the global slots they share with this file. dispatch stays here: it reaches more
+# than the 13 regions of D-N31.
+
+cap STDIO|DIVERGE
+
+use zig.ascii
+use rul.opcode
+use vf.defs
+use vf.cmd
+use vf.ctl
+use vf.depth
+use vf.diag
+use vf.errs
+use vf.load
+use vf.out
+use vf.regs
+use vf.tabs
+use vf.vals
+
+arena r_image: u8 slot 0 min 0 max 268435456 input
+arena r_msg: u8 slot 1 min 0 max 65536
+arena r_globals: i64 slot 2 min 256 max 256
+arena r_meta: i64 slot 3 min 0 max 3000000
+arena r_scope: i64 slot 4 min 0 max 1000000
+arena r_ctl: i64 slot 5 min 0 max 1048576
+arena r_funcs: i64 slot 6 min 0 max 2097152
+arena r_regdecl: i64 slot 7 min 320 max 320
+arena r_cdata: i64 slot 8 min 0 max 1000000
+arena r_linkmeta: i64 slot 9 min 0 max 16384
+arena r_brspec: i64 slot 10 min 0 max 1000000
+arena r_ctspec: i64 slot 11 min 0 max 1000000
+arena r_brtab: i64 slot 12 min 0 max 1000000
+arena r_cttab: i64 slot 13 min 0 max 1000000
+arena r_shape: i64 slot 14 min 0 max 3000000
+arena r_chans: i64 slot 15 min 512 max 512
+arena r_ffi0: i64 slot 16 min 0 max 49152
+arena r_ffi1: i64 slot 17 min 0 max 6000064
+arena r_ffi2: i64 slot 18 min 0 max 8192
+arena r_arg: u8 slot 19 min 4096 max 4096
+arena r_arenaver: i64 slot 20 min 0 max 4194304
+
+const CAP_FS_READ = 16
+const CAP_FS_WRITE = 32
+const CAP_TASK = 512
+const G_IMPREG = 54
+
+# opcodes
+
+const G_WREACH = 215
+
+
+
+
+
+const G_SEENTOP = 47
+const G_MELEM = 50
+
+# ---------------------------------------------------------------- constant data
+
+data d0 {
+K_F64 = "F64"
+K_I64 = "I64"
+K_BOOLMASK = "BoolMask"
+K_U8 = "U8"
+K_UNSUP = "ERR unsupported "
+K_MALFORMED = "ERR malformed image"
+K_VERR = "verify error at node #"
+K_COLSP = ": "
+K_CLOSE = " }"
+K_N_CF = "InvalidControlFlow("
+K_N_ELEM = "ElementTypeMismatch { expected: "
+K_F_ACTUAL = ", actual: "
+K_F_EXP = ", expected: "
+K_N_COL = "ShapeMismatch { left: Scalar, right: Column(0) }"
+K_N_CAP = "MissingCapability { required: "
+K_N_LSOOR = "LocalSlotOutOfRange { slot: "
+K_N_ULR = "UninitializedLocalRead { slot: "
+K_N_MULL = "MutationUnderLiveLease { slot: "
+K_N_UOMR = "UseOfMovedRegion { slot: "
+K_N_ROF = "RegionOutsideFootprint { slot: "
+K_F_REASON = ", reason: \x22"
+K_F_REASON0 = " { reason: \x22"
+K_N_RDECL = "InvalidRegionDecl { slot: "
+K_N_FSIG = "InvalidFuncSig { func_id: "
+K_N_REFF = "InvalidRegionEffect { func_id: "
+K_N_FPB = "InvalidFuncProofBase { func_id: "
+K_N_CDT = "InvalidConstDataTable"
+K_N_LINK = "InvalidLinkMetadata"
+K_N_RTS = "RegionTypestateMismatch { expected_owned: "
+K_N_LTS = "LoopTypestateInvariantViolation { expected_owned: "
+K_F_EL = ", expected_leased: "
+K_F_AO = ", actual_owned: "
+K_F_AL = ", actual_leased: "
+K_N_LTM = "LocalTypeMismatch { slot: "
+K_N_IRP = "InvalidRefinementProof { proof_idx: "
+K_F_BHI = ", bound_hi: "
+K_N_RIOOB = "RegionIndexOutOfBounds { slot: "
+K_F_IDX = ", index: "
+K_F_MAXL = ", max_len: "
+K_F_ALEN = ", arena_len: "
+K_N_CFE = "CalleeFootprintExceedsCaller { callee_func_id: "
+K_F_EXTRA = ", extra_mask: "
+K_N_FTL = "FunctionTooLarge { func_id: "
+K_F_NCOUNT = ", node_count: "
+K_N_MRP = "MissingRefinementProof"
+K_N_ION = "InvalidOutputNode"
+K_N_UREG = "UnknownRegion"
+K_N_UFN = "UnknownFunction"
+K_N_UCDS = "UnknownConstDataSeg"
+K_N_UARENA = "UnknownArena"
+K_N_NTE = "NonTopologicalEdge { input_node: "
+K_N_SVE = "ScopedValueEscaped { input_node: "
+K_N_UBT = "UnknownBrTable"
+K_N_UCT = "UnknownCallTable"
+K_N_DBT = "DuplicateBrTableUse { br_table_id: "
+K_N_MTOK = "MissingArenaToken"
+K_N_IMMUT = "ImmutableArenaMutation"
+K_N_OVF = "TokenVersionOverflow"
+K_N_PWIT = "ProofWitnessMismatch { proof_witness: "
+K_F_IDXN = ", index_node: "
+K_SHC_COMP = "Compacted { max_len: "
+K_SHC_MN = ", mask_node: "
+K_SHC_RCOL = "RegionCol { len_key: "
+K_SHC_MXL = ", max_len: "
+K_SHC_CRCOL = "CompactedRegionCol { len_key: "
+K_N_STALE = "StaleOrConsumedToken { arena_id: "
+K_F_PV = ", provided_version: "
+K_F_EV = ", expected_version: "
+K_N_PTAM = "ProofTargetArenaMismatch { proof_target: "
+K_F_AA = ", actual_arena: "
+K_SOME = "Some("
+K_NONE = "None"
+K_N_SHM = "ShapeMismatch { left: "
+K_F_RIGHT = ", right: "
+K_SCAL = "Scalar"
+K_COLS = "Column("
+K_N_ICD = "InvalidChanDecl { slot: "
+K_N_UCH = "UnknownChannel"
+K_N_FFIM = "InvalidFfiMetadata"
+K_N_FFU = "InvalidFfiUse("
+K_N_UKFFI = "UnknownFfiImport"
+K_N_FALIAS = "FfiAliasingViolation { slot: "
+K_N_FTW = "FfiInTaskWorker { func_id: "
+K_N_CAPV = "CapabilityViolation { required: "
+K_F_GRANTED = ", granted: "
+K_S0 = "more than 64 arenas"
+K_S1 = "proof rule "
+K_S2 = "InvalidExportMetadata { reason: "
+K_S3 = "truncated export_meta record header"
+K_S4 = "export_meta c_arity exceeds 6"
+K_S5 = "export_meta return kind is not void, i64 or f64"
+K_S6 = "export_meta symbol name length must be in 1..=128"
+K_S7 = "truncated export_meta symbol name"
+K_S8 = "invalid export_meta parameter kind"
+K_S9 = "non-zero bound_slot for scalar parameter in export_meta"
+K_S10 = "export_meta buffer slot out of bounds (must be < 64)"
+K_S11 = "duplicate buffer arena slot in export_meta entry"
+K_S12 = "non-zero unused parameter or bound_slot in export_meta entry"
+K_S13 = "c_export func_id out of range"
+K_S14 = "c_export cannot target an imported function"
+K_S15 = "c_export return type does not match target FuncSig return type"
+K_S16 = "c_export scalar parameter count exceeds FuncSig limit (4)"
+K_S17 = "c_export CallerBuf references undeclared arena slot"
+K_S18 = "c_export CallerBuf must target a Plain arena (Input/Output forbidden)"
+K_S19 = "c_export CallerBuf arena element type must be u8, i64, or f64"
+K_S20 = "c_export scalar parameter count does not match target FuncSig arity"
+K_S21 = "c_export scalar parameter types do not match target FuncSig"
+K_S22 = "c_export target function cannot access Input/Output regions"
+K_S23 = "c_export CallerBufRo arena must have pre=leased and post=leased in FuncRegionEffect"
+K_S24 = "c_export CallerBufMut arena must have pre=owned and post=owned in FuncRegionEffect"
+K_S25 = "c_export target function cannot have leased regions outside CallerBufRo parameters"
+K_S26 = "shared library must declare at least one c_export in Section 5d export_meta"
+K_S27 = "truncated export_meta header"
+K_S28 = "invalid export_meta magic (expected RLFX)"
+K_S29 = "unsupported export_meta version (expected 1)"
+K_S30 = "non-zero flags in export_meta header"
+K_S31 = "non-zero reserved bytes in export_meta header"
+K_S32 = "non-empty export_meta must declare at least one export"
+K_S33 = "export_meta export count exceeds 4096"
+K_S34 = "export_meta length does not match its records"
+K_S35 = "duplicate C export symbol name in export_meta"
+K_S36 = "ffi_meta exceeds MAX_FFI_META_BYTES (2 MiB)"
+K_S37 = "truncated ffi_meta header"
+K_S38 = "invalid ffi_meta magic (expected RLFF)"
+K_S39 = "unsupported ffi_meta version (expected 1 or 2)"
+K_S40 = "non-zero reserved bytes in ffi_meta header"
+K_S41 = "non-empty ffi_meta must declare at least one library and one import"
+K_S42 = "ffi_meta library count exceeds 4096"
+K_S43 = "ffi_meta import count exceeds 4096"
+K_S44 = "truncated ffi_meta library length"
+K_S45 = "ffi_meta library name length must be in 1..=128"
+K_S46 = "truncated ffi_meta library name"
+K_S47 = "invalid FFI library SONAME"
+K_S48 = "duplicate library SONAME in ffi_meta"
+K_S49 = "truncated ffi_meta v2 import entry header"
+K_S50 = "truncated ffi_meta import entry header"
+K_S51 = "unknown reserved import_flags bits in RLFF v2 import"
+K_S52 = "ffi_meta import lib_idx out of bounds"
+K_S53 = "ffi_meta import arity exceeds 6"
+K_S54 = "invalid FFI return kind discriminant"
+K_S55 = "invalid FFI parameter kind discriminant"
+K_S56 = "non-zero unused parameter slot in ffi_meta import"
+K_S57 = "ffi_meta symbol name length must be in 1..=128"
+K_S58 = "truncated ffi_meta symbol name"
+K_S59 = "invalid FFI C symbol identifier"
+K_S60 = "duplicate (lib, sym) entry in ffi_meta"
+K_S61 = "trailing bytes after ffi_meta entries"
+K_S62 = "non-canonical RLFF v2 payload with all-zero import_flags (must use RLFF v1)"
+K_S63 = "arena slot must be < 64"
+K_S64 = "duplicate RegionDecl for slot"
+K_S65 = "unsupported arena element type or role"
+K_S66 = "arena min_len exceeds max_len"
+K_S67 = "arena max_len bytes exceeds MAX_REGION_BYTES (256 MiB)"
+K_S68 = "input arena must have element type U8"
+K_S69 = "input arena must have min_len == 0"
+K_S70 = "at most one input arena may be declared"
+K_S71 = "output arena must have element type U8"
+K_S72 = "at most one output arena may be declared"
+K_S73 = "malformed FuncSig proof entry"
+K_S74 = "FuncSig count exceeds u16 func_id space (65,536)"
+K_S75 = "FuncSig func_id is out of dense 0..N range"
+K_S76 = "duplicate FuncSig for func_id"
+K_DB_BAD = "depth_bound requires a FuncSig target, lo=0, witness=0, hi in 1..=4096 and one bound per function"
+K_DB_CHAIN = "a call chain from a function with @depth is deeper than its bound"
+K_S77 = "truncated link_meta header"
+K_S78 = "invalid link_meta magic (expected RLMK)"
+K_S79 = "unsupported link_meta version (expected 1)"
+K_S80 = "link_meta entry count exceeds 4096"
+K_S81 = "truncated link_meta entry header"
+K_S82 = "invalid link symbol direction byte"
+K_S83 = "invalid link symbol kind byte"
+K_S84 = "link_meta symbol name length must be in 1..=128"
+K_S85 = "truncated link_meta symbol name"
+K_S86 = "non-UTF8 link_meta symbol name"
+K_S87 = "invalid link_meta symbol name characters"
+K_S88 = "trailing bytes after link_meta entries"
+K_S89 = "duplicate export symbol name in module"
+K_S90 = "export func references non-existent func_id"
+K_S91 = "export arena references non-existent arena slot"
+K_S92 = "export chan references non-existent channel slot"
+K_S93 = "duplicate import symbol name in module"
+K_S94 = "import func references non-existent FuncSig func_id"
+K_S95 = "duplicate import func targeting the same func_id"
+K_S96 = "import arena references non-existent arena slot"
+K_S97 = "duplicate import arena targeting the same slot"
+K_S98 = "import chan references non-existent channel slot"
+K_S99 = "duplicate import chan targeting the same slot"
+K_S100 = "symbol name cannot be both imported and exported by the same module"
+K_S101 = "cannot export an imported func_id"
+K_S102 = "cannot export an imported arena slot"
+K_S103 = "cannot export an imported channel slot"
+K_S104 = "UnresolvedImport { kind: "
+K_S105 = "Func"
+K_S106 = "Region"
+K_S107 = "Chan"
+K_S108 = ", local_id: "
+K_S109 = ", name: "
+K_S110 = "FuncRegionEffect requires FuncSig declarations"
+K_S111 = "malformed FuncRegionEffect proof entry"
+K_S112 = "cannot combine empty-footprint sentinel with arena slot effects"
+K_S113 = "duplicate FuncRegionEffect for same function and arena slot"
+K_S114 = "duplicate empty-footprint FuncRegionEffect sentinel"
+K_S115 = "entry function precondition must be Owned for every arena in its footprint"
+K_S116 = "FuncProofBase requires a function program with FuncSig entries"
+K_S117 = "FuncProofBase targets unknown func_id"
+K_S118 = "FuncProofBase cannot target an imported function"
+K_S119 = "duplicate FuncProofBase entry for func_id"
+K_S120 = "FuncProofBase witness_node must be 0"
+K_S121 = "FuncProofBase window_len must be in 1..=255"
+K_S122 = "FuncProofBase proof_base + window_len overflows u32"
+K_S123 = "FuncProofBase window exceeds proof table length"
+K_DS_FORM = "type descriptor table is malformed"
+K_DS_SIZE = "type descriptor size differs from the declaration"
+K_DS_ALIGN = "type descriptor alignment differs from the declaration"
+K_DS_KIND = "type descriptor kind differs from the declaration"
+K_DS_COUNT = "type descriptor count differs from the declaration"
+K_DS_PAY = "type descriptor payload size differs from the declaration"
+K_DS_ID = "type descriptor number differs from its place"
+K_DS_OFF = "type descriptor field offset differs from the declaration"
+K_S124 = "ConstDataSeg requires witness_node == 0"
+K_S125 = "ConstDataSeg range is out of bounds, unordered, or overlaps a previous table"
+K_S126 = "BrTableSpec case_count must be in 1..=4096"
+K_S127 = "BrTableSpec payload is out of bounds, unordered, or overlaps a previous table"
+K_S128 = "CallTable requires witness_node == 0"
+K_S129 = "CallTable entry_count must be in 1..=4096"
+K_S130 = "CallTable requires FuncSig declarations"
+K_S131 = "CallTable payload is out of bounds, unordered, or overlaps a previous table"
+K_S132 = "CallTable entries disagree on FuncSig"
+K_S133 = "CallTable entries disagree on FuncRegionContract"
+K_S134 = "ConstDataSeg seg_id is out of dense 0..N range"
+K_S135 = "duplicate ConstDataSeg seg_id"
+K_S136 = "BrTableSpec br_table_id is out of dense 0..N range"
+K_S137 = "duplicate BrTableSpec br_table_id"
+K_S138 = "CallTable table_id is out of dense 0..N range"
+K_S139 = "duplicate CallTable table_id"
+K_S140 = "structured control-flow and local instructions must carry pure token mode"
+K_S141 = "relative operand 0 names the enclosing Func node and is not a value"
+K_S142 = "void control-flow instruction cannot be used as an SSA value operand"
+K_S143 = "FfiBuf slice descriptor can only be passed directly as an FfiCall argument"
+K_S144 = "column operand"
+K_S145 = "compacted shape field too large"
+K_S146 = "channel slot must be in 0..64"
+K_S147 = "duplicate ChanDecl for channel slot"
+K_S148 = "malformed ChanDecl witness (invalid kind or element type)"
+K_S149 = "channel capacity must be in 1..=65536"
+K_S150 = "arena channel must have max_len >= 1"
+K_S151 = "arena channel max_len * elem_bytes exceeds MAX_REGION_BYTES (256 MiB)"
+K_S152 = "scalar channel must have element type I64"
+K_S153 = "scalar channel must have bound_hi (max_len) == 0"
+K_S154 = "ChanSend/ChanTrySend requires proof_idx == 0"
+K_S155 = "ChanSend/ChanTrySend requires Plain role on source arena"
+K_S156 = "ChanSend/ChanTrySend requires source arena min_len == 0"
+K_S157 = "ChanSend/ChanTrySend source arena max_len exceeds channel max_len"
+K_S158 = "ChanRecv/ChanTryRecv requires proof_idx == 0"
+K_S159 = "ChanRecv/ChanTryRecv requires Plain role on destination arena"
+K_S160 = "ChanRecv/ChanTryRecv requires destination arena min_len == 0"
+K_S161 = "ChanRecv/ChanTryRecv channel max_len exceeds destination arena max_len"
+K_S162 = "scalar ChanRecv/ChanTryRecv requires in_b == 0"
+K_CHRR = "ChanRecvRes/ChanTryRecvRes requires a region channel"
+K_S163 = "ChanRecvVal requires in_a == 0, in_b == 0, and proof_idx == 0"
+K_S164 = "ChanClose requires in_b == 0 and proof_idx == 0"
+K_S165 = "ChanBindEventfd requires proof_idx == 0"
+K_S166 = "FfiBuf requires proof_idx == 0"
+K_S167 = "FfiBuf mode must be 0 (PtrRo), 1 (PtrNul), or 2 (PtrMut)"
+K_S168 = "FfiBuf PtrMut cannot target a read-only Input arena"
+K_S169 = "FfiBuf slice descriptor cannot be passed to a scalar FFI parameter"
+K_S170 = "scalar value cannot be passed to a pointer FFI parameter (FfiBuf required)"
+K_S171 = "FfiBuf mode does not match FfiImport pointer parameter kind"
+K_S172 = "FfiBuf slice descriptor cannot cross a Loop boundary"
+K_S173 = "FfiBuf slice descriptor invalidated by intervening arena mutation or typestate change"
+K_S174 = "CallArg preceding FfiCall requires proof_idx == 1"
+K_S175 = "FfiCall CallArg upper 16 bits of in_b must be 0xFFFF sentinel"
+K_S176 = "FfiCall CallArg requires arg3 operand"
+K_S177 = "FfiCall CallArg arg5 provided without arg4"
+K_S178 = "FfiCall requires proof_idx == 0"
+K_S179 = "FfiCall arg1 provided without arg0"
+K_S180 = "FfiCall arg2 provided without arg1"
+K_S181 = "incompatible CallArg preceding FfiCall"
+K_S182 = "CallArg provided when FfiCall has fewer than 3 arguments"
+K_S183 = "FfiCall argument count does not match FfiImport arity"
+K_S184 = "arena column shape field too large"
+K_S185 = "Columnar Kernel Func cannot mix RegionColumn/RegionColumnStore with structured control-flow, call, syscall, or arena-resize/scalar-access opcodes"
+K_S186 = "RegionColumn requires proof_idx == 0"
+K_S187 = "RegionColumn is only permitted inside a Func scope"
+K_S188 = "RegionColumn len_node index exceeds u16::MAX"
+K_S189 = "RegionColumn cannot read an arena slot already written by RegionColumnStore in the same kernel"
+K_S190 = "RegionColumnStore requires proof_idx == 0"
+K_S191 = "RegionColumnStore is only permitted inside a Func scope"
+K_S192 = "RegionColumnStore cannot write the same arena slot more than once in the same kernel"
+K_S193 = "SysSocket/SysSetsockopt requires proof_idx == 0"
+K_S194 = "SysBind/SysConnect/SysGetsockname requires proof_idx == 0"
+K_S195 = "SysListen requires proof_idx == 0"
+K_S196 = "SysAccept requires proof_idx == 0"
+K_S197 = "SysAccept with addr_slot requires an addr_off operand"
+K_S198 = "SysSendTo/SysRecvFrom requires proof_idx == 0"
+K_S199 = "SysSendTo/SysRecvFrom requires an immediately preceding CallArg"
+K_S200 = "SysEpollCreate requires in_b == 0 and proof_idx == 0"
+K_S201 = "SysEpollCtl requires proof_idx == 0"
+K_S202 = "SysEpollCtl requires an immediately preceding CallArg"
+K_S203 = "SysEpollWait requires proof_idx == 0"
+K_S204 = "SysEpollWait requires an immediately preceding CallArg"
+K_S205 = "SysEventfd requires proof_idx == 0"
+K_S206 = "ConstI64 requires proof_idx == 0"
+K_S207 = "LocalGet requires in_b == 0 and proof_idx == 0"
+K_S208 = "LocalSet requires proof_idx == 0"
+K_S209 = "CmpLtU requires proof_idx == 0"
+K_S210 = "integer bitwise/shift/rem opcode requires proof_idx == 0"
+K_S211R = "RoundF32 requires proof_idx == 0"
+K_S211 = "ShrS requires proof_idx == 0"
+K_S212 = "MaskNot requires in_b == 0 and proof_idx == 0"
+K_S213 = "Cast requires in_b == 0 and proof_idx == 0"
+K_S214 = "ConstDataLen requires in_b == 0 and proof_idx == 0"
+K_S215 = "RegionNew requires proof_idx == 0"
+K_S216 = "RegionGrow requires proof_idx == 0"
+K_S217 = "RegionLen requires in_b == 0 and proof_idx == 0"
+K_S218 = "RegionFree requires in_b == 0 and proof_idx == 0"
+K_S219 = "RegionFree is only permitted when min_len == 0"
+K_S220 = "RegionLease requires in_b == 0 and proof_idx == 0"
+K_S221 = "RegionEndLease requires in_b == 0 and proof_idx == 0"
+K_S222 = "RegionMove requires proof_idx == 0"
+K_S223 = "RegionMove requires distinct source and destination arena slots"
+K_S224 = "RegionMove requires Plain role on source arena"
+K_S225 = "RegionMove requires Plain role on destination arena"
+K_S226 = "RegionMove source max_len exceeds destination max_len"
+K_S227 = "RegionMove requires destination min_len == 0"
+K_S228 = "RegionDrop requires in_b == 0 and proof_idx == 0"
+K_S229 = "RegionDrop requires Plain role"
+K_S230 = "RegionDrop is only permitted when min_len == 0"
+K_S231 = "SysArgc requires in_a == 0, in_b == 0, and proof_idx == 0"
+K_S232 = "SysArgv requires proof_idx == 0"
+K_S233 = "SysRead requires proof_idx == 0"
+K_S234 = "SysWrite requires proof_idx == 0"
+K_S235 = "SysExit requires in_b == 0 and proof_idx == 0"
+K_FEX = "FailExit requires in_a == 0, in_b == 0, and proof_idx == 0"
+K_S236 = "path-mode SysStat CallArg requires path_off, path_len, and flags operands"
+K_S237 = "SysSendTo/SysRecvFrom CallArg with addr_slot requires addr_off and addr_len operands"
+K_S238 = "SysOpenAt requires proof_idx == 0"
+K_S239 = "SysOpenAt requires an immediately preceding CallArg"
+K_S240 = "SysClose requires in_b == 0 and proof_idx == 0"
+K_S241 = "SysClockGettime requires in_b == 0 and proof_idx == 0"
+K_S242 = "SysStat requires proof_idx == 0"
+K_S243 = "path-mode SysStat requires an immediately preceding CallArg"
+K_S244 = "TaskSpawn requires proof_idx == 0"
+K_S245 = "TaskSpawn arg1 provided without arg0"
+K_S246 = "incompatible CallArg preceding TaskSpawn"
+K_S247 = "CallArg provided when TaskSpawn has fewer than 2 arguments"
+K_S248 = "TaskSpawn argument count does not match worker FuncSig arity"
+K_S249 = "TaskSpawn worker function must not access Input/Output regions, have pre_leased!=0, or require pre_owned on min_len>0 regions"
+K_S250 = "TaskJoin requires in_b == 0 and proof_idx == 0"
+K_S251 = "TaskSelf/SysCpuCount requires in_a == 0, in_b == 0, and proof_idx == 0"
+K_S252 = "Block header requires in_a == 0 and in_b == 0"
+K_S253 = "Loop header requires in_a == 0 and in_b == 0"
+K_S254 = "If header requires in_b == 0"
+K_S255 = "Else requires proof_idx == 0"
+K_S256 = "Else without matching If"
+K_S257 = "duplicate Else in If block"
+K_S258 = "Else is only valid inside an If block"
+K_S259 = "Else for value-returning If requires in_b == 1 and in_a == then_result"
+K_S260 = "void Else requires in_a == 0 and in_b == 0"
+K_S261 = "End for void Func requires in_a == 0 and in_b == 0"
+K_S262 = "End for non-void Func requires in_b == 1 and in_a == result, or unreachable void End"
+K_S263 = "non-void Func may fall through without returning a value"
+K_S264 = "value-returning If requires an Else branch"
+K_S265 = "End for value-returning block requires in_b == 1 and in_a == result"
+K_S266 = "void End requires in_a == 0 and in_b == 0"
+K_S267 = "End requires proof_idx == 0"
+K_S268 = "End without matching open block"
+K_S269 = "Br relative depth exceeds open control stack"
+K_S270 = "BrIf relative depth exceeds open control stack"
+K_S271 = "Br cannot target a Func scope; use Return"
+K_S272 = "BrIf cannot target a Func scope; use Return"
+K_S273 = "Br cannot target value-returning block; use typed locals for early exits"
+K_S274 = "BrIf cannot target value-returning block; use typed locals for early exits"
+K_S275 = "Br requires in_b == 0 and proof_idx == 0"
+K_S276 = "BrIf requires proof_idx == 0"
+K_S277 = "Func node must have proof_idx == 0"
+K_S278 = "Func requires in_b == 0"
+K_S279 = "Func cannot be nested inside an open control scope"
+K_S280 = "imported function cannot define a Func body"
+K_S281 = "Func ids must be dense and declared in ascending order 0..N"
+K_S282 = "Return requires in_b == 0 and proof_idx == 0"
+K_S283 = "Return is only valid inside a Func"
+K_S284 = "void Return requires in_a == 0"
+K_S285 = "CallArg requires proof_idx == 0"
+K_S286 = "CallArg is only valid inside a Func"
+K_S287 = "CallArg requires a valid relative operand in in_a (arg2)"
+K_S288 = "CallArg in_b (arg3) must be a valid relative operand or 0xFFFF sentinel"
+K_S289 = "CallArg must immediately precede Call, CallIndirect, TaskSpawn, FfiCall, SysOpenAt, SysStat, SysSendTo, SysRecvFrom, SysEpollCtl, or SysEpollWait"
+K_S290 = "Call requires proof_idx == 0"
+K_S291 = "Call is only valid inside a Func"
+K_S292 = "Call arg1 provided without arg0"
+K_S293 = "CallArg provided when Call has fewer than 2 arguments"
+K_S294 = "Call argument count does not match callee FuncSig arity"
+K_S295 = "BrTable relative depth exceeds open control stack"
+K_S296 = "BrTable cannot target a Func scope; use Return"
+K_S297 = "BrTable cannot target value-returning block; use typed locals for early exits"
+K_S298 = "BrTable cannot target a bounded Loop or any Loop without CAP_DIVERGE"
+K_S299 = "BrTable requires proof_idx == 0"
+K_S300 = "CallIndirect requires proof_idx == 0"
+K_S301 = "CallIndirect is only valid inside a Func"
+K_S302 = "CallIndirect arg1 provided without arg0"
+K_S303 = "CallArg provided when CallIndirect has fewer than 2 arguments"
+K_S304 = "CallIndirect argument count does not match CallTable FuncSig arity"
+K_S305 = "--summary"
+K_S306 = "--module"
+K_S307 = "--shared"
+K_S308 = "--diag"
+K_S309 = "--diag-detached"
+K_S310 = "none"
+K_S311 = "nodes="
+K_S312 = " fg="
+K_S313 = " shape="
+K_S314 = " elem="
+K_S315 = " zbc="
+K_S316 = "true"
+K_S317 = "false"
+K_S318 = " cost="
+K_S319 = " cap="
+K_S320 = " ffi="
+K_S321 = "reason: \x22"
+K_S322 = "0x"
+K_S323 = "f64"
+K_S324 = "i64"
+K_S325 = "mask"
+K_S326 = "u8"
+K_S327 = "x1"
+K_S328 = "NET_RING"
+K_S329 = "STORAGE_DMA"
+K_S330 = "GPU_DISPATCH"
+K_S331 = "DIVERGE"
+K_S332 = "FS_READ"
+K_S333 = "FS_WRITE"
+K_S334 = "NET"
+K_S335 = "CLOCK"
+K_S336 = "STDIO"
+K_S337 = "TASK"
+K_S338 = "FFI"
+K_S339 = "NONE"
+K_S340 = ", "
+K_S341 = "Owned"
+K_S342 = "Leased"
+K_S343 = "Moved"
+K_S344 = "Owned+Leased"
+K_S345 = "OutOfRange"
+K_S346 = "owned="
+K_S347 = ", leased="
+K_S348 = "slot "
+K_S349 = "arena slot "
+K_S350 = " ('"
+K_S351 = "')"
+K_S352 = "i64x1"
+K_S353 = "ptr_ro"
+K_S354 = "ptr_nul"
+K_S355 = "ptr_mut"
+K_S356 = "Scalar"
+K_S357 = "func"
+K_S358 = "arena"
+K_S359 = "chan"
+K_S360 = "proof "
+K_S361 = " rule=func_region_effect func="
+K_S362 = " slot="
+K_S363 = " pre=owned post=owned"
+K_S364 = " slot=0 pre=owned post=owned"
+K_S365 = "Acquire a read lease on \x03 with `RegionLease` before this instruction (or update `func_region_effect` to `pre=owned`)."
+K_S366 = "node $lease_\x05 = RegionLease \x04 a=\x05 b=0"
+K_S367 = "Release the active read lease on \x03 with `RegionEndLease` before this point."
+K_S368 = "node $end_lease_\x05 = RegionEndLease \x04 a=\x05 b=0"
+K_S369 = "Re-initialize moved \x03 with `RegionNew` before reaching this join/return/call."
+K_S370 = "node $reinit_\x05 = RegionNew \x04 a=\x05 b=$len"
+K_S371 = "Re-initialize moved \x03 with `RegionNew` and acquire `RegionLease` before this point."
+K_S372 = "node $reinit_\x05 = RegionNew \x04 a=\x05 b=$len\x0anode $lease_\x05 = RegionLease \x04 a=\x05 b=0"
+K_S373 = "Drop or move \x03 with `RegionDrop` (or update `func_region_effect` to `post=owned`) so typestates match."
+K_S374 = "node $drop_\x05 = RegionDrop \x04 a=\x05 b=0"
+K_S375 = "End the lease on \x03 with `RegionEndLease` and then `RegionDrop` it before this point."
+K_S376 = "node $end_lease_\x05 = RegionEndLease \x04 a=\x05 b=0\x0anode $drop_\x05 = RegionDrop \x04 a=\x05 b=0"
+K_S377 = "Align \x03 typestate (expected \x06, observed \x07) using `RegionLease`, `RegionEndLease`, or `RegionNew`."
+K_S378 = "expected_owned: "
+K_S379 = "expected_leased: "
+K_S380 = "actual_owned: "
+K_S381 = "actual_leased: "
+K_S382 = "\x01"
+K_S383 = "\x02"
+K_S384 = "Loop body changed \x03 from \x06 to \x07; restore loop-entry typestate before the loop `End`/`Br`. "
+K_S385 = "Callee precondition mismatch on \x03 (callee expects \x06, caller holds \x07). "
+K_S386 = "Function #\x08 exit or branch join typestate mismatch on \x03 (expected \x06, observed \x07). "
+K_S387 = "Region typestate mismatch on \x03 (expected \x06, observed \x07). "
+K_S388 = "opcode "
+K_S389 = "node outside Func scope in function program"
+K_S390 = "non-pure token_op is forbidden in programs containing Func"
+K_S391 = "token mode 0b11"
+K_S392 = "unclosed structured control block at end of program"
+K_S393 = "Func count does not match FuncSig proof count"
+K_S394 = "function program must declare at least one Func"
+K_S395 = "entry function must have arity 0"
+K_S396 = "entry function must have a non-void return type"
+K_S397 = "FfiBuf slice descriptor cannot be used as program output"
+K_S398 = "InvalidOutputNode"
+K_S399 = "RUL-E019"
+K_S400 = "valid output node index in 0..\x02"
+K_S401 = "output node #\x01"
+K_S402 = "Set `output $<node>` to an existing value-producing node (or final `Func` node)."
+K_S403 = "output $n0"
+K_S404 = "NonTopologicalEdge"
+K_S405 = "RUL-E020"
+K_S406 = "input_node: "
+K_S407 = "operand index < current node #\x02"
+K_S408 = "operand #\x01"
+K_S409 = "SSA graphs must be strictly topological: define operand #\x01 before node #\x02 (no forward references or cycles)."
+K_S410 = "node $x = ConstI64 i64x1 const_i64=1\x0anode $y = Add i64x1 a=$x b=$x"
+K_S411 = "UnknownArena"
+K_S412 = "RUL-E021"
+K_S413 = "declared arena id \x01"
+K_S414 = "undeclared arena id \x01"
+K_S415 = "Declare `arena \x01` in the `.rul` header before referencing it with `ArenaInput` or `ArenaMutate`."
+K_S416 = "arena \x01 len=1024 lane=f64x8 mut=false align=64 ver=1"
+K_S417 = "StaleOrConsumedToken"
+K_S418 = "RUL-E022"
+K_S419 = "arena_id: "
+K_S420 = "provided_version: "
+K_S421 = "expected_version: "
+K_S422 = "arena \x01 token version \x03"
+K_S423 = "arena \x01 token version \x02"
+K_S424 = "Update the arena token on this instruction from version \x02 to the live version \x03 (`tok=read(\x01,\x03)` or `tok=consume(\x01,\x03)`)."
+K_S425 = "node $a = ArenaInput f64x8 tok=read(\x01,\x03) a=\x01 b=0"
+K_S426 = "ImmutableArenaMutation"
+K_S427 = "RUL-E023"
+K_S428 = "arena \x01 declared with mut=true"
+K_S429 = "arena \x01 declared with mut=false"
+K_S430 = "Change `arena \x01` header declaration to `mut=true` before applying `ArenaMutate` or `tok=consume(\x01,...)`."
+K_S431 = "arena \x01 len=1024 lane=f64x8 mut=true align=64 ver=1"
+K_S432 = "TokenVersionOverflow"
+K_S433 = "RUL-E024"
+K_S434 = "arena token version < 65535 (u16::MAX)"
+K_S435 = "arena \x01 reached version 65535"
+K_S436 = "Arena \x01 cannot increment its affine token version beyond 65535; lower `ver=` in the arena header or fuse intermediate mutations."
+K_S437 = "MissingArenaToken"
+K_S438 = "RUL-E025"
+K_S439 = "tok=read(\x01,<ver>) or tok=consume(\x01,<ver>)"
+K_S440 = "tok=pure or mismatched arena token"
+K_S441 = "Attach a valid linear arena token (`tok=read(\x01,1)` for reads or `tok=consume(\x01,1)` for mutations) to this node."
+K_S442 = "node $a = ArenaInput f64x8 tok=read(\x01,1) a=\x01 b=0"
+K_S443 = "ShapeMismatch"
+K_S444 = "RUL-E026"
+K_S445 = "left: "
+K_S446 = ", right: "
+K_S447 = "Scalar/column shape mismatch (\x01 vs \x02). Reduce the column to a scalar with `ReduceSum f64x1` before scalar ops, or align lane widths (`f64x8` for columnar ops, `f64x1` for scalar ops)."
+K_S448 = "node $sum = ReduceSum f64x1 a=$col b=0"
+K_S449 = "Incompatible operand shapes (\x01 vs \x02). Ensure both operands have identical columnar lengths/lanes (`f64x8`) or identical scalar width (`f64x1`/`i64x1`)."
+K_S450 = "node $res = Add f64x8 a=$col_a b=$col_b"
+K_S451 = "ElementTypeMismatch"
+K_S452 = "RUL-E027"
+K_S453 = "expected: "
+K_S454 = "actual: "
+K_S455 = "\x01 (\x02)"
+K_S456 = "\x04 (\x05)"
+K_S457 = "Element type mismatch: expected `\x03` (\x02) but found `\x06`. Insert `Cast \x02` to convert the operand, or change this node's lane to `\x02`."
+K_S458 = "node $casted = Cast \x02 a=$val b=0"
+K_S459 = "MissingRefinementProof"
+K_S460 = "RUL-E028"
+K_S461 = "non-zero proof=<id> bounds certificate"
+K_S462 = "proof=0"
+K_S463 = "Attach a 1-based sidecar bounds proof (`proof=<id>`) to prove this indirect access (`Gather` / `ArenaSlice`) bounds-safe at compile time."
+K_S464 = "proof \x01 rule=slice_in_bounds target=0 lo=0 hi=1024 witness=0\x0anode $s = ArenaSlice f64x8 proof=\x01 a=$a b=0"
+K_S465 = "InvalidRefinementProof"
+K_S466 = "RUL-E029"
+K_S467 = "proof_idx: "
+K_S468 = "bound_hi: "
+K_S469 = "arena_len: "
+K_S470 = "valid proof \x01 with rule=loop_bound and 1 <= hi <= \x03"
+K_S471 = "proof \x01 (hi=\x02)"
+K_S472 = "Fix `proof \x01` on `Loop` to use `rule=loop_bound target=0 lo=0 hi=<1..=\x03> witness=0`."
+K_S473 = "proof \x01 rule=loop_bound target=0 lo=0 hi=1024 witness=0"
+K_S474 = "proof \x01 bound_hi <= \x03"
+K_S475 = "proof \x01 bound_hi=\x02"
+K_S476 = "Tighten `proof \x01` upper bound `hi=` from \x02 to at most \x03 (the declared arena/arena/segment length)."
+K_S477 = "proof \x01 rule=slice_in_bounds target=0 lo=0 hi=\x03 witness=0"
+K_S478 = "ProofTargetArenaMismatch"
+K_S479 = "RUL-E030"
+K_S480 = "proof_target: "
+K_S481 = "actual_arena: "
+K_S482 = "proof target=\x03"
+K_S483 = "proof target=\x01 (actual origin arena=\x02)"
+K_S484 = "Update the proof's `target=` field from \x01 to \x03 so it binds to the actual origin arena."
+K_S485 = "proof \x04 rule=slice_in_bounds target=\x03 lo=0 hi=1024 witness=0"
+K_S486 = "ProofWitnessMismatch"
+K_S487 = "RUL-E031"
+K_S488 = "proof_witness: "
+K_S489 = "index_node: "
+K_S490 = "proof witness=\x02"
+K_S491 = "proof witness=\x01"
+K_S492 = "Set `witness=\x02` on the Gather proof so it matches the index operand node #\x02."
+K_S493 = "proof \x03 rule=index_in_bounds target=0 lo=0 hi=1024 witness=\x02"
+K_S494 = "CapabilityViolation"
+K_S495 = "RUL-E032"
+K_S496 = "required: "
+K_S497 = "granted: "
+K_S498 = "cap containing \x03 (\x06)"
+K_S499 = "cap \x05 (\x07)"
+K_S500 = "Missing hardware capability `\x03`. Add `\x03` to the header `cap` directive (`cap \x04`)."
+K_S501 = "cap \x04"
+K_S502 = "MissingCapability"
+K_S503 = "RUL-E033"
+K_S504 = "Loop with `proof=<id>` (`rule=loop_bound`) or `cap` containing `DIVERGE`"
+K_S505 = "Loop with proof=0 and cap \x05"
+K_S506 = "Unbounded `Loop` requires either a `loop_bound` proof witness (`proof \x08 rule=loop_bound target=0 lo=0 hi=1024 witness=0` attached via `proof=\x08` on `Loop`) OR capability `DIVERGE` (`cap \x04`)."
+K_S507 = "proof \x08 rule=loop_bound target=0 lo=0 hi=1024 witness=0\x0anode $loop = Loop i64x1 proof=\x08 a=0 b=0"
+K_S508 = "Instruction requires capability `\x03`. Update the header directive to `cap \x04`."
+K_S509 = "LocalSlotOutOfRange"
+K_S510 = "RUL-E034"
+K_S511 = "slot: "
+K_S512 = "local slot in 0..64"
+K_S513 = "local slot \x01"
+K_S514 = "Local slot \x01 exceeds the 64-slot register file (`0..64`). Use a slot index in `0..=63`."
+K_S515 = "node $v = LocalGet i64x1 a=0 b=0"
+K_S516 = "UninitializedLocalRead"
+K_S517 = "RUL-E035"
+K_S518 = "local slot \x01 definitely initialized on all incoming paths"
+K_S519 = "uninitialized LocalGet from slot \x01"
+K_S520 = "Initialize local slot \x01 via `LocalSet` on all control-flow paths before reading it with `LocalGet a=\x01`."
+K_S521 = "node $init = ConstI64 i64x1 const_i64=0\x0anode $set = LocalSet i64x1 a=\x01 b=$init"
+K_S522 = "LocalTypeMismatch"
+K_S523 = "RUL-E036"
+K_S524 = "local slot \x01 type \x02 (\x03)"
+K_S525 = "\x05"
+K_S526 = "Local slot \x01 was established as `\x04` (\x03), not `\x06`. Cast the value with `Cast \x03` or store it in a fresh local slot."
+K_S527 = "node $c = Cast \x03 a=$val b=0\x0anode $s = LocalSet \x03 a=\x01 b=$c"
+K_S528 = "ScopedValueEscaped"
+K_S529 = "RUL-E037"
+K_S530 = "SSA operand defined in current or enclosing visible scope"
+K_S531 = "sealed inner-scope operand #\x01"
+K_S532 = "Operand #\x01 is sealed inside a closed inner block/branch. Save it into a typed local (`LocalSet`) before `End`, or return it as the block result via `block_sig`."
+K_S533 = "node $save = LocalSet i64x1 a=0 b=$inner\x0anode $end = End i64x1 a=0 b=0\x0anode $out = LocalGet i64x1 a=0 b=0"
+K_S534 = "InvalidControlFlow"
+K_S535 = "RUL-E038"
+K_S536 = "Call argument count does not match"
+K_S537 = "\x03 argument(s) (\x04)"
+K_S538 = "mismatched Call / CallArg argument count"
+K_S539 = "Function #\x02 expects \x03 arguments (\x04). Pass args 0..1 on `Call` (`b=$arg0 c=$arg1`) and prepend `CallArg` immediately before `Call` for args 2..\x06."
+K_S540 = "Function #\x02 expects \x03 argument(s) (\x04). Pass exact arguments via `Call` (`b=... c=...`, using `none` for unused slots)."
+K_S541 = "node $res = Call \x05 a=\x02 b=none c=none"
+K_S542 = "node $res = Call \x05 a=\x02 b=$arg0 c=none"
+K_S543 = "node $res = Call \x05 a=\x02 b=$arg0 c=$arg1"
+K_S544 = "node $ca = CallArg i64x1 a=$arg2 b=none\x0anode $res = Call \x05 a=\x02 b=$arg0 c=$arg1"
+K_S545 = "node $ca = CallArg i64x1 a=$arg2 b=$arg3\x0anode $res = Call \x05 a=\x02 b=$arg0 c=$arg1"
+K_S546 = "CallArg"
+K_S547 = "CallArg immediately preceding matching Call (3-4 args) or FfiCall (4-6 args with proof=1)"
+K_S548 = "Fix `CallArg` placement/arity (\x01). Place `CallArg i64x1 a=$arg2 b=$arg3` directly before a 3-4 arg `Call`, or `CallArg i64x1 proof=1 a=$arg3 b=$arg4 c=$arg5` directly before a 4-6 arg `FfiCall`."
+K_S549 = "node $ca = CallArg i64x1 a=$arg2 b=none\x0anode $res = Call i64x1 a=0 b=$arg0 c=$arg1"
+K_S550 = "End without matching"
+K_S551 = "unclosed"
+K_S552 = "balanced Block/Loop/If/Func ... End nesting"
+K_S553 = "Balance structured control-flow blocks (\x01): every `Func`, `Block`, `Loop`, and `If` must close with exactly one matching `End`."
+K_S554 = "node $end = End i64x1 a=0 b=0"
+K_S555 = "Else"
+K_S556 = "single Else directly inside an open If block"
+K_S557 = "Ensure `Else` appears at most once inside an open `If` block (\x01)."
+K_S558 = "node $if = If i64x1 a=$cond b=0\x0anode $el = Else i64x1 a=0 b=0\x0anode $en = End i64x1 a=0 b=0"
+K_S559 = "entry function"
+K_S560 = "last function"
+K_S561 = "0-arity non-void entry Func (or verify as library with --module)"
+K_S562 = "Executable verification requires a 0-arity entry function (\x01). If this is a linkable library module, verify with `rul check --module` or MCP `mode=\x22module\x22`."
+K_S563 = "rul check --module lib.rul"
+K_S564 = "valid structured control-flow frame and operands"
+K_S565 = "Fix structured control-flow violation: \x01."
+K_S566 = "node $end = End i64x1 a=$val b=1"
+K_S567 = "InvalidRegionDecl"
+K_S568 = "RUL-E039"
+K_S569 = "valid region_decl for slot \x01 (0..64, lo <= hi, witness=<elem>:<role>)"
+K_S570 = "slot \x01: \x02"
+K_S571 = "Fix `region_decl` for slot \x01: \x02."
+K_S572 = "proof \x03 rule=region_decl target=\x01 lo=0 hi=1024 witness=u8:plain"
+K_S573 = "UnknownRegion"
+K_S574 = "RUL-E040"
+K_S575 = "declared arena slot \x01"
+K_S576 = "undeclared arena slot \x01"
+K_S577 = "Declare arena slot \x01 with a `region_decl` proof entry before accessing it."
+K_S578 = "proof \x02 rule=region_decl target=\x01 lo=0 hi=1024 witness=u8:plain"
+K_S579 = "InvalidFuncSig"
+K_S580 = "RUL-E041"
+K_S581 = "func_id: "
+K_S582 = "valid dense func_sig for func #\x01"
+K_S583 = "func #\x01: \x02"
+K_S584 = "Fix `func_sig` declaration for function #\x01: \x02."
+K_S585 = "proof \x03 rule=func_sig target=\x01 lo=0 hi=0 witness=i64"
+K_S586 = "UnknownFunction"
+K_S587 = "RUL-E042"
+K_S588 = "declared func_sig for func #\x01"
+K_S589 = "undeclared func #\x01"
+K_S590 = "Declare function #\x01 with a `func_sig` proof entry and define `node $f\x01 = Func ... a=\x01 b=0` (or `import func <name> \x01`)."
+K_S591 = "proof \x02 rule=func_sig target=\x01 lo=0 hi=0 witness=i64"
+K_S592 = "FunctionTooLarge"
+K_S593 = "RUL-E043"
+K_S594 = "node_count: "
+K_S595 = "function node count <= 65535 (MAX_FUNC_NODES)"
+K_S596 = "func #\x01 has \x02 nodes"
+K_S597 = "Function #\x01 has \x02 nodes, exceeding MAX_FUNC_NODES (65,535). Split it into helper functions."
+K_S598 = "proof \x03 rule=func_sig target=\x04 lo=0 hi=0 witness=i64"
+K_S599 = "MutationUnderLiveLease"
+K_S600 = "RUL-E044"
+K_S601 = "\x02 in Owned state"
+K_S602 = "\x02 in Leased state"
+K_S603 = "Cannot mutate or re-lease \x02 while a read lease (`RegionLease`) is live. Insert `RegionEndLease` for slot \x01 before mutating."
+K_S604 = "node $end_lease_\x01 = RegionEndLease \x03 a=\x01 b=0"
+K_S605 = "UseOfMovedRegion"
+K_S606 = "RUL-E045"
+K_S607 = "\x02 in Owned or Leased state"
+K_S608 = "\x02 in Moved state"
+K_S609 = "Cannot access \x02 after it was dropped or moved. Re-allocate it with `RegionNew` on slot \x01 before use (or remove the premature `RegionDrop`/`RegionMove`)."
+K_S610 = "node $reinit_\x01 = RegionNew \x03 a=\x01 b=$len"
+K_S611 = "RegionOutsideFootprint"
+K_S612 = "RUL-E046"
+K_S613 = "arena slot \x01 declared in func #\x03 footprint (func_region_effect)"
+K_S614 = "slot \x01 missing from func #\x03 footprint"
+K_S615 = "Function #\x03 accesses arena slot \x01 outside its declared footprint. Add `proof \x02 rule=func_region_effect func=\x03 slot=\x01 pre=owned post=owned` (or `pre=leased post=leased` for read-only access)."
+K_S616 = "proof \x02 rule=func_region_effect func=\x03 slot=\x01 pre=owned post=owned"
+K_S617 = "CalleeFootprintExceedsCaller"
+K_S618 = "RUL-E047"
+K_S619 = "callee_func_id: "
+K_S620 = "extra_mask: "
+K_S621 = "caller func #\x03 footprint containing callee #\x01 slots \x04"
+K_S622 = "missing slots \x04 (mask \x05)"
+K_S623 = "Caller func #\x03 must declare every arena slot in callee func #\x01's footprint (`func_region_effect` for slot(s) \x04)."
+K_S624 = "RegionTypestateMismatch"
+K_S625 = "RUL-E048"
+K_S626 = "LoopTypestateInvariantViolation"
+K_S627 = "RUL-E049"
+K_S628 = "InvalidRegionEffect"
+K_S629 = "RUL-E050"
+K_S630 = "valid func_region_effect for func #\x01"
+K_S631 = "Fix `proof K rule=func_region_effect` for function #\x01: \x02. Use `slot=none` for an empty footprint or declare each accessed slot once with valid `pre`/`post` (`owned|leased|moved`)."
+K_S632 = "proof \x03 rule=func_region_effect func=\x01 slot=0 pre=owned post=owned"
+K_S633 = "InvalidConstDataTable"
+K_S634 = "RUL-E051"
+K_S635 = "valid data seg / br_table / call_table declaration"
+K_S636 = "Fix constant-data or dispatch table metadata: \x01."
+K_S637 = "data seg 0 \x22hello\x22"
+K_S638 = "UnknownConstDataSeg"
+K_S639 = "RUL-E052"
+K_S640 = "declared data seg \x01"
+K_S641 = "undeclared data seg \x01"
+K_S642 = "Declare `data seg \x01 \x22...\x22` before referencing it in `ConstDataLen`/`ConstDataLoad`."
+K_S643 = "data seg \x01 \x22data\x22"
+K_S644 = "UnknownBrTable"
+K_S645 = "RUL-E053"
+K_S646 = "declared br_table \x01"
+K_S647 = "undeclared br_table \x01"
+K_S648 = "Declare `br_table \x01 default=0 targets=0` before using `BrTable b=\x01`."
+K_S649 = "br_table \x01 default=0 targets=0"
+K_S650 = "DuplicateBrTableUse"
+K_S651 = "RUL-E054"
+K_S652 = "br_table_id: "
+K_S653 = "single BrTable consumer for br_table \x01"
+K_S654 = "br_table \x01 referenced more than once"
+K_S655 = "Each `br_table` ID may be used by only one `BrTable` instruction. Declare a new `br_table` ID for the second dispatch."
+K_S656 = "br_table \x02 default=0 targets=0"
+K_S657 = "UnknownCallTable"
+K_S658 = "RUL-E055"
+K_S659 = "declared call_table \x01"
+K_S660 = "undeclared call_table \x01"
+K_S661 = "Declare `call_table \x01 funcs=0` before using `CallIndirect table=\x01`."
+K_S662 = "call_table \x01 funcs=0"
+K_S663 = "UnresolvedImport"
+K_S664 = "RUL-E056"
+K_S665 = "kind: "
+K_S666 = "local_id: "
+K_S667 = "name: \x22"
+K_S668 = "resolved \x01 symbol '\x03' (or module-mode verification)"
+K_S669 = "unresolved import \x01 \x03 \x02"
+K_S670 = "Symbol `\x03` (`import \x01 \x03 \x02`) is an unresolved module import. Verify as a library with `rul check --module <file>` (or MCP `mode=\x22module\x22`), or link it against an exporting module with `rul link`."
+K_S671 = "rul check --module <file.rul>  # or link with: export \x01 \x03 0"
+K_S672 = "InvalidLinkMetadata"
+K_S673 = "RUL-E057"
+K_S674 = "duplicate export"
+K_S675 = "unique export symbol names within module"
+K_S676 = "duplicate export \x02 '\x03' (local IDs \x04 and \x05)"
+K_S677 = "Export symbol `\x03` is declared multiple times in this module (IDs \x04 and \x05). Rename or remove the duplicate `export \x02 \x03 \x05` directive."
+K_S678 = "export \x02 \x03_2 \x05"
+K_S679 = "Rename or remove the duplicate `export` directive so every exported symbol name in the module is unique."
+K_S680 = "export func unique_symbol_name 1"
+K_S681 = "valid export/import module link metadata"
+K_S682 = "Fix module `export`/`import` declarations: \x01."
+K_S683 = "export func mod::entry 0"
+K_S684 = "InvalidChanDecl"
+K_S685 = "RUL-E058"
+K_S686 = "valid chan_decl for channel slot \x01"
+K_S687 = "channel slot \x01: \x02"
+K_S688 = "Fix `chan_decl` for channel slot \x01: \x02."
+K_S689 = "proof \x03 rule=chan_decl target=\x01 lo=8 hi=0 witness=scalar:i64"
+K_S690 = "UnknownChannel"
+K_S691 = "RUL-E059"
+K_S692 = "declared channel slot \x01"
+K_S693 = "undeclared channel slot \x01"
+K_S694 = "Declare channel slot \x01 with a `chan_decl` proof entry before channel ops."
+K_S695 = "proof \x02 rule=chan_decl target=\x01 lo=8 hi=0 witness=scalar:i64"
+K_S696 = "InvalidFfiMetadata"
+K_S697 = "RUL-E060"
+K_S698 = "valid Section 5c FFI import table"
+K_S699 = "Fix FFI import declarations: \x01."
+K_S700 = "ffi 0 lib=\x22libc.so.6\x22 sym=\x22getpid\x22 params=none ret=i64"
+K_S701 = "UnknownFfiImport"
+K_S702 = "RUL-E061"
+K_S703 = "declared ffi import id \x01"
+K_S704 = "undeclared ffi import id \x01"
+K_S705 = "Declare `ffi \x01 lib=\x22...\x22 sym=\x22...\x22 params=... ret=...` in the header before invoking `FfiCall a=\x01`."
+K_S706 = "ffi \x01 lib=\x22libc.so.6\x22 sym=\x22getpid\x22 params=none ret=i64"
+K_S707 = "InvalidFfiUse"
+K_S708 = "RUL-E062"
+K_S709 = "FfiBuf mode does not match"
+K_S710 = "FfiBuf mode '\x02' for param #\x03 of '\x04'"
+K_S711 = "FfiBuf mode '\x05' on arena slot \x06"
+K_S712 = "Change the `FfiBuf` on arena slot \x06 from `b=\x05` to `b=\x02` to match parameter #\x03 of FFI import `\x04`."
+K_S713 = "node $buf = FfiBuf i64x1 a=\x06 b=\x02 c=$off d=$len"
+K_S714 = "matching FfiBuf mode (ptr_ro, ptr_nul, or ptr_mut)"
+K_S715 = "Match the `FfiBuf` `b=` mode (`ptr_ro`, `ptr_nul`, or `ptr_mut`) to the declared `ffi` parameter kind."
+K_S716 = "node $buf = FfiBuf i64x1 a=0 b=ptr_ro c=$off d=$len"
+K_S717 = "FfiCall argument count"
+K_S718 = "f64x1"
+K_S719 = "\x02 argument(s) (\x03) for FFI '\x04'"
+K_S720 = "mismatched FfiCall argument count"
+K_S721 = "FFI import #\x05 (`\x04`) expects \x02 argument(s) (\x03). Provide args 0..2 on `FfiCall` (`b=... c=... d=...`) and use `CallArg proof=1` for args 3..5."
+K_S722 = "node $r = FfiCall \x06 a=\x05 b=none c=none d=none"
+K_S723 = "node $r = FfiCall \x06 a=\x05 b=$a0 c=none d=none"
+K_S724 = "node $r = FfiCall \x06 a=\x05 b=$a0 c=$a1 d=none"
+K_S725 = "node $r = FfiCall \x06 a=\x05 b=$a0 c=$a1 d=$a2"
+K_S726 = "node $ca = CallArg i64x1 proof=1 a=$a3 b=none c=none\x0anode $r = FfiCall \x06 a=\x05 b=$a0 c=$a1 d=$a2"
+K_S727 = "PtrMut cannot target a read-only Input arena"
+K_S728 = "mutable (plain or output) arena for ptr_mut, or ptr_ro/ptr_nul for input arena"
+K_S729 = "FfiBuf ptr_mut targeting Input arena slot \x02"
+K_S730 = "Region slot \x02 has role `input` (read-only). Use `b=ptr_ro` / `b=ptr_nul`, or target a `plain`/`output` arena for `ptr_mut`."
+K_S731 = "node $buf = FfiBuf i64x1 a=\x02 b=ptr_ro c=$off d=$len"
+K_S732 = "scalar value cannot be passed to a pointer FFI parameter"
+K_S733 = "FfiBuf slice descriptor for pointer FFI parameter"
+K_S734 = "scalar operand"
+K_S735 = "Construct a bounded `FfiBuf` slice descriptor from a declared arena and pass that node to the pointer parameter of `FfiCall`."
+K_S736 = "invalidated"
+K_S737 = "Loop boundary"
+K_S738 = "fresh FfiBuf created in the same loop/epoch immediately before FfiCall"
+K_S739 = "Recreate `FfiBuf` directly before `FfiCall` with no intervening arena mutations, typestate transitions, or loop boundaries (\x01)."
+K_S740 = "node $buf = FfiBuf i64x1 a=0 b=ptr_ro c=$off d=$len\x0anode $r = FfiCall i64x1 a=0 b=$buf c=none d=none"
+K_S741 = "valid FfiBuf / FfiCall operand and mode"
+K_S742 = "Fix FFI usage violation: \x01."
+K_S743 = "FfiAliasingViolation"
+K_S744 = "RUL-E063"
+K_S745 = "no aliasing ptr_mut slice with another pointer arg on arena slot \x01"
+K_S746 = "aliased FFI pointer arguments on arena slot \x01"
+K_S747 = "Region slot \x01 is passed as `ptr_mut` alongside another pointer argument to the same slot in one `FfiCall`. Copy into a separate arena slot or use read-only `ptr_ro` slices."
+K_S748 = "proof \x02 rule=region_decl target=\x03 lo=0 hi=1024 witness=u8:plain"
+K_S749 = "FfiInTaskWorker"
+K_S750 = "RUL-E064"
+K_S751 = "TaskSpawn worker func #\x01 reaching only worker_safe=true FfiCall imports"
+K_S752 = "func #\x01 reaches a main-thread-only FfiCall"
+K_S753 = "Worker function #\x01 spawned via `TaskSpawn` may not directly or transitively execute a main-thread-only `FfiCall`. Either mark the audited thread-safe foreign function `worker_safe=true` on its `ffi` directive (Section 5c `RLFF` v2), or execute the call on the main task over a channel."
+K_S754 = "ffi 0 lib=\x22libsqlite3.so.0\x22 sym=\x22sqlite3_step\x22 params=i64 ret=i64 worker_safe=true"
+K_S755 = "InvalidExportMetadata"
+K_S756 = "RUL-E090"
+K_S757 = "valid Section 5d c_export matching FuncSig, Plain CallerBuf regions, and FuncRegionEffect"
+K_S758 = "Invalid Section 5d c_export contract (\x01). Ensure every `c_export` targets a local `Func`, matches `func_sig` scalar/return types, binds pairwise-distinct `Plain` `u8`/`i64`/`f64` regions with `pre=leased post=leased` for `buf_ro` (and `pre=owned post=owned` for `buf_mut`, which the program must not drop, move, send or receive), and touches no `Input`/`Output` regions."
+K_S759 = "c_export 0 func=0 sym=\x22rul_compute\x22 params=buf_ro(0),i64 ret=i64"
+K_S760 = "InvalidFuncProofBase"
+K_S761 = "RUL-E093"
+K_S762 = "unique valid func_proof_base for local func #\x01 with 1 <= window_len <= 255, witness=0, and proof_base + window_len <= proof_count"
+K_S763 = "Invalid `func_proof_base` entry for func #\x01 (\x02). Ensure the program uses `FuncSig`, targets a locally defined `func_id` at most once, sets `witness=0`, sets `hi` (`window_len`) in `1..=255`, and keeps `lo + hi <= total_proofs`."
+K_S765 = "FfiCall byte count bytes(k) is negative or larger than the length of buffer argument k"
+K_S766 = "c_export "
+K_S767 = ": parameter "
+K_S768 = " buf_mut("
+K_S769 = "): refused in a --shared library whose program drops, moves, sends or receives the region, or starts a task: the call runs on a private copy of the buffer"
+K_S764 = "proof \x03 rule=func_proof_base func=\x01 lo=0 hi=1 witness=0"
+K_OPV = "\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+K_OPNM = "ArenaInputConstF64ArenaSliceArenaMutateConstI64LocalGetLocalSetConstDataLenConstDataLoadAddSubMulDivCmpGtSelectZeroMinMaxCmpLtCmpEqAbsSqrtFloorCeilLnExpFilterCompactReduceSumReduceMaxGatherReduceMinMaskAndMaskOrFmaMaskNotCastBitAndBitOrBitXorShlShrURemRingEnqueueShrSCmpLtUAssertContractBlockLoopIfElseEndBrBrIfFuncReturnCallCallArgBrTableCallIndirectRegionNewRegionGrowRegionLenRegionLoadRegionStoreRegionFreeRegionLeaseRegionEndLeaseRegionMoveRegionDropRegionColumnRegionColumnStoreSysArgcSysArgvSysOpenAtSysReadSysWriteSysCloseSysStatSysClockGettimeSysExitSysSocketSysSetsockoptSysBindSysListenSysAcceptSysConnectSysGetsocknameSysSendToSysRecvFromSysEpollCreateSysEpollCtlSysEpollWaitChanSendChanTrySendChanRecvChanTryRecvChanRecvValChanCloseSysEventfdChanBindEventfdTaskSpawnTaskJoinTaskSelfSysCpuCountFfiBufFfiCallFailExitRoundF32ChanRecvResChanTryRecvRes"
+K_OPNX = "\x00\x00\x00\x00\x00\x0a\x0a\x00\x08\x12\x00\x0a\x1c\x00\x0b'\x00\x08/\x00\x087\x00\x08?\x00\x0cK\x00\x0d\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00X\x00\x03[\x00\x03^\x00\x03a\x00\x03d\x00\x05i\x00\x0as\x00\x03v\x00\x03y\x00\x05~\x00\x05\x83\x00\x03\x86\x00\x04\x8a\x00\x05\x8f\x00\x04\x93\x00\x02\x95\x00\x03\x98\x00\x0d\xa5\x00\x09\xae\x00\x09\xb7\x00\x06\xbd\x00\x09\xc6\x00\x07\xcd\x00\x06\xd3\x00\x03\xd6\x00\x07\xdd\x00\x04\xe1\x00\x06\xe7\x00\x05\xec\x00\x06\xf2\x00\x03\xf5\x00\x04\xf9\x00\x03\xfc\x00\x0b\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x07\x01\x04\x0b\x01\x06\x3b\x03\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x11\x01\x0e\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x1f\x01\x05$\x01\x04(\x01\x02*\x01\x04.\x01\x031\x01\x023\x01\x047\x01\x04;\x01\x06A\x01\x04E\x01\x07L\x01\x07S\x01\x0c\x00\x00\x00\x00\x00\x00\x00\x00\x00_\x01\x09h\x01\x0ar\x01\x09{\x01\x0a\x85\x01\x0b\x90\x01\x0a\x9a\x01\x0b\xa5\x01\x0e\xb3\x01\x0a\xbd\x01\x0a\xc7\x01\x0c\xd3\x01\x11\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xe4\x01\x07\xeb\x01\x07\xf2\x01\x09\xfb\x01\x07\x02\x02\x08\x0a\x02\x08\x12\x02\x07\x19\x02\x0f(\x02\x07/\x02\x098\x02\x0dE\x02\x07L\x02\x09U\x02\x09^\x02\x0ah\x02\x0ev\x02\x09\x7f\x02\x0b\x8a\x02\x0e\x98\x02\x0b\xa3\x02\x0c\xaf\x02\x08\xb7\x02\x0b\xc2\x02\x08\xca\x02\x0b\xd5\x02\x0b\xe0\x02\x09\xe9\x02\x0a\xf3\x02\x0f\x02\x03\x09\x0b\x03\x08\x13\x03\x08\x1b\x03\x0b&\x03\x06,\x03\x07\x33\x03\x08\x43\x03\x0b\x4e\x03\x0e\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+K_KFRB = "\x00\x01\x00\x01\x01\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x00\x01\x01\x00\x00\x01\x01\x01\x01\x00\x00\x00\x01\x01\x00\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+}
+
+# ---------------------------------------------------------------- function table
+
+# ---------------------------------------------------------------- message output
+
+# ---------------------------------------------------------------- verify errors
+
+# ---------------------------------------------------------------- image bytes
+
+# ---------------------------------------------------------------- proofs
+
+# ---------------------------------------------------------------- nodes
+
+# ---------------------------------------------------------------- node metadata
+
+# ---------------------------------------------------------------- functions table
+
+# ---------------------------------------------------------------- region declarations
+
+# ---------------------------------------------------------------- control frames
+
+# ---------------------------------------------------------------- loading the image
+
+# ---------------------------------------------------------------- Section 5d (RLFX v1) export table
+
+# ---------------------------------------------------------------- ffi_meta (Section 5c)
+#
+# Port of `FfiMetadata::from_bytes` (src/bytecode.rs) as `verify_program` uses it: the header, the
+# libraries and the imports are checked in the Rust order, and the first failure is
+# `InvalidFfiMetadata { reason }` at node 0. The decoded table is kept for the node checks:
+# region 16 holds one 12-word record per import (arity, ret, import_flags, lib_idx, params[0..6],
+# symbol offset, symbol length; offsets are absolute image offsets), region 18 one 2-word record
+# per library (name offset, name length). Region 17 holds the 64 region epochs (words 0..63) and,
+# from word 64, 5 words per node for an FfiBuf descriptor (flag, slot, mode, epoch, loop header).
+# G_NFI / G_NLIB are the import and library counts; G_FFOFF / G_FFL locate the section.
+
+# ---------------------------------------------------------------- FFI worker safety
+#
+# scan_mainonly(): FN_MAINONLY (word 15 of a function row of region 6) is 1 when the function reaches
+# an FfiCall of a main-thread-only import (no FFI_IMPORT_WORKER_SAFE bit, or an unknown import)
+# through a Call, or through a CallIndirect into a CallTable with such an entry: propagate_func_has_ffi
+# in src/verifier.rs. A TaskSpawn of such a worker is FfiInTaskWorker (6_task.rul). The fixpoint is
+# skipped when the program has no FfiCall node.
+
+# ---------------------------------------------------------------- pre-scans of the proof table
+
+# ---------------------------------------------------------------- link_meta (Section 5b)
+
+# ---------------------------------------------------------------- region contracts
+
+# ---------------------------------------------------------------- proof windows
+
+# ---------------------------------------------------------------- constant data tables
+
+# ---------------------------------------------------------------- verifier state helpers
+
+# ---------------------------------------------------------------- regions
+
+# ---------------------------------------------------------------- proofs
+
+# ---------------------------------------------------------------- scopes and frames
+
+# ---------------------------------------------------------------- arena versions across control flow
+# Port of the arena-version trie snapshots of verify_program: commit_root at a frame's entry and at
+# its first exit, restore_root, and find_first_diff (the lowest arena whose version differs).
+
+# ---------------------------------------------------------------- channels (ChanDecl, rule 13)
+
+# ---------------------------------------------------------------- FFI: FfiBuf, FfiCall
+#
+# Port of the `Opcode::FfiBuf` / `Opcode::FfiCall` arms of `verify_node_semantics` and of the
+# FfiCall part of `Opcode::CallArg` (src/verifier.rs). An FfiBuf node is a non-escaping slice of a
+# region; its descriptor (slot, mode, region epoch, innermost loop) is kept in region 17 (see
+# 4_ffi.rul). An FfiCall takes its scalar and pointer arguments from its own in_a / in_b and, for
+# more than two arguments, from the CallArg node in front of it (FFI_PEND in G_PEND, arguments 3..5
+# in G_PA3 / G_PA4 / G_PA5 as node index, and node index + 1 with 0 for absent).
+
+# ---------------------------------------------------------------- columnar kernels
+
+# ---------------------------------------------------------------- sockets and epoll
+
+# ---------------------------------------------------------------- value instructions
+#
+# Each `s_*` function checks the current node (G_NODE .. G_INB) the way the matching arm of
+# `verify_node_semantics` does and returns the element type of its value (0 for void).
+# A constant value or a non-negative upper bound goes in G_MCONST / G_MUB with the
+# M_CONST / M_UB bits in G_MFLAGS.
+
+# ---------------------------------------------------------------- constant data
+
+# ---------------------------------------------------------------- regions
+
+# ---------------------------------------------------------------- system calls
+
+# ---------------------------------------------------------------- file and clock system calls
+
+# ---------------------------------------------------------------- tasks (TaskSpawn, TaskJoin)
+
+# ---------------------------------------------------------------- structured control flow
+
+# ---------------------------------------------------------------- functions
+
+# ---------------------------------------------------------------- tables (BrTable, CallIndirect)
+
+# ---------------------------------------------------------------- static cost (verifier.rs StaticCostSummary)
+#
+# Ports the worst-case step / call-depth / stack accounting of the single-pass scan and the
+# `--summary` line used by the `rul check` driver. All counters are unsigned 64-bit and saturate.
+
+# ---------------------------------------------------------------- command line and summary
+
+# ---------------------------------------------------------------- structured diagnostics (--diag)
+#
+# Port of `diagnose_verify_error` (src/diagnostics.rs) for `rul check`: with `--diag`, a verify error
+# is followed by one more line that holds the fields of its StructuredDiagnostic, each one after a
+# 0x1e byte: code, expected, actual, repair_hint, example_fix, func_id, opcode, then a final 0x1e. A
+# field that is None is the single byte 0x1f. The fields are worked out from the error line itself
+# (the kind and its fields as Debug prints them) and from the image (the enclosing Func of the node,
+# its opcode, FuncSig / RegionDecl proofs, link_meta names, FFI imports), like VerifyContext.
+#
+# The case texts live in diag.txt; gen.py turns each case into a function vf::dgk_<n>. A text is a
+# template: the bytes 1..8 ({1}..{8} in diag.txt) print value slot 1..8 (dg_set).
+
+# ---------------------------------------------------------------- value slots
+
+# ---------------------------------------------------------------- output
+
+# ---------------------------------------------------------------- context
+
+# ---------------------------------------------------------------- helpers of the larger cases
+
+# ---------------------------------------------------------------- main loop
+
+# dispatch(): run the semantics of the current node; returns its element type (0: void)
+fn vf::dispatch() -> i64 {
+  var e = 0
+  let op = r_globals[defs::G_OP]
+  if op == "opcode::CONSTF64" {
+    e = "defs::E_F64" + 0
+    return e
+  }
+  if op == "opcode::CONSTI64" {
+    e = vals::s_consti64(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "opcode::LOCALGET" {
+    e = vals::s_localget(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "opcode::LOCALSET" {
+    e = vals::s_localset(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::CDLEN" {
+    e = vals::s_cdlen(r_image, r_msg, r_globals, r_cdata, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "opcode::CDLOAD" {
+    e = vals::s_cdload(r_image, r_msg, r_globals, r_meta, r_funcs, r_cdata, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  let l6 = op < "0x10"
+  if !(l6 || ("0x13" < op)) {
+    e = vals::s_arith(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::CMPGT" {
+    e = vals::s_cmp(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::CMPLT" {
+    e = vals::s_cmp(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::CMPEQ" {
+    e = vals::s_cmp(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::SELZERO" {
+    e = vals::s_selzero(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  let l11 = op < "0x16"
+  if !(l11 || ("0x17" < op)) {
+    e = vals::s_minmax(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  let l12 = op < "0x1A"
+  if !(l12 || ("0x1F" < op)) {
+    e = vals::s_unary(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  let l13 = op < "0x25"
+  if !(l13 || ("0x26" < op)) {
+    e = vals::s_maskbin(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::FMA" {
+    e = vals::s_fma(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::MASKNOT" {
+    e = vals::s_masknot(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::CAST" {
+    e = vals::s_cast(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  let l17 = op < "0x2A"
+  if !(l17 || ("0x2F" < op)) {
+    e = vals::s_bits(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::MULHIU" || op == "opcode::DIVU" || op == "opcode::REMU" || op == "opcode::ROTR32" {
+    e = vals::s_ubin(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::LOADLE32" || op == "opcode::LOADLE64" || op == "opcode::LOADBE32" {
+    e = regs::s_rwide(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::FINDBYTE" || op == "opcode::COUNTBYTE" || op == "opcode::FINDBYTE3" {
+    e = regs::s_rscan(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::SHRS" {
+    e = vals::s_shrs(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::ROUNDF32" {
+    e = vals::s_roundf32(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::CMPLTU" {
+    e = vals::s_cmpltu(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x30" {
+    e = vals::s_ringenq(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::ASSERT" {
+    e = vals::s_assert(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::ARENAIN" {
+    e = vals::s_arin(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "opcode::ARENASL" {
+    e = vals::s_arsl(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x20" {
+    e = vals::s_fc(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x6A" {
+    e = vals::s_rcol(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x6B" {
+    e = vals::s_rcst(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x23" {
+    e = vals::s_gather(r_image, r_msg, r_globals, r_meta, r_funcs, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x04" {
+    e = vals::s_arm(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  let l29 = op < "0x21"
+  if !(l29 || ("0x22" < op)) {
+    e = vals::s_reduce(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::REDMIN" {
+    e = vals::s_reduce(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::BLOCK" {
+    e = ctl::s_block(r_image, r_msg, r_globals, r_ctl, r_funcs, r_linkmeta, r_ffi0, r_arenaver)
+    return e
+  }
+  if op == "opcode::LOOP" {
+    e = ctl::s_loop(r_image, r_msg, r_globals, r_ctl, r_funcs, r_linkmeta, r_ffi0, r_arenaver)
+    return e
+  }
+  if op == "opcode::IF" {
+    e = ctl::s_if(r_image, r_msg, r_globals, r_meta, r_ctl, r_funcs, r_linkmeta, r_shape, r_ffi0, r_ffi1, r_arenaver)
+    return e
+  }
+  if op == "opcode::ELSE" {
+    e = ctl::s_else(r_image, r_msg, r_globals, r_meta, r_scope, r_ctl, r_linkmeta, r_shape, r_ffi0, r_ffi1, r_arenaver)
+    return e
+  }
+  if op == "opcode::END" {
+    e = ctl::s_end(r_image, r_msg, r_globals, r_meta, r_scope, r_ctl, r_funcs, r_linkmeta, r_shape, r_ffi0, r_ffi1, r_arenaver)
+    return e
+  }
+  if op == "opcode::BR" {
+    e = ctl::s_br(r_image, r_msg, r_globals, r_ctl, r_linkmeta, r_ffi0, r_arenaver)
+    return e
+  }
+  if op == "opcode::BRIF" {
+    e = ctl::s_brif(r_image, r_msg, r_globals, r_meta, r_ctl, r_linkmeta, r_shape, r_ffi0, r_ffi1, r_arenaver)
+    return e
+  }
+  if op == "opcode::FUNC" {
+    e = ctl::s_func(r_image, r_msg, r_globals, r_ctl, r_funcs, r_linkmeta, r_ffi0, r_arenaver)
+    return e
+  }
+  if op == "opcode::RETURN" {
+    e = ctl::s_return(r_image, r_msg, r_globals, r_meta, r_funcs, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::CALL" {
+    e = cmd::s_call(r_image, r_msg, r_globals, r_meta, r_funcs, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::CALLARG" {
+    e = ctl::s_callarg(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::BRTABLE" {
+    e = cmd::s_brtable(r_image, r_msg, r_globals, r_meta, r_ctl, r_linkmeta, r_brtab, r_shape, r_ffi0, r_ffi1, r_arenaver)
+    return e
+  }
+  if op == "opcode::CALLINDIRECT" {
+    e = cmd::s_calli(r_image, r_msg, r_globals, r_meta, r_funcs, r_linkmeta, r_cttab, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x60" {
+    e = regs::s_rnew(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x61" {
+    e = regs::s_rgrow(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x62" {
+    e = regs::s_rlen(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "0x63" {
+    e = regs::s_rload(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x64" {
+    e = regs::s_rstore(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x65" {
+    e = regs::s_rfree(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x66" {
+    e = regs::s_rlease(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x67" {
+    e = regs::s_rendlease(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x68" {
+    e = regs::s_rmove(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x69" {
+    e = regs::s_rdrop(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::ARGC" {
+    e = vals::s_argc(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "opcode::ARGV" {
+    e = ctl::s_io(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1, 0)
+    return e
+  }
+  if op == "opcode::READ" {
+    e = ctl::s_io(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1, 1)
+    return e
+  }
+  if op == "opcode::WRITE" {
+    e = ctl::s_io(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1, 2)
+    return e
+  }
+  if op == "opcode::EXIT" {
+    e = ctl::s_exit(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "opcode::FAILEXIT" {
+    e = ctl::s_failexit(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "0x72" {
+    e = ctl::s_openat(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x75" {
+    e = ctl::s_fd1(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, 0)
+    return e
+  }
+  if op == "0x76" {
+    e = ctl::s_stat(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x77" {
+    e = ctl::s_fd1(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1, 1)
+    return e
+  }
+  let l63 = op < "0x79"
+  if !(l63 || ("0x7A" < op)) {
+    e = vals::s_sock(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x7B" {
+    e = vals::s_bind(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1, 0)
+    return e
+  }
+  if op == "0x7E" {
+    e = vals::s_bind(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1, 1)
+    return e
+  }
+  if op == "0x7F" {
+    e = vals::s_bind(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1, 2)
+    return e
+  }
+  if op == "0x7C" {
+    e = vals::s_listen(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x7D" {
+    e = vals::s_accept(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x80" {
+    e = vals::s_sendrecv(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1, 0)
+    return e
+  }
+  if op == "0x81" {
+    e = vals::s_sendrecv(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1, 1)
+    return e
+  }
+  if op == "0x82" {
+    e = vals::s_epc(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x83" {
+    e = vals::s_epctl(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x84" {
+    e = vals::s_epw(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x85" {
+    e = regs::s_chsend(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_chans, r_ffi0, r_ffi1, 0)
+    return e
+  }
+  if op == "0x86" {
+    e = regs::s_chsend(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_chans, r_ffi0, r_ffi1, 1)
+    return e
+  }
+  if op == "0x87" {
+    e = regs::s_chrecv(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_chans, r_ffi0, r_ffi1, 0)
+    return e
+  }
+  if op == "0x88" {
+    e = regs::s_chrecv(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_chans, r_ffi0, r_ffi1, 1)
+    return e
+  }
+  if op == "0x94" {
+    e = regs::s_chrecv(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_chans, r_ffi0, r_ffi1, 2)
+    return e
+  }
+  if op == "0x95" {
+    e = regs::s_chrecv(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_chans, r_ffi0, r_ffi1, 3)
+    return e
+  }
+  if op == "0x89" {
+    e = regs::s_chrecvval(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "0x8A" {
+    e = regs::s_chclose(r_image, r_msg, r_globals, r_linkmeta, r_chans, r_ffi0)
+    return e
+  }
+  if op == "0x8B" {
+    e = vals::s_evfd(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x8C" {
+    e = regs::s_chbind(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_chans, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x8D" {
+    e = ctl::s_tspawn(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  let l83 = op < "0x8F"
+  if !(l83 || ("0x90" < op)) {
+    e = ctl::s_tself(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+    return e
+  }
+  if op == "0x91" {
+    e = regs::s_ffibuf(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x92" {
+    e = vals::s_ffical(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  if op == "0x8E" {
+    e = ctl::s_tjoin(r_image, r_msg, r_globals, r_meta, r_linkmeta, r_shape, r_ffi0, r_ffi1)
+    return e
+  }
+  out::unsup(r_msg, r_globals, "K_S388.off", "K_S388.len", op)
+  return 0
+}
+
+# step(i): verify node `i`
+fn vf::step(i: i64) -> i64 {
+  errs::load_node(r_msg, r_globals, r_image, i)
+  if 0 < r_globals[defs::G_PEND] {
+    let pop = r_globals[defs::G_OP]
+    let k1 = pop == "opcode::CALL"
+    let k2 = pop == "0x5C"
+    let k3 = pop == "0x8D"
+    let k4 = pop == "0x92"
+    let k5 = pop == "0x72"
+    let k6 = pop == "0x76"
+    let k7 = pop == "0x80"
+    let k8 = pop == "0x81"
+    let k9 = pop == "0x83"
+    let k10 = pop == "0x84"
+    let ka = k1 || k2
+    let kb = k3 || k4
+    let kc = k5 || k6
+    let kd = k7 || k8
+    let ke = k9 || k10
+    let kf = ka || kb
+    if !((kf || (kc || kd)) || ke) {
+      errs::e_cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, r_globals[defs::G_PNODE], "K_S289.off", "K_S289.len")
+    }
+  }
+  r_globals[defs::G_MFLAGS] = 0
+  r_globals[defs::G_MCONST] = 0
+  r_globals[defs::G_MUB] = 0
+  r_globals[defs::G_MSHP] = 0
+  r_globals[defs::G_MORG] = 0
+  let op = r_globals[defs::G_OP]
+  let cf = r_globals[defs::G_CURF]
+  let hf = r_globals[defs::G_HASFN]
+  if op == "opcode::FUNC" {
+    if r_globals[G_SEENTOP] == 1 {
+      tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S389.off", "K_S389.len")
+    }
+    r_globals[defs::G_HASFN] = 1
+  } else {
+    if cf == 0 {
+      if hf == 1 {
+        tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S389.off", "K_S389.len")
+      }
+      r_globals[G_SEENTOP] = 1
+    }
+  }
+  let hf2 = r_globals[defs::G_HASFN]
+  let tok = r_globals[defs::G_TOK]
+  let np = 0 < (tok >> 30)
+  if np && (hf2 == 1) {
+    tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S390.off", "K_S390.len")
+  }
+  let inside = 0 < cf
+  if inside {
+    let cnt = (i - r_globals[defs::G_FSTART]) + 1
+    if 65535 < cnt {
+      errs::e_ftl(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i, cf - 1, cnt)
+    }
+  }
+  # check_active_func_frame: an opcode of the kernel list (K_KFRB) in a Func that is already a columnar
+  # kernel fails; otherwise the Func is marked as holding a non-columnar op
+  if inside {
+    if i64(d0[K_KFRB.off + r_globals[defs::G_OP]]) == 1 {
+      if r_globals[defs::G_KCOL] == 1 {
+        tabs::cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S185.off", "K_S185.len")
+      }
+      r_globals[defs::G_KNCOL] = 1
+    }
+    cmd::cost_kern(r_globals)
+  }
+  if np {
+    let aid = (tok >> 16) & "0x3FFF"
+    if !(aid < r_globals[defs::G_NA]) {
+      errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i, "K_N_UARENA.off", "K_N_UARENA.len", aid)
+    }
+    # verify_token_transition_on_arenas: a consume needs a mutable arena; a reachable token must be
+    # the live version; a consume at version 65535 overflows; a reachable consume advances the version
+    let tm2 = tok >> 30
+    if tm2 == 3 {
+      out::unsup(r_msg, r_globals, "K_S391.off", "K_S391.len", -1)
+    }
+    let aff = tm2 == 2
+    let aw = cmd::avw(r_msg, r_globals, aid)
+    let lv = aw & 65535
+    let mut = aw >> 16
+    let ver = tok & 65535
+    if aff {
+      if mut == 0 {
+        errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i, "K_N_IMMUT.off", "K_N_IMMUT.len", aid)
+      }
+    }
+    let reachm = r_globals[defs::G_REACH] == 1
+    if reachm {
+      if !(ver == lv) {
+        errs::e_stale(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i, aid, ver, lv)
+      }
+    }
+    if aff {
+      if ver == 65535 {
+        errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, i, "K_N_OVF.off", "K_N_OVF.len", aid)
+      }
+      if reachm {
+        let nv = ver + 1
+        let nw = nv | (mut << 16)
+        out::aset(r_msg, r_globals, 2, r_globals, aid + "defs::G_AVER", nw)
+      }
+    }
+  }
+  let wr = r_globals[defs::G_REACH]
+  cmd::gate(r_image, r_msg, r_globals, r_linkmeta, r_ffi0)
+  let e = vf::dispatch()
+  tabs::m_put(r_msg, r_globals, r_meta, r_shape, i, e)
+  cmd::cost_node(r_msg, r_globals, r_shape, i, wr)
+  if 0 < e {
+    regs::scope_push(r_msg, r_globals, r_scope, i)
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- diag.txt cases
+
+entry fn vf::main() -> i64 {
+  var i_v = 0
+  i_v = 0
+  cmd::args(r_msg, r_globals, r_arg)
+  load::load(r_image, r_msg, r_globals, r_linkmeta, r_chans, r_ffi0)
+  let nn = r_globals[defs::G_NN]
+  let out = r_globals[defs::G_OUT]
+  let empty = (nn == 0)
+  let past = (out < nn)
+  let inr = !past
+  let bo = (empty || inr)
+  if bo {
+    errs::e_n1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, out, "K_N_ION.off", "K_N_ION.len", out)
+  }
+  tabs::scan_regions(r_image, r_msg, r_globals, r_regdecl, r_linkmeta, r_ffi0)
+  tabs::scan_sigs(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0)
+  tabs::scan_link(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_chans, r_ffi0)
+  load::scan_ffi(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, r_ffi1, r_ffi2)
+  tabs::scan_effects(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0)
+  tabs::scan_bases(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_ffi0)
+  tabs::scan_consts(r_image, r_msg, r_globals, r_funcs, r_cdata, r_linkmeta, r_brspec, r_ctspec, r_brtab, r_cttab, r_ffi0)
+  load::scan_mainonly(r_msg, r_globals, r_image, r_funcs, r_cttab, r_ffi0)
+  load::scan_rlfx(r_image, r_msg, r_globals, r_funcs, r_regdecl, r_linkmeta, r_ffi0)
+  let mw = (nn * 3)
+  let g_meta = mw
+  if g_meta < 0 {
+    out::ogrow(r_msg, r_globals, 3, g_meta, 3000000)
+    sys_exit(1)
+  } else {
+    if len(r_meta) > 3000000 - g_meta {
+      out::ogrow(r_msg, r_globals, 3, len(r_meta) + g_meta, 3000000)
+      sys_exit(1)
+    } else {
+      grow(r_meta, g_meta)
+    }
+  }
+  let g_scope = nn
+  if g_scope < 0 {
+    out::ogrow(r_msg, r_globals, 4, g_scope, 1000000)
+    sys_exit(1)
+  } else {
+    if len(r_scope) > 1000000 - g_scope {
+      out::ogrow(r_msg, r_globals, 4, len(r_scope) + g_scope, 1000000)
+      sys_exit(1)
+    } else {
+      grow(r_scope, g_scope)
+    }
+  }
+  let mw2 = (nn * 2)
+  let g_shape = mw2
+  if g_shape < 0 {
+    out::ogrow(r_msg, r_globals, 14, g_shape, 3000000)
+    sys_exit(1)
+  } else {
+    if len(r_shape) > 3000000 - g_shape {
+      out::ogrow(r_msg, r_globals, 14, len(r_shape) + g_shape, 3000000)
+      sys_exit(1)
+    } else {
+      grow(r_shape, g_shape)
+    }
+  }
+  let nf = r_globals[defs::G_NF]
+  let fm = (0 < nf)
+  let fmi = i64(fm)
+  r_globals[defs::G_HASFN] = fmi
+  r_globals[defs::G_REACH] = 1
+  let dm = r_globals[defs::G_DECL]
+  r_globals[defs::G_ROWN] = dm
+  if fm {
+    r_globals[defs::G_ROWN] = 0
+  }
+  r_globals[defs::G_RLEASE] = 0
+  ctl::advance_next(r_msg, r_globals, r_funcs, 0)
+    loop {
+      let go = (i_v < nn)
+      let st = !go
+      if st { break }
+      vf::step(i_v)
+      i_v = (i_v + 1)
+      continue
+    }
+  cmd::finish(r_image, r_msg, r_globals, r_meta, r_ctl, r_funcs, r_linkmeta, r_ffi0, r_ffi1)
+  depth::budget(r_image, r_msg, r_globals, r_funcs, r_linkmeta, r_cttab, r_ffi0)
+  let summ = r_globals[defs::G_SUMM]
+  let sm = (summ == 1)
+  if sm {
+    cmd::summary(r_image, r_msg, r_globals, r_meta, r_funcs, r_regdecl, r_shape, r_chans)
+  }
+  cmd::emit(r_msg, r_globals, r_image)
+  sys_exit(0)
+  return 0
+}

@@ -1,0 +1,1111 @@
+# Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
+# Rux port of the core of FTLC src/front/sema_consteval.cpp (ConstEval: eval, eval_rest, operand, binary, binop_int,
+# binop_div_shift, addr, load, store, call, call_with, exec, env_slot, env_push) and int_op of src/front/intarith.h.
+# Expressions, statements, variables and functions are records of 8, 8, 2 and 4 words in flat arenas, as the structs of
+# cpp/main.cpp, which says what is left out. The programs to run are made here by the same generator.
+# The proved build needs no run-time check. The arenas that hold node numbers and types (ex, st, list, fns, vty) have a
+# range on their elements, -1..65536, so the interpreter's indexing of nodes and types by them is proved in bounds; the
+# generator puts what it stores there in the range with node(). Record e of ex and st starts at (e + 1) * 8, so that
+# -1, "no node", is an index too. The other computed indices are masked to their arenas.
+cap STDIO|DIVERGE
+
+arena g: i64 slot 0 len 32
+arena ex: i64 slot 1 len 524296 range -1..65536
+arena st: i64 slot 2 len 524296 range -1..65536
+# of each variable: its type, and where it is in env
+arena vty: i64 slot 3 len 4096 range -1..65536
+arena fns: i64 slot 4 len 1024 range -1..65536
+arena list: i64 slot 5 len 16384 range -1..65536
+arena mem: i64 slot 6 len 1024
+arena blk: i64 slot 7 len 32
+arena env: i64 slot 8 len 8192
+arena args: i64 slot 9 len 4096
+arena types: i64 slot 10 len 262152
+arena items: i64 slot 11 len 1024
+arena outb: u8 slot 12 len 128
+arena vpos: i64 slot 13 len 4096
+# IntLit values and the step of ++, at e + 1
+arena ival: i64 slot 14 len 65544
+
+# expression kinds, in the order of the C++ enum
+enum E {
+  Int, Var, Neg, BitNot, LogNot, Deref,
+  Add, Sub, Mul, Div, Rem, Shl, Shr, BitAnd, BitOr, BitXor, Eq, Ne, Lt, Le, Gt, Ge,
+  LogAnd, LogOr, Assign, Cond, Call, Cast, Comma, PreInc, PostInc
+}
+enum S { Block, Expr, Decl, If, While, For, Return, Break, Continue }
+enum T { Bool, Char, UChar, Short, UShort, Int, UInt, Long, ULong, Ptr }
+enum Flow { Next, Ret, Brk, Cont }
+
+# words of an expression, a statement and a type
+# (the words of record e are at e * 8 + these: 8 more than the word's place in the record)
+const KIND = 8
+const TY = 9
+const A = 10
+const B = 11
+const C = 12
+const W_EXPR = 9
+const W_BODY = 10
+const W_ELS = 11
+const W_INIT = 12
+const W_STEP = 13
+const W_FIRST = 14
+const W_COUNT = 15
+# word k of type ty is at ty * 4 + these
+const TW_ID = 4
+const TW_SIZE = 5
+const TW_UNS = 6
+const TW_INTEGER = 7
+
+# words of g: the members of ConstEval, then those of Gen
+const ENV_BASE = 0
+const STEPS = 1
+const OK = 2
+const RET = 3
+const DEPTH = 4
+const WRAPS = 5
+const NENV = 6
+const NARGS = 7
+const NEX = 8
+const NST = 9
+const NVAR = 10
+const NFN = 11
+const NLIST = 12
+const SEED = 13
+const FIRST = 14
+const LOOP0 = 15
+const LOOPS = 16
+const NEST = 17
+const NITEMS = 18
+
+const NFUNC = 256
+const NBLK = 16
+const CELLS = 64
+const MAX_STEPS = 16384
+const ROUNDS = 20
+const M32 = 4294967295
+const M63 = 9223372036854775807
+
+# ---------------------------------------------------------------- the interpreter
+
+fn wrap(v: i64, ty: i64) -> i64
+  requires -1 <= ty && ty < 65536
+{
+  let size = types[ty * 4 + TW_SIZE]
+  if 8 <= size || types[ty * 4 + TW_INTEGER] == 0 {
+    return v
+  }
+  let uns = types[ty * 4 + TW_UNS]
+  if size == 4 {
+    if uns != 0 {
+      return v & M32
+    }
+    return (v << 32) >>s 32
+  }
+  if size == 1 {
+    if ty == T.Bool {
+      return i64(v != 0)
+    }
+    if uns != 0 {
+      return v & 255
+    }
+    return (v << 56) >>s 56
+  }
+  if uns != 0 {
+    return v & 65535
+  }
+  return (v << 48) >>s 48
+}
+
+fn fail() -> i64 {
+  g[OK] = 0
+  return 0
+}
+
+# the slot of v in the current frame, or -1
+fn env_slot(v: i64) -> i64 {
+  let h = vpos[v & 4095]
+  if g[ENV_BASE] <= h && h < g[NENV] {
+    if env[(h * 2) & 8191] == v {
+      return h
+    }
+  }
+  if h == -1 {
+    return -1
+  }
+  var k = g[NENV] - 1
+  while g[ENV_BASE] <= k {
+    if env[(k * 2) & 8191] == v {
+      vpos[v & 4095] = k
+      return k
+    }
+    k -= 1
+  }
+  return -1
+}
+
+fn env_push(v: i64, val: i64) -> i64 {
+  let n = g[NENV]
+  vpos[v & 4095] = n
+  env[(n * 2) & 8191] = v
+  env[(n * 2 + 1) & 8191] = val
+  g[NENV] = n + 1
+  return 0
+}
+
+fn reg_set(v: i64, x: i64) -> i64 {
+  let val = wrap(x, vty[v & 4095])
+  let s = env_slot(v)
+  if 0 <= s {
+    env[(s * 2 + 1) & 8191] = val
+  } else {
+    env_push(v, val)
+  }
+  return 0
+}
+
+# the cell an address (block << 32 | byte offset) names, or -1
+fn cell(a: i64) -> i64 {
+  let b = a >> 32
+  let off = a & M32
+  if NBLK <= b {
+    fail()
+    return -1
+  }
+  if blk[(b * 2 + 1) & 31] < off + 8 || (off & 7) != 0 {
+    fail()
+    return -1
+  }
+  return blk[(b * 2) & 31] + (off >> 3)
+}
+
+fn load(a: i64) -> i64 {
+  let c = cell(a)
+  if c < 0 {
+    return 0
+  }
+  return mem[c & 1023]
+}
+
+fn store(a: i64, v: i64) -> i64 {
+  let c = cell(a)
+  if 0 <= c {
+    mem[c & 1023] = v
+  }
+  return 0
+}
+
+fn addr(e: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  let k = ex[e * 8 + KIND]
+  if k == E.Deref {
+    return eval(ex[e * 8 + A])
+  }
+  if k == E.Comma {
+    eval(ex[e * 8 + A])
+    return addr(ex[e * 8 + B])
+  }
+  return fail()
+}
+
+fn incremented(e: i64, old: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  let ty = ex[e * 8 + TY]
+  let d = ival[e + 1]
+  let r = old + d
+  if ty == T.Int || ty == T.Long {
+    var o = i64(((old ^ r) & (d ^ r)) < 0)
+    if ty == T.Int && r != ((r << 32) >>s 32) {
+      o = 1
+    }
+    g[WRAPS] += o
+  }
+  return wrap(r, ty)
+}
+
+fn eval(e: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  g[STEPS] += 1
+  if MAX_STEPS < g[STEPS] {
+    return fail()
+  }
+  let kind = ex[e * 8 + KIND]
+  if E.Add <= kind && kind <= E.Ge {
+    return binary(e)
+  }
+  switch kind {
+    E.Int => { return ival[e + 1] }
+    E.Var => {
+      let s = env_slot(ex[e * 8 + A])
+      if 0 <= s {
+        return env[(s * 2 + 1) & 8191]
+      }
+    }
+    E.LogAnd => {
+      if eval(ex[e * 8 + A]) == 0 {
+        return 0
+      }
+      return i64(eval(ex[e * 8 + B]) != 0)
+    }
+    E.LogOr => {
+      if eval(ex[e * 8 + A]) != 0 {
+        return 1
+      }
+      return i64(eval(ex[e * 8 + B]) != 0)
+    }
+    E.Cond => {
+      if eval(ex[e * 8 + A]) != 0 {
+        return eval(ex[e * 8 + B])
+      }
+      return eval(ex[e * 8 + C])
+    }
+    E.Call => { return call(e) }
+    E.Cast => { return wrap(eval(ex[e * 8 + A]), ex[e * 8 + TY]) }
+    E.Assign => {
+      let l = ex[e * 8 + A]
+      if ex[l * 8 + KIND] == E.Var {
+        let x = ex[l * 8 + A]
+        let k = env_slot(x)
+        if 0 <= k {
+          let v = eval(ex[e * 8 + B])
+          if g[OK] == 0 {
+            return 0
+          }
+          env[(k * 2 + 1) & 8191] = wrap(v, vty[x & 4095])
+          return v
+        }
+      }
+    }
+    E.PreInc => {
+      let l = ex[e * 8 + A]
+      if ex[l * 8 + KIND] == E.Var {
+        let k = env_slot(ex[l * 8 + A])
+        if 0 <= k {
+          let nv = incremented(e, env[(k * 2 + 1) & 8191])
+          env[(k * 2 + 1) & 8191] = nv
+          return nv
+        }
+      }
+    }
+    E.PostInc => {
+      let l = ex[e * 8 + A]
+      if ex[l * 8 + KIND] == E.Var {
+        let k = env_slot(ex[l * 8 + A])
+        if 0 <= k {
+          let old = env[(k * 2 + 1) & 8191]
+          env[(k * 2 + 1) & 8191] = incremented(e, old)
+          return old
+        }
+      }
+    }
+    else => {}
+  }
+  return eval_rest(e)
+}
+
+fn eval_rest(e: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  let a = ex[e * 8 + A]
+  let ty = ex[e * 8 + TY]
+  switch ex[e * 8 + KIND] {
+    E.Neg => { return wrap(0 - eval(a), ty) }
+    E.BitNot => { return wrap(eval(a) ^ -1, ty) }
+    E.LogNot => { return i64(eval(a) == 0) }
+    E.Comma => {
+      eval(a)
+      return eval(ex[e * 8 + B])
+    }
+    E.Deref => {
+      let p = addr(e)
+      if g[OK] == 0 {
+        return 0
+      }
+      return load(p)
+    }
+    E.Assign => {
+      let v = eval(ex[e * 8 + B])
+      let p = addr(a)
+      if g[OK] != 0 {
+        store(p, v)
+      }
+      return v
+    }
+    E.PreInc => { return increment_at(e, a) }
+    E.PostInc => { return increment_at(e, a) }
+    else => {}
+  }
+  return fail()
+}
+
+fn increment_at(e: i64, a: i64) -> i64
+  requires -1 <= e && e < 65536 && -1 <= a && a < 65536
+{
+  let p = addr(a)
+  if g[OK] == 0 {
+    return 0
+  }
+  let old = load(p)
+  let nv = incremented(e, old)
+  store(p, nv)
+  if ex[e * 8 + KIND] == E.PreInc {
+    return nv
+  }
+  return old
+}
+
+fn operand(x: i64) -> i64
+  requires -1 <= x && x < 65536
+{
+  if MAX_STEPS <= g[STEPS] {
+    return eval(x)
+  }
+  let kind = ex[x * 8 + KIND]
+  if kind == E.Int {
+    g[STEPS] += 1
+    return ival[x + 1]
+  }
+  if kind == E.Var {
+    let s = env_slot(ex[x * 8 + A])
+    if 0 <= s {
+      g[STEPS] += 1
+      return env[(s * 2 + 1) & 8191]
+    }
+  }
+  return eval(x)
+}
+
+fn binary(e: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  let a = operand(ex[e * 8 + A])
+  let b = operand(ex[e * 8 + B])
+  if g[OK] == 0 {
+    return 0
+  }
+  return binop_int(e, a, b)
+}
+
+# r = a op b on `size` bytes: the signed overflow test at the end of FTLC's int_op, and the count of wraps
+fn wrapped(r: i64, over: i64, ty: i64) -> i64
+  requires -1 <= ty && ty < 65536
+{
+  let size = types[ty * 4 + TW_SIZE]
+  let sh = 64 - size * 8
+  var o = over
+  if size < 8 && r != ((r << sh) >>s sh) {
+    o = 1
+  }
+  if o != 0 && types[ty * 4 + TW_INTEGER] != 0 && 4 <= size && types[ty * 4 + TW_UNS] == 0 {
+    g[WRAPS] += 1
+  }
+  return wrap(r, ty)
+}
+
+fn mul_over(a: i64, b: i64) -> i64 {
+  let hi = mul_high_u(a, b) - ((a >>s 63) & b) - ((b >>s 63) & a)
+  return i64(hi != ((a * b) >>s 63))
+}
+
+fn binop_int(e: i64, a: i64, b: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  let ty = ex[e * 8 + TY]
+  let kind = ex[e * 8 + KIND]
+  switch kind {
+    E.BitAnd => { return wrap(a & b, ty) }
+    E.BitOr => { return wrap(a | b, ty) }
+    E.BitXor => { return wrap(a ^ b, ty) }
+    E.Eq => { return i64(a == b) }
+    E.Ne => { return i64(a != b) }
+    else => {}
+  }
+  let ta = ex[ex[e * 8 + A] * 8 + TY]
+  let tb = ex[ex[e * 8 + B] * 8 + TY]
+  let u = types[ta * 4 + TW_UNS] | types[tb * 4 + TW_UNS]
+  var ua = a
+  var ub = b
+  if types[ta * 4 + TW_SIZE] == 4 && u != 0 {
+    ua = a & M32
+    ub = b & M32
+  }
+  switch kind {
+    E.Add => {
+      let r = ua + ub
+      if u != 0 {
+        return wrap(r, ty)
+      }
+      return wrapped(r, i64(((ua ^ r) & (ub ^ r)) < 0), ty)
+    }
+    E.Sub => {
+      let r = ua - ub
+      if u != 0 {
+        return wrap(r, ty)
+      }
+      return wrapped(r, i64(((ua ^ ub) & (ua ^ r)) < 0), ty)
+    }
+    E.Mul => {
+      let r = ua * ub
+      if u != 0 {
+        return wrap(r, ty)
+      }
+      return wrapped(r, mul_over(ua, ub), ty)
+    }
+    E.Lt => {
+      if u != 0 {
+        return i64(ua <u ub)
+      }
+      return i64(a < b)
+    }
+    E.Le => {
+      if u != 0 {
+        return i64(!(ub <u ua))
+      }
+      return i64(a <= b)
+    }
+    E.Gt => {
+      if u != 0 {
+        return i64(ub <u ua)
+      }
+      return i64(b < a)
+    }
+    E.Ge => {
+      if u != 0 {
+        return i64(!(ua <u ub))
+      }
+      return i64(b <= a)
+    }
+    else => {}
+  }
+  if u != 0 {
+    return div_shift_u(e, ua, ub, b)
+  }
+  return div_shift_s(e, a, b)
+}
+
+# binop_div_shift for unsigned operands; b is the count as it was
+fn div_shift_u(e: i64, ua: i64, ub: i64, b: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  let ty = ex[e * 8 + TY]
+  let kind = ex[e * 8 + KIND]
+  let bits = types[ty * 4 + TW_SIZE] * 8
+  if kind == E.Div || kind == E.Rem {
+    if ub == 0 {
+      return fail()
+    }
+    if kind == E.Div {
+      return wrap(div_u(ua, ub), ty)
+    }
+    return wrap(rem_u(ua, ub), ty)
+  }
+  let neg = b < 0 && types[ex[ex[e * 8 + B] * 8 + TY] * 4 + TW_UNS] == 0
+  if neg || !(b <u bits) {
+    g[WRAPS] += 1
+  }
+  var n = b & 63
+  if bits <= 32 {
+    n = b & 31
+  }
+  if kind == E.Shl {
+    return wrap(ua << n, ty)
+  }
+  return wrap(ua >> n, ty)
+}
+
+fn div_shift_s(e: i64, a: i64, b: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  let ty = ex[e * 8 + TY]
+  let kind = ex[e * 8 + KIND]
+  let bits = types[ty * 4 + TW_SIZE] * 8
+  if kind == E.Div || kind == E.Rem {
+    if b == 0 {
+      return fail()
+    }
+    if b == -1 {
+      if a == (-1 << (bits - 1)) {
+        g[WRAPS] += 1
+      }
+      if kind == E.Div {
+        return wrap(0 - a, ty)
+      }
+      return 0
+    }
+    # b is neither 0 nor -1 here; the two branches state it next to the division
+    if 0 < b {
+      if kind == E.Div {
+        return wrap(a / b, ty)
+      }
+      return wrap(a % b, ty)
+    }
+    if b < -1 {
+      if kind == E.Div {
+        return wrap(a / b, ty)
+      }
+      return wrap(a % b, ty)
+    }
+    return fail()
+  }
+  if !(b <u bits) {
+    g[WRAPS] += 1
+  }
+  var n = b & 63
+  if bits <= 32 {
+    n = b & 31
+  }
+  if kind == E.Shl {
+    return wrap(a << n, ty)
+  }
+  return wrap(a >>s n, ty)
+}
+
+fn call(e: i64) -> i64
+  requires -1 <= e && e < 65536
+{
+  if 512 <= g[DEPTH] {
+    return fail()
+  }
+  let f = ex[e * 8 + A]
+  let first = ex[e * 8 + B]
+  let na = fns[(f * 4 + 3) & 1023]
+  let base = g[NARGS]
+  var i = 0
+  while i < na {
+    let v = eval(list[(first + i) & 16383])
+    args[g[NARGS] & 4095] = v
+    g[NARGS] += 1
+    i += 1
+  }
+  var r = 0
+  if g[OK] != 0 {
+    r = call_with(f, base)
+  }
+  g[NARGS] = base
+  return r
+}
+
+fn call_with(f: i64, base: i64) -> i64 {
+  let saved_base = g[ENV_BASE]
+  let frame = g[NENV]
+  g[ENV_BASE] = frame
+  let first = fns[(f * 4 + 2) & 1023]
+  let n = fns[(f * 4 + 3) & 1023]
+  var i = 0
+  while i < n {
+    env_push(first + i, wrap(args[(base + i) & 4095], vty[(first + i) & 4095]))
+    i += 1
+  }
+  g[DEPTH] += 1
+  let fl = exec(fns[(f * 4) & 1023])
+  g[DEPTH] -= 1
+  let r = g[RET]
+  g[NENV] = frame
+  g[ENV_BASE] = saved_base
+  if g[OK] == 0 {
+    return 0
+  }
+  if fl != Flow.Ret {
+    return fail()
+  }
+  return wrap(r, fns[(f * 4 + 1) & 1023])
+}
+
+fn exec(s: i64) -> i64
+  requires -1 <= s && s < 65536
+{
+  if g[OK] == 0 || s < 0 {
+    return Flow.Next
+  }
+  g[STEPS] += 1
+  if MAX_STEPS < g[STEPS] {
+    fail()
+    return Flow.Next
+  }
+  let x = st[s * 8 + W_EXPR]
+  let kind = st[s * 8 + KIND]
+  switch kind {
+    S.Block => {
+      let first = st[s * 8 + W_FIRST]
+      let n = st[s * 8 + W_COUNT]
+      var i = 0
+      while i < n {
+        let f = exec(list[(first + i) & 16383])
+        if g[OK] == 0 || f != Flow.Next {
+          return f
+        }
+        i += 1
+      }
+      return Flow.Next
+    }
+    S.Expr => {
+      eval(x)
+      return Flow.Next
+    }
+    S.Decl => {
+      let val = eval(x)
+      if g[OK] != 0 {
+        reg_set(st[s * 8 + W_ELS], val)
+      }
+      return Flow.Next
+    }
+    S.Return => {
+      g[RET] = eval(x)
+      return Flow.Ret
+    }
+    S.If => {
+      if eval(x) != 0 {
+        return exec(st[s * 8 + W_BODY])
+      }
+      return exec(st[s * 8 + W_ELS])
+    }
+    S.While => { return run_loop(s) }
+    S.For => {
+      exec(st[s * 8 + W_INIT])
+      return run_loop(s)
+    }
+    S.Break => { return Flow.Brk }
+    S.Continue => { return Flow.Cont }
+    else => {}
+  }
+  fail()
+  return Flow.Next
+}
+
+# the loop shared by While and For
+fn run_loop(s: i64) -> i64
+  requires 0 <= s && s < 65536
+{
+  let x = st[s * 8 + W_EXPR]
+  let body = st[s * 8 + W_BODY]
+  let step = st[s * 8 + W_STEP]
+  while g[OK] != 0 {
+    if eval(x) == 0 {
+      return Flow.Next
+    }
+    let f = exec(body)
+    if f == Flow.Ret {
+      return f
+    }
+    if f == Flow.Brk {
+      return Flow.Next
+    }
+    if 0 <= step {
+      eval(step)
+    }
+    g[STEPS] += 1
+    if MAX_STEPS < g[STEPS] {
+      fail()
+      return Flow.Next
+    }
+  }
+  return Flow.Next
+}
+
+# ---------------------------------------------------------------- the program generator, in place of the parser
+
+# v as an element of a ranged arena: itself, or -1 when out of the range (never, for the sizes here)
+fn node(v: i64) -> i64
+  ensures -1 <= result && result < 65536
+{
+  if v < -1 {
+    return -1
+  }
+  if 65535 < v {
+    return -1
+  }
+  return v
+}
+
+fn rnd(n: i64) -> i64 {
+  var x = g[SEED]
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  g[SEED] = x
+  if n <= 0 {
+    return fail()
+  }
+  return (x & M63) % n
+}
+
+fn expr(kind: i64, ty: i64, a: i64, b: i64) -> i64 {
+  let e = g[NEX]
+  ex[(e * 8 + KIND) & 524287] = node(kind)
+  ex[(e * 8 + TY) & 524287] = node(ty)
+  ex[(e * 8 + A) & 524287] = node(a)
+  ex[(e * 8 + B) & 524287] = node(b)
+  ex[(e * 8 + C) & 524287] = -1
+  g[NEX] = e + 1
+  return e
+}
+
+fn lit(ty: i64, v: i64) -> i64 {
+  let e = expr(E.Int, ty, -1, -1)
+  ival[(e + 1) & 65535] = v
+  return e
+}
+
+fn stmt(kind: i64, e: i64, body: i64, els: i64) -> i64 {
+  let s = g[NST]
+  st[(s * 8 + KIND) & 524287] = node(kind)
+  st[(s * 8 + W_EXPR) & 524287] = node(e)
+  st[(s * 8 + W_BODY) & 524287] = node(body)
+  st[(s * 8 + W_ELS) & 524287] = node(els)
+  st[(s * 8 + W_INIT) & 524287] = -1
+  st[(s * 8 + W_STEP) & 524287] = -1
+  g[NST] = s + 1
+  return s
+}
+
+fn put_list(v: i64) -> i64 {
+  list[g[NLIST] & 16383] = node(v)
+  g[NLIST] += 1
+  return 0
+}
+
+fn put_item(v: i64) -> i64 {
+  items[g[NITEMS] & 1023] = v
+  g[NITEMS] += 1
+  return 0
+}
+
+fn name(v: i64) -> i64 {
+  return expr(E.Var, vty[v & 4095], v, -1)
+}
+
+fn cast(e: i64, ty: i64) -> i64 {
+  if ex[(e * 8 + TY) & 524287] == ty {
+    return e
+  }
+  return expr(E.Cast, ty, e, -1)
+}
+
+fn leaf() -> i64 {
+  let r = rnd(8)
+  if r < 3 {
+    return lit(T.Int, rnd(200) - 40)
+  }
+  if r < 5 && 0 < g[LOOPS] {
+    return name(g[LOOP0] + rnd(g[LOOPS]))
+  }
+  return name(g[FIRST] + rnd(6))
+}
+
+# an address: array block + 8 * (index & 63)
+fn place(d: i64) -> i64 {
+  let i = cast(value(d), T.Long)
+  let at = expr(E.BitAnd, T.Long, i, lit(T.Long, CELLS - 1))
+  let off = expr(E.Mul, T.Long, at, lit(T.Long, 8))
+  return expr(E.Deref, T.Long, expr(E.Add, T.Ptr, lit(T.Ptr, rnd(NBLK) << 32), off), -1)
+}
+
+fn value(d: i64) -> i64 {
+  if d <= 0 {
+    return leaf()
+  }
+  let r = rnd(32)
+  if r < 5 {
+    return leaf()
+  }
+  let ty = T.Int + rnd(4)
+  if r < 7 {
+    let a = value(d - 1)
+    let n = cast(value(d - 2), T.Int)
+    let k = expr(E.BitAnd, T.Int, n, lit(T.Int, 31))
+    return expr(E.Shl + (r - 5), ty, cast(a, ty), k)
+  }
+  if r < 9 {
+    let a = cast(value(d - 1), ty)
+    let n = cast(value(d - 2), ty)
+    let b = expr(E.BitOr, ty, n, lit(ty, 1))
+    return expr(E.Div + (r - 7), ty, a, b)
+  }
+  if r < 20 {
+    var op = E.Add
+    if 13 <= r {
+      op = E.Sub
+    }
+    if 15 <= r {
+      op = E.Mul
+    }
+    if 17 <= r {
+      op = E.BitAnd + (r - 17)
+    }
+    let a = cast(value(d - 1), ty)
+    let b = cast(value(d - 1), ty)
+    return expr(op, ty, a, b)
+  }
+  if r < 23 {
+    return cond(d)
+  }
+  if r == 23 {
+    let c = cond(d - 1)
+    let a = cast(value(d - 1), ty)
+    let b = cast(value(d - 1), ty)
+    let e = expr(E.Cond, ty, c, a)
+    ex[(e * 8 + C) & 524287] = node(b)
+    return e
+  }
+  if r == 24 {
+    return expr(E.Neg, ty, cast(value(d - 1), ty), -1)
+  }
+  if r == 25 {
+    return expr(E.BitNot, ty, cast(value(d - 1), ty), -1)
+  }
+  if r < 28 {
+    return place(d - 1)
+  }
+  if r == 28 {
+    let to = rnd(5)
+    return expr(E.Cast, to, value(d - 1), -1)
+  }
+  let fi = g[NFN]
+  if r == 29 && 0 < (fi & 7) {
+    let f = fi - 1 - rnd(fi & 7)
+    let n = fns[(f * 4 + 3) & 1023]
+    let mark = g[NITEMS]
+    var i = 0
+    while i < n {
+      put_item(value(d - 2))
+      i += 1
+    }
+    let at = g[NLIST]
+    i = 0
+    while i < n {
+      put_list(items[(mark + i) & 1023])
+      i += 1
+    }
+    g[NITEMS] = mark
+    return expr(E.Call, fns[(f * 4 + 1) & 1023], f, at)
+  }
+  let v = g[FIRST] + rnd(6)
+  var op = E.PostInc
+  if (r & 1) == 1 {
+    op = E.PreInc
+  }
+  let e = expr(op, vty[v & 4095], name(v), -1)
+  ival[(e + 1) & 65535] = rnd(2) * 2 - 1
+  return e
+}
+
+fn cond(d: i64) -> i64 {
+  let r = rnd(8)
+  if r == 0 && 0 < d {
+    let a = cond(d - 1)
+    let b = cond(d - 1)
+    var op = E.LogOr
+    if rnd(2) != 0 {
+      op = E.LogAnd
+    }
+    return expr(op, T.Bool, a, b)
+  }
+  if r == 1 {
+    return expr(E.LogNot, T.Bool, value(d - 1), -1)
+  }
+  let ty = T.Int + rnd(4)
+  let op = E.Eq + rnd(6)
+  let a = cast(value(d - 1), ty)
+  let b = cast(value(d - 1), ty)
+  return expr(op, T.Bool, a, b)
+}
+
+fn statement(d: i64) -> i64 {
+  let r = rnd(16)
+  if r < 8 || d <= 0 {
+    let v = g[FIRST] + rnd(6)
+    let ty = vty[v & 4095]
+    let x = value(3)
+    let l = name(v)
+    return stmt(S.Expr, expr(E.Assign, ty, l, cast(x, ty)), -1, -1)
+  }
+  if r < 10 {
+    let p = place(1)
+    let x = cast(value(2), T.Long)
+    return stmt(S.Expr, expr(E.Assign, T.Long, p, x), -1, -1)
+  }
+  if r < 13 {
+    let c = cond(2)
+    if r == 10 && 0 < g[NEST] {
+      var kind = S.Continue
+      if rnd(2) != 0 {
+        kind = S.Break
+      }
+      return stmt(S.If, c, stmt(kind, -1, -1, -1), -1)
+    }
+    let a = block(d - 1, 1 + rnd(2))
+    var b = -1
+    if rnd(2) != 0 {
+      b = block(d - 1, 1)
+    }
+    return stmt(S.If, c, a, b)
+  }
+  if 4 <= g[LOOPS] {
+    return stmt(S.Expr, value(3), -1, -1)
+  }
+  let v = g[LOOP0] + g[LOOPS]
+  let init = stmt(S.Decl, lit(T.Int, 0), -1, v)
+  let x = name(v)
+  let c = expr(E.Lt, T.Bool, x, lit(T.Int, 3 + rnd(12)))
+  let step = expr(E.PreInc, T.Int, name(v), -1)
+  ival[(step + 1) & 65535] = 1
+  g[LOOPS] += 1
+  g[NEST] += 1
+  let b = block(d - 1, 2 + rnd(3))
+  g[NEST] -= 1
+  let s = stmt(S.For, c, b, -1)
+  st[(s * 8 + W_INIT) & 524287] = node(init)
+  st[(s * 8 + W_STEP) & 524287] = node(step)
+  g[LOOPS] -= 1
+  return s
+}
+
+fn block(d: i64, n: i64) -> i64 {
+  let mark = g[NITEMS]
+  var i = 0
+  while i < n {
+    put_item(statement(d))
+    i += 1
+  }
+  return finish(mark)
+}
+
+# a Block of the items from mark on, which it takes
+fn finish(mark: i64) -> i64 {
+  let s = stmt(S.Block, -1, -1, -1)
+  st[(s * 8 + W_FIRST) & 524287] = node(g[NLIST])
+  st[(s * 8 + W_COUNT) & 524287] = node(g[NITEMS] - mark)
+  var i = mark
+  while i < g[NITEMS] {
+    put_list(items[i & 1023])
+    i += 1
+  }
+  g[NITEMS] = mark
+  return s
+}
+
+fn func() -> i64 {
+  let first = g[NVAR]
+  g[FIRST] = first
+  let np = 1 + rnd(3)
+  var i = 0
+  while i < 10 {
+    vty[(first + i) & 4095] = node(T.Int)
+    if i < 6 {
+      vty[(first + i) & 4095] = node(T.Int + rnd(4))
+    }
+    vpos[(first + i) & 4095] = -1
+    i += 1
+  }
+  g[NVAR] = first + 10
+  g[LOOP0] = first + 6
+  g[LOOPS] = 0
+  g[NEST] = 0
+  i = np
+  while i < 6 {
+    put_item(stmt(S.Decl, lit(T.Int, rnd(1000)), -1, first + i))
+    i += 1
+  }
+  put_item(block(3, 4))
+  let ty = T.Int + rnd(4)
+  let x = value(2)
+  put_item(stmt(S.Return, cast(x, ty), -1, -1))
+  let f = g[NFN]
+  fns[(f * 4) & 1023] = node(finish(0))
+  fns[(f * 4 + 1) & 1023] = node(ty)
+  fns[(f * 4 + 2) & 1023] = node(first)
+  fns[(f * 4 + 3) & 1023] = node(np)
+  g[NFN] = f + 1
+  return 0
+}
+
+fn set_type(ty: i64, size: i64, uns: i64, integer: i64) -> i64 {
+  types[(ty * 4 + TW_ID) & 63] = ty
+  types[(ty * 4 + TW_SIZE) & 63] = size
+  types[(ty * 4 + TW_UNS) & 63] = uns
+  types[(ty * 4 + TW_INTEGER) & 63] = integer
+  return 0
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & M63
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[(19 - i) & 63] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+entry fn main() -> i64 {
+  set_type(T.Bool, 1, 1, 1)
+  set_type(T.Char, 1, 0, 1)
+  set_type(T.UChar, 1, 1, 1)
+  set_type(T.Short, 2, 0, 1)
+  set_type(T.UShort, 2, 1, 1)
+  set_type(T.Int, 4, 0, 1)
+  set_type(T.UInt, 4, 1, 1)
+  set_type(T.Long, 8, 0, 1)
+  set_type(T.ULong, 8, 1, 1)
+  set_type(T.Ptr, 8, 1, 0)
+  g[SEED] = 88172645463325252
+  var i = 0
+  while i < NFUNC {
+    func()
+    i += 1
+  }
+  i = 0
+  while i < NBLK {
+    blk[(i * 2) & 31] = i * CELLS
+    blk[(i * 2 + 1) & 31] = CELLS * 8
+    i += 1
+  }
+  i = 0
+  while i < NBLK * CELLS {
+    mem[i & 1023] = rnd(1000)
+    i += 1
+  }
+  var acc = 0
+  var done = 0
+  var r = 0
+  while r < ROUNDS {
+    var f = 0
+    while f < NFUNC {
+      g[ENV_BASE] = 0
+      g[STEPS] = 0
+      g[DEPTH] = 0
+      g[RET] = 0
+      g[NENV] = 0
+      g[NARGS] = 0
+      g[OK] = 1
+      let n = fns[(f * 4 + 3) & 1023]
+      i = 0
+      while i < n {
+        args[i & 4095] = rnd(100000)
+        i += 1
+      }
+      g[NARGS] = n
+      let v = call_with(f, 0)
+      done += g[OK]
+      acc = (acc ^ v ^ g[STEPS]) * 1099511628211
+      f += 1
+    }
+    r += 1
+  }
+  i = 0
+  while i < NBLK * CELLS {
+    acc = (acc ^ mem[i & 1023]) * 1099511628211
+    i += 1
+  }
+  acc = acc ^ g[WRAPS] ^ (done << 32)
+  print_u(acc)
+  sys_exit(0)
+  return 0
+}

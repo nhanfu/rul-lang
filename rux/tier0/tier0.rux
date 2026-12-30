@@ -1,0 +1,606 @@
+# rux/tier0/tier0.rul: the Tier 0 reference interpreter of the Rul compiler, written in Rul.
+#
+# Reads one verified `.rl` image on stdin and runs it with the semantics of `execute_tier0_with_io`
+# (src/engine.rs). It prints what `rul run --tier0 prog.rul` prints for the same program:
+#   - stdout bytes written with SysWrite(1, ...) and the output region (if any), in that order;
+#   - for a scalar result with no OS capability and no output region, one line
+#     `[RUL RUN OK] Output_<ty>=<value> (bits=0x<16 hex>)` (the native timing is left out; an f64
+#     result is `[RUL RUN OK] Output_f64 (bits=0x<16 hex>)`, its decimal text is made by `rul run`);
+#   - the exit code: 0 on return, the clamped SysExit code, 1 on a runtime error (message on stderr).
+# Arguments: `tier0 [--report <file>] [<stdin> [<arg>...]]`.
+# With `--report <file>` first, a normal return also writes the result bits to <file> as 16 hex
+# digits and a newline (the `rul` driver tells a return from SysExit by it).
+# <stdin> names the file whose bytes are the program's stdin (`-` or no argument: empty stdin);
+# the arguments after it are the program's arguments (SysArgc, SysArgv). As in Rust, the declared
+# Input region is filled with the whole stdin (too long: the region allocation fails) and SysRead
+# of fd 0 then sees end of file; without an Input region SysRead(0) reads the stdin bytes.
+# An opcode without an implementation stops with `ERR unsupported opcode <op> at node <index>`
+# (hex, as the x86_64 backend prints it) and exit code 2. Files (SysOpenAt, SysRead, SysWrite,
+# SysClose, SysStat) go to the native calls of this process, whose runtime keeps the descriptor table
+# of src/engine.rs; the clock is SysClockGettime. Sockets and epoll go to the native calls too
+# (descriptor kinds 16 and 32); channels run in a table on the heap (a blocking operation that would
+# wait forever stops as unsupported); FfiBuf checks its slice. FfiCall, RegionColumn, eventfd and
+# tasks are not implemented; BrTable,
+# CallIndirect, ConstDataLen and ConstDataLoad read their tables and segments from the const data
+# after the node table (proof rules 9, 11, 12), as scan_tier0_const_tables does. SysRead of another
+# descriptor gives -EBADF (or -EPERM without the capability), as Rust does for a descriptor that was
+# never opened.
+#
+# Values are i64 words: u8 and mask values are stored as their numeric value (0..255, 0/1).
+# Frames live in the value stack V: a frame of function `fs..fe` at base `fb` holds 64 locals at
+# V[fb..fb+64) and the value of node `i` at V[fb+64+(i-fs)]. Node operands (in_a, in_b, call
+# arguments, return and branch-condition values) are relative to `fs`, as in src/engine.rs.
+# Calls push (pc, fs, fe, fb, fid) on the call stack CS (no native recursion). Branch targets
+# and loop bounds are precomputed per node in region 6 (3 words per node: end / else / target).
+#
+# Regions: 0 = input image, 1 = stdout of the interpreted program (written at exit), 2 = globals, 3 = function table (5 words per
+# function: start, end, proof window base, window length, arity), 4 = value stack, 5 = call
+# stack (5 words per frame), 6 = node tables, 7 = interpreted region descriptors (5 words per
+# slot: base, len, max, elem, role), 8 = interpreted region words, 9 = scan stack, 10 = our
+# error message buffer, 11 = stderr of the interpreted program (written at exit), 12 = the
+# program's stdin bytes, 13 = scratch for one of our arguments.
+#
+# Most of the interpreter is in modules that take the regions of this program as region parameters
+# (doc/design/module-state.md sections 9 to 12): t0/base.rux (state, values, errors, files), t0/io.rux (sockets, epoll,
+# channels), t0/tabs.rux (FFI buffers, constant data, soft-float) and t0/report.rux (structure, printing, the report);
+# t0/defs.rux holds the global slots they share with this file. The dispatch loop `run` stays here.
+
+cap STDIO|FS_READ|FS_WRITE|CLOCK|DIVERGE|NET
+
+use zig.bits
+use rux.softf64
+use rul.opcode
+use t0.defs
+use t0.base
+use t0.io
+use t0.report
+use t0.tabs
+
+arena r_image: u8 slot 0 min 0 max 268435456
+arena r_out: u8 slot 1 min 0 max 268435456
+arena r_globals: i64 slot 2 min 1104 max 1104
+arena r_funcs: i64 slot 3 min 0 max 1310720
+arena r_vals: i64 slot 4 min 0 max 16777216
+arena r_calls: i64 slot 5 min 0 max 32768
+arena r_nodes: i64 slot 6 min 0 max 16777216
+arena r_regdesc: i64 slot 7 min 512 max 512
+arena r_regwords: i64 slot 8 min 0 max 16777216
+arena r_scan: i64 slot 9 min 0 max 16777216
+arena r_err: u8 slot 10 min 0 max 1048576
+arena r_stderr: u8 slot 11 min 0 max 268435456
+arena r_stdin: u8 slot 12 min 0 max 268435456
+arena r_arg: u8 slot 13 min 0 max 1048576
+arena r_bound: i64 slot 14 min 0 max 65536
+
+const G_OUT = 5
+const G_DEPTH = 8
+const G_ILEN = 15
+const G_RESULT = 16
+const OLD_CUTS = 20485
+
+# opcodes (src/bytecode.rs)
+
+# Rust Tier 0 limits (src/bytecode.rs)
+const MAX_CALL_DEPTH = 4096
+
+data d0 {
+K_HEX = "0123456789abcdef"
+K_ERR_OP = "ERR unsupported opcode "
+K_AT = " at node "
+K_ERR_NOVAL = "rux: recv_val: no value was received (the channel was empty or closed)\x0a"
+K_ERR_RL = "ERR input is not a valid .rl image"
+K_E_PRE = "Error: "
+K_E_DIV = "integer division or remainder error at node #"
+K_E_LOOP = "loop bound exceeded at Loop node #"
+K_E_LIMIT = ": back-edge limit "
+K_E_EXH = " exhausted"
+K_E_DEPTH = "call stack guard exceeded"
+K_E_CALLS = "call depth bound exceeded at Call node #"
+K_E_CALLS2 = ": more calls on the stack than an @depth(N) allows"
+K_E_STATE = "invalid operand state at node #"
+K_E_REGION = "region allocation or length constraint failed for slot #"
+K_E_BOUNDS = "region bounds out of range at node #"
+K_E_SLOT = " (slot #"
+K_E_IDX = "): index="
+K_E_LEN = ", len="
+K_E_CAST = "float-to-integer cast out of range at node #"
+K_E_CONST = "const data load out of bounds at node #"
+K_E_SEG = " (seg #"
+K_E_SEGLEN = ", seg_len="
+K_E_ICALL = "indirect call index out of bounds at node #"
+K_E_TABLE = " (table #"
+K_E_ENTRY = ", entry_count="
+K_OUT_I64 = "[RUL RUN OK] Output_i64="
+K_OUT_U8 = "[RUL RUN OK] Output_u8="
+K_OUT_BOOL = "[RUL RUN OK] Output_bool="
+K_OUT_F64 = "[RUL RUN OK] Output_f64"
+K_BITS = " (bits=0x"
+K_NL = "\n"
+K_CLOSE = ")\n"
+K_TRUE = "true"
+K_FALSE = "false"
+K_REPORT = "--report"
+K_ERR_STDIN = "ERR cannot read the stdin file of the program"
+K_MAG = "9223372036854775808"
+}
+
+# ---------------------------------------------------------------- image bytes (region 0)
+
+# ---------------------------------------------------------------- node and proof fields
+
+# ---------------------------------------------------------------- frames and errors
+
+# ---------------------------------------------------------------- value opcodes
+
+# ---------------------------------------------------------------- stdout and stderr of the program
+
+# ---------------------------------------------------------------- region descriptors (region 7)
+# 8 words per slot: 0 base, 1 len, 2 cap (words reserved at base), 3 min_len, 4 max_len,
+# 5 elem, 6 role, 7 declared (1 when the program declares the slot)
+
+# Region operations with their Rust Tier 0 errors (src/engine.rs): any failure exits 1.
+
+# ---------------------------------------------------------------- files and the clock
+# The program's descriptors are the native ones of this process (the runtime keeps the same table as
+# src/engine.rs Tier0FdTable: the lowest free slot of 3..1023). FDT+fd holds what Tier 0 knows of an
+# open descriptor (0: not open; bit 0 a file, bit 1 a directory, bit 2 readable, bit 3 writable);
+# G_NOPEN counts the open descriptors. The program's capabilities are checked here, in the order of
+# eval_sys_op_tier0, before the native call (this process holds every capability).
+
+# ---------------------------------------------------------------- sockets, epoll and eventfd
+# The program's sockets, epoll and eventfd descriptors are native ones of this process too: Tier 0
+# checks the interpreted region slices as eval_sys_op_tier0 does (a runtime error), then makes the
+# same native call on a copy of the bytes in region 13 (a payload of at most NETA bytes at 0, a
+# sockaddr of at most 4096 bytes at NETA), or on the heap words for SysEpollWait's i64 output.
+# FDT+fd holds 16 for a socket, 32 for an epoll and 64 for an eventfd descriptor.
+
+# ---------------------------------------------------------------- channels
+# The channels of the ChanDecl proofs (rule 13), as Tier0SharedRuntime::from_program builds them:
+# one thread, so a blocking send to a full channel or a blocking receive from an empty one that is
+# not closed would wait forever, and stops as unsupported. G_CHT - 1 is the heap base of the
+# table (0: not built yet), 8 words per slot: 0 declared, 1 capacity, 2 kind (0 scalar, 1 region),
+# 3 elem, 4 closed, 5 head + 1, 6 tail + 1, 7 count. A queued message is 4 heap words: the value
+# (or the region's base, len and cap) and the next message + 1; G_CHFR + 1 is the free list.
+
+# ---------------------------------------------------------------- const data and tables
+
+# ---------------------------------------------------------------- f64 soft-float (integer arithmetic)
+#
+# f64 values are i64 bit patterns (IEEE binary64). The x86_64 backend has no f64 compare and no
+# f64 -> integer cast (its Cast copies bits), so every f64 operation here is integer arithmetic on
+# the bit pattern. Round to nearest, ties to even; subnormals, infinities, signed zeros as IEEE.
+# pack(sign, R, E) is the common rounding step: the value is R * 2^(E-1078), R > 0, R < 2^63.
+# NaN results: a NaN operand is returned quieted (first operand first); an invalid operation gives
+# the default NaN 0xFFF8000000000000. NaN payloads are not golden (see rux/tier0/README).
+
+# ---------------------------------------------------------------- precomputed structure
+
+# run(): execute the entry function (or the top level of a program without functions). The
+# result of a function program is left in G_RESULT. Frames: see the header comment.
+fn tr::run() -> i64 {
+  var pc
+  var fs
+  var fe
+  var fb
+  var fid
+  var done
+  var op
+  var ap
+  var bp
+  var cs
+  var ar
+  var cst
+  var cen
+  var nfb
+  var rv
+  var dr
+  var ix
+  var lp
+  var tg
+  var v
+  pc = 0
+  fs = 0
+  fe = 0
+  fb = 0
+  fid = 0
+  done = 0
+  op = 0
+  ap = 0
+  bp = 0
+  cs = 0
+  ar = 0
+  cst = 0
+  cen = 0
+  nfb = 0
+  rv = 0
+  dr = 0
+  ix = 0
+  lp = 0
+  tg = 0
+  v = 0
+  done = 0
+  fb = 0
+  rv = 0
+  r_globals[G_DEPTH] = 0
+  r_globals[defs::G_CUT] = MAX_CALL_DEPTH
+  r_globals["defs::G_PENDA"] = -1
+  r_globals["defs::G_PENDB"] = -1
+  let hasf = 0 < r_globals[defs::G_NFUNC]
+  if hasf {
+    let e = r_globals[defs::G_ENTRY]
+    fid = e + 0
+    let eb = e * 5
+    fs = r_funcs[eb]
+    fe = r_funcs[eb + 1]
+    r_globals[defs::G_CUT] = base::bound_cut(r_globals, r_bound, e, 0)
+    pc = fs + 1
+  }
+  if !hasf {
+    fid = 0 - 1
+    fs = 0
+    fe = r_globals[defs::G_NN] - 1
+    pc = 0
+  }
+  base::vneed(r_vals, (fe - fs) + 65)
+  loop {
+    let past1 = fe < pc
+    break if past1 || (done == 1)
+    dr = 0
+    op = base::nop(r_image, r_globals, pc)
+    r_globals[defs::G_ENODE] = pc
+    let c_blk = op == "opcode::BLOCK"
+    let c_loop = op == "opcode::LOOP"
+    let c_if = op == "opcode::IF"
+    let c_else = op == "opcode::ELSE"
+    let c_end = op == "opcode::END"
+    let c_br = op == "opcode::BR"
+    let c_brif = op == "opcode::BRIF"
+    let c_ret = op == "opcode::RETURN"
+    let c_call = op == "opcode::CALL"
+    let c_carg = op == "opcode::CALLARG"
+    let c_func = op == "opcode::FUNC"
+    let c_exit = op == "opcode::SYSEXIT"
+    let c_fexit = op == "opcode::FAILEXIT"
+    let c_bt = op == "opcode::BRTABLE"
+    let c_ci = op == "opcode::CALLINDIRECT"
+    let c_cany = c_call || c_ci
+    let k1 = c_blk || c_loop
+    let k2 = c_if || c_else
+    let k3 = c_end || c_br
+    let k4 = c_brif || c_ret
+    let k5 = c_call || c_carg
+    let k6 = k1 || k2
+    let k7 = k3 || k4
+    let k8a = (k5 || c_func) || c_exit
+    let k8b = k8a || c_fexit
+    let k8 = k8b || (c_bt || c_ci)
+    let ctl = (k6 || k7) || k8
+    let hdm = tabs::handled(op) == 1
+    let unk = !(ctl || hdm)
+    if c_blk {
+      pc = pc + 1
+    }
+    if c_loop {
+      let lp1 = base::npidx(r_image, r_globals, pc)
+      if 0 < lp1 {
+        lp = report::bound(r_image, r_globals, r_funcs, fid, lp1)
+        ix = report::vaddr(fb, fs, pc)
+        r_vals[ix] = lp
+      }
+      pc = pc + 1
+    }
+    if c_if {
+      let cz = base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc)) == 0
+      if !cz {
+        pc = pc + 1
+      }
+      if cz {
+        let ti = pc * 3
+        let elsei = r_nodes[ti + 1]
+        let noel = elsei == (-1)
+        if !noel {
+          pc = elsei + 1
+        }
+        if noel {
+          pc = r_nodes[ti] + 1
+        }
+      }
+    }
+    if c_else {
+      let endn = r_nodes[pc * 3]
+      if !(base::nbb(r_image, r_globals, pc) == 0) {
+        base::setv(r_vals, fb, fs, endn, base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc)))
+      }
+      pc = endn + 1
+    }
+    if c_end {
+      let ehasv = !(base::nbb(r_image, r_globals, pc) == 0)
+      let ea = base::na(r_image, r_globals, pc)
+      if ehasv {
+        base::setv(r_vals, fb, fs, pc, base::nv(r_vals, fb, fs, ea))
+      }
+      let isfe = pc == fe
+      if isfe {
+        rv = 0
+        if ehasv {
+          rv = base::nv(r_vals, fb, fs, ea)
+        }
+        dr = 1
+      }
+      if !isfe {
+        pc = pc + 1
+      }
+    }
+    if c_br {
+      pc = report::brto(r_image, r_globals, r_funcs, r_vals, r_nodes, r_err, fb, fs, fid, r_nodes[(pc * 3) + 2])
+    }
+    if c_brif {
+      let cwz = base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc)) == 0
+      if !cwz {
+        pc = report::brto(r_image, r_globals, r_funcs, r_vals, r_nodes, r_err, fb, fs, fid, r_nodes[(pc * 3) + 2])
+      }
+      if cwz {
+        pc = pc + 1
+      }
+    }
+    if c_bt {
+      # the selector picks a case header (region 9 list of tr::scan); out of range: the default
+      let bsv = base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc))
+      let btp = r_nodes[(pc * 3) + 2]
+      let btn = r_scan[btp + 1]
+      tg = r_scan[btp]
+      let bsok0 = (-1) < bsv
+      if bsok0 && (bsv < btn) {
+        tg = r_scan[(btp + 2) + bsv]
+      }
+      pc = report::brto(r_image, r_globals, r_funcs, r_vals, r_nodes, r_err, fb, fs, fid, tg)
+    }
+    if c_ret {
+      let ra = base::na(r_image, r_globals, pc)
+      rv = 0
+      if 0 < ra {
+        rv = base::nv(r_vals, fb, fs, ra)
+      }
+      dr = 1
+    }
+    if c_cany {
+      if c_call {
+        cs = base::na(r_image, r_globals, pc)
+      }
+      if c_ci {
+        # in_a: table id (low 16 bits) and the index node (high 16 bits)
+        let cia = base::na(r_image, r_globals, pc)
+        let cit = cia & 65535
+        cs = tabs::ctab(r_image, r_globals, r_err, cit, base::nv(r_vals, fb, fs, cia >> 16))
+        if !(cs < r_globals[defs::G_NFUNC]) {
+          base::fail(r_globals, r_err, "defs::ERR_STATE")
+        }
+      }
+      let bn = base::nbb(r_image, r_globals, pc)
+      ap = bn & 65535
+      bp = bn >> 16
+      let pa = r_globals[defs::G_PENDA]
+      let pbv = r_globals[defs::G_PENDB]
+      let cbase = cs * 5
+      cst = r_funcs[cbase]
+      cen = r_funcs[cbase + 1]
+      ar = r_funcs[cbase + 4]
+      nfb = fb + ((fe - fs) + 65)
+      base::vneed(r_vals, nfb + ((cen - cst) + 65))
+      let dep = r_globals[G_DEPTH]
+      if 4095 < dep {
+        base::fail(r_globals, r_err, "defs::ERR_DEPTH")
+      }
+      let cut = r_globals[defs::G_CUT]
+      r_globals[defs::G_CUT] = base::bound_cut(r_globals, r_bound, cs, dep + 1)
+      if r_globals[defs::G_CUT] < dep + 1 {
+        base::fail(r_globals, r_err, defs::ERR_CALLS)
+      }
+      if 0 < ar {
+        let v0 = base::nv(r_vals, fb, fs, ap)
+        r_vals[nfb + 0] = v0
+      }
+      if 1 < ar {
+        let v1 = base::nv(r_vals, fb, fs, bp)
+        r_vals[nfb + 1] = v1
+      }
+      if 2 < ar {
+        let v2 = base::nv(r_vals, fb, fs, pa)
+        r_vals[nfb + 2] = v2
+      }
+      if 3 < ar {
+        let v3 = base::nv(r_vals, fb, fs, pbv)
+        r_vals[nfb + 3] = v3
+      }
+      let sb = dep * 5
+      r_calls[sb] = pc
+      r_calls[sb + 1] = fs
+      r_calls[sb + 2] = fe
+      r_calls[sb + 3] = fb
+      r_calls[sb + 4] = fid
+      r_calls[OLD_CUTS + dep] = cut
+      r_globals[G_DEPTH] = dep + 1
+      fs = cst + 0
+      fe = cen + 0
+      fb = nfb + 0
+      fid = cs + 0
+      pc = cst + 1
+      r_globals["defs::G_PENDA"] = -1
+      r_globals["defs::G_PENDB"] = -1
+    }
+    if c_carg {
+      let xa = base::na(r_image, r_globals, pc)
+      let xb = base::nbb(r_image, r_globals, pc)
+      r_globals[defs::G_PENDA] = xa
+      r_globals[defs::G_PENDB] = xb
+      pc = pc + 1
+    }
+    if c_func {
+      base::fail(r_globals, r_err, "defs::ERR_STATE")
+    }
+    if c_exit {
+      report::exitp(r_out, r_globals, r_stderr, base::nv(r_vals, fb, fs, base::na(r_image, r_globals, pc)))
+    }
+    if c_fexit {
+      report::exitp(r_out, r_globals, r_stderr, 63)
+    }
+    if hdm {
+      v = tabs::val(r_image, r_out, r_globals, r_vals, r_regdesc, r_regwords, r_err, r_stderr, r_stdin, r_arg, fb, fs, pc)
+      base::setv(r_vals, fb, fs, pc, v)
+      pc = pc + 1
+    }
+    if unk {
+      base::unsupported(r_globals, r_err, op, pc)
+    }
+    if dr == 1 {
+      let dq = r_globals[G_DEPTH]
+      let top = 0 < dq
+      if !top {
+        done = 1
+        r_globals[G_RESULT] = rv
+      }
+      if top {
+        let dq1 = dq - 1
+        r_globals[G_DEPTH] = dq1
+        let rb = dq1 * 5
+        let rpc = r_calls[rb]
+        let rfs = r_calls[rb + 1]
+        let rfe = r_calls[rb + 2]
+        let rfb = r_calls[rb + 3]
+        let rfid = r_calls[rb + 4]
+        r_globals[defs::G_CUT] = r_calls[OLD_CUTS + dq1]
+        base::setv(r_vals, rfb, rfs, rpc, rv)
+        pc = rpc + 1
+        fs = rfs + 0
+        fe = rfe + 0
+        fb = rfb + 0
+        fid = rfid + 0
+      }
+    }
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- stdout buffer and printing
+
+# ---------------------------------------------------------------- entry
+
+# ---------------------------------------------------------------- the driver's report
+
+# main(): the tier0 driver. Reads the program from stdin, checks its magic, fills the header words,
+# scans and runs it, then writes the result as the rul driver expects it.
+entry fn tr::main() -> i64 {
+  var off = 0
+  var n = 0
+  var v = 0
+  var l0 = 0
+  var need = 0
+  var dg = 0
+  loop {
+    l0 = len(r_image)
+    need = off + 65536
+    if l0 < need {
+      dg = need - l0
+      grow(r_image, dg)
+    }
+    n = sys_read(0, r_image, off, 65536)
+    break if n < 1
+    off = off + n
+  }
+  r_globals[G_ILEN] = off
+  report::args(r_globals, r_err, r_stdin, r_arg)
+  let magic = base::in32(r_image, 0)
+  if !(magic == 5002578) {
+    r_globals[defs::G_ELEN] = 0
+    base::emsg(r_globals, r_err, K_ERR_RL.off, K_ERR_RL.len)
+    base::eputc(r_globals, r_err, 10)
+    let en = r_globals[defs::G_ELEN]
+    sys_write(2, r_err, 0, en)
+    sys_exit(1)
+  }
+  let na = base::in32(r_image, 24)
+  let np = base::in32(r_image, 28)
+  let nn = base::in32(r_image, 32)
+  let out = base::in32(r_image, 36)
+  let cl = base::in32(r_image, 16)
+  let ch = base::in32(r_image, 20)
+  let csh = ch << 32
+  let cap = cl | csh
+  let pa16 = na << 4
+  let proofs = 64 + pa16
+  let p16 = np << 4
+  let nodes = proofs + p16
+  r_globals[defs::G_PROOFS] = proofs
+  r_globals[defs::G_NODES] = nodes
+  r_globals[defs::G_NP] = np
+  r_globals[defs::G_NN] = nn
+  r_globals[G_OUT] = out
+  r_globals[defs::G_CAP] = cap
+  r_globals[defs::G_OLEN] = 0
+  report::scan(r_image, r_globals, r_funcs, r_calls, r_nodes, r_scan, r_err)
+  r_globals[defs::G_OUTSLOT] = -1
+  base::rinit(r_image, r_globals, r_regdesc, r_regwords, r_err, r_stdin, r_bound)
+  tr::run()
+  let nf = r_globals[defs::G_NFUNC]
+  let hasf = 0 < nf
+  if hasf {
+    v = r_globals[G_RESULT]
+  }
+  if !hasf {
+    v = base::nv(r_vals, 0, 0, out)
+  }
+  # the report for the `rul` driver (`tier0 --report <file> ...`): the result bits as 16 hex digits
+  # and a newline, written to <file> only on a normal return (never after SysExit)
+  report::report(r_globals, r_err, v)
+  let osio = cap & 1520
+  let noos0 = osio == 0
+  let outs = r_globals[defs::G_OUTSLOT]
+  let noout = outs == -1
+  let noos = noos0 && noout
+  if noos {
+    let ln = base::nlane(r_image, r_globals, out)
+    let el = ln >> 4
+    let ki = el == 2
+    if ki {
+      base::ostr(r_out, r_globals, K_OUT_I64.off, K_OUT_I64.len)
+      report::odec(r_out, r_globals, v)
+    }
+    let ku = el == 5
+    if ku {
+      base::ostr(r_out, r_globals, K_OUT_U8.off, K_OUT_U8.len)
+      report::odec(r_out, r_globals, v)
+    }
+    let kb = el == 3
+    if kb {
+      base::ostr(r_out, r_globals, K_OUT_BOOL.off, K_OUT_BOOL.len)
+      let vb = v == 0
+      let vbn = !vb
+      if vbn {
+        base::ostr(r_out, r_globals, K_TRUE.off, K_TRUE.len)
+      }
+      if vb {
+        base::ostr(r_out, r_globals, K_FALSE.off, K_FALSE.len)
+      }
+    }
+    let kf = el == 1
+    if kf {
+      base::ostr(r_out, r_globals, K_OUT_F64.off, K_OUT_F64.len)
+    }
+    let kany = ki || ku
+    let kall0 = kany || kb
+    let kall = kall0 || kf
+    if kall {
+      base::ostr(r_out, r_globals, K_BITS.off, K_BITS.len)
+      report::ohex(r_out, r_globals, v, 16)
+      base::ostr(r_out, r_globals, K_CLOSE.off, K_CLOSE.len)
+    }
+  }
+  let hasout = !noout
+  if hasout {
+    io::routput(r_out, r_globals, r_regdesc, r_regwords)
+  }
+  report::oflush(r_out, r_globals)
+  report::eflush(r_globals, r_stderr)
+  sys_exit(0)
+  return 0
+}

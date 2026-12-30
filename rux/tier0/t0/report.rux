@@ -1,0 +1,507 @@
+# rux/tier0/t0/report.rux: the precomputed structure, the stdout buffer and its printing, and the report of the driver of
+# tier0.rux.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use t0.defs
+use t0.base
+use t0.tabs
+
+data d0 {
+K_REPORT = "--report"
+K_ERR_STDIN = "ERR cannot read the stdin file of the program"
+K_MAG = "9223372036854775808"
+}
+
+# ensure region `slot` (used by the caller) can hold `need` words: grows it by the missing amount
+fn prep(r_globals: arena i64, r_funcs: arena i64, r_calls: arena i64, r_nodes: arena i64, r_scan: arena i64) -> i64 {
+  var nn
+  var np
+  var len
+  nn = 0
+  np = 0
+  len = 0
+  nn = r_globals[defs::G_NN]
+  np = r_globals[defs::G_NP]
+  len = len(r_funcs)
+  let need3b = (nn * 5) + 5
+  if len < need3b {
+    grow(r_funcs, need3b - len)
+  }
+  len = len(r_nodes)
+  let need6 = nn * 3
+  if len < need6 {
+    grow(r_nodes, need6 - len)
+  }
+  len = len(r_scan)
+  let need9 = nn + 1
+  if len < need9 {
+    grow(r_scan, need9 - len)
+  }
+  len = len(r_calls)
+  if len < 24582 {
+    grow(r_calls, 24582 - len)
+  }
+  return 0
+}
+
+# depthhdr(sp, d): the open construct `d` levels out of the scan stack (region 9 [0, sp)); a depth
+# past the outermost one is an invalid operand state
+fn depthhdr(r_globals: arena i64, r_scan: arena i64, r_err: arena u8, sp: i64, d: i64) -> i64 {
+  let t = (sp - d) - 1
+  if t < 0 {
+    base::fail(r_globals, r_err, defs::ERR_STATE)
+  }
+  return r_scan[t]
+}
+
+# scan(): fill the function table (region 3), the end / else / branch-target table (region 6)
+# and record the function count and entry. Mirrors `compile_tier0_funcs` in src/engine.rs.
+fn scan(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_calls: arena i64, r_nodes: arena i64, r_scan: arena i64, r_err: arena u8) -> i64 {
+  var i = 0
+  var sp = 0
+  var nn = 0
+  var np = 0
+  var w = 0
+  var op = 0
+  var sb = 0
+  var h = 0
+  var t = 0
+  var cur = 0
+  var j = 0
+  nn = r_globals[defs::G_NN]
+  np = r_globals[defs::G_NP]
+  prep(r_globals, r_funcs, r_calls, r_nodes, r_scan)
+  w = np
+  if 255 < np {
+    w = 255
+  }
+  sp = 0
+  cur = nn + 1
+  j = 0
+  r_globals[defs::G_NFUNC] = 0
+  i = 0
+  loop {
+    break if i == nn
+    op = base::nop(r_image, r_globals, i)
+    sb = i * 3
+    if op == opcode::FUNC {
+      let fid = base::na(r_image, r_globals, i)
+      let fb = fid * 5
+      r_funcs[fb] = i
+      r_funcs[fb + 1] = -1
+      r_funcs[fb + 2] = 0
+      r_funcs[fb + 3] = w
+      r_funcs[fb + 4] = 0
+      let nf = fid + 1
+      let cur2 = r_globals[defs::G_NFUNC]
+      if cur2 < nf {
+        r_globals[defs::G_NFUNC] = nf
+      }
+      r_scan[sp] = i
+      sp = sp + 1
+    }
+    let isblk = op == opcode::BLOCK
+    let islp = op == opcode::LOOP
+    let isif = op == opcode::IF
+    if isblk || islp || isif {
+      r_scan[sp] = i
+      sp = sp + 1
+    }
+    if isif {
+      r_nodes[sb + 1] = -1
+    }
+    if op == opcode::ELSE {
+      let tm = sp - 1
+      h = r_scan[tm]
+      let eh = h * 3
+      r_nodes[eh + 1] = i
+    }
+    if op == opcode::END {
+      sp = sp - 1
+      h = r_scan[sp]
+      let hb = h * 3
+      r_nodes[hb] = i
+      let hop = base::nop(r_image, r_globals, h)
+      if hop == opcode::IF {
+        let hbe = hb + 1
+        let ee = r_nodes[hbe]
+        if -1 < ee {
+          r_nodes[ee * 3] = i
+        }
+      }
+      if hop == opcode::FUNC {
+        let hfid = base::na(r_image, r_globals, h)
+        let hfb = hfid * 5
+        r_funcs[hfb + 1] = i
+      }
+    }
+    if op == opcode::BR {
+      t = base::na(r_image, r_globals, i)
+      t = sp - t
+      t = t - 1
+      if t < 0 {
+        base::fail(r_globals, r_err, defs::ERR_STATE)
+      }
+      h = r_scan[t]
+      r_nodes[i * 3 + 2] = h
+    }
+    if op == opcode::BRIF {
+      t = base::nbb(r_image, r_globals, i)
+      t = sp - t
+      t = t - 1
+      if t < 0 {
+        base::fail(r_globals, r_err, defs::ERR_STATE)
+      }
+      h = r_scan[t]
+      r_nodes[i * 3 + 2] = h
+    }
+    # BrTable: its targets go to region 9 after the scan stack, at %cur: the default header, the case
+    # count, the case headers (each the open construct `depth` levels out, as for Br); the node's
+    # target word (region 6) is that position
+    if op == opcode::BRTABLE {
+      let btid = base::nbb(r_image, r_globals, i)
+      let btp = tabs::findp(r_image, r_globals, 11, btid, 4)
+      if btp < 0 {
+        base::fail(r_globals, r_err, defs::ERR_STATE)
+      }
+      let btdef = base::pf(r_image, r_globals, btp, 1)
+      let btlo = base::pf(r_image, r_globals, btp, 2)
+      let btn = base::pf(r_image, r_globals, btp, 3)
+      let btneed0 = cur + 2
+      let btneed = btneed0 + btn
+      let btl9 = len(r_scan)
+      if btl9 < btneed {
+        let btg = btneed - btl9
+        grow(r_scan, btg)
+      }
+      let btdh = depthhdr(r_globals, r_scan, r_err, sp, btdef)
+      r_scan[cur] = btdh
+      r_scan[cur + 1] = btn
+      j = 0
+      loop {
+        break if j == btn
+        let btj4 = j << 2
+        let btoff = btlo + btj4
+        let btat = tabs::cdat(r_globals, btoff)
+        let btd = base::in32(r_image, btat)
+        let bth = depthhdr(r_globals, r_scan, r_err, sp, btd)
+        let btc2 = cur + 2
+        let btci = btc2 + j
+        r_scan[btci] = bth
+        j = j + 1
+      }
+      r_nodes[i * 3 + 2] = cur
+      cur = btneed
+    }
+    i = i + 1
+  }
+  # proof windows and arities
+  i = 0
+  loop {
+    break if i == np
+    op = base::pf(r_image, r_globals, i, 0)
+    if op == 5 {
+      h = base::pf(r_image, r_globals, i, 1)
+      t = base::pf(r_image, r_globals, i, 2)
+      let fb5 = h * 5
+      let fa = fb5 + 4
+      r_funcs[fa] = t
+    }
+    if op == 14 {
+      h = base::pf(r_image, r_globals, i, 1)
+      t = base::pf(r_image, r_globals, i, 2)
+      let wd = base::pf(r_image, r_globals, i, 3)
+      let fb6 = h * 5
+      let fw = fb6 + 2
+      r_funcs[fw] = t
+      let fw2 = fb6 + 3
+      r_funcs[fw2] = wd
+    }
+    i = i + 1
+  }
+  let nfn = r_globals[defs::G_NFUNC]
+  if 0 < nfn {
+    let entry = nfn - 1
+    r_globals[defs::G_ENTRY] = entry
+  }
+  return 0
+}
+
+# oflush(): write the stdout buffer (region 1) to fd 1
+fn oflush(r_out: arena u8, r_globals: arena i64) -> i64 {
+  var off
+  var n
+  var len = r_globals[defs::G_OLEN]
+  off = 0
+  loop {
+    break if len < 1
+    n = sys_write(1, r_out, off, len)
+    break if n < 1
+    off = off + n
+    len = len - n
+  }
+  return 0
+}
+
+# eflush(): write the stderr buffer of the interpreted program (region 11) to fd 2
+fn eflush(r_globals: arena i64, r_stderr: arena u8) -> i64 {
+  var off
+  var n
+  var len = r_globals[defs::G_SERR]
+  off = 0
+  loop {
+    break if len < 1
+    n = sys_write(2, r_stderr, off, len)
+    break if n < 1
+    off = off + n
+    len = len - n
+  }
+  return 0
+}
+
+# exitp(code): end the interpreted program with SysExit semantics: its stdout and stderr are
+# written, and the exit code is clamped to 0..63 (src/engine.rs `clamp_sys_exit_code`)
+fn exitp(r_out: arena u8, r_globals: arena i64, r_stderr: arena u8, code: i64) -> i64 {
+  var c = code
+  if code < 1 {
+    c = 0
+  }
+  if 63 < code {
+    c = 63
+  }
+  oflush(r_out, r_globals)
+  eflush(r_globals, r_stderr)
+  sys_exit(c + 0)
+  return 0
+}
+
+# vaddr(fb, fs, j): address in the value stack of node `j` of the frame (fb, fs)
+fn vaddr(fb: i64, fs: i64, j: i64) -> i64 {
+  return fb + ((j - fs) + 64)
+}
+
+# wbase(fid) and wlen(fid): proof window of a function (fid < 0: the top level)
+fn wbase(r_funcs: arena i64, fid: i64) -> i64 {
+  var r = 0
+  r = 0
+  if !(fid < 0) {
+    r = r_funcs[(fid * 5) + 2]
+  }
+  return r
+}
+
+fn wlen(r_globals: arena i64, r_funcs: arena i64, p0: i64) -> i64 {
+  var r = 0
+  r = r_globals[defs::G_NP]
+  if 255 < r {
+    r = 255
+  }
+  if !(p0 < 0) {
+    r = r_funcs[(p0 * 5) + 3]
+  }
+  return r
+}
+
+# bound(fid, pidx): the declared bound (bound_hi) of the proof `pidx` of function `fid`
+fn bound(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, fid: i64, pidx: i64) -> i64 {
+  return base::pf(r_image, r_globals, (wbase(r_funcs, fid) + pidx) - 1, 3)
+}
+
+# brto(fb, fs, fid, tgt): next pc after a branch to header `tgt`; a Loop checks and spends one
+# unit of its fuel (src/engine.rs `step_branch_target`)
+fn brto(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_vals: arena i64, r_nodes: arena i64, r_err: arena u8, fb: i64, fs: i64, fid: i64, tgt: i64) -> i64 {
+  var r = 0
+  r = 0
+  let isloop = base::nop(r_image, r_globals, tgt) == opcode::LOOP
+  if isloop {
+    let hp = base::npidx(r_image, r_globals, tgt)
+    if 0 < hp {
+      let sl = vaddr(fb, fs, tgt)
+      let fuel = r_vals[sl]
+      if fuel == 0 {
+        r_globals[defs::G_E1] = tgt
+        r_globals[defs::G_E2] = bound(r_image, r_globals, r_funcs, fid, hp)
+        base::fail(r_globals, r_err, defs::ERR_LOOP)
+      }
+      r_vals[sl] = fuel - 1
+    }
+    r = tgt + 1
+  }
+  if !isloop {
+    r = r_nodes[tgt * 3] + 1
+  }
+  return r
+}
+
+# odecp(v): decimal digits of a non-negative value
+fn odecp(r_out: arena u8, r_globals: arena i64, v: i64) -> i64 {
+  if 9 < v {
+    odecp(r_out, r_globals, v / 10)
+  }
+  base::obyte(r_out, r_globals, (v % 10) + 48)
+  return 0
+}
+
+# odec(v): signed decimal; the minimum value is printed from its digits
+fn odec(r_out: arena u8, r_globals: arena i64, v: i64) -> i64 {
+  let neg = v < 0
+  if neg {
+    base::obyte(r_out, r_globals, 45)
+    let ismin = v == (-9223372036854775808)
+    if ismin {
+      base::ostr(r_out, r_globals, "K_MAG.off", "K_MAG.len")
+    }
+    if !ismin {
+      odecp(r_out, r_globals, 0 - v)
+    }
+  }
+  if !neg {
+    odecp(r_out, r_globals, v)
+  }
+  return 0
+}
+
+# ohex(v, n): low n hex digits of v, most significant first, to the stdout buffer
+fn ohex(r_out: arena u8, r_globals: arena i64, v: i64, n: i64) -> i64 {
+  var i = 0
+  i = n
+  loop {
+    break if i < 1
+    let d2 = (v >> ((i - 1) << 2)) & 15
+    let big = 9 < d2
+    let c = d2 + 48
+    if big {
+      base::obyte(r_out, r_globals, d2 + 87)
+    }
+    if !big {
+      base::obyte(r_out, r_globals, c)
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# report(v): when the first argument is `--report`, write v as 16 hex digits and a newline to the
+# file named by the second argument (region 10 holds the path from 0, the text from 4096)
+fn report(r_globals: arena i64, r_err: arena u8, v: i64) -> i64 {
+  var i = 0
+  let have = len(r_err)
+  let want = 4096 + 32
+  if have < want {
+    grow(r_err, want - have)
+  }
+  let z = 0
+  let mx = 4096
+  if !(sys_argv(z, r_err, z, mx) == 8) {
+    return 0
+  }
+  loop {
+    break if !(i < 8)
+    let c = i64(r_err[i])
+    if !(c == i64(d0["K_REPORT.off" + i])) {
+      return 0
+    }
+    i = i + 1
+  }
+  let one = 1
+  let l1 = sys_argv(one, r_err, z, mx)
+  if l1 < 1 {
+    return 0
+  }
+  let flags = 577 + 0
+  let mode = 420 + 0
+  let dir = (-100) + 0
+  let fd = sys_open_at(dir, r_err, z, l1, flags, mode)
+  if fd < 0 {
+    return 0
+  }
+  r_globals[defs::G_ELEN] = 4096
+  base::ehex(r_globals, r_err, v, 16)
+  base::eputc(r_globals, r_err, 10)
+  sys_write(fd, r_err, 4096, 17)
+  sys_close(fd)
+  r_globals[defs::G_ELEN] = 0
+  return 0
+}
+
+# args(): our arguments after the optional `--report <file>`: the program's stdin file (read into
+# region 12; `-` is empty) and the program's arguments
+fn args(r_globals: arena i64, r_err: arena u8, r_stdin: arena u8, r_arg: arena u8) -> i64 {
+  var b
+  var i
+  var fd
+  var off
+  var n
+  var same
+  b = 0
+  i = 0
+  fd = 0
+  off = 0
+  n = 0
+  same = 1
+  r_globals[defs::G_SLEN] = 0
+  r_globals[defs::G_SPOS] = 0
+  let argc = sys_argc()
+  let z = 0
+  let cap = 1048576
+  let need = cap - len(r_arg)
+  if 0 < need {
+    grow(r_arg, need)
+  }
+  if sys_argv(z, r_arg, z, cap) == 8 {
+    loop {
+      break if !(i < 8)
+      let ci = i64(r_arg[i])
+      if !(ci == i64(d0["K_REPORT.off" + i])) {
+        same = 0
+      }
+      i = i + 1
+    }
+    if same == 1 {
+      b = 2
+    }
+  }
+  let none = argc < b
+  if none || (argc == b) {
+    r_globals[defs::G_ABASE] = argc
+    r_globals[defs::G_NARG] = 0
+    return 0
+  }
+  let ab = b + 1
+  let nar = argc - ab
+  r_globals[defs::G_ABASE] = ab
+  r_globals[defs::G_NARG] = nar
+  let l1 = sys_argv(b, r_arg, z, cap)
+  if l1 == 1 {
+    if i64(r_arg[0]) == 45 {
+      return 0
+    }
+  }
+  let flags = 0
+  let mode = 0
+  let dir = -100
+  fd = sys_open_at(dir, r_arg, z, l1, flags, mode) + 0
+  let neg = fd < 0
+  if neg || (l1 < 1) {
+    r_globals[defs::G_ELEN] = 0
+    base::emsg(r_globals, r_err, "K_ERR_STDIN.off", "K_ERR_STDIN.len")
+    base::eputc(r_globals, r_err, 10)
+    sys_write(2, r_err, 0, r_globals[defs::G_ELEN])
+    sys_exit(2)
+  }
+  loop {
+    let l2 = len(r_stdin)
+    let need2 = off + 65536
+    if l2 < need2 {
+      grow(r_stdin, need2 - l2)
+    }
+    n = sys_read(fd, r_stdin, off, 65536)
+    break if n < 1
+    off = off + n
+  }
+  sys_close(fd)
+  r_globals[defs::G_SLEN] = off
+  return 0
+}

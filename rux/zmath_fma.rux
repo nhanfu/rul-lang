@@ -1,0 +1,209 @@
+# rux/zmath_fma.rux: the fused multiply-add a * b + c for binary64 on the bits of f64 values held in i64s, correctly
+# rounded (one rounding, ties to even), as Zig's @mulAdd does for f64. The product of the significands is exact in
+# 128 bits (pl_hi, pl_lo); the sum is taken in a 127-bit frame whose bits below the frame are kept as one sticky bit,
+# which is enough for the rounding; softf64::fpack rounds the result. Special operands (zero, inf, NaN) go through
+# softf64::fmul and softf64::fadd, which are exact for them.
+#
+# Not proved: built like softf64, without the proof kernel; it is not in stdlib/.
+
+use rux.softf64
+
+# the low 64 bits of x * y for x, y < 2^53 (the split at 2^26 keeps every partial product below 2^63)
+fn pl_lo(x: i64, y: i64) -> i64 {
+  let x0 = x & 67108863
+  let x1 = x >> 26
+  let y0 = y & 67108863
+  let y1 = y >> 26
+  let q0 = x0 * y0
+  let q1 = x0 * y1 + x1 * y0
+  let u = ((q1 >> 36) << 10) + x1 * y1
+  let l = q0 + ((q1 & 68719476735) << 26)
+  return l + ((u & 4095) << 52)
+}
+
+# the high 64 bits of x * y for x, y < 2^53
+fn pl_hi(x: i64, y: i64) -> i64 {
+  let x0 = x & 67108863
+  let x1 = x >> 26
+  let y0 = y & 67108863
+  let y1 = y >> 26
+  let q0 = x0 * y0
+  let q1 = x0 * y1 + x1 * y0
+  let u = ((q1 >> 36) << 10) + x1 * y1
+  let l = q0 + ((q1 & 68719476735) << 26)
+  let lo = l + ((u & 4095) << 52)
+  let carry = softf64::ltu(lo, l)
+  return (u >> 12) + carry
+}
+
+# the 128-bit value (h, l) shifted left by k in 0..127: the high and the low word
+fn shl_hi(h: i64, l: i64, k: i64) -> i64 {
+  if k == 0 {
+    return h
+  }
+  if k < 64 {
+    return (h << k) | (l >> (64 - k))
+  }
+  return l << (k - 64)
+}
+
+fn shl_lo(h: i64, l: i64, k: i64) -> i64 {
+  if k == 0 {
+    return l
+  }
+  if k < 64 {
+    return l << k
+  }
+  return 0
+}
+
+# the 128-bit value (h, l) shifted right by k >= 0, the bits shifted out OR-ed into bit 0 (sticky): the high word
+fn shr_hi(h: i64, l: i64, k: i64) -> i64 {
+  if k == 0 {
+    return h
+  }
+  if k < 64 {
+    return h >> k
+  }
+  return 0
+}
+
+# the low word of the same shift
+fn shr_lo(h: i64, l: i64, k: i64) -> i64 {
+  if k == 0 {
+    return l
+  }
+  if k < 64 {
+    var st = 0
+    if (l & ((1 << k) - 1)) != 0 {
+      st = 1
+    }
+    return ((l >> k) | (h << (64 - k))) | st
+  }
+  if k < 128 {
+    let j = k - 64
+    var st = 0
+    if l != 0 {
+      st = 1
+    }
+    if j > 0 && (h & ((1 << j) - 1)) != 0 {
+      st = 1
+    }
+    return (h >> j) | st
+  }
+  if (h | l) != 0 {
+    return 1
+  }
+  return 0
+}
+
+# the 128-bit value (h, l) moved by d: left when d >= 0, right (with sticky) when d < 0
+fn align_hi(h: i64, l: i64, d: i64) -> i64 {
+  if d >= 0 {
+    return shl_hi(h, l, d)
+  }
+  return shr_hi(h, l, 0 - d)
+}
+
+fn align_lo(h: i64, l: i64, d: i64) -> i64 {
+  if d >= 0 {
+    return shl_lo(h, l, d)
+  }
+  return shr_lo(h, l, 0 - d)
+}
+
+# the 128-bit sum and difference of (ah, al) and (bh, bl) (the difference needs a >= b)
+fn add_hi(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  let lo = al + bl
+  var carry = 0
+  if softf64::ltu(lo, al) == 1 {
+    carry = 1
+  }
+  return ah + bh + carry
+}
+
+fn add_lo(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  return al + bl
+}
+
+fn sub_hi(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  var borrow = 0
+  if softf64::ltu(al, bl) == 1 {
+    borrow = 1
+  }
+  return ah - bh - borrow
+}
+
+fn sub_lo(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  return al - bl
+}
+
+# a * b + c for finite, nonzero a, b, c: the exact sum rounded once
+fn fma_exact(a: i64, b: i64, c: i64) -> i64 {
+  let ma = softf64::sig(a)
+  let mb = softf64::sig(b)
+  let mc = softf64::sig(c)
+  let ep = softf64::xe(a) + softf64::xe(b)
+  let ec = softf64::xe(c)
+  let sp = ((a >> 63) & 1) ^ ((b >> 63) & 1)
+  let sc = (c >> 63) & 1
+  let ph = pl_hi(ma, mb)
+  let pl = pl_lo(ma, mb)
+  let tp = ep + softf64::wbl(ph, pl)
+  let tc = ec + softf64::wbl(0, mc)
+  var top = tc
+  if tp > tc {
+    top = tp
+  }
+  let bb = top - 127
+  let dp = ep - bb
+  let dc = ec - bb
+  let xph = align_hi(ph, pl, dp)
+  let xpl = align_lo(ph, pl, dp)
+  let xch = align_hi(0, mc, dc)
+  let xcl = align_lo(0, mc, dc)
+  var mh = 0
+  var ml = 0
+  var sg = sp
+  if sp == sc {
+    mh = add_hi(xph, xpl, xch, xcl)
+    ml = add_lo(xph, xpl, xch, xcl)
+  } else {
+    if softf64::wlt(xph, xpl, xch, xcl) == 0 {
+      mh = sub_hi(xph, xpl, xch, xcl)
+      ml = sub_lo(xph, xpl, xch, xcl)
+      sg = sp
+    } else {
+      mh = sub_hi(xch, xcl, xph, xpl)
+      ml = sub_lo(xch, xcl, xph, xpl)
+      sg = sc
+    }
+  }
+  if (mh | ml) == 0 {
+    return 0
+  }
+  let bl = softf64::wbl(mh, ml)
+  if bl <= 62 {
+    return softf64::fpack(sg, ml, bb + 1078)
+  }
+  let s2 = bl - 62
+  let r = shr_lo(mh, ml, s2)
+  return softf64::fpack(sg, r, bb + s2 + 1078)
+}
+
+# a * b + c, correctly rounded (Zig's @mulAdd for f64)
+fn fma64(a: i64, b: i64, c: i64) -> i64 {
+  let ea = (a >> 52) & 2047
+  let eb = (b >> 52) & 2047
+  let ec = (c >> 52) & 2047
+  if (c & 9223372036854775807) == 0 && (a & 9223372036854775807) != 0 && (b & 9223372036854775807) != 0 && ea != 2047 && eb != 2047 {
+    return softf64::fmul(a, b)
+  }
+  if (a & 9223372036854775807) == 0 || (b & 9223372036854775807) == 0 || (c & 9223372036854775807) == 0 {
+    return softf64::fadd(softf64::fmul(a, b), c)
+  }
+  if ea == 2047 || eb == 2047 || ec == 2047 {
+    return softf64::fadd(softf64::fmul(a, b), c)
+  }
+  return fma_exact(a, b, c)
+}

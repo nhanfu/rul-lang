@@ -1,0 +1,537 @@
+# rux/rx/tst.rux: `test` blocks (doc/design/rux-test.md, sections 3 to 5).
+#
+# A pass over the tokens of one file, right after `base::lex` has read it. A `test "NAME" @attr .. { BODY }` at the top
+# level of a file is dropped in a normal build, so the build gives the same bytes as the file without it (section 3.3).
+# With `--test` the root file is rewritten instead:
+#   test "NAME" { BODY }    ->  fn __rux_test_K() -> i64 { BODY return 0 }
+#   expect(C)               ->  if !(C) { return __rux_rt::fail(LINE, 0, 0) }
+#   expect_eq(A, B)         ->  if __rux_rt::ne(LINE, A, B) == 1 { return 1 }
+#   entry fn NAME           ->  fn __rux_main0 (the old entry is not called)
+#   cap X                   ->  cap STDIO | X (cap NONE -> cap STDIO, cap auto stays; no cap line -> cap auto)
+# and a `use lib.ruxtest as __rux_rt` and an `entry fn main` that runs test number sys_argv(0) are added at the end.
+# The names that the added code makes all start with `__rux_`, so they do not meet the names of the file.
+# A test has no signature: rx/own.rux infers its `moves` from its calls, as it does for the entry, and so it does for
+# the old entry (test_fn below).
+# The new tokens get the line of the token they replace, so every message keeps its line. They are made by lexing
+# short texts that are added after the end of the file in r_src.
+# `--test-list` prints one line per test (K LINE EXIT SKIP PROVED NAME) and stops; `--test-proved` keeps only the
+# tests marked @proved (and keeps their numbers K).
+#
+# Scratch: the tokens of the file are copied to the top of r_toks (they are written again from their first index on),
+# and the facts of each test are kept below that copy, 4 words each.
+
+use rx.defs
+use rx.base
+
+const TK_CAP = 2000000
+
+data d0 {
+K_TST_TEST = "test"
+K_TST_EXPECT = "expect"
+K_TST_EXPECT_EQ = "expect_eq"
+K_TST_ENTRY = "entry"
+K_TST_FN = "fn"
+K_TST_CAP = "cap"
+K_TST_AUTO = "auto"
+K_TST_NONE = "NONE"
+K_TST_RETURN = "return"
+K_TST_PROVED = "proved"
+K_TST_SKIP = "skip"
+K_TST_EXIT = "exit"
+K_TST_SFN = "fn __rux_test_"
+K_TST_SSIG = "() -> i64 {"
+K_TST_SEND = "return 0 }"
+K_TST_SIFNOT = "if !"
+K_TST_SFAIL = "{ return __rux_rt::fail("
+K_TST_SFAIL_END = ", 0, 0) }"
+K_TST_SNE = "if __rux_rt::ne("
+K_TST_SCOMMA = ","
+K_TST_SNE_END = "== 1 { return 1 }"
+K_TST_SMAIN0 = "__rux_main0"
+K_TST_SSTDIO = "STDIO"
+K_TST_SSTDIO_OR = "STDIO |"
+K_TST_SCAPAUTO = "cap auto"
+K_TST_SUSE = "use lib.ruxtest as __rux_rt"
+K_TST_SMAIN = "entry fn main() -> i64 { let __rux_k = __rux_rt::which() var __rux_r = 2"
+K_TST_SIFK = "if __rux_k =="
+K_TST_SCALL = "{ __rux_r = __rux_test_"
+K_TST_SCALL_END = "() }"
+K_TST_SMAIN_END = "__rux_rt::done(__rux_r) sys_exit(0) return 0 }"
+K_TST_E_RETURN = "a test ends at its last line, `return` is not allowed in a test"
+K_TST_E_NAME = "this file already has a test with this name"
+K_TST_E_BODY = "a test is written `test \x22NAME\x22 { .. }`: the block after this name is missing or not closed"
+K_TST_E_ATTR = "a test takes only the attributes @proved, @skip and @exit(N)"
+K_TST_E_EXPECT = "`expect` and `expect_eq` take their arguments in parentheses"
+K_TST_E_BIG = "the tokens of a file with tests do not fit"
+K_TST_PFX = "__rux_"
+}
+
+# line(t): the line of token t
+fn line(r_toks: arena i64, t: i64) -> i64 {
+  return (r_toks[(t << 2) + defs::TK_POS] >> 20) & 16777215
+}
+
+fn kind(r_toks: arena i64, t: i64) -> i64 {
+  return r_toks[(t << 2) + defs::TK_KIND]
+}
+
+# test_fn(t): 1 when token t, the name of a function, was made by `--test`: a test (`__rux_test_K`) or the entry of
+# the file, which is no longer the entry (`__rux_main0`)
+fn test_fn(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  if r_mod[defs::M_TEST] != 1 {
+    return 0
+  }
+  # the text as written in the file, also when the name has been moved to the pool of names of a program with modules
+  let s = base::mod_s(r_src, r_toks, r_mod, t)
+  let e = base::mod_e(r_src, r_toks, r_mod, t)
+  if e - s < "K_TST_PFX.len" + 1 {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if !(i < "K_TST_PFX.len")
+    if i64(r_src[s + i]) != i64(d0["K_TST_PFX.off" + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# is_test(t): 1 when tokens t and t + 1 are `test "NAME"`
+fn is_test(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if kind(r_toks, t) != defs::T_IDENT || kind(r_toks, t + 1) != defs::T_STR {
+    return 0
+  }
+  return base::tkeq(r_src, r_toks, t, "K_TST_TEST.off", "K_TST_TEST.len")
+}
+
+# any(t0, te): 1 when tokens t0 .. te - 1 have a `test` block at the top level
+fn any(r_src: arena u8, r_toks: arena i64, t0: i64, te: i64) -> i64 {
+  var d = 0
+  var t = t0
+  loop {
+    break if !(t < te)
+    let k = kind(r_toks, t)
+    if k == defs::T_LBRACE {
+      d = d + 1
+    }
+    if k == defs::T_RBRACE {
+      d = d - 1
+    }
+    if d == 0 && is_test(r_src, r_toks, t) == 1 {
+      return 1
+    }
+    t = t + 1
+  }
+  return 0
+}
+
+# close_of(t, te, open, close): the token that closes the bracket at t, te when there is none
+fn close_of(r_toks: arena i64, t: i64, te: i64, open: i64, close: i64) -> i64 {
+  var d = 0
+  var i = t
+  loop {
+    break if !(i < te)
+    let k = kind(r_toks, i)
+    if k == open {
+      d = d + 1
+    }
+    if k == close {
+      d = d - 1
+      if d == 0 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return te
+}
+
+# put(s): copy token s (of the scratch copy) to the end of the token list
+fn put(r_globals: arena i64, r_toks: arena i64, s: i64) -> i64 {
+  let n = r_globals[defs::G_NT]
+  r_toks[(n << 2) + defs::TK_KIND] = r_toks[(s << 2) + defs::TK_KIND]
+  r_toks[(n << 2) + defs::TK_START] = r_toks[(s << 2) + defs::TK_START]
+  r_toks[(n << 2) + defs::TK_END] = r_toks[(s << 2) + defs::TK_END]
+  r_toks[(n << 2) + defs::TK_POS] = r_toks[(s << 2) + defs::TK_POS]
+  r_globals[defs::G_NT] = n + 1
+  return 0
+}
+
+# lex_at(p, e, ln): lex the text r_src[p..e) as tokens of line ln
+fn lex_at(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64, e: i64, ln: i64) -> i64 {
+  r_globals[defs::G_SRCLEN] = e
+  r_globals[base::G_LINE] = ln
+  r_globals[base::G_LS] = p
+  var q = p
+  loop {
+    break if !(q < e)
+    q = base::step(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, q)
+  }
+  return 0
+}
+
+# syn(off, len, ln): add the text of a data constant after the end of the source and lex it as tokens of line ln
+fn syn(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, off: i64, len: i64, ln: i64) -> i64 {
+  let p = r_mod[defs::M_END]
+  if defs::SRC_CAP < p + len + 2 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_TST_E_BIG.off", "K_TST_E_BIG.len")
+  }
+  r_src[p] = u8(32)
+  var i = 0
+  loop {
+    break if !(i < len)
+    r_src[p + 1 + i] = d0[off + i]
+    i = i + 1
+  }
+  r_mod[defs::M_END] = p + 1 + len
+  lex_at(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, p + 1 + len, ln)
+  return 0
+}
+
+# num(v, ln): add the decimal number v (0 or more) as a token of line ln
+fn num(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, v: i64, ln: i64) -> i64 {
+  let p = r_mod[defs::M_END]
+  if defs::SRC_CAP < p + 24 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_TST_E_BIG.off", "K_TST_E_BIG.len")
+  }
+  var n = 1
+  var x = v / 10
+  loop {
+    break if x == 0
+    n = n + 1
+    x = x / 10
+  }
+  r_src[p] = u8(32)
+  x = v
+  var i = n
+  loop {
+    break if i < 1
+    r_src[p + i] = truncate_u8(48 + x % 10)
+    x = x / 10
+    i = i - 1
+  }
+  r_mod[defs::M_END] = p + 1 + n
+  lex_at(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, p + 1 + n, ln)
+  return 0
+}
+
+# expect(s, se, ln): rewrite `expect(..)` or `expect_eq(..)` at scratch token s; the scratch token after it
+fn expect(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, se: i64, eq: i64) -> i64 {
+  let ln = line(r_toks, s)
+  if kind(r_toks, s + 1) != defs::T_LPAREN {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s, "K_TST_E_EXPECT.off", "K_TST_E_EXPECT.len")
+  }
+  let m = close_of(r_toks, s + 1, se, defs::T_LPAREN, defs::T_RPAREN)
+  if !(m < se) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s, "K_TST_E_EXPECT.off", "K_TST_E_EXPECT.len")
+  }
+  var i = 0
+  if eq == 1 {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SNE.off", "K_TST_SNE.len", ln)
+    num(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln, ln)
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SCOMMA.off", "K_TST_SCOMMA.len", ln)
+    i = s + 2
+    loop {
+      break if !(i < m + 1)
+      put(r_globals, r_toks, i)
+      i = i + 1
+    }
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SNE_END.off", "K_TST_SNE_END.len", ln)
+  } else {
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SIFNOT.off", "K_TST_SIFNOT.len", ln)
+    i = s + 1
+    loop {
+      break if !(i < m + 1)
+      put(r_globals, r_toks, i)
+      i = i + 1
+    }
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SFAIL.off", "K_TST_SFAIL.len", ln)
+    num(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ln, ln)
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SFAIL_END.off", "K_TST_SFAIL_END.len", ln)
+  }
+  return m + 1
+}
+
+# attrs(s, b, info): read the attributes of the test whose name is scratch token s and whose `{` is b; info is the word
+# where the 4 words of the test start: name token, line, flags (1 @proved, 2 @skip), exit code (-1 without @exit)
+fn attrs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, b: i64, info: i64) -> i64 {
+  var fl = 0
+  var ex = 0 - 1
+  var i = s + 1
+  loop {
+    break if !(i < b)
+    if kind(r_toks, i) != defs::T_AT || kind(r_toks, i + 1) != defs::T_IDENT {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i, "K_TST_E_ATTR.off", "K_TST_E_ATTR.len")
+    }
+    let a = i + 1
+    if base::tkeq(r_src, r_toks, a, "K_TST_PROVED.off", "K_TST_PROVED.len") == 1 {
+      fl = fl | 1
+      i = i + 2
+    } else if base::tkeq(r_src, r_toks, a, "K_TST_SKIP.off", "K_TST_SKIP.len") == 1 {
+      fl = fl | 2
+      i = i + 2
+    } else if base::tkeq(r_src, r_toks, a, "K_TST_EXIT.off", "K_TST_EXIT.len") == 1 && kind(r_toks, i + 2) == defs::T_LPAREN && kind(r_toks, i + 3) == defs::T_INT && kind(r_toks, i + 4) == defs::T_RPAREN {
+      ex = base::tkint(r_src, r_toks, i + 3)
+      i = i + 5
+    } else {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, "K_TST_E_ATTR.off", "K_TST_E_ATTR.len")
+    }
+  }
+  r_toks[info] = s
+  r_toks[info + 1] = line(r_toks, s)
+  r_toks[info + 2] = fl
+  r_toks[info + 3] = ex
+  return 0
+}
+
+# list(nt, ib): print the tests of the file (section 5.1) and stop
+fn list(r_src: arena u8, r_body: arena u8, r_toks: arena i64, nt: i64, ib: i64) -> i64 {
+  var o = 0
+  var k = 0
+  loop {
+    break if !(k < nt)
+    let info = ib - 4 * (k + 1)
+    o = put_num(r_body, o, k)
+    r_body[o] = u8(32)
+    o = put_num(r_body, o + 1, r_toks[info + 1])
+    r_body[o] = u8(32)
+    if r_toks[info + 3] < 0 {
+      r_body[o + 1] = u8(45)
+      r_body[o + 2] = u8(49)
+      o = o + 3
+    } else {
+      o = put_num(r_body, o + 1, r_toks[info + 3])
+    }
+    r_body[o] = u8(32)
+    o = put_num(r_body, o + 1, (r_toks[info + 2] >> 1) & 1)
+    r_body[o] = u8(32)
+    o = put_num(r_body, o + 1, r_toks[info + 2] & 1)
+    r_body[o] = u8(32)
+    o = o + 1
+    let s = r_toks[(r_toks[info] << 2) + defs::TK_START] + 1
+    let e = r_toks[(r_toks[info] << 2) + defs::TK_END] - 1
+    var j = s
+    loop {
+      break if !(j < e)
+      r_body[o] = r_src[j]
+      o = o + 1
+      j = j + 1
+    }
+    r_body[o] = u8(10)
+    o = o + 1
+    k = k + 1
+  }
+  sys_write(1, r_body, 0, o)
+  sys_exit(0)
+  return 0
+}
+
+fn put_num(r_body: arena u8, o: i64, v: i64) -> i64 {
+  var n = 1
+  var x = v / 10
+  loop {
+    break if x == 0
+    n = n + 1
+    x = x / 10
+  }
+  x = v
+  var i = n
+  loop {
+    break if i < 1
+    r_body[o + i - 1] = truncate_u8(48 + x % 10)
+    x = x / 10
+    i = i - 1
+  }
+  return o + n
+}
+
+# same_name(s, nt, ib): 1 when an earlier test has the name of scratch token s
+fn same_name(r_src: arena u8, r_toks: arena i64, s: i64, nt: i64, ib: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < nt)
+    if base::tkeqt(r_src, r_toks, s, r_toks[ib - 4 * (k + 1)]) == 1 {
+      return 1
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# pass(t0): the pass of this file over its tokens t0 .. G_NT - 1 (the last one is the end of the file)
+fn pass(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t0: i64) -> i64 {
+  let te = r_globals[defs::G_NT] - 1
+  let target = r_mod[defs::M_TEST] == 1 && r_mod[defs::M_CUR] == 0
+  if !target && any(r_src, r_toks, t0, te) == 0 {
+    return 0
+  }
+  let cnt = te + 1 - t0
+  # the scratch copy at the top of r_toks, the facts of the tests below it
+  let cb = TK_CAP - cnt - 8
+  let ib = (cb << 2) - 8
+  if cb < 6 * cnt + t0 + 65536 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, te, "K_TST_E_BIG.off", "K_TST_E_BIG.len")
+  }
+  var i = 0
+  loop {
+    break if !(i < cnt)
+    let a = (t0 + i) << 2
+    let b = (cb + i) << 2
+    r_toks[b + defs::TK_KIND] = r_toks[a + defs::TK_KIND]
+    r_toks[b + defs::TK_START] = r_toks[a + defs::TK_START]
+    r_toks[b + defs::TK_END] = r_toks[a + defs::TK_END]
+    r_toks[b + defs::TK_POS] = r_toks[a + defs::TK_POS]
+    i = i + 1
+  }
+  r_globals[defs::G_NT] = t0
+  let se = cb + cnt - 1
+  let proved = (r_mod[defs::M_TESTF] & 2) == 2
+  var d = 0
+  var nt = 0
+  var cap = 0
+  var s = cb
+  loop {
+    break if !(s < se)
+    let k = kind(r_toks, s)
+    if d == 0 && is_test(r_src, r_toks, s) == 1 {
+      let nm = s + 1
+      var b = nm + 1
+      loop {
+        break if !(b < se)
+        break if kind(r_toks, b) == defs::T_LBRACE
+        b = b + 1
+      }
+      if !(b < se) {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nm, "K_TST_E_BODY.off", "K_TST_E_BODY.len")
+      }
+      let m = close_of(r_toks, b, se, defs::T_LBRACE, defs::T_RBRACE)
+      if !(m < se) {
+        base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nm, "K_TST_E_BODY.off", "K_TST_E_BODY.len")
+      }
+      if target {
+        if same_name(r_src, r_toks, nm, nt, ib) == 1 {
+          base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nm, "K_TST_E_NAME.off", "K_TST_E_NAME.len")
+        }
+        let info = ib - 4 * (nt + 1)
+        attrs(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nm, b, info)
+        let keep = !proved || (r_toks[info + 2] & 1) == 1
+        if keep {
+          let ln = line(r_toks, s)
+          syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SFN.off", "K_TST_SFN.len", ln)
+          # the name __rux_test_K is one identifier: the number goes right after the text
+          num_join(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nt, ln)
+          syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SSIG.off", "K_TST_SSIG.len", ln)
+          var j = b + 1
+          loop {
+            break if !(j < m)
+            if kind(r_toks, j) == defs::T_IDENT && base::tkeq(r_src, r_toks, j, "K_TST_EXPECT_EQ.off", "K_TST_EXPECT_EQ.len") == 1 {
+              j = expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, m, 1)
+            } else if kind(r_toks, j) == defs::T_IDENT && base::tkeq(r_src, r_toks, j, "K_TST_EXPECT.off", "K_TST_EXPECT.len") == 1 {
+              j = expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, m, 0)
+            } else {
+              if kind(r_toks, j) == defs::T_IDENT && base::tkeq(r_src, r_toks, j, "K_TST_RETURN.off", "K_TST_RETURN.len") == 1 {
+                base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, "K_TST_E_RETURN.off", "K_TST_E_RETURN.len")
+              }
+              put(r_globals, r_toks, j)
+              j = j + 1
+            }
+          }
+          syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SEND.off", "K_TST_SEND.len", line(r_toks, m))
+        }
+        r_toks[info + 2] = r_toks[info + 2] | (4 * i64(keep))
+        nt = nt + 1
+      }
+      s = m + 1
+    } else if target && d == 0 && k == defs::T_IDENT && kind(r_toks, s + 1) == defs::T_IDENT && kind(r_toks, s + 2) == defs::T_IDENT && base::tkeq(r_src, r_toks, s, "K_TST_ENTRY.off", "K_TST_ENTRY.len") == 1 && base::tkeq(r_src, r_toks, s + 1, "K_TST_FN.off", "K_TST_FN.len") == 1 {
+      put(r_globals, r_toks, s + 1)
+      syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SMAIN0.off", "K_TST_SMAIN0.len", line(r_toks, s + 2))
+      s = s + 3
+    } else if target && d == 0 && k == defs::T_IDENT && (s == cb || line(r_toks, s - 1) < line(r_toks, s)) && base::tkeq(r_src, r_toks, s, "K_TST_CAP.off", "K_TST_CAP.len") == 1 {
+      cap = 1
+      put(r_globals, r_toks, s)
+      let ln = line(r_toks, s)
+      if base::tkeq(r_src, r_toks, s + 1, "K_TST_AUTO.off", "K_TST_AUTO.len") == 1 {
+        s = s + 1
+      } else if base::tkeq(r_src, r_toks, s + 1, "K_TST_NONE.off", "K_TST_NONE.len") == 1 && line(r_toks, s + 2) != ln {
+        syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SSTDIO.off", "K_TST_SSTDIO.len", ln)
+        s = s + 2
+      } else {
+        syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SSTDIO_OR.off", "K_TST_SSTDIO_OR.len", ln)
+        s = s + 1
+      }
+    } else {
+      if k == defs::T_LBRACE {
+        d = d + 1
+      }
+      if k == defs::T_RBRACE {
+        d = d - 1
+      }
+      put(r_globals, r_toks, s)
+      s = s + 1
+    }
+  }
+  if target {
+    if (r_mod[defs::M_TESTF] & 1) == 1 {
+      list(r_src, r_body, r_toks, nt, ib)
+    }
+    let ln = line(r_toks, se)
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SUSE.off", "K_TST_SUSE.len", ln)
+    if cap == 0 {
+      syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SCAPAUTO.off", "K_TST_SCAPAUTO.len", ln)
+    }
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SMAIN.off", "K_TST_SMAIN.len", ln)
+    var k2 = 0
+    loop {
+      break if !(k2 < nt)
+      if (r_toks[ib - 4 * (k2 + 1) + 2] & 4) == 4 {
+        syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SIFK.off", "K_TST_SIFK.len", ln)
+        num(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, k2, ln)
+        syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SCALL.off", "K_TST_SCALL.len", ln)
+        num_join(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, k2, ln)
+        syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SCALL_END.off", "K_TST_SCALL_END.len", ln)
+      }
+      k2 = k2 + 1
+    }
+    syn(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, "K_TST_SMAIN_END.off", "K_TST_SMAIN_END.len", ln)
+  }
+  # the end of the file
+  let n = r_globals[defs::G_NT]
+  put(r_globals, r_toks, se)
+  let e = r_mod[defs::M_END]
+  r_toks[(n << 2) + defs::TK_START] = e
+  r_toks[(n << 2) + defs::TK_END] = e
+  r_globals[defs::G_SRCLEN] = e
+  return 0
+}
+
+# num_join(v, ln): the number v glued to the identifier that the last call of syn made (`__rux_test_` and `7` give one
+# token `__rux_test_7`): the text of the number is added right after it and that token is lexed again
+fn num_join(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, v: i64, ln: i64) -> i64 {
+  let n = r_globals[defs::G_NT] - 1
+  let st = r_toks[(n << 2) + defs::TK_START]
+  let p = r_mod[defs::M_END]
+  if defs::SRC_CAP < p + 24 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_TST_E_BIG.off", "K_TST_E_BIG.len")
+  }
+  var w = 1
+  var x = v / 10
+  loop {
+    break if x == 0
+    w = w + 1
+    x = x / 10
+  }
+  x = v
+  var i = w
+  loop {
+    break if i < 1
+    r_src[p + i - 1] = truncate_u8(48 + x % 10)
+    x = x / 10
+    i = i - 1
+  }
+  r_mod[defs::M_END] = p + w
+  r_globals[defs::G_NT] = n
+  lex_at(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, st, p + w, ln)
+  return 0
+}

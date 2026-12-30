@@ -1,0 +1,933 @@
+# rux/x6/col1.rux: the columnar (arena) programs of the x86_64 backend, first part.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use x6.defs
+use x6.base
+
+data d0 {
+}
+
+# c_get(i, f): column table field `f` of node `i` (0 when `i` is not a node)
+fn c_get(r_globals: arena i64, r_9: arena i64, i: i64, f: i64) -> i64 {
+  var v = 0
+  if i <u r_globals[defs::G_NN] {
+    v = r_9[(i << 3) + f]
+  }
+  return v
+}
+
+# c_set(i, f, v): set column table field `f` of node `i`
+fn c_set(r_9: arena i64, i: i64, f: i64, v: i64) -> i64 {
+  r_9[(i << 3) + f] = v
+  return 0
+}
+
+# c_ph(i): phase of node `i`
+fn c_ph(r_globals: arena i64, r_9: arena i64, i: i64) -> i64 {
+  return c_get(r_globals, r_9, i, 1)
+}
+
+# c_mark(i, f): set field `f` of node `i` to 1 when `i` is a node
+fn c_mark(r_globals: arena i64, r_9: arena i64, i: i64, f: i64) -> i64 {
+  if i <u r_globals[defs::G_NN] {
+    c_set(r_9, i, f, 1)
+  }
+  return 0
+}
+
+# c_col(i, org, soff, len): node `i` is a column with this origin (+1), slice offset and length
+fn c_col(r_9: arena i64, i: i64, org: i64, soff: i64, len: i64) -> i64 {
+  c_set(r_9, i, 2, org)
+  c_set(r_9, i, 3, soff)
+  c_set(r_9, i, 4, len)
+  return 2
+}
+
+# c_alen(k): element count of arena `k` (0 when there is no such arena)
+fn c_alen(r_image: arena u8, k: i64) -> i64 {
+  var v = 0
+  if k <u base::in32(r_image, 24) {
+    let o1 = (k << 4) + 68
+    v = base::in32(r_image, o1)
+  }
+  return v
+}
+
+# c_aoff(k): byte offset of arena `k` in the data file
+fn c_aoff(r_image: arena u8, k: i64) -> i64 {
+  var j
+  var s
+  j = 0
+  s = 0
+  let na = base::in32(r_image, 24)
+  loop {
+    let d1 = j == k
+    break if d1 || (j == na)
+    s = s + (c_alen(r_image, j) << 3)
+    j = j + 1
+  }
+  return s
+}
+
+# c_nd(i): frame slot of node `i` (32 bytes, room for 4 lanes)
+fn c_nd(i: i64) -> i64 effects(none) {
+  return (-128) - (i << 5)
+}
+
+# c_rd(k, lane): frame slot of accumulator lane `lane` (0..7) of reduction `k`
+fn c_rd(r_globals: arena i64, k: i64, lane: i64) -> i64 {
+  let base = c_nd(r_globals[defs::G_NN])
+  let r = base - ((k + 1) << 6)
+  return r + (lane << 3)
+}
+
+# c_md(s): frame slot of math constant / scratch slot `s`
+fn c_md(r_globals: arena i64, s: i64) -> i64 {
+  let base = c_nd(r_globals[defs::G_NN])
+  let r = base - (r_globals[defs::G_NRED] << 6)
+  return r - ((s + 1) << 5)
+}
+
+# yld(r, d) / yst(r, d): vmovupd ymm_r, [rbp+d] / vmovupd [rbp+d], ymm_r
+fn yld(r_out: arena u8, r_globals: arena i64, p0: i64, d: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xC4E17D10", 4)
+  base::e1(r_out, r_globals, (p0 << 3) | "0x85")
+  base::e4(r_out, r_globals, d)
+  return 0
+}
+
+fn yst(r_out: arena u8, r_globals: arena i64, p0: i64, p1: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xC4E17D11", 4)
+  base::e1(r_out, r_globals, (p0 << 3) | "0x85")
+  base::e4(r_out, r_globals, p1)
+  return 0
+}
+
+# vvex(map, w, s1): the VEX3 prefix C4, R/X/B set, map, W, vvvv = ~s1, L = 1, pp = 66
+fn vvex(r_out: arena u8, r_globals: arena i64, map: i64, p1: i64, s1: i64) -> i64 {
+  base::e1(r_out, r_globals, "0xC4")
+  base::e1(r_out, r_globals, "0xE0" | map)
+  let v = (s1 ^ 15) << 3
+  let w = p1 << 7
+  base::e1(r_out, r_globals, (v | 5) | w)
+  return 0
+}
+
+# vrr(op, dst, s1, s2): 256-bit op dst, s1, s2 (map 0F)
+fn vrr(r_out: arena u8, r_globals: arena i64, op: i64, dst: i64, s1: i64, s2: i64) -> i64 {
+  vvex(r_out, r_globals, 1, 0, s1)
+  base::e1(r_out, r_globals, op)
+  base::e1(r_out, r_globals, ("0xC0" | (dst << 3)) | s2)
+  return 0
+}
+
+# vrm(op, dst, s1, d): 256-bit op dst, s1, [rbp+d] (map 0F)
+fn vrm(r_out: arena u8, r_globals: arena i64, op: i64, dst: i64, s1: i64, d: i64) -> i64 {
+  vvex(r_out, r_globals, 1, 0, s1)
+  base::e1(r_out, r_globals, op)
+  base::e1(r_out, r_globals, "0x85" | (dst << 3))
+  base::e4(r_out, r_globals, d)
+  return 0
+}
+
+# vfrr(op, dst, s1, s2) / vfrm(op, dst, s1, d): FMA3 forms (map 0F38, W = 1)
+fn vfrr(r_out: arena u8, r_globals: arena i64, op: i64, dst: i64, s1: i64, s2: i64) -> i64 {
+  vvex(r_out, r_globals, 2, 1, s1)
+  base::e1(r_out, r_globals, op)
+  base::e1(r_out, r_globals, ("0xC0" | (dst << 3)) | s2)
+  return 0
+}
+
+fn vfrm(r_out: arena u8, r_globals: arena i64, p0: i64, p1: i64, p2: i64, p3: i64) -> i64 {
+  vvex(r_out, r_globals, 2, 1, p2)
+  base::e1(r_out, r_globals, p0)
+  base::e1(r_out, r_globals, "0x85" | (p1 << 3))
+  base::e4(r_out, r_globals, p3)
+  return 0
+}
+
+# vround(dst, src, imm) / vroundm(dst, d, imm): vroundpd
+fn vround(r_out: arena u8, r_globals: arena i64, dst: i64, src: i64, imm: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xC4E37D09", 4)
+  base::e1(r_out, r_globals, ("0xC0" | (dst << 3)) | src)
+  base::e1(r_out, r_globals, imm)
+  return 0
+}
+
+fn vroundm(r_out: arena u8, r_globals: arena i64, p0: i64, p1: i64, p2: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xC4E37D09", 4)
+  base::e1(r_out, r_globals, "0x85" | (p0 << 3))
+  base::e4(r_out, r_globals, p1)
+  base::e1(r_out, r_globals, p2)
+  return 0
+}
+
+# vshq(ext, dst, src, imm): vpsrlq (ext 2) / vpsllq (ext 6) dst, src, imm
+fn vshq(r_out: arena u8, r_globals: arena i64, ext: i64, dst: i64, src: i64, imm: i64) -> i64 {
+  vvex(r_out, r_globals, 1, 0, dst)
+  base::e1(r_out, r_globals, "0x73")
+  base::e1(r_out, r_globals, ("0xC0" | (ext << 3)) | src)
+  base::e1(r_out, r_globals, imm)
+  return 0
+}
+
+# sd(op, reg, d): scalar double F2 0F op xmm_reg, [rbp+d]
+fn sd(r_out: arena u8, r_globals: arena i64, op: i64, reg: i64, d: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xF20F", 2)
+  base::e1(r_out, r_globals, op)
+  base::e1(r_out, r_globals, "0x85" | (reg << 3))
+  base::e4(r_out, r_globals, d)
+  return 0
+}
+
+# fma213x(d): vfmadd213sd xmm0, xmm1, [rbp+d] (xmm0 = xmm1 * xmm0 + [d])
+fn fma213x(r_out: arena u8, r_globals: arena i64, d: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xC4E2F1A985", 5)
+  base::e4(r_out, r_globals, d)
+  return 0
+}
+
+# bcast(bits, d): store `bits` in the 4 lanes of the frame slot at `d`
+fn bcast(r_out: arena u8, r_globals: arena i64, bits: i64, p1: i64) -> i64 {
+  var l
+  base::movi(r_out, r_globals, defs::RAX, bits)
+  l = 0
+  loop {
+    break if l == 32
+    base::st(r_out, r_globals, defs::RAX, p1 + l)
+    l = l + 8
+  }
+  return 0
+}
+
+# cd8(off): 8 little-endian bytes of constant data at `off`
+fn cd8(off: i64) -> i64 effects(none) {
+  var i
+  var v
+  i = 7
+  v = 0
+  loop {
+    break if i < 0
+    let ci = i64(d0[off + i])
+    v = (v << 8) | ci
+    i = i - 1
+  }
+  return v
+}
+
+fn vln(r_out: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  var k
+  let sy2 = c_md(r_globals, 0)
+  let sy3 = c_md(r_globals, 1)
+  let zero = c_md(r_globals, 2)
+  let one = c_md(r_globals, 3)
+  let expm = c_md(r_globals, 4)
+  let mant = c_md(r_globals, 5)
+  let half = c_md(r_globals, 6)
+  let sqh = c_md(r_globals, 7)
+  let t52 = c_md(r_globals, 8)
+  let t1022 = c_md(r_globals, 9)
+  let ln2hi = c_md(r_globals, 11)
+  let ln2lo = c_md(r_globals, 12)
+  let ninf = c_md(r_globals, 14)
+  let qnan = c_md(r_globals, 15)
+  let lg7 = c_md(r_globals, 22)
+  let dmin = c_md(r_globals, 35)
+  let t54 = c_md(r_globals, 36)
+  let f54 = c_md(r_globals, 37)
+  yst(r_out, r_globals, 2, sy2)
+  yst(r_out, r_globals, 3, sy3)
+  yst(r_out, r_globals, 0, p0)
+  vrm(r_out, r_globals, "0xC2", 3, 0, dmin)
+  base::e1(r_out, r_globals, 1)
+  vrm(r_out, r_globals, "0x59", 2, 0, t54)
+  vrr(r_out, r_globals, "0x54", 2, 3, 2)
+  vrr(r_out, r_globals, "0x55", 0, 3, 0)
+  vrr(r_out, r_globals, "0x56", 0, 0, 2)
+  vrm(r_out, r_globals, "0x54", 1, 0, expm)
+  vshq(r_out, r_globals, 2, 1, 1, 52)
+  vrm(r_out, r_globals, "0x56", 1, 1, t52)
+  vrm(r_out, r_globals, "0x5C", 1, 1, t1022)
+  vrm(r_out, r_globals, "0x54", 3, 3, f54)
+  vrr(r_out, r_globals, "0x5C", 1, 1, 3)
+  vrm(r_out, r_globals, "0x54", 2, 0, mant)
+  vrm(r_out, r_globals, "0x56", 2, 2, half)
+  vrm(r_out, r_globals, "0xC2", 3, 2, sqh)
+  base::e1(r_out, r_globals, 1)
+  vrr(r_out, r_globals, "0x54", 0, 2, 3)
+  vrr(r_out, r_globals, "0x58", 2, 2, 0)
+  vrm(r_out, r_globals, "0x54", 3, 3, one)
+  vrr(r_out, r_globals, "0x5C", 1, 1, 3)
+  vrm(r_out, r_globals, "0x5C", 0, 2, one)
+  vrm(r_out, r_globals, "0x58", 2, 2, one)
+  vrr(r_out, r_globals, "0x5E", 2, 0, 2)
+  vrr(r_out, r_globals, "0x59", 3, 2, 2)
+  yld(r_out, r_globals, 0, lg7)
+  # Horner over Lg6 .. Lg1 (slots 21 down to 16)
+  k = 21
+  loop {
+    break if k < 16
+    vfrm(r_out, r_globals, "0xA8", 0, 3, c_md(r_globals, k))
+    k = k - 1
+  }
+  vrr(r_out, r_globals, "0x59", 0, 0, 3)
+  vrr(r_out, r_globals, "0x58", 3, 2, 2)
+  vfrr(r_out, r_globals, "0xA8", 0, 2, 3)
+  yld(r_out, r_globals, 2, ln2lo)
+  vfrr(r_out, r_globals, "0xA8", 2, 1, 0)
+  yld(r_out, r_globals, 0, ln2hi)
+  vfrr(r_out, r_globals, "0xA8", 0, 1, 2)
+  yld(r_out, r_globals, 1, p0)
+  vrm(r_out, r_globals, "0xC2", 2, 1, zero)
+  base::e1(r_out, r_globals, 0)
+  vrr(r_out, r_globals, "0x55", 0, 2, 0)
+  vrm(r_out, r_globals, "0x54", 2, 2, ninf)
+  vrr(r_out, r_globals, "0x56", 0, 0, 2)
+  vrm(r_out, r_globals, "0xC2", 2, 1, expm)
+  base::e1(r_out, r_globals, 0)
+  vrr(r_out, r_globals, "0x55", 0, 2, 0)
+  vrm(r_out, r_globals, "0x54", 2, 2, expm)
+  vrr(r_out, r_globals, "0x56", 0, 0, 2)
+  vrm(r_out, r_globals, "0xC2", 2, 1, zero)
+  base::e1(r_out, r_globals, 9)
+  vrr(r_out, r_globals, "0x55", 0, 2, 0)
+  vrm(r_out, r_globals, "0x54", 2, 2, qnan)
+  vrr(r_out, r_globals, "0x56", 0, 0, 2)
+  yld(r_out, r_globals, 2, sy2)
+  yld(r_out, r_globals, 3, sy3)
+  return 0
+}
+
+fn vexp(r_out: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  var k
+  let sy2 = c_md(r_globals, 0)
+  let sy3 = c_md(r_globals, 1)
+  let one = c_md(r_globals, 3)
+  let expm = c_md(r_globals, 4)
+  let half = c_md(r_globals, 6)
+  let t1023 = c_md(r_globals, 10)
+  let ln2hi = c_md(r_globals, 11)
+  let ln2lo = c_md(r_globals, 12)
+  let l2e = c_md(r_globals, 13)
+  let qnan = c_md(r_globals, 15)
+  let clo = c_md(r_globals, 23)
+  let chi = c_md(r_globals, 24)
+  let c12 = c_md(r_globals, 34)
+  yst(r_out, r_globals, 2, sy2)
+  yst(r_out, r_globals, 3, sy3)
+  yst(r_out, r_globals, 0, p0)
+  vrm(r_out, r_globals, "0x5F", 0, 0, clo)
+  vrm(r_out, r_globals, "0x5D", 0, 0, chi)
+  vrm(r_out, r_globals, "0x59", 1, 0, l2e)
+  vround(r_out, r_globals, 1, 1, 8)
+  vrm(r_out, r_globals, "0x59", 2, 1, ln2hi)
+  vrr(r_out, r_globals, "0x5C", 0, 0, 2)
+  vrm(r_out, r_globals, "0x59", 2, 1, ln2lo)
+  vrr(r_out, r_globals, "0x5C", 0, 0, 2)
+  vrm(r_out, r_globals, "0x59", 3, 1, half)
+  vround(r_out, r_globals, 3, 3, 9)
+  vrr(r_out, r_globals, "0x5C", 1, 1, 3)
+  vrm(r_out, r_globals, "0x58", 3, 3, t1023)
+  vshq(r_out, r_globals, 6, 3, 3, 52)
+  vrm(r_out, r_globals, "0x58", 1, 1, t1023)
+  vshq(r_out, r_globals, 6, 1, 1, 52)
+  yld(r_out, r_globals, 2, c12)
+  # Horner over C11 .. C3 (slots 33 down to 25), then 1/2, 1, 1
+  k = 33
+  loop {
+    break if k < 25
+    vfrm(r_out, r_globals, "0xA8", 2, 0, c_md(r_globals, k))
+    k = k - 1
+  }
+  vfrm(r_out, r_globals, "0xA8", 2, 0, half)
+  vfrm(r_out, r_globals, "0xA8", 2, 0, one)
+  vfrm(r_out, r_globals, "0xA8", 2, 0, one)
+  vrr(r_out, r_globals, "0x59", 0, 2, 3)
+  vrr(r_out, r_globals, "0x59", 0, 0, 1)
+  yld(r_out, r_globals, 1, p0)
+  vrm(r_out, r_globals, "0xC2", 2, 1, clo)
+  base::e1(r_out, r_globals, 1)
+  vrr(r_out, r_globals, "0x55", 0, 2, 0)
+  yld(r_out, r_globals, 2, chi)
+  vrr(r_out, r_globals, "0xC2", 2, 2, 1)
+  base::e1(r_out, r_globals, 1)
+  vrr(r_out, r_globals, "0x55", 0, 2, 0)
+  vrm(r_out, r_globals, "0x54", 2, 2, expm)
+  vrr(r_out, r_globals, "0x56", 0, 0, 2)
+  vrr(r_out, r_globals, "0xC2", 2, 1, 1)
+  base::e1(r_out, r_globals, 3)
+  vrr(r_out, r_globals, "0x55", 0, 2, 0)
+  vrm(r_out, r_globals, "0x54", 2, 2, qnan)
+  vrr(r_out, r_globals, "0x56", 0, 0, 2)
+  yld(r_out, r_globals, 2, sy2)
+  yld(r_out, r_globals, 3, sy3)
+  return 0
+}
+
+# x87ln(s, d) / x87exp(s, d): scalar ln / exp of [rbp+s] into [rbp+d] with the x87 unit
+fn x87ln(r_out: arena u8, r_globals: arena i64, s: i64, d: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xD9EDDD85", 4)
+  base::e4(r_out, r_globals, s)
+  base::eh(r_out, r_globals, "0xD9F1DD9D", 4)
+  base::e4(r_out, r_globals, d)
+  return 0
+}
+
+fn x87exp(r_out: arena u8, r_globals: arena i64, p0: i64, p1: i64) -> i64 {
+  base::eh(r_out, r_globals, "0xDD85", 2)
+  base::e4(r_out, r_globals, p0)
+  base::eh(r_out, r_globals, "0xD9EADEC9", 4)
+  base::eh(r_out, r_globals, "0xD9C0D9FC", 4)
+  base::eh(r_out, r_globals, "0xDCE9D9C9", 4)
+  base::eh(r_out, r_globals, "0xD9F0D9E8", 4)
+  base::eh(r_out, r_globals, "0xDEC1D9FDDDD9", 6)
+  base::eh(r_out, r_globals, "0xDD9D", 2)
+  base::e4(r_out, r_globals, p1)
+  return 0
+}
+
+# c_is(): 1 when the program is a columnar program
+fn c_is(r_image: arena u8, r_globals: arena i64) -> i64 {
+  var r
+  var i
+  r = 1
+  if 0 < r_globals[defs::G_CDLEN] {
+    r = 0
+  }
+  let nn = r_globals[defs::G_NN]
+  i = 0
+  loop {
+    break if i == nn
+    let op = base::nop(r_image, r_globals, i)
+    let lo = op <u "0x05"
+    let a = lo && (!(op == 0))
+    let g1 = "0x0F" < op
+    let b = g1 && (op < "0x28")
+    let c = op == "0x30"
+    let d = op == "0x40"
+    let ab = a || b
+    let ok = ab || (c || d)
+    let u8 = base::nelem(r_image, r_globals, i) == 5
+    if (!ok) || u8 {
+      r = 0
+    }
+    i = i + 1
+  }
+  let np = r_globals[defs::G_NP]
+  i = 0
+  loop {
+    break if i == np
+    let rule = base::pf(r_image, r_globals, i, 0)
+    let p1 = 4 < rule
+    if p1 && (rule < 15) {
+      r = 0
+    }
+    i = i + 1
+  }
+  return r
+}
+
+# c_live(): mark the nodes the output depends on
+fn c_live(r_image: arena u8, r_globals: arena i64, r_9: arena i64) -> i64 {
+  var i
+  c_mark(r_globals, r_9, r_globals[defs::G_OUT], 0)
+  i = r_globals[defs::G_NN] - 1
+  loop {
+    break if i < 0
+    if c_get(r_globals, r_9, i, 0) == 1 {
+      let op = base::nop(r_image, r_globals, i)
+      let a = base::na(r_image, r_globals, i)
+      let b = base::nb(r_image, r_globals, i)
+      # unary: ArenaSlice, Abs .. Exp, Reduce*, RingEnqueue, AssertContract
+      let u1 = op == "0x03"
+      let u2a = "0x19" < op
+      let u2 = u2a && (op < "0x20")
+      let u3 = op == "0x21"
+      let u4 = op == "0x22"
+      let u5 = op == "0x24"
+      let u6 = op == "0x30"
+      let u7 = op == "0x40"
+      let ua = u1 || u2
+      let ub = u3 || u4
+      let uc = u5 || u6
+      let ud = ua || ub
+      let un = ud || (uc || u7)
+      # binary: Add .. Max, Cmp*, Mask*, SelectZero, FilterCompact, Gather
+      let b1a = "0x0F" < op
+      let bi1 = b1a && (op < "0x1A")
+      let bi2 = op == "0x20"
+      let bi3 = op == "0x23"
+      let bi4 = op == "0x25"
+      let bi5 = op == "0x26"
+      let bx = bi1 || bi2
+      let bin = (bx || (bi3 || bi4)) || bi5
+      let ism = op == "0x04"
+      let isf = op == "0x27"
+      let usea = un || bin
+      let useb = bin || ism
+      if usea {
+        c_mark(r_globals, r_9, a, 0)
+      }
+      if useb {
+        c_mark(r_globals, r_9, b, 0)
+      }
+      if isf {
+        c_mark(r_globals, r_9, a, 0)
+        let fb = b & "0xFFFF"
+        let fc = b >> 16
+        c_mark(r_globals, r_9, fb, 0)
+        c_mark(r_globals, r_9, fc, 0)
+      }
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# c_sc(p): phase `p` is a scalar phase (const, reduce or post-reduce)
+fn c_sc(p: i64) -> i64 effects(none) {
+  var r = 0
+  let a = p == 1
+  let b = p == 3
+  let c = p == 4
+  if (a || b) || c {
+    r = 1
+  }
+  return r
+}
+
+# c_cc(p): phase `p` is column or const
+fn c_cc(p: i64) -> i64 effects(none) {
+  var r = 0
+  let a = p == 1
+  if a || (p == 2) {
+    r = 1
+  }
+  return r
+}
+
+# c_len2(a, b): column length of an elementwise node over `a` and `b`
+fn c_len2(r_globals: arena i64, r_9: arena i64, a: i64, b: i64) -> i64 {
+  var r = c_get(r_globals, r_9, a, 4)
+  if r == 0 {
+    r = c_get(r_globals, r_9, b, 4)
+  }
+  return r
+}
+
+# c_phase(): phases, column lengths, reductions, filter and gather (shape errors 30..49)
+fn c_phase(r_image: arena u8, r_globals: arena i64, r_err: arena u8, r_9: arena i64) -> i64 {
+  var i_v = 0
+  var ph_v = 1
+  var nred_v = 2
+  var t_v = 3
+  var sl_v = 4
+  var fl_v = 5
+  let nn = r_globals[defs::G_NN]
+  nred_v = 0
+  r_globals[defs::G_FILT] = -1
+  r_globals[defs::G_GATH] = 0
+  let out = r_globals[defs::G_OUT]
+  let oel = base::nelem(r_image, r_globals, out)
+  let of = (oel == 1)
+  let nof = !of
+  if nof {
+    base::bad_shape(r_globals, r_err, 30)
+  }
+  i_v = 0
+    loop {
+      let done = (i_v == nn)
+      if done { break }
+      let lv = c_get(r_globals, r_9, i_v, 0)
+      let is = (lv == 1)
+      if is {
+        let op = base::nop(r_image, r_globals, i_v)
+        let a = base::na(r_image, r_globals, i_v)
+        let b = base::nb(r_image, r_globals, i_v)
+        let pa = c_ph(r_globals, r_9, a)
+        let pb = c_ph(r_globals, r_9, b)
+        let pa_col = (pa == 2)
+        let pb_col = (pb == 2)
+        let pa_cc = c_cc(pa)
+        let pb_cc = c_cc(pb)
+        let pa_sc = c_sc(pa)
+        let pb_sc = c_sc(pb)
+        ph_v = 0
+        let is_cf = (op == 0x02)
+        if is_cf {
+          ph_v = 1
+        }
+        let is_ai = (op == 0x01)
+        if is_ai {
+          let an = c_alen(r_image, a)
+          let a1 = (a + 1)
+          ph_v = c_col(r_9, i_v, a1, 0, an)
+        }
+        let is_sl = (op == 0x03)
+        if is_sl {
+          let npc = !pa_col
+          if npc {
+            base::bad_shape(r_globals, r_err, 31)
+          }
+          let sorg = c_get(r_globals, r_9, a, 2)
+          let noorg = (sorg == 0)
+          if noorg {
+            base::bad_shape(r_globals, r_err, 32)
+          }
+          let pi = base::nproof(r_image, r_globals, i_v)
+          t_v = (pi - 1)
+          let tneg = (t_v < 0)
+          if tneg {
+            t_v = 0
+          }
+          let np = r_globals[defs::G_NP]
+          let pin = (t_v < np)
+          let pmiss = !pin
+          if pmiss {
+            base::bad_shape(r_globals, r_err, 33)
+          }
+          let plo = base::pf(r_image, r_globals, t_v, 2)
+          let phi = base::pf(r_image, r_globals, t_v, 3)
+          sl_v = (phi - plo)
+          let slneg = (sl_v < 0)
+          if slneg {
+            sl_v = 0
+          }
+          let soff = c_get(r_globals, r_9, a, 3)
+          let noff = (soff + plo)
+          ph_v = c_col(r_9, i_v, sorg, noff, sl_v)
+        }
+        let is_mu = (op == 0x04)
+        if is_mu {
+          let nbc = (pb_cc == 0)
+          if nbc {
+            base::bad_shape(r_globals, r_err, 34)
+          }
+          let mn = c_alen(r_image, a)
+          ph_v = c_col(r_9, i_v, 0, 0, mn)
+        }
+        let is_fc = (op == 0x20)
+        if is_fc {
+          let both = (pa_col && pb_col)
+          let nboth = !both
+          if nboth {
+            base::bad_shape(r_globals, r_err, 35)
+          }
+          let fl = r_globals[defs::G_FILT]
+          let has = (-1 < fl)
+          if has {
+            base::bad_shape(r_globals, r_err, 36)
+          }
+          r_globals[defs::G_FILT] = a
+          let fln = c_get(r_globals, r_9, b, 4)
+          ph_v = c_col(r_9, i_v, 0, 0, fln)
+        }
+        let is_ga = (op == 0x23)
+        if is_ga {
+          let gboth = (pa_col && pb_col)
+          let ngboth = !gboth
+          if ngboth {
+            base::bad_shape(r_globals, r_err, 37)
+          }
+          let gorg = c_get(r_globals, r_9, a, 2)
+          let gno = (gorg == 0)
+          if gno {
+            base::bad_shape(r_globals, r_err, 38)
+          }
+          let gln = c_get(r_globals, r_9, b, 4)
+          r_globals[defs::G_GATH] = 1
+          ph_v = c_col(r_9, i_v, 0, 0, gln)
+        }
+        let r1 = (op == 0x21)
+        let r2 = (op == 0x22)
+        let r3 = (op == 0x24)
+        let r12 = (r1 || r2)
+        let is_red = (r12 || r3)
+        if is_red {
+          let rnc = !pa_col
+          if rnc {
+            base::bad_shape(r_globals, r_err, 39)
+          }
+          c_set(r_9, i_v, 6, nred_v)
+          nred_v = (nred_v + 1)
+          ph_v = 3
+        }
+        let u1 = (0x19 < op)
+        let u2 = (op < 0x20)
+        let is_un = (u1 && u2)
+        if is_un {
+          if pa_col {
+            let ul = c_get(r_globals, r_9, a, 4)
+            ph_v = c_col(r_9, i_v, 0, 0, ul)
+          } else {
+            let usc = (pa_sc == 1)
+            if usc {
+              ph_v = 4
+            } else {
+              base::bad_shape(r_globals, r_err, 40)
+            }
+          }
+        }
+        let b1 = (0x0F < op)
+        let b2 = (op < 0x14)
+        let b12 = (b1 && b2)
+        let b3 = (op == 0x16)
+        let b4 = (op == 0x17)
+        let b34 = (b3 || b4)
+        let is_bin = (b12 || b34)
+        if is_bin {
+          let anyc = (pa_col || pb_col)
+          if anyc {
+            let acc = (pa_cc == 1)
+            let bcc = (pb_cc == 1)
+            let okc = (acc && bcc)
+            let nokc = !okc
+            if nokc {
+              base::bad_shape(r_globals, r_err, 41)
+            }
+            let bl = c_len2(r_globals, r_9, a, b)
+            ph_v = c_col(r_9, i_v, 0, 0, bl)
+          } else {
+            let asc = (pa_sc == 1)
+            let bsc = (pb_sc == 1)
+            let oks = (asc && bsc)
+            let noks = !oks
+            if noks {
+              base::bad_shape(r_globals, r_err, 42)
+            }
+            ph_v = 4
+          }
+        }
+        let is_fma = (op == 0x27)
+        if is_fma {
+          let fb = (b & 0xFFFF)
+          let fc = (b >> 16)
+          let fpb = c_ph(r_globals, r_9, fb)
+          let fpc = c_ph(r_globals, r_9, fc)
+          let fbc = (fpb == 2)
+          let fcc = (fpc == 2)
+          let f1 = (pa_col || fbc)
+          let fany = (f1 || fcc)
+          if fany {
+            let fa_ok = (pa_cc == 1)
+            let fbcc = c_cc(fpb)
+            let fccc = c_cc(fpc)
+            let fb_ok = (fbcc == 1)
+            let fc_ok = (fccc == 1)
+            let fab = (fa_ok && fb_ok)
+            let fok = (fab && fc_ok)
+            let nfok = !fok
+            if nfok {
+              base::bad_shape(r_globals, r_err, 43)
+            }
+            fl_v = c_get(r_globals, r_9, a, 4)
+            let fz = (fl_v == 0)
+            if fz {
+              fl_v = c_len2(r_globals, r_9, fb, fc)
+            }
+            ph_v = c_col(r_9, i_v, 0, 0, fl_v)
+          } else {
+            let fsa = c_sc(fpb)
+            let fsb = c_sc(fpc)
+            let s1 = (pa_sc == 1)
+            let s2 = (fsa == 1)
+            let s3 = (fsb == 1)
+            let s12 = (s1 && s2)
+            let s123 = (s12 && s3)
+            let ns = !s123
+            if ns {
+              base::bad_shape(r_globals, r_err, 44)
+            }
+            ph_v = 4
+          }
+        }
+        let c1 = (op == 0x14)
+        let c2 = (op == 0x18)
+        let c3 = (op == 0x19)
+        let c4 = (op == 0x25)
+        let c5 = (op == 0x26)
+        let c6 = (op == 0x15)
+        let c12 = (c1 || c2)
+        let c34 = (c3 || c4)
+        let c56 = (c5 || c6)
+        let c14 = (c12 || c34)
+        let is_cmp = (c14 || c56)
+        if is_cmp {
+          let canyc = (pa_col || pb_col)
+          let ncany = !canyc
+          if ncany {
+            base::bad_shape(r_globals, r_err, 45)
+          }
+          let cacc = (pa_cc == 1)
+          let cbcc = (pb_cc == 1)
+          let cok = (cacc && cbcc)
+          let ncok = !cok
+          if ncok {
+            base::bad_shape(r_globals, r_err, 46)
+          }
+          let cl = c_len2(r_globals, r_9, a, b)
+          ph_v = c_col(r_9, i_v, 0, 0, cl)
+        }
+        let e1 = (op == 0x30)
+        let e2 = (op == 0x40)
+        let is_ac = (e1 || e2)
+        if is_ac {
+          let esc = (pa_sc == 1)
+          let nesc = !esc
+          if nesc {
+            base::bad_shape(r_globals, r_err, 47)
+          }
+          ph_v = 4
+        }
+        let unk = (ph_v == 0)
+        if unk {
+          base::bad_shape(r_globals, r_err, 48)
+        }
+        c_set(r_9, i_v, 1, ph_v)
+      }
+      i_v = (i_v + 1)
+      continue
+    }
+  r_globals[defs::G_NRED] = nred_v
+  let nored = (nred_v == 0)
+  if nored {
+    base::bad_shape(r_globals, r_err, 49)
+  }
+  let flt = r_globals[defs::G_FILT]
+  let fset = (-1 < flt)
+  let gth = r_globals[defs::G_GATH]
+  let gset = (gth == 1)
+  let fg = (fset || gset)
+  let multi = (1 < nred_v)
+  let fgm = (fg && multi)
+  if fgm {
+    base::bad_shape(r_globals, r_err, 50)
+  }
+  let oph = c_ph(r_globals, r_9, out)
+  let ook = (2 < oph)
+  let nook = !ook
+  if nook {
+    base::bad_shape(r_globals, r_err, 51)
+  }
+  return 0
+}
+
+# c_eval(): mark the column nodes evaluated in the element loop; loop length (shape error 52)
+fn c_eval(r_image: arena u8, r_globals: arena i64, r_err: arena u8, r_9: arena i64) -> i64 {
+  var i
+  var len
+  let nn = r_globals[defs::G_NN]
+  i = 0
+  loop {
+    break if i == nn
+    if c_ph(r_globals, r_9, i) == 3 {
+      c_mark(r_globals, r_9, base::na(r_image, r_globals, i), 5)
+    }
+    i = i + 1
+  }
+  let flt = r_globals[defs::G_FILT]
+  if (-1) < flt {
+    c_mark(r_globals, r_9, flt, 5)
+  }
+  i = nn - 1
+  loop {
+    break if i < 0
+    if c_get(r_globals, r_9, i, 5) == 1 {
+      let op = base::nop(r_image, r_globals, i)
+      let a = base::na(r_image, r_globals, i)
+      let b = base::nb(r_image, r_globals, i)
+      let gm1 = op == "0x23"
+      let gm = gm1 || (op == "0x04")
+      let u1 = "0x19" < op
+      let un = u1 && (op < "0x20")
+      let b1 = "0x0F" < op
+      let b12 = b1 && (op < "0x1A")
+      let b3 = op == "0x20"
+      let b4 = op == "0x25"
+      let b5 = op == "0x26"
+      let bin = b12 || ((b3 || b4) || b5)
+      let ma = un || bin
+      let mb = bin || gm
+      if ma {
+        c_mark(r_globals, r_9, a, 5)
+      }
+      if mb {
+        c_mark(r_globals, r_9, b, 5)
+      }
+      if op == "0x27" {
+        c_mark(r_globals, r_9, a, 5)
+        let fb = b & "0xFFFF"
+        let fc = b >> 16
+        c_mark(r_globals, r_9, fb, 5)
+        c_mark(r_globals, r_9, fc, 5)
+      }
+    }
+    i = i - 1
+  }
+  len = -1
+  i = 0
+  loop {
+    break if i == nn
+    let lev = c_get(r_globals, r_9, i, 5)
+    let lph = c_ph(r_globals, r_9, i)
+    let le = lev == 1
+    if le && (lph == 2) {
+      let cl = c_get(r_globals, r_9, i, 4)
+      if len < 0 {
+        len = cl
+      } else {
+        if !(len == cl) {
+          base::bad_shape(r_globals, r_err, 52)
+        }
+      }
+    }
+    i = i + 1
+  }
+  if len < 0 {
+    len = 1
+  }
+  r_globals[defs::G_DEND] = len
+  return 0
+}
+
+# c_base(i, r8): rax = start of the column of arena node `i` in the mapped data file
+# (scratch register rdx, or r8 when `r8` is 1)
+fn c_base(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_9: arena i64, i: i64, r8: i64) -> i64 {
+  r8 = c_get(r_globals, r_9, i, 2)
+  if r8 == 0 {
+    r8 = base::na(r_image, r_globals, i) + 1
+  }
+  let ao = c_aoff(r_image, r8 - 1)
+  let off = ao + (c_get(r_globals, r_9, i, 3) << 3)
+  base::eh(r_out, r_globals, "0x4C89E0", 3)
+  if 0 < off {
+    if r8 == 1 {
+      base::eh(r_out, r_globals, "0x49B8", 2)
+      base::e8(r_out, r_globals, off)
+      base::eh(r_out, r_globals, "0x4C01C0", 3)
+    } else {
+      base::eh(r_out, r_globals, "0x48BA", 2)
+      base::e8(r_out, r_globals, off)
+      base::eh(r_out, r_globals, "0x4801D0", 3)
+    }
+  }
+  return 0
+}
+
+# c_bin2(op, da, db, d): movsd xmm0, [da]; op xmm0, [db]; movsd [d], xmm0
+fn c_bin2(r_out: arena u8, r_globals: arena i64, op: i64, da: i64, db: i64, d: i64) -> i64 {
+  sd(r_out, r_globals, "0x10", 0, da)
+  sd(r_out, r_globals, op, 0, db)
+  sd(r_out, r_globals, "0x11", 0, d)
+  return 0
+}
+
+# c_x01(da, db, tail, d): movsd xmm0, [da]; movsd xmm1, [db]; `tail` (4 bytes); movsd [d], xmm0
+fn c_x01(r_out: arena u8, r_globals: arena i64, da: i64, db: i64, tail: i64, d: i64) -> i64 {
+  sd(r_out, r_globals, "0x10", 0, da)
+  sd(r_out, r_globals, "0x10", 1, db)
+  base::eh(r_out, r_globals, tail, 4)
+  sd(r_out, r_globals, "0x11", 0, d)
+  return 0
+}

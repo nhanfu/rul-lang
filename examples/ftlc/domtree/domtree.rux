@@ -1,0 +1,592 @@
+# Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
+# Rux port of the CFG analyses of FTLC src/ir/cfg.cpp: compute_rpo_now, compute_dominators_now,
+# number_dominators and compute_loop_depth_now (with loop_body). A Block* is a block index (-1 for null) and
+# each field of Block is an arena; the 32 bit fields of the C++ are i64 here, because an arena holds i64 or u8.
+# The graphs are made here, the same ones as in cpp/main.cpp. `&&` evaluates both sides, so tests that guard
+# an index are nested.
+cap STDIO|DIVERGE
+
+# Arenas that hold block numbers, positions or counts have a `range`, so the proof knows that a number read from them
+# is inside the arenas it indexes. The C++ code never takes a null block (-1) where a block is needed; the masks give
+# the proof that fact and change no value of a run. `kids` and `stack` of the C++ code are one arena for each field.
+# Function: blocks (from fat), number of blocks
+arena fat: i64 slot 0 len 128 range 0..65536
+arena fnb: i64 slot 1 len 128 range 0..512
+arena blocks: i64 slot 2 len 131072 range 0..65536
+# Block
+arena succ: i64 slot 3 len 131072 range 0..65536
+arena nsucc: i64 slot 4 len 65536 range 0..3
+arena pred_at: i64 slot 5 len 65536 range 0..131072
+arena npred: i64 slot 6 len 65536 range 0..65536
+arena pred: i64 slot 7 len 262144 range 0..65536
+arena id: i64 slot 8 len 65536 range 0..512
+arena rpo: i64 slot 9 len 65536 range -1..512
+arena idom: i64 slot 10 len 65536 range -1..65536
+arena last_kid: i64 slot 11 len 65536 range 0..512
+arena dom_pre: i64 slot 12 len 65536
+arena dom_post: i64 slot 13 len 65536
+arena depth: i64 slot 14 len 65536
+# DomKid: block, next; the scratch vectors; stack: block, position
+arena kid_block: i64 slot 15 len 512 range 0..65536
+arena kid_next: i64 slot 26 len 512 range 0..512
+arena order: i64 slot 16 len 512 range 0..65536
+arena work: i64 slot 17 len 131072 range 0..65536
+arena latches: i64 slot 18 len 512 range 0..65536
+arena body: i64 slot 19 len 512 range 0..65536
+arena st_block: i64 slot 20 len 512 range 0..65536
+arena st_pos: i64 slot 27 len 512 range 0..512
+arena state: u8 slot 21 len 512
+arena mark: u8 slot 22 len 512
+arena walked: i64 slot 23 len 512
+arena gen: i64 slot 24 len 1
+arena outb: u8 slot 25 len 64
+
+const NF = 128
+const ROUNDS = 40
+
+fn remove_pred(b: i64, p: i64) -> i64
+  requires 0 <= b && b < 65536
+{
+  let v = pred_at[b]
+  var k = 0
+  while k < npred[b] invariant 0 <= k {
+    if pred[v + k] == p {
+      var j = k + 1
+      while j < npred[b] invariant 1 <= j {
+        pred[v + j - 1] = pred[v + j]
+        j += 1
+      }
+      npred[b] = (npred[b] - 1) & 65535
+      return 0
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn compute_rpo(f: i64) -> i64
+  requires 0 <= f && f < 128
+{
+  let fb = fat[f]
+  var nb = fnb[f]
+  var i = 0
+  while i < nb invariant 0 <= i && i <= 511 {
+    id[blocks[fb + i]] = i
+    i += 1
+  }
+  gen[0] = (gen[0] + 1) & 255
+  if gen[0] == 0 {
+    i = 0
+    while i < 512 invariant 0 <= i && i <= 512 {
+      state[i] = u8(0)
+      i += 1
+    }
+    gen[0] = 1
+  }
+  let g = u8(gen[0] & 255)
+  var top = 0
+  var out = nb
+  st_block[0] = blocks[fb]
+  st_pos[0] = 0
+  state[0] = g
+  while 0 <= top {
+    let at = top & 511
+    let b = st_block[at]
+    let k = st_pos[at]
+    if k < nsucc[b] {
+      let s = succ[b * 2 + k]
+      st_pos[at] = k + 1
+      let sid = id[s]
+      if state[sid] != g {
+        state[sid] = g
+        top += 1
+        let up = top & 511
+        st_block[up] = s
+        st_pos[up] = 0
+      }
+    } else {
+      out -= 1
+      order[out & 511] = b
+      top -= 1
+    }
+  }
+  if out != 0 {
+    i = 0
+    while i < nb invariant 0 <= i && i <= 511 {
+      let b = blocks[fb + i]
+      if state[id[b]] != g {
+        rpo[b] = -1
+        var k = 0
+        while k < nsucc[b] invariant 0 <= k && k <= 2 {
+          remove_pred(succ[b * 2 + k], b)
+          k += 1
+        }
+      }
+      i += 1
+    }
+  }
+  nb = (nb - out) & 511
+  fnb[f] = nb
+  let n = fnb[f]
+  i = 0
+  while i < n invariant 0 <= i && i <= 511 {
+    let b = order[(out + i) & 511]
+    blocks[fb + i] = b
+    id[b] = i
+    rpo[b] = i
+    i += 1
+  }
+  return 0
+}
+
+fn common_dominator(x: i64, y: i64) -> i64
+  requires 0 <= x && x < 65536 && 0 <= y && y < 65536
+  ensures 0 <= result && result < 65536
+{
+  var a = x
+  var b = y
+  while a != b invariant 0 <= a && a < 65536 && 0 <= b && b < 65536 {
+    while rpo[b] < rpo[a] invariant 0 <= a && a < 65536 {
+      a = idom[a] & 65535
+    }
+    while rpo[a] < rpo[b] invariant 0 <= b && b < 65536 {
+      b = idom[b] & 65535
+    }
+  }
+  return a
+}
+
+fn dominates(a: i64, y: i64) -> i64
+  requires 0 <= y && y < 65536
+{
+  var b = y
+  while b != a invariant 0 <= b && b < 65536 {
+    let up = idom[b]
+    if up == b || up < 0 {
+      return 0
+    }
+    b = up & 65535
+  }
+  return 1
+}
+
+fn compute_dominators(f: i64) -> i64
+  requires 0 <= f && f < 128
+{
+  let fb = fat[f]
+  let nb = fnb[f]
+  var settled = 1
+  var i = 0
+  while i < nb invariant 0 <= i && i <= 511 {
+    let b = blocks[fb + i]
+    idom[b] = -1
+    last_kid[b] = 0
+    if rpo[b] != i {
+      settled = 0
+    }
+    i += 1
+  }
+  idom[blocks[fb]] = blocks[fb]
+  var retreating = 0
+  var have_walked = 0
+  i = 1
+  while i < nb invariant 1 <= i && i <= 511 {
+    let b = blocks[fb + i]
+    var nd = -1
+    var q = pred_at[b]
+    let e = q + npred[b]
+    while q < e invariant 0 <= q && -1 <= nd && nd < 65536 {
+      var p = pred[q]
+      q += 1
+      if idom[p] < 0 {
+        retreating = 1
+        continue
+      }
+      if nd < 0 {
+        nd = p
+        continue
+      }
+      if settled == 1 && 8 < npred[b] {
+        if have_walked == 0 {
+          var j = 0
+          while j < nb invariant 0 <= j && j <= 511 {
+            walked[j] = 0
+            j += 1
+          }
+          have_walked = 1
+        }
+        while rpo[nd & 65535] < rpo[p] invariant 0 <= p && p < 65536 {
+          let at = rpo[p] & 511
+          let was = walked[at]
+          walked[at] = i
+          break if was == i
+          p = idom[p] & 65535
+        }
+        continue if rpo[nd & 65535] < rpo[p]
+      }
+      nd = common_dominator(p & 65535, nd & 65535)
+    }
+    idom[b] = nd
+    i += 1
+  }
+  if retreating == 1 && settled == 1 {
+    i = 1
+    while i < nb && settled == 1 invariant 1 <= i && i <= 511 {
+      let b = blocks[fb + i]
+      var q = pred_at[b]
+      let e = q + npred[b]
+      while q < e invariant 0 <= q {
+        let p = pred[q]
+        if rpo[b] <= rpo[p] {
+          if dominates(b, p) == 0 {
+            settled = 0
+            break
+          }
+        }
+        q += 1
+      }
+      i += 1
+    }
+  }
+  var changed = 1 - settled
+  while changed == 1 {
+    changed = 0
+    i = 1
+    while i < nb invariant 1 <= i && i <= 511 {
+      let b = blocks[fb + i]
+      var nd = -1
+      var q = pred_at[b]
+      let e = q + npred[b]
+      while q < e invariant 0 <= q && -1 <= nd && nd < 65536 {
+        let p = pred[q]
+        q += 1
+        continue if idom[p] < 0
+        if 0 <= nd {
+          nd = common_dominator(p, nd)
+        } else {
+          nd = p
+        }
+      }
+      if nd != idom[b] {
+        idom[b] = nd
+        changed = 1
+      }
+      i += 1
+    }
+  }
+  i = 1
+  while i < nb invariant 1 <= i && i <= 511 {
+    let b = blocks[fb + i]
+    let up = idom[b] & 65535
+    let last = last_kid[up]
+    kid_block[i] = b
+    if last != 0 {
+      kid_next[i] = kid_next[last]
+      kid_next[last] = i
+    } else {
+      kid_next[i] = i
+    }
+    last_kid[up] = i
+    i += 1
+  }
+  return 0
+}
+
+fn number_dominators(f: i64) -> i64
+  requires 0 <= f && f < 128
+{
+  let fb = fat[f]
+  let nb = fnb[f]
+  var i = 0
+  while i < nb invariant 0 <= i && i <= 511 {
+    let b = blocks[fb + i]
+    dom_pre[b] = -1
+    dom_post[b] = -1
+    i += 1
+  }
+  var t = 1
+  var top = 0
+  dom_pre[blocks[fb]] = 0
+  st_block[0] = blocks[fb]
+  st_pos[0] = 0
+  while 0 <= top {
+    let here = top & 511
+    let x = st_block[here]
+    var at = st_pos[here]
+    let last = last_kid[x]
+    if at != last {
+      if at == 0 {
+        at = last
+      }
+      let next_at = kid_next[at & 511]
+      st_pos[here] = next_at
+      let c = kid_block[next_at]
+      dom_pre[c] = t
+      top += 1
+      let up = top & 511
+      st_block[up] = c
+      st_pos[up] = 0
+    } else {
+      dom_post[x] = t
+      top -= 1
+    }
+    t += 1
+  }
+  return 0
+}
+
+fn dom_holds(a: i64, b: i64) -> i64
+  requires 0 <= a && a < 65536 && 0 <= b && b < 65536
+{
+  if dom_pre[a] < 0 {
+    return 0
+  }
+  if dom_pre[b] < dom_pre[a] {
+    return 0
+  }
+  return i64(dom_post[b] <= dom_post[a])
+}
+
+fn loop_body(h: i64, nl: i64) -> i64
+  requires 0 <= h && h < 65536
+{
+  var n = 1
+  var w = 0
+  body[0] = h
+  mark[id[h]] = u8(1)
+  while w < nl invariant 0 <= w {
+    work[w & 131071] = latches[w & 511]
+    w += 1
+  }
+  while w != 0 {
+    w -= 1
+    let x = work[w & 131071]
+    let xid = id[x]
+    continue if mark[xid] != u8(0)
+    mark[xid] = u8(1)
+    body[n & 511] = x
+    n += 1
+    var q = pred_at[x]
+    let e = q + npred[x]
+    while q < e invariant 0 <= q {
+      let p = pred[q]
+      if mark[id[p]] == u8(0) {
+        work[w & 131071] = p
+        w += 1
+      }
+      q += 1
+    }
+  }
+  return n
+}
+
+# whether a predecessor of b comes at or after it in reverse postorder
+fn has_back_edge(b: i64) -> i64
+  requires 0 <= b && b < 65536
+{
+  var q = pred_at[b]
+  let e = q + npred[b]
+  while q < e invariant 0 <= q {
+    if rpo[b] <= rpo[pred[q]] {
+      return 1
+    }
+    q += 1
+  }
+  return 0
+}
+
+# the position of the first such block of the function, or nb
+fn first_with_back_edge(fb: i64, nb: i64) -> i64
+  requires 0 <= fb && fb < 65536 && 0 <= nb && nb < 512
+  ensures 0 <= result && result <= nb
+{
+  var i = 0
+  while i < nb invariant 0 <= i && i <= nb {
+    if has_back_edge(blocks[(fb + i) & 131071]) == 1 {
+      return i
+    }
+    i += 1
+  }
+  return nb
+}
+
+fn compute_loop_depth(f: i64) -> i64
+  requires 0 <= f && f < 128
+{
+  let fb = fat[f]
+  let nb = fnb[f]
+  var i = 0
+  while i < nb invariant 0 <= i && i <= 511 {
+    depth[blocks[fb + i]] = 0
+    i += 1
+  }
+  let first = first_with_back_edge(fb, nb)
+  if first == nb {
+    return 0
+  }
+  number_dominators(f)
+  i = 0
+  while i < nb invariant 0 <= i && i <= 511 {
+    mark[i] = u8(0)
+    i += 1
+  }
+  i = first & 511
+  while i < nb invariant 0 <= i && i <= 511 && 0 <= fb && fb < 65536 && 0 <= nb && nb < 512 {
+    let h = blocks[(fb + i) & 131071]
+    var nl = 0
+    var q = pred_at[h]
+    let e = q + npred[h]
+    while q < e invariant 0 <= q {
+      let p = pred[q]
+      if rpo[h] <= rpo[p] {
+        if dom_holds(h, p) == 1 {
+          latches[nl & 511] = p
+          nl += 1
+        }
+      }
+      q += 1
+    }
+    if nl != 0 {
+      let n = loop_body(h, nl)
+      var j = 0
+      while j < n invariant 0 <= j {
+        let x = body[j & 511]
+        if depth[x] < 32767 {
+          depth[x] += 1
+        }
+        mark[id[x]] = u8(0)
+        j += 1
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+# xorshift64, the same generator as the C++ side.
+fn next(s: i64) -> i64 {
+  var x = s
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  return x
+}
+
+fn add_edge(b: i64, to: i64) -> i64
+  requires 0 <= b && b < 65536 && 0 <= to && to < 65536
+{
+  let n = nsucc[b] & 1
+  succ[b * 2 + n] = to
+  nsucc[b] = n + 1
+  npred[to] = (npred[to] + 1) & 65535
+  return 0
+}
+
+fn make_graphs() -> i64 {
+  var seed = 88172645463325252
+  var at = 0
+  var f = 0
+  while f < NF invariant 0 <= f && f <= 128 && 0 <= at {
+    seed = next(seed)
+    let nb = 16 + ((seed >> 8) & 255) + ((seed >> 20) & 127)
+    let first = at & 65535
+    let last = first + nb - 1
+    fat[f] = first
+    fnb[f] = nb
+    var b = first
+    while b < last invariant 0 <= b {
+      let cur = b & 65535
+      blocks[cur] = cur
+      seed = next(seed)
+      let kind = seed & 31
+      let r = (seed >> 8) & 127
+      var to = -1
+      if kind < 10 {
+        to = b + 2 + (r & 15)
+      }
+      if 10 <= kind && kind < 14 {
+        to = b - (r & 15)
+      }
+      if kind == 14 || kind == 15 {
+        to = last
+      }
+      if kind == 17 {
+        to = b + 2 + (r & 3)
+      }
+      if kind == 18 {
+        to = b - r
+      }
+      if kind != 16 && !(kind == 17 && to <= last) {
+        add_edge(cur, (b + 1) & 65535)
+      }
+      if first <= to && to <= last && to != b + 1 {
+        add_edge(cur, to & 65535)
+      }
+      b += 1
+    }
+    blocks[last & 65535] = last & 65535
+    at = (first + nb) & 131071
+    f += 1
+  }
+  var sum = 0
+  var b = 0
+  while b < at && b < 65536 invariant 0 <= b && b <= 65536 {
+    pred_at[b] = sum & 131071
+    sum += npred[b]
+    npred[b] = 0
+    b += 1
+  }
+  b = 0
+  while b < at && b < 65536 invariant 0 <= b && b <= 65536 {
+    var k = 0
+    while k < nsucc[b] invariant 0 <= k && k <= 2 {
+      let s = succ[b * 2 + k]
+      pred[pred_at[s] + npred[s]] = b
+      npred[s] = (npred[s] + 1) & 65535
+      k += 1
+    }
+    b += 1
+  }
+  return 0
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[19 - i] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let w = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+entry fn main() -> i64 {
+  make_graphs()
+  var h = 0
+  var r = 0
+  while r < ROUNDS invariant 0 <= r {
+    var f = 0
+    while f < NF invariant 0 <= f && f <= 128 {
+      compute_rpo(f)
+      compute_dominators(f)
+      compute_loop_depth(f)
+      let fb = fat[f]
+      let nb = fnb[f]
+      var i = 0
+      while i < nb invariant 0 <= i && i <= 511 {
+        let b = blocks[fb + i]
+        h = (h ^ (b + rpo[idom[b] & 65535] * 65536 + depth[b] * 4294967296)) * 1099511628211
+        i += 1
+      }
+      f += 1
+    }
+    r += 1
+  }
+  print_u(h)
+  sys_exit(0)
+  return 0
+}

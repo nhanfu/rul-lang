@@ -1,0 +1,884 @@
+# rux/softf64.rux: IEEE 754 binary64 arithmetic in integers, on the bits of an f64 held in an i64 (round to nearest,
+# ties to even). Taken out of rux/tier0/tier0.rux and rux/tier2/tier2.rux, which held the same code (master plan,
+# section 2.4: the independent pieces of the long files become modules). Not proved: it is built as the interpreters
+# are, without the proof kernel; a module in stdlib/ must be proved (rux/check_modules.sh), so it is not there.
+
+use zig.bits
+
+# fbitlen(x): index of the highest set bit of x (x > 0, unsigned; bit 63 gives 63, never shifts by 64)
+fn fbitlen(x: i64) -> i64 {
+  return bits::length(x | 1) - 1
+}
+
+# fshr(x, s): x >> s (logical) with the lost bits OR-ed into bit 0 as a sticky bit; s in 0..
+fn fshr(x: i64, s: i64) -> i64 {
+  var res = 0
+  let big = 62 < s
+  if !big {
+    let r = x >> s
+    res = r | i64(!((x - (r << s)) == 0))
+  }
+  if big {
+    res = i64(!(x == 0))
+  }
+  return res
+}
+
+# pack(sign, R, E): round R * 2^(E-1078) to binary64 (R > 0), sign in {0, 1}
+fn fpack(p0: i64, p1: i64, p2: i64) -> i64 {
+  var r
+  var e
+  var q
+  var k
+  var res
+  r = p1 + 0
+  e = p2 + 0
+  q = 0
+  k = 0
+  res = 0
+  let p = fbitlen(r)
+  if 55 < p {
+    let s = p - 55
+    r = fshr(r, s)
+    e = e + s
+  }
+  if p < 55 {
+    k = 55 - p
+    let t0 = e - 1
+    if t0 < k {
+      k = t0 + 0
+    }
+    if k < 0 {
+      k = 0
+    }
+    r = r << k
+    e = e - k
+  }
+  if e < 1 {
+    r = fshr(r, 1 - e)
+    e = 1
+  }
+  let q0 = r >> 3
+  let rem = r & 7
+  let gt4 = 4 < rem
+  let eq4 = rem == 4
+  let up = gt4 || (eq4 && ((q0 & 1) == 1))
+  q = q0 + 0
+  if up {
+    q = q0 + 1
+  }
+  if q == 9007199254740992 {
+    q = q >> 1
+    e = e + 1
+  }
+  let sg = p0 << 63
+  let infe = 2046 < e
+  if infe {
+    res = 9218868437227405312 | sg
+  }
+  if !infe {
+    let hid = 4503599627370495 < q
+    if hid {
+      let ef = e << 52
+      res = (ef + (q - 4503599627370496)) + sg
+    }
+    if !hid {
+      res = q + sg
+    }
+  }
+  return res
+}
+
+# fadd(a, b): IEEE binary64 a + b (round to nearest even)
+fn fadd(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var x
+  var y
+  var ex
+  var ey
+  var mx
+  var my
+  var sx
+  var sy
+  var rr
+  var dd
+  res = 0
+  done = 0
+  x = 0
+  y = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sx = 0
+  sy = 0
+  rr = 0
+  dd = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let nd2 = done == 0
+  let ax = (am == 9218868437227405312) && nd2
+  let binf = bm == 9218868437227405312
+  if ax {
+    res = a + 0
+    done = 1
+    if binf {
+      if (a ^ b) < 0 {
+        res = -2251799813685248
+      }
+    }
+  }
+  if binf && (done == 0) {
+    res = b + 0
+    done = 1
+  }
+  let nd4 = done == 0
+  let azero = am == 0
+  let bzero = bm == 0
+  if (azero && bzero) && nd4 {
+    let sdiff = (a ^ b) < 0
+    res = 0 + 0
+    if !sdiff {
+      res = a + 0
+    }
+    done = 1
+  }
+  if azero && (done == 0) {
+    res = b + 0
+    done = 1
+  }
+  if bzero && (done == 0) {
+    res = a + 0
+    done = 1
+  }
+  if done == 0 {
+    x = a + 0
+    y = b + 0
+    if am < bm {
+      x = b + 0
+      y = a + 0
+    }
+    sx = x >> 63
+    sy = y >> 63
+    ex = (x >> 52) & 2047
+    ey = (y >> 52) & 2047
+    let mxr = x & 4503599627370495
+    let myr = y & 4503599627370495
+    mx = mxr + 0
+    my = myr + 0
+    let exz = ex == 0
+    if !exz {
+      mx = mx | 4503599627370496
+    }
+    if exz {
+      ex = 1
+    }
+    let eyz = ey == 0
+    if !eyz {
+      my = my | 4503599627370496
+    }
+    if eyz {
+      ey = 1
+    }
+    let ka = mx << 3
+    let kb0 = my << 3
+    dd = ex - ey
+    let kb = fshr(kb0, dd)
+    let same = sx == sy
+    if same {
+      rr = ka + kb
+    }
+    if !same {
+      rr = ka - kb
+    }
+    let rz = rr == 0
+    if rz {
+      res = 0 + 0
+    }
+    if !rz {
+      res = fpack(sx, rr, ex)
+    }
+  }
+  return res
+}
+
+# fsub(a, b): a - b. A NaN b is returned quieted with its own sign, as fadd does.
+fn fsub(a: i64, b: i64) -> i64 {
+  var res = 0
+  let bnan = 9218868437227405312 < (b & 9223372036854775807)
+  if !bnan {
+    res = fadd(a, b ^ (-9223372036854775808))
+  }
+  if bnan {
+    res = fadd(a, b)
+  }
+  return res
+}
+
+# fmul(a, b): IEEE binary64 a * b
+fn fmul(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var ex
+  var ey
+  var mx
+  var my
+  var sg
+  var ah
+  var al
+  var bh
+  var bl
+  var t2
+  var t1
+  var t0
+  var xx
+  var l1
+  var lm
+  res = 0
+  done = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sg = 0
+  ah = 0
+  al = 0
+  bh = 0
+  bl = 0
+  t2 = 0
+  t1 = 0
+  t0 = 0
+  xx = 0
+  l1 = 0
+  lm = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let sxr = a >> 63
+  let sgn = sxr ^ (b >> 63)
+  sg = sgn << 63
+  let nd2 = done == 0
+  let ainf = am == 9218868437227405312
+  let binf = bm == 9218868437227405312
+  let azero = am == 0
+  let bzero = bm == 0
+  let anyinf = ainf || binf
+  if (anyinf && (azero || bzero)) && nd2 {
+    res = -2251799813685248
+    done = 1
+  }
+  if anyinf && (done == 0) {
+    res = 9218868437227405312 | sg
+    done = 1
+  }
+  let nd4 = done == 0
+  if (azero || bzero) && nd4 {
+    res = sg + 0
+    done = 1
+  }
+  if done == 0 {
+    let ea0 = (a >> 52) & 2047
+    let eaz = ea0 == 0
+    ex = ea0 + 0
+    if eaz {
+      ex = 1
+    }
+    let eb0 = (b >> 52) & 2047
+    let ebz = eb0 == 0
+    ey = eb0 + 0
+    if ebz {
+      ey = 1
+    }
+    let ma0 = a & 4503599627370495
+    let mb0 = b & 4503599627370495
+    mx = ma0 | 4503599627370496
+    my = mb0 | 4503599627370496
+    if eaz {
+      mx = ma0 + 0
+    }
+    if ebz {
+      my = mb0 + 0
+    }
+    if eaz {
+      let sha = 52 - fbitlen(mx)
+      mx = mx << sha
+      ex = 1 - sha
+    }
+    if ebz {
+      let shb = 52 - fbitlen(my)
+      my = my << shb
+      ey = 1 - shb
+    }
+    ah = mx >> 26
+    al = mx & 67108863
+    bh = my >> 26
+    bl = my & 67108863
+    t2 = ah * bh
+    let p1_x = ah * bl
+    t1 = p1_x + (al * bh)
+    t0 = al * bl
+    let t1h = t1 >> 23
+    l1 = (t1 & 8388607) << 26
+    let t0h = t0 >> 49
+    let l1b = l1 + (t0 & 562949953421311)
+    let cy = l1b >> 49
+    lm = l1b & 562949953421311
+    xx = (((t2 << 3) + t1h) + t0h) + cy
+    let rr = xx | i64(!(lm == 0))
+    res = fpack(sgn, rr, (ex + ey) - 1023)
+  }
+  return res
+}
+
+# fdiv(a, b): IEEE binary64 a / b
+fn fdiv(a: i64, b: i64) -> i64 {
+  var res
+  var done
+  var ex
+  var ey
+  var mx
+  var my
+  var sg
+  var r
+  var q
+  var i
+  res = 0
+  done = 0
+  ex = 0
+  ey = 0
+  mx = 0
+  my = 0
+  sg = 0
+  r = 0
+  q = 0
+  i = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  if 9218868437227405312 < am {
+    res = a | 2251799813685248
+    done = 1
+  }
+  let nd1 = done == 0
+  if (9218868437227405312 < bm) && nd1 {
+    res = b | 2251799813685248
+    done = 1
+  }
+  let sxr = a >> 63
+  let sgn = sxr ^ (b >> 63)
+  sg = sgn << 63
+  let ainf = am == 9218868437227405312
+  let binf = bm == 9218868437227405312
+  let azero = am == 0
+  let bzero = bm == 0
+  if ainf && (done == 0) {
+    if ainf && binf {
+      res = -2251799813685248
+    }
+    if !binf {
+      res = 9218868437227405312 | sg
+    }
+    done = 1
+  }
+  if binf && (done == 0) {
+    res = sg + 0
+    done = 1
+  }
+  if bzero && (done == 0) {
+    if azero && bzero {
+      res = -2251799813685248
+    }
+    if !azero {
+      res = 9218868437227405312 | sg
+    }
+    done = 1
+  }
+  if azero && (done == 0) {
+    res = sg + 0
+    done = 1
+  }
+  if done == 0 {
+    let ea0 = (a >> 52) & 2047
+    let eaz = ea0 == 0
+    ex = ea0 + 0
+    if eaz {
+      ex = 1
+    }
+    let eb0 = (b >> 52) & 2047
+    let ebz = eb0 == 0
+    ey = eb0 + 0
+    if ebz {
+      ey = 1
+    }
+    let ma0 = a & 4503599627370495
+    let mb0 = b & 4503599627370495
+    mx = ma0 | 4503599627370496
+    my = mb0 | 4503599627370496
+    if eaz {
+      mx = ma0 + 0
+    }
+    if ebz {
+      my = mb0 + 0
+    }
+    if eaz {
+      let sha = 52 - fbitlen(mx)
+      mx = mx << sha
+      ex = 1 - sha
+    }
+    if ebz {
+      let shb = 52 - fbitlen(my)
+      my = my << shb
+      ey = 1 - shb
+    }
+    r = mx + 0
+    q = 0
+    let ge0 = my < r
+    if ge0 || (my == r) {
+      q = 1
+      r = r - my
+    }
+    i = 0
+    loop {
+      break if 55 < i
+      r = r << 1
+      q = q << 1
+      let h0 = my < r
+      if h0 || (my == r) {
+        q = q + 1
+        r = r - my
+      }
+      i = i + 1
+    }
+    let rr = q | i64(!(r == 0))
+    res = fpack(sgn, rr, (ex - ey) + 1022)
+  }
+  return res
+}
+
+# fcmp(a, b, op): op 0: a > b, 1: a < b, 2: a == b (IEEE: false when either is NaN). Result 0 or 1.
+fn fcmp(a: i64, b: i64, op: i64) -> i64 {
+  var res
+  var ka
+  var kb
+  res = 0
+  ka = 0
+  kb = 0
+  let am = a & 9223372036854775807
+  let bm = b & 9223372036854775807
+  let anan = 9218868437227405312 < am
+  if !(anan || (9218868437227405312 < bm)) {
+    ka = am + 0
+    if (a >> 63) == 1 {
+      ka = 0 - am
+    }
+    kb = bm + 0
+    if (b >> 63) == 1 {
+      kb = 0 - bm
+    }
+    let g = kb < ka
+    let l = ka < kb
+    let e = ka == kb
+    if op == 0 {
+      res = i64(g)
+    }
+    if op == 1 {
+      res = i64(l)
+    }
+    if op == 2 {
+      res = i64(e)
+    }
+  }
+  return res
+}
+
+# fmin(a, b) / fmax(a, b) with the Tier 0 rule of src/engine.rs (eval_arith_tier0): min is
+# `if a < b { a } else { b }`, max is `if a > b { a } else { b }`. A NaN operand therefore gives b.
+fn fmin(a: i64, b: i64) -> i64 {
+  var res = b + 0
+  if fcmp(a, b, 1) == 1 {
+    res = a + 0
+  }
+  return res
+}
+
+fn fmax(p0: i64, p1: i64) -> i64 {
+  var res = p1 + 0
+  if fcmp(p0, p1, 0) == 1 {
+    res = p0 + 0
+  }
+  return res
+}
+
+# fround(a, mode): mode 0 floor, 1 ceil (IEEE roundToIntegralTowardNegative / Positive)
+fn fround(a: i64, mode: i64) -> i64 {
+  var res = a + 0
+  let mag = a & 9223372036854775807
+  let ex = (a >> 52) & 2047
+  let sgn = a >> 63
+  let sneg = sgn == 1
+  let isz = mag == 0
+  let isinf = 2046 < ex
+  let big = 1074 < ex
+  if !((isz || isinf) || big) {
+    let small = ex < 1023
+    if small {
+      if mode == 0 {
+        if sneg {
+          res = -4616189618054758400
+        }
+        if !sneg {
+          res = 0
+        }
+      }
+      if mode == 1 {
+        if !sneg {
+          res = 4607182418800017408
+        }
+        if sneg {
+          res = -9223372036854775808
+        }
+      }
+    }
+    if !small {
+      let k = 1075 - ex
+      let sig = (a & 4503599627370495) | 4503599627370496
+      let ik = sig >> k
+      if !((sig & ((1 << k) - 1)) == 0) {
+        let inc1 = (mode == 0) && sneg
+        let inc2 = mode == 1
+        res = fpack(sgn, ik + i64((inc2 && (!sneg)) || inc1), 1078)
+      }
+    }
+  }
+  return res
+}
+
+# fcast(i): i64 -> f64 (round to nearest even, as `as f64`)
+fn fcast(i: i64) -> i64 {
+  var res = 0
+  if !(i == 0) {
+    let neg = i < 0
+    let mag = (0 - i) + 0
+    if neg {
+      res = fpack(1, mag, 1078)
+    }
+    if !neg {
+      res = fpack(0, i, 1078)
+    }
+  }
+  return res
+}
+
+# constants of fln, fexp and fsqrt: the bits of f64 values (the same as in rux/tier2/tier2.rux)
+const F64_NEG746 = -4573598935641227264
+const F64_TWO = 4611686018427387904
+const F64_SQRT2 = 4609047870845172685
+const F64_QUIET = 2251799813685248
+const F64_NEG_INF = -4503599627370496
+const F64_POS_INF = 9218868437227405312
+const F64_DEFAULT_NAN = -2251799813685248
+const F64_ABS = 9223372036854775807
+const F64_ONE = 4607182418800017408
+const F64_NEG_ONE = -4616189618054758400
+const F64_HALF = 4602678819172646912
+const F64_LN2_HI = 4604418534311723008
+const F64_LN2_LO = 4461442080421002358
+const F64_LN2 = 4604418534313441775
+const F64_LOG2E = 4609176140021203710
+const F64_710 = 4649456441864749056
+
+# bitlen of the 128-bit value (hi, lo): 0 for zero, else the index of the top bit plus one
+fn wbl(hi: i64, lo: i64) -> i64 {
+  var r = 0
+  if hi != 0 {
+    r = fbitlen(hi) + 65
+  }
+  if (hi == 0) && (lo != 0) {
+    r = fbitlen(lo) + 1
+  }
+  return r
+}
+
+# 1 if (ah, al) < (bh, bl) as unsigned 128-bit values, else 0
+fn wlt(ah: i64, al: i64, bh: i64, bl: i64) -> i64 {
+  let hl = ltu(ah, bh)
+  let he = ah == bh
+  let ll = ltu(al, bl)
+  let r = (hl == 1) || (he && (ll == 1))
+  return i64(r)
+}
+
+# the significand of a finite nonzero f64 (bits x): x = m * 2^xe(x); m < 2^53
+fn sig(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  var m = fr | 4503599627370496
+  if ex == 0 {
+    m = fr
+  }
+  return m
+}
+
+# the binary exponent e of a finite nonzero f64 (bits x): x = sig(x) * 2^e
+fn xe(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  var e = ex - 1075
+  if ex == 0 {
+    e = 0 - 1074
+  }
+  return e
+}
+
+# the integer value of an integer-valued f64 (bits x) with |x| < 2^52
+fn f2i(x: i64) -> i64 {
+  let ex = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  let mm = fr | 4503599627370496
+  var v = 0
+  if 1022 < ex {
+    let sh = 1075 - ex
+    v = mm >> sh
+  }
+  let sg = x >> 63
+  if sg == 1 {
+    v = 0 - v
+  }
+  return v
+}
+
+# fln(x): natural logarithm (ln 0 = -inf, ln of a negative number is the default NaN, ln +inf = +inf).
+# x = 2^k * u with u in [sqrt(1/2), sqrt(2)); ln u = 2 atanh(s), s = (u-1)/(u+1), with the series
+# sum s^(2n)/(2n+1), n = 0..10 (|s| <= 0.172, the truncation is below 2^-55 relative).
+fn fln(a: i64) -> i64 {
+  var res = 0
+  var done = 0
+  let ax = a & F64_ABS
+  if F64_POS_INF < ax {
+    res = a | F64_QUIET
+    done = 1
+  }
+  if (ax == 0) && (done == 0) {
+    res = F64_NEG_INF
+    done = 1
+  }
+  if ((a >> 63) == 1) && (done == 0) {
+    res = F64_DEFAULT_NAN
+    done = 1
+  }
+  if (ax == F64_POS_INF) && (done == 0) {
+    res = F64_POS_INF
+    done = 1
+  }
+  if done == 0 {
+    let m = sig(a)
+    let e2 = xe(a)
+    let p = fbitlen(m)
+    let sh = 52 - p
+    let m2 = m << sh
+    var k = e2 - sh + 52
+    let fr2 = m2 & 4503599627370495
+    var u = fr2 | F64_ONE
+    if F64_SQRT2 < u {
+      u = u - 4503599627370496
+      k = k + 1
+    }
+    let f = fadd(u, F64_NEG_ONE)
+    let d = fadd(F64_TWO, f)
+    let s = fdiv(f, d)
+    let s2 = fmul(s, s)
+    var P = 4587023449039406616
+    let nt0 = fmul(s2, P)
+    P = fadd(4587745830934523688, nt0)
+    let nt1 = fmul(s2, P)
+    P = fadd(4588638185040256542, nt1)
+    let nt2 = fmul(s2, P)
+    P = fadd(4589468260265693457, nt2)
+    let nt3 = fmul(s2, P)
+    P = fadd(4590207312512236308, nt3)
+    let nt4 = fmul(s2, P)
+    P = fadd(4591215111030249286, nt4)
+    let nt5 = fmul(s2, P)
+    P = fadd(4592670820000712476, nt5)
+    let nt6 = fmul(s2, P)
+    P = fadd(4594314991293244562, nt6)
+    let nt7 = fmul(s2, P)
+    P = fadd(4596373779694328218, nt7)
+    let nt8 = fmul(s2, P)
+    P = fadd(4599676419421066581, nt8)
+    let nt9 = fmul(s2, P)
+    P = fadd(4607182418800017408, nt9)
+    let kf = fcast(k)
+    let nt10 = fmul(F64_TWO, s)
+    let lnu = fmul(nt10, P)
+    let klog = fmul(kf, F64_LN2)
+    res = fadd(klog, lnu)
+  }
+  return res
+}
+
+# fexp(x): exponential. exp(+inf) = +inf, exp(-inf) = +0, exp(x) = +inf above 710 and +0 below -746.
+# k = floor(x / ln 2 + 1/2), r = x - k ln 2 (two-part ln 2), |r| <= 0.35: exp r by its Taylor series
+# (n = 0..13), then the exact power of two through fpack (one rounding, subnormals included).
+fn fexp(x: i64) -> i64 {
+  var res = 0
+  var done = 0
+  let ax = x & F64_ABS
+  if F64_POS_INF < ax {
+    res = x | F64_QUIET
+    done = 1
+  }
+  if (ax == F64_POS_INF) && (done == 0) {
+    if (x >> 63) == 0 {
+      res = F64_POS_INF
+    }
+    done = 1
+  }
+  if (fcmp(x, F64_710, 0) == 1) && (done == 0) {
+    res = F64_POS_INF
+    done = 1
+  }
+  if (fcmp(x, F64_NEG746, 1) == 1) && (done == 0) {
+    res = 0
+    done = 1
+  }
+  if done == 0 {
+    let t0 = fmul(x, F64_LOG2E)
+    let t1 = fadd(t0, F64_HALF)
+    let kf = fround(t1, 0)
+    let k = f2i(kf)
+    let kh = fmul(kf, F64_LN2_HI)
+    let hi = fsub(x, kh)
+    let kl = fmul(kf, F64_LN2_LO)
+    let r = fsub(hi, kl)
+    var P = 4460272573143870729
+    let nt11 = fmul(P, r)
+    P = fadd(4477122120089393304, nt11)
+    let nt12 = fmul(P, r)
+    P = fadd(4493156764026750180, nt12)
+    let nt13 = fmul(P, r)
+    P = fadd(4508805057796939612, nt13)
+    let nt14 = fmul(P, r)
+    P = fadd(4523617214285662004, nt14)
+    let nt15 = fmul(P, r)
+    P = fadd(4537941361671905306, nt15)
+    let nt16 = fmul(P, r)
+    P = fadd(4551452160554016794, nt16)
+    let nt17 = fmul(P, r)
+    P = fadd(4564047942368979991, nt17)
+    let nt18 = fmul(P, r)
+    P = fadd(4575957461383581969, nt18)
+    let nt19 = fmul(P, r)
+    P = fadd(4586165620538955093, nt19)
+    let nt20 = fmul(P, r)
+    P = fadd(4595172819793696085, nt20)
+    let nt21 = fmul(P, r)
+    P = fadd(4602678819172646912, nt21)
+    let nt22 = fmul(P, r)
+    P = fadd(4607182418800017408, nt22)
+    let nt23 = fmul(P, r)
+    P = fadd(4607182418800017408, nt23)
+    let ym = sig(P)
+    let ey = xe(P)
+    let ee = ey + k + 1078
+    res = fpack(0, ym, ee)
+  }
+  return res
+}
+
+# fsqrt(x): the square root of the f64 bits x, correctly rounded (IEEE sqrt, as the Rust oracle).
+# NaN: returned quieted; sqrt(+-0) = +-0; sqrt(+inf) = +inf; a negative non-zero operand gives the
+# default NaN. Otherwise the significand m (53 or 54 bits, after normalizing a subnormal and making
+# the exponent ep even) gives R = floor(sqrt(m * 2^58)) by the digit-by-digit method: 56 pairs of
+# bits of m * 2^58 from the top, rem the remainder. R is in [2^55, 2^56), so the result is normal,
+# and the sticky bit s = (rem != 0) goes below the rounding position of R * 2: pack(0, 2R + s,
+# (ep - 58) / 2 + 1077) rounds it with ties to even, exactly.
+fn fsqrt(x: i64) -> i64 {
+  let mag = x & 9223372036854775807
+  let neg = (x >> 63) == 1
+  let isz = mag == 0
+  let isnan = F64_POS_INF < mag
+  let isinf = mag == F64_POS_INF
+  let ee = (x >> 52) & 2047
+  let fr = x & 4503599627370495
+  let frh = fr | 4503599627370496
+  let issub = ee == 0
+  var m = fr
+  var ep = ee - 1075
+  if !issub {
+    m = frh
+  }
+  if issub {
+    ep = ee - 1074
+  }
+  loop {
+    break if !((m < 4503599627370496) && (!isz))
+    m = m << 1
+    ep = ep - 1
+  }
+  if (ep & 1) == 1 {
+    m = m << 1
+    ep = ep - 1
+  }
+  var rt = 0
+  var rm = 0
+  var j = 55
+  loop {
+    break if j < 0
+    var p = 0
+    if 28 < j {
+      let jsh = (j << 1) - 58
+      p = (m >> jsh) & 3
+    }
+    let rmp = (rm << 2) + p
+    let trl = (rt << 2) + 1
+    let rge = !(rmp < trl)
+    rm = rmp
+    rt = rt << 1
+    if rge {
+      rm = rmp - trl
+      rt = rt + 1
+    }
+    j = j - 1
+  }
+  let stki = i64(rm != 0)
+  let r2 = (rt << 1) | stki
+  let g = ep - 58
+  let gh = g >>s 1
+  let e2 = gh + 1077
+  var res = fpack(0, r2, e2)
+  if isz {
+    res = x
+  }
+  if isinf {
+    res = x
+  }
+  if isnan {
+    res = x | 2251799813685248
+  }
+  if neg && (!isz) && (!isnan) {
+    res = F64_DEFAULT_NAN
+  }
+  return res
+}
+
+# ltu(a, b): unsigned a < b (the sign bit flipped, then a signed compare)
+fn ltu(a: i64, b: i64) -> i64 {
+  return i64((a ^ (-9223372036854775808)) < (b ^ (-9223372036854775808)))
+}

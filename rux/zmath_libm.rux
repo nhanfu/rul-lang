@@ -1,0 +1,232 @@
+# rux/zmath_libm.rux: the functions that Zig 0.14 takes from the platform's libm (the builtins @exp, @log, ...),
+# written in Rux on the bits of binary64 values (as rux/zmath.rux). Zig's own source for them is not in lib/std/math,
+# so each one is the fdlibm algorithm (the same family as Zig's expm1, log1p, ...): its results are within a few ulp of
+# glibc's, not the same bits. The tests (rux/tests/rux/zmath_libm.rux) check the ulp distance to the value of @exp
+# or @log that Zig gives on the same machine.
+#
+# Not proved: built like softf64, without the proof kernel; it is not in stdlib/.
+
+use rux.softf64
+use rux.zmath
+
+# the least significant bit distance of two binary64 values of the same sign (a large number if signs differ)
+fn ulp_distance(a: i64, b: i64) -> i64 {
+  var d = a - b
+  if d < 0 {
+    d = 0 - d
+  }
+  return d
+}
+
+# exp(x) for binary64: compiler_rt's exp (lib/compiler_rt/exp.zig), which is the exp that Zig's @exp calls
+fn exp(x_: i64) -> i64 {
+  var x = x_
+  let sgn = (x_ >> 63) & 1
+  let hx = (x_ >> 32) & 0x7FFFFFFF
+  if zmath::is_nan(x_) == 1 {
+    return x_
+  }
+  if 0x4086232B <= hx {
+    if 0x7FF00000 < hx {
+      return x_
+    }
+    if softf64::fcmp(x_, 0x40862E42FEFA39EF, 0) == 1 {
+      return 0x7FF0000000000000
+    }
+    if softf64::fcmp(x_, 0xC086232BDD7ABCD2, 1) == 1 {
+      if softf64::fcmp(x_, 0xC0874910D52D3051, 1) == 1 {
+        return 0
+      }
+    }
+  }
+  var k = 0
+  var hi = 0
+  var lo = 0
+  if 0x3FD62E42 < hx {
+    if 0x3FF0A2B2 < hx {
+      var half = 0x3FE0000000000000
+      if sgn != 0 {
+        half = 0xBFE0000000000000
+      }
+      k = softf64::f2i(ftrunc_bits(softf64::fadd(softf64::fmul(0x3FF71547652B82FE, x), half)))
+    } else {
+      k = 1 - sgn - sgn
+    }
+    let dk = softf64::fcast(k)
+    hi = softf64::fsub(x, softf64::fmul(dk, 0x3FE62E42FEE00000))
+    lo = softf64::fmul(dk, 0x3DEA39EF35793C76)
+    x = softf64::fsub(hi, lo)
+  } else {
+    if 0x3E300000 < hx {
+      k = 0
+      hi = x
+      lo = 0
+    } else {
+      return softf64::fadd(0x3FF0000000000000, x)
+    }
+  }
+  let xx = softf64::fmul(x, x)
+  let poly = softf64::fadd(0x3FC555555555553E, softf64::fmul(xx, softf64::fadd(0xBF66C16C16BEBD93, softf64::fmul(xx, softf64::fadd(0x3F11566AAF25DE2C, softf64::fmul(xx, softf64::fadd(0xBEBBBD41C5D26BF1, softf64::fmul(xx, 0x3E66376972BEA4D0))))))))
+  let c = softf64::fsub(x, softf64::fmul(xx, poly))
+  let y = softf64::fadd(0x3FF0000000000000, softf64::fadd(softf64::fsub(softf64::fdiv(softf64::fmul(x, c), softf64::fsub(0x4000000000000000, c)), lo), hi))
+  if k == 0 {
+    return y
+  }
+  return zmath::ldexp(y, k)
+}
+
+# log family (compiler_rt log.zig, log2.zig, log10.zig). The argument reduction takes its k and its x from the
+# bits of the argument alone: as in compiler_rt, a subnormal argument is scaled into x, but the high word is read from
+# the unscaled bits.
+
+# 1 when log(x) is decided by the special cases (zero, negative, infinite, NaN, one), else 0. A subnormal
+# argument is not special: it is scaled.
+fn log_special(ix: i64) -> i64 {
+  let hx = (ix >> 32) & 0xFFFFFFFF
+  if (ix << 1) == 0 {
+    return 1
+  }
+  if (hx >> 31) != 0 {
+    return 1
+  }
+  if 0x7FF00000 <= hx {
+    return 1
+  }
+  if hx == 0x3FF00000 && (ix << 32) == 0 {
+    return 1
+  }
+  return 0
+}
+
+# the result of log_special(ix)
+fn log_special_value(ix: i64) -> i64 {
+  let hx = (ix >> 32) & 0xFFFFFFFF
+  if (ix << 1) == 0 {
+    return 0xFFF0000000000000
+  }
+  if (hx >> 31) != 0 {
+    return zmath::nan_bits()
+  }
+  if 0x7FF00000 <= hx {
+    return ix
+  }
+  return 0
+}
+
+# the high word of the argument reduction. For a subnormal argument compiler_rt's log reads it from the unscaled
+# bits (scaled = 0); log2 and log10 read it from the scaled argument x * 2^54 (scaled = 1).
+fn log_hx(ix: i64, scaled: i64) -> i64 {
+  let hx = (ix >> 32) & 0xFFFFFFFF
+  if hx < 0x00100000 || (hx >> 31) != 0 {
+    if scaled == 1 {
+      return (softf64::fmul(ix, 0x4350000000000000) >> 32) & 0xFFFFFFFF
+    }
+    return hx
+  }
+  return hx
+}
+
+# 1 when the argument is subnormal (the reduction scales it), else 0
+fn log_subnormal(ix: i64) -> i64 {
+  let hx = (ix >> 32) & 0xFFFFFFFF
+  if hx < 0x00100000 || (hx >> 31) != 0 {
+    return 1
+  }
+  return 0
+}
+
+# k of the argument reduction
+fn log_k(ix: i64, scaled: i64) -> i64 {
+  var k = 0
+  if log_subnormal(ix) == 1 {
+    k = -54
+  }
+  let hx = (log_hx(ix, scaled) + 0x3FF00000 - 0x3FE6A09E) & 0xFFFFFFFF
+  k = k + (hx >> 20) - 0x3FF
+  return k
+}
+
+# the reduced x of the argument: x in [sqrt(2) / 2, sqrt(2)]
+fn log_x(ix: i64, scaled: i64) -> i64 {
+  let hx = (log_hx(ix, scaled) + 0x3FF00000 - 0x3FE6A09E) & 0xFFFFFFFF
+  let hm = (hx & 0x000FFFFF) + 0x3FE6A09E
+  return (hm << 32) | (ix & 0xFFFFFFFF)
+}
+
+# the polynomial part of log: R, and f, s, hfsq of the reduced x
+fn log_r(f: i64) -> i64 {
+  let hfsq = softf64::fmul(softf64::fmul(0x3FE0000000000000, f), f)
+  let s = softf64::fdiv(f, softf64::fadd(0x4000000000000000, f))
+  let z = softf64::fmul(s, s)
+  let w = softf64::fmul(z, z)
+  let t1 = softf64::fmul(w, softf64::fadd(0x3FD999999997FA04, softf64::fmul(w, softf64::fadd(0x3FCC71C51D8E78AF, softf64::fmul(w, 0x3FC39A09D078C69F)))))
+  let t2 = softf64::fmul(z, softf64::fadd(0x3FE5555555555593, softf64::fmul(w, softf64::fadd(0x3FD2492494229359, softf64::fmul(w, softf64::fadd(0x3FC7466496CB03DE, softf64::fmul(w, 0x3FC2F112DF3E5244)))))))
+  return softf64::fadd(t2, t1)
+}
+
+# log(x) for binary64 (compiler_rt log)
+fn log(x_: i64) -> i64 {
+  if log_special(x_) == 1 {
+    return log_special_value(x_)
+  }
+  let f = softf64::fsub(log_x(x_, 0), 0x3FF0000000000000)
+  let hfsq = softf64::fmul(softf64::fmul(0x3FE0000000000000, f), f)
+  let s = softf64::fdiv(f, softf64::fadd(0x4000000000000000, f))
+  let rr = log_r(f)
+  let dk = softf64::fcast(log_k(x_, 0))
+  let a = softf64::fmul(s, softf64::fadd(hfsq, rr))
+  let b = softf64::fadd(a, softf64::fmul(dk, 0x3DEA39EF35793C76))
+  let c = softf64::fadd(softf64::fsub(b, hfsq), f)
+  return softf64::fadd(c, softf64::fmul(dk, 0x3FE62E42FEE00000))
+}
+
+# log2(x) for binary64 (compiler_rt log2)
+fn log2(x_: i64) -> i64 {
+  if log_special(x_) == 1 {
+    return log_special_value(x_)
+  }
+  let f = softf64::fsub(log_x(x_, 1), 0x3FF0000000000000)
+  let hfsq = softf64::fmul(softf64::fmul(0x3FE0000000000000, f), f)
+  let s = softf64::fdiv(f, softf64::fadd(0x4000000000000000, f))
+  let rr = log_r(f)
+  var hi = softf64::fsub(f, hfsq)
+  hi = hi & 0xFFFFFFFF00000000
+  let lo = softf64::fadd(softf64::fsub(softf64::fsub(f, hi), hfsq), softf64::fmul(s, softf64::fadd(hfsq, rr)))
+  var val_hi = softf64::fmul(hi, 0x3FF7154765200000)
+  var val_lo = softf64::fadd(softf64::fmul(softf64::fadd(lo, hi), 0x3DE705FC2EEFA200), softf64::fmul(lo, 0x3FF7154765200000))
+  let y = softf64::fcast(log_k(x_, 1))
+  let ww = softf64::fadd(y, val_hi)
+  val_lo = softf64::fadd(val_lo, softf64::fadd(softf64::fsub(y, ww), val_hi))
+  val_hi = ww
+  return softf64::fadd(val_lo, val_hi)
+}
+
+# log10(x) for binary64 (compiler_rt log10)
+fn log10(x_: i64) -> i64 {
+  if log_special(x_) == 1 {
+    return log_special_value(x_)
+  }
+  let f = softf64::fsub(log_x(x_, 1), 0x3FF0000000000000)
+  let hfsq = softf64::fmul(softf64::fmul(0x3FE0000000000000, f), f)
+  let s = softf64::fdiv(f, softf64::fadd(0x4000000000000000, f))
+  let rr = log_r(f)
+  var hi = softf64::fsub(f, hfsq)
+  hi = hi & 0xFFFFFFFF00000000
+  let lo = softf64::fadd(softf64::fsub(softf64::fsub(f, hi), hfsq), softf64::fmul(s, softf64::fadd(hfsq, rr)))
+  var val_hi = softf64::fmul(hi, 0x3FDBCB7B15200000)
+  let dk = softf64::fcast(log_k(x_, 1))
+  let y = softf64::fmul(dk, 0x3FD34413509F6000)
+  var val_lo = softf64::fadd(softf64::fadd(softf64::fmul(dk, 0x3D59FEF311F12B36), softf64::fmul(softf64::fadd(lo, hi), 0x3DBB9438CA9AADD5)), softf64::fmul(lo, 0x3FDBCB7B15200000))
+  let ww = softf64::fadd(y, val_hi)
+  val_lo = softf64::fadd(val_lo, softf64::fadd(softf64::fsub(y, ww), val_hi))
+  val_hi = ww
+  return softf64::fadd(val_lo, val_hi)
+}
+
+# trunc(x) on bits (the integer part toward zero)
+fn ftrunc_bits(x: i64) -> i64 {
+  if zmath::signbit(x) == 1 {
+    return softf64::fround(x, 1)
+  }
+  return softf64::fround(x, 0)
+}

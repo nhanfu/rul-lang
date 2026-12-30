@@ -1,0 +1,435 @@
+# rux/tier2/t2/whole.rux: the whole-column route of tier2.rux (the Tier 1 stencil): liveness, each node over its
+# whole column, and the intermediate bytes it counts.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rux.softf64
+use rul.opcode
+use t2.base
+use t2.tiles
+
+# wmerge(la, lb): the length of an elementwise node with operand lengths la and lb (see above). A
+# column with a column of the same length gives that length; a column with a constant gives the
+# column; two scalars or constants give -1. Anything else (columns of different length, a column with
+# a reduction result) gives -3: unsupported.
+fn wmerge(la: i64, lb: i64) -> i64 {
+  var r = -3
+  let mac = -1 < la
+  let mbc = -1 < lb
+  let mak = la == -2
+  let mbk = lb == -2
+  if mac && mbc {
+    if la == lb {
+      r = la
+    }
+  }
+  if mac && mbk {
+    r = la
+  }
+  if mbc && mak {
+    r = lb
+  }
+  let mna = !mac
+  let mnb = !mbc
+  if mna && mnb {
+    let mas = (la == -1) || mak
+    let mbs = (lb == -1) || mbk
+    if mas && mbs {
+      r = -1
+    }
+  }
+  return r
+}
+
+# wmark(idx, i): node idx is used by node i (the liveness of the whole-column route)
+fn wmark(r_nodes: arena i64, idx: i64, i: i64) -> i64 {
+  if idx < i {
+    base::nset(r_nodes, idx, 3, 1)
+  }
+  return 0
+}
+
+# wlive: the live flags (node table field 3) of the whole-column route: backward from the output.
+# Operands: ArenaInput and ConstF64 have none; ArenaMutate has its value (in_b) only; an Fma has a, b
+# and c (field 5); the binary, mask, select, FilterCompact and Gather nodes have a and b; the rest
+# (unary, reductions, ArenaSlice, AssertContract) have a.
+fn wlive(r_nodes: arena i64, r_g: arena i64) -> i64 {
+  let wln = base::gget(r_g, 0)
+  var i = 0
+  loop {
+    break if !(i < wln)
+    base::nset(r_nodes, i, 3, 0)
+    i = i + 1
+  }
+  let wlo = base::gget(r_g, 3)
+  base::nset(r_nodes, wlo, 3, 1)
+  i = wln - 1
+  loop {
+    break if i < 0
+    if base::nt(r_nodes, i, 3) == 1 {
+      let wlop = base::nt(r_nodes, i, 0)
+      let wla = base::nt(r_nodes, i, 1)
+      let wlb = base::nt(r_nodes, i, 2)
+      let wlnone = (wlop == opcode::CONSTF64) || (wlop == opcode::ARENAINPUT)
+      let wlismu = wlop == opcode::ARENAMUTATE
+      if (!wlnone) && (!wlismu) {
+        wmark(r_nodes, wla, i)
+      }
+      let wlisbin = base::isbin(wlop) == 1
+      let wlisfc = wlop == opcode::FILTERCOMPACT
+      let wlisgt = wlop == opcode::GATHER
+      let wlisfm = wlop == opcode::FMA
+      if wlismu || wlisbin || wlisfc || wlisgt || wlisfm {
+        wmark(r_nodes, wlb, i)
+      }
+      if wlisfm {
+        let wlc = base::nt(r_nodes, i, 5)
+        wmark(r_nodes, wlc, i)
+      }
+    }
+    i = i - 1
+  }
+  return 0
+}
+
+# wnode(i): evaluates the live node i over its whole column (or as a scalar) into region 5 at
+# i << sh, and sets its length (field 6). Returns 0; 1 for a Gather index out of bounds (the Rust
+# GatherIndexOutOfBounds error); 2 for an opcode or shape this route does not cover.
+fn wnode(r_image: arena u8, r_data: arena u8, r_lanes: arena i64, r_tregs: arena i64, r_nodes: arena i64, r_arenas: arena i64, r_g: arena i64, i: i64) -> i64 {
+  var res = 2
+  var gerr = 0
+  var gok = 0
+  var gk = 0
+  let wop = base::nt(r_nodes, i, 0)
+  let wa = base::nt(r_nodes, i, 1)
+  let wb = base::nt(r_nodes, i, 2)
+  let wsh = base::gget(r_g, 16)
+  let wslot = i << wsh
+  # ConstF64: the value in every lane (a scalar that broadcasts, length -2)
+  if wop == opcode::CONSTF64 {
+    let wcbits = base::nt(r_nodes, i, 7)
+    let wcw = 1 << wsh
+    var j = 0
+    loop {
+      break if !(j < wcw)
+      r_tregs[wslot + j] = wcbits
+      j = j + 1
+    }
+    base::nset(r_nodes, i, 6, -2)
+    res = 0
+  }
+  # ArenaInput: the whole arena (its base in field 5, its length in the arena table)
+  if wop == opcode::ARENAINPUT {
+    let wilen = r_arenas[(wa << 2) + 1]
+    let wibase = base::nt(r_nodes, i, 5)
+    tiles::ldcol(r_data, r_tregs, r_g, i, wibase, 0, wilen)
+    base::nset(r_nodes, i, 6, wilen)
+    res = 0
+  }
+  # ArenaSlice: elements [lo, hi) of the source column (the proof window); out of range is unsupported
+  if wop == opcode::ARENASLICE {
+    let wsa = base::nt(r_nodes, wa, 6)
+    let wsp = base::nt(r_nodes, i, 5)
+    let wsp16 = (wsp - 1) << 4
+    let wspb = base::gget(r_g, 15)
+    let wsrec = wspb + wsp16
+    let wslo = base::in32(r_image, wsrec + 4)
+    let wshi = base::in32(r_image, wsrec + 8)
+    let wsbad = (wsa < 0) || (wsa < wshi) || (wshi < wslo)
+    if !wsbad {
+      let wsn = wshi - wslo
+      let wssrc = wa << wsh
+      var j = 0
+      loop {
+        break if !(j < wsn)
+        let wsidx = wslo + j
+        let wsaddr = wssrc + wsidx
+        let wsv = r_tregs[wsaddr]
+        r_tregs[wslot + j] = wsv
+        j = j + 1
+      }
+      base::nset(r_nodes, i, 6, wsn)
+      res = 0
+    }
+  }
+  # ArenaMutate: the column value (in_b)
+  if wop == opcode::ARENAMUTATE {
+    let wmlb = base::nt(r_nodes, wb, 6)
+    if -1 < wmlb {
+      base::gset(r_g, 9, wmlb)
+      tiles::elemany(r_tregs, r_nodes, r_g, i, wop, wb, wb)
+      base::nset(r_nodes, i, 6, wmlb)
+      res = 0
+    }
+  }
+  # AssertContract: the identity; a scalar that is not finite is a runtime error (the first one in node
+  # order, as in t2::posts)
+  if wop == opcode::ASSERTCONTRACT {
+    let waal = base::nt(r_nodes, wa, 6)
+    let wacol = -1 < waal
+    if wacol {
+      base::gset(r_g, 9, waal)
+      tiles::elemany(r_tregs, r_nodes, r_g, i, wop, wa, wa)
+      base::nset(r_nodes, i, 6, waal)
+      res = 0
+    }
+    if !wacol {
+      base::gset(r_g, 9, 1)
+      tiles::elemany(r_tregs, r_nodes, r_g, i, wop, wa, wa)
+      base::nset(r_nodes, i, 6, -1)
+      let wav = r_tregs[wslot]
+      let wae = (wav >> 52) & 2047
+      if wae == 2047 {
+        if base::gget(r_g, 11) == 0 {
+          base::gset(r_g, 11, i + 1)
+          base::gset(r_g, 18, wav)
+        }
+      }
+      res = 0
+    }
+  }
+  # RingEnqueue: the value of a (Tier 0 clones it): its lanes and its length
+  if wop == opcode::RINGENQUEUE {
+    let wqal = base::nt(r_nodes, wa, 6)
+    let wqs = wqal < 0
+    let wqw = 1 << wsh
+    let wqsrc = wa << wsh
+    var j = 0
+    loop {
+      let wqm1 = j < wqal
+      let wqm2 = j < wqw
+      let wqm = wqm1 || (wqs && wqm2)
+      break if !wqm
+      let wqv = r_tregs[wqsrc + j]
+      r_tregs[wslot + j] = wqv
+      j = j + 1
+    }
+    base::nset(r_nodes, i, 6, wqal)
+    res = 0
+  }
+  # ReduceSum (the stencil over the whole column), ReduceMax and ReduceMin (fold in order)
+  let wrs = wop == opcode::REDUCESUM
+  let wrx = wop == opcode::REDUCEMAX
+  let wrn = wop == opcode::REDUCEMIN
+  if wrs || wrx || wrn {
+    let wral = base::nt(r_nodes, wa, 6)
+    if -1 < wral {
+      if wrs {
+        let wrts = tiles::tilesum(r_lanes, r_tregs, r_g, wa, wral)
+        r_tregs[wslot] = wrts
+      }
+      if wrx {
+        r_tregs[wslot] = softf64::F64_NEG_INF
+        tiles::redfold(r_tregs, r_g, i, wa, wral, 1)
+      }
+      if wrn {
+        r_tregs[wslot] = softf64::F64_POS_INF
+        tiles::redfold(r_tregs, r_g, i, wa, wral, 0)
+      }
+      base::nset(r_nodes, i, 6, -1)
+      res = 0
+    }
+  }
+  # binary elementwise, select and mask nodes
+  if base::isbin(wop) == 1 {
+    let wbla = base::nt(r_nodes, wa, 6)
+    let wblb = base::nt(r_nodes, wb, 6)
+    let wbL = wmerge(wbla, wblb)
+    if -3 < wbL {
+      var ftl = wbL
+      if wbL < 0 {
+        ftl = 1
+      }
+      base::gset(r_g, 9, ftl)
+      tiles::elemany(r_tregs, r_nodes, r_g, i, wop, wa, wb)
+      base::nset(r_nodes, i, 6, wbL)
+      res = 0
+    }
+  }
+  # unary elementwise (Abs, Sqrt, Floor, Ceil, Ln, Exp)
+  if base::isun(wop) == 1 {
+    let wual = base::nt(r_nodes, wa, 6)
+    let wuL = wmerge(wual, wual)
+    if -3 < wuL {
+      var ftl = wuL
+      if wuL < 0 {
+        ftl = 1
+      }
+      base::gset(r_g, 9, ftl)
+      tiles::elemany(r_tregs, r_nodes, r_g, i, wop, wa, wa)
+      base::nset(r_nodes, i, 6, wuL)
+      res = 0
+    }
+  }
+  # Fma: a * b + c with the addend c in field 5
+  if wop == opcode::FMA {
+    let wfc = base::nt(r_nodes, i, 5)
+    let wfla = base::nt(r_nodes, wa, 6)
+    let wflb = base::nt(r_nodes, wb, 6)
+    let wflc = base::nt(r_nodes, wfc, 6)
+    let wfl1 = wmerge(wfla, wflb)
+    let wfL = wmerge(wfl1, wflc)
+    if -3 < wfL {
+      var ftl = wfL
+      if wfL < 0 {
+        ftl = 1
+      }
+      base::gset(r_g, 9, ftl)
+      tiles::elemany(r_tregs, r_nodes, r_g, i, wop, wa, wb)
+      base::nset(r_nodes, i, 6, wfL)
+      res = 0
+    }
+  }
+  # FilterCompact(mask a, value b): the values of b where a is nonzero, in order (a constant b repeats
+  # its value); length = the number of true lanes
+  if wop == opcode::FILTERCOMPACT {
+    let wfml = base::nt(r_nodes, wa, 6)
+    let wfvl = base::nt(r_nodes, wb, 6)
+    let wfmok = -1 < wfml
+    let wfvcol = -1 < wfvl
+    let wfvk = wfvl == -2
+    let wfvok0 = wfvcol || wfvk
+    let wfleq = wfml == wfvl
+    let wfvsame = wfvk || wfleq
+    let wfgood = wfmok && wfvok0 && wfvsame
+    if wfgood {
+      let wfmb = wa << wsh
+      let wfvb = wb << wsh
+      var k = 0
+      var j = 0
+      loop {
+        break if !(j < wfml)
+        let wfmv = r_tregs[wfmb + j]
+        if wfmv != 0 {
+          var ftl = j
+          if wfvk {
+            ftl = 0
+          }
+          let wfvv = r_tregs[wfvb + ftl]
+          r_tregs[wslot + k] = wfvv
+          k = k + 1
+        }
+        j = j + 1
+      }
+      base::nset(r_nodes, i, 6, k)
+      res = 0
+    }
+  }
+  # Gather(target a, index b): b[j] must be an integer in [0, bound) of the proof (field 5) and below
+  # the length of a, else the GatherIndexOutOfBounds error (res 1)
+  if wop == opcode::GATHER {
+    let wgla = base::nt(r_nodes, wa, 6)
+    let wglb = base::nt(r_nodes, wb, 6)
+    let wgboth = (-1 < wgla) && (-1 < wglb)
+    if wgboth {
+      let wgp = base::nt(r_nodes, i, 5)
+      let wgp16 = (wgp - 1) << 4
+      let wgpb = base::gget(r_g, 15)
+      let wgrec = wgpb + wgp16
+      let wghi = base::in32(r_image, wgrec + 8)
+      let wgsrc = wa << wsh
+      let wgidx = wb << wsh
+      var j = 0
+      loop {
+        break if (!(j < wglb)) || (gerr == 1)
+        let wgx = r_tregs[wgidx + j]
+        let wgex = (wgx >> 52) & 2047
+        let wgnf = wgex == 2047
+        let wgng = softf64::fcmp(wgx, 0, 1) == 1
+        let wgbg = 1074 < wgex
+        let wgfl = softf64::fround(wgx, 0)
+        let wgni = !(wgfl == wgx)
+        let wgbad = wgnf || wgng || wgbg || wgni
+        gok = 0
+        if !wgbad {
+          gk = softf64::f2i(wgx)
+          if (gk < wghi) && (gk < wgla) {
+            gok = 1
+          }
+        }
+        if gok != 1 {
+          # the first bad index: node, index bits and bound for the message (globals 24, 25, 26)
+          if gerr == 0 {
+            base::gset(r_g, 24, i)
+            base::gset(r_g, 25, wgx)
+            base::gset(r_g, 26, wghi)
+          }
+          gerr = 1
+        }
+        if gok == 1 {
+          let wgsa = wgsrc + gk
+          let wgv = r_tregs[wgsa]
+          r_tregs[wslot + j] = wgv
+        }
+        j = j + 1
+      }
+      if gerr == 1 {
+        res = 1
+      }
+      if gerr != 1 {
+        base::nset(r_nodes, i, 6, wglb)
+        res = 0
+      }
+    }
+  }
+  return res
+}
+
+# wborrow(x): 1 when the column of node x is the input arena itself (Rust's Cow::Borrowed): an
+# ArenaInput, or an ArenaSlice or AssertContract of one (operand a), or an ArenaMutate of one (b)
+fn wborrow(r_nodes: arena i64, x: i64) -> i64 {
+  var xv = x
+  var r = 0
+  var go = 1
+  loop {
+    break if go == 0
+    go = 0
+    let bop = base::nt(r_nodes, xv, 0)
+    if bop == opcode::ARENAINPUT {
+      r = 1
+    }
+    if (bop == opcode::ARENASLICE) || (bop == opcode::ASSERTCONTRACT) {
+      xv = base::nt(r_nodes, xv, 1)
+      go = 1
+    }
+    if bop == opcode::ARENAMUTATE {
+      xv = base::nt(r_nodes, xv, 2)
+      go = 1
+    }
+  }
+  return r
+}
+
+# wbytes(i): adds to global 27 the intermediate bytes the Rust Tier 1 whole-column route counts for
+# the node i (its eval_node_tier0): 8 per lane of a new f64 column (the arithmetic, Fma, unary,
+# SelectZero, FilterCompact and Gather nodes, an ArenaSlice of a column that is not the input arena),
+# 1 per lane of a new mask (CmpGt, CmpLt, CmpEq, MaskAnd, MaskOr); scalars and the rest add nothing
+fn wbytes(r_nodes: arena i64, r_g: arena i64, i: i64) -> i64 {
+  var w = 0
+  let yl = base::nt(r_nodes, i, 6)
+  let yop = base::nt(r_nodes, i, 0)
+  if -1 < yl {
+    if base::isbin(yop) == 1 {
+      w = 8
+    }
+    let ym = (yop == opcode::CMPGT) || (yop == opcode::CMPLT) || (yop == opcode::CMPEQ) || (yop == opcode::MASKAND) || (yop == opcode::MASKOR)
+    if ym {
+      w = 1
+    }
+    let y8 = (base::isun(yop) == 1) || (yop == opcode::FMA) || (yop == opcode::FILTERCOMPACT) || (yop == opcode::GATHER)
+    if y8 {
+      w = 8
+    }
+    if yop == opcode::ARENASLICE {
+      let ya = base::nt(r_nodes, i, 1)
+      let ybr = wborrow(r_nodes, ya)
+      if ybr == 0 {
+        w = 8
+      }
+    }
+  }
+  let yadd = yl * w
+  let yold = base::gget(r_g, 27)
+  base::gset(r_g, 27, yold + yadd)
+  return 0
+}

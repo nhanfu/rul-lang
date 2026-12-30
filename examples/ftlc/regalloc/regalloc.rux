@@ -1,0 +1,873 @@
+# Ported from FTLC (https://github.com/rysana-os/ftlc), MIT License, Copyright (c) 2026 Rysana, Inc.
+# Rux port of FTLC src/backend/regalloc.cpp (local_scan): a linear scan over the live intervals of a function
+# with register hints, fixed points, clobbers and eviction by weight per length, then stack slots for the
+# spilled values. The C++ side runs FTLC's own function on the same generated intervals.
+#
+# Layout: one LiveInterval is S words of `iv` (C++: 112 bytes, here 128, because an arena of i32 does not
+# exist). As in SmallVec<LiveRange, 1>, an interval with one range keeps it inline (F_R0) and F_OFF points to
+# it; the ranges of the others are behind all intervals. A range is two words. The f32 weights are in the f64
+# arena `ivw`, since an i64 arena cannot hold them. The Vec locals of C++ are arenas with a length in a var.
+# Every computed arena index is masked to its arena (sizes rounded up to powers of two), so the proved build needs no
+# run-time check; an index outside its arena would wrap around inside it.
+cap STDIO|DIVERGE
+
+# LiveInterval
+const F_ALLOWED = 0
+const F_OFF = 1
+const F_N = 2
+# bit 0 fixed_first, bit 1 avoid_soft, bit 2 dormant
+const F_FLAGS = 3
+const F_FHINT = 4
+const F_PARENT = 5
+const F_GROUP = 6
+const F_COPIES = 7
+const F_HINT = 8
+const F_AVOID = 11
+const F_AVOID2 = 12
+const F_ALIAS = 13
+const F_R0 = 14
+const S = 16
+
+const NF = 64
+const ROUNDS = 50
+const IVS = 24576
+const NV = 384
+const FAR = 2147483647
+const NO_LOC = -2139062144
+const ORDER_MASK = 4294967279
+const CLOBBER_MASK = 4294905799
+const N_ORDER = 31
+
+arena iv: i64 slot 0 len 524288
+arena ivw: f64 slot 1 len 32768
+# per function: first interval, intervals, first clobber, end, first fixed point, end
+arena fns: i64 slot 2 len 512
+arena clob: i64 slot 3 len 8192
+# FixedPoint: pos, exempt, regs, exempt_regs
+arena fixed: i64 slot 4 len 32768
+arena order: u8 slot 5 len 96
+arena loc: i64 slot 6 len 512
+arena keys: i64 slot 7 len 512
+arena reg: i64 slot 8 len 512
+arena w: f64 slot 9 len 512
+arena spilled: i64 slot 10 len 512
+arena multi: i64 slot 11 len 512
+arena occ: i64 slot 12 len 64
+arena occ_end: i64 slot 13 len 64
+arena cost: f64 slot 14 len 64
+arena web: i64 slot 15 len 512
+arena ext_from: i64 slot 16 len 512
+arena ext_to: i64 slot 17 len 512
+arena roots: i64 slot 18 len 512
+arena slot_of: i64 slot 19 len 512
+arena slot_end: i64 slot 20 len 512
+arena outb: u8 slot 21 len 128
+arena rng: i64 slot 22 len 1
+
+data db {
+  # the index of the lowest set bit, by the top 6 bits of (m & -m) * DEBRUIJN (there is no ctz)
+  T = hex "0001300239311c033d3a322a261d11043e373b2435332b162d27211e18120c053f2f381b3c292510362334152c20170b2e1a280f22141f0a190e13090d080706"
+}
+
+const DEBRUIJN = 285870213051386505
+
+fn ctz(m: i64) -> i64 {
+  return i64(db[((m & (0 - m)) * DEBRUIJN) >> 58])
+}
+
+# min and max of the language take f64 only
+fn imin(a: i64, b: i64) -> i64 {
+  if b < a {
+    return b
+  }
+  return a
+}
+
+fn imax(a: i64, b: i64) -> i64 {
+  if a < b {
+    return b
+  }
+  return a
+}
+
+fn weight_per_length(weight: f32, len: i64) -> f32 {
+  return weight / (f32(f64(len)) * f32(0.5) + f32(25.0))
+}
+
+# whether two range lists meet, the first from its range i on; a and b are the words of the intervals
+fn overlap(a: i64, b: i64, at: i64) -> i64 {
+  let ae = iv[(a + F_OFF) & 524287] + iv[(a + F_N) & 524287] * 2
+  let be = iv[(b + F_OFF) & 524287] + iv[(b + F_N) & 524287] * 2
+  var i = iv[(a + F_OFF) & 524287] + at * 2
+  var j = iv[(b + F_OFF) & 524287]
+  while i < ae && j < be {
+    if iv[(i + 1) & 524287] <= iv[j & 524287] {
+      i += 2
+    } else if iv[(j + 1) & 524287] <= iv[i & 524287] {
+      j += 2
+    } else {
+      return 1
+    }
+  }
+  return 0
+}
+
+fn intersects(a: i64, b: i64, from: i64) -> i64 {
+  let r = iv[(a + F_OFF) & 524287]
+  var lo = 0
+  var n = iv[(a + F_N) & 524287]
+  while 0 < n {
+    let half = n >> 1
+    if iv[(r + (lo + half) * 2 + 1) & 524287] <= from {
+      lo += half + 1
+      n -= half + 1
+    } else {
+      n = half
+    }
+  }
+  return overlap(a, b, lo)
+}
+
+fn first_free(ok: i64) -> i64 {
+  var i = 0
+  while i < N_ORDER {
+    let r = i64(order[i & 31])
+    if ((ok >> r) & 1) != 0 {
+      return r
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn find_root(x: i64) -> i64 {
+  var v = x
+  while web[v & 511] != v {
+    let up = web[(web[v & 511]) & 511]
+    web[v & 511] = up
+    v = up
+  }
+  return v
+}
+
+# std::sort: quicksort with the median of three, insertion sort for the short parts
+fn insertion(lo: i64, hi: i64) -> i64 {
+  var i = lo + 1
+  while i < hi {
+    let x = keys[i & 511]
+    var j = i
+    loop {
+      break if j <= lo
+      let y = keys[(j - 1) & 511]
+      break if y <= x
+      keys[j & 511] = y
+      j -= 1
+    }
+    keys[j & 511] = x
+    i += 1
+  }
+  return 0
+}
+
+fn sort_keys(from: i64, to: i64) -> i64 {
+  var lo = from
+  var hi = to
+  while 16 < hi - lo {
+    let a = keys[lo & 511]
+    let b = keys[((lo + hi) >> 1) & 511]
+    let c = keys[(hi - 1) & 511]
+    let p = imax(imin(a, b), imin(imax(a, b), c))
+    var i = lo
+    var j = hi - 1
+    loop {
+      while keys[i & 511] < p {
+        i += 1
+      }
+      while p < keys[j & 511] {
+        j -= 1
+      }
+      break if j <= i
+      let t = keys[i & 511]
+      keys[i & 511] = keys[j & 511]
+      keys[j & 511] = t
+      i += 1
+      j -= 1
+    }
+    sort_keys(lo, i)
+    lo = i
+  }
+  return insertion(lo, hi)
+}
+
+# Vec::assign(n, -1) of reg and web
+fn clear_reg(n: i64) -> i64 {
+  var v = 0
+  while v < n {
+    reg[v & 511] = -1
+    v += 1
+  }
+  return 0
+}
+
+fn clear_web(n: i64) -> i64 {
+  var v = 0
+  while v < n {
+    web[v & 511] = -1
+    v += 1
+  }
+  return 0
+}
+
+# 1 when some fields need more than this scan does
+fn make_keys(b: i64, n: i64) -> i64 {
+  var nk = 0
+  var sorted = 1
+  var last = 0
+  var v = 0
+  while v < n {
+    let p = b + v * S
+    if iv[(p + F_ALLOWED) & 524287] != 0 {
+      if iv[(p + F_N) & 524287] != 0 {
+        if iv[(p + F_COPIES) & 524287] != 0 || 0 <= iv[(p + F_GROUP) & 524287] || 0 <= iv[(p + F_PARENT) & 524287] || (iv[(p + F_FLAGS) & 524287] & 4) != 0 {
+          return -1
+        }
+        let k = (iv[(iv[(p + F_OFF) & 524287]) & 524287] << 32) | v
+        if k < last {
+          sorted = 0
+        }
+        last = k
+        keys[nk & 511] = k
+        nk += 1
+      }
+    }
+    v += 1
+  }
+  if sorted == 0 {
+    sort_keys(0, nk)
+  }
+  return nk
+}
+
+# the register of the first hint of p that has a free one, or -1
+fn hint_reg(p: i64, blocked: i64) -> i64 {
+  var i = 0
+  while i < 3 {
+    let h = iv[(p + F_HINT + i) & 524287]
+    if 0 <= h {
+      let r = reg[h & 511]
+      if 0 <= r {
+        if ((blocked >> r) & 1) == 0 {
+          return r
+        }
+      }
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn hint_has(p: i64, want: i64) -> i64 {
+  var i = 0
+  while i < 3 {
+    let h = iv[(p + F_HINT + i) & 524287]
+    if 0 <= h {
+      if reg[h & 511] == want {
+        return 1
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+# the hints of the hints that have no register
+fn hint_of_hint(b: i64, cur: i64, blocked: i64) -> i64 {
+  let p = b + cur * S
+  var i = 0
+  while i < 3 {
+    let h = iv[(p + F_HINT + i) & 524287]
+    break if h < 0
+    if reg[h & 511] < 0 {
+      let q = b + h * S
+      var j = 0
+      while j < 3 {
+        let h2 = iv[(q + F_HINT + j) & 524287]
+        if 0 <= h2 && h2 != cur {
+          let r = reg[h2 & 511]
+          if 0 <= r {
+            if ((blocked >> r) & 1) == 0 {
+              return r
+            }
+          }
+        }
+        j += 1
+      }
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn choose(b: i64, cur: i64, blocked: i64) -> i64 {
+  let p = b + cur * S
+  let fh = iv[(p + F_FHINT) & 524287]
+  let flags = iv[(p + F_FLAGS) & 524287]
+  var fh_free = 0
+  if 0 <= fh {
+    fh_free = ((blocked >> fh) & 1) ^ 1
+  }
+  var chosen = -1
+  if (flags & 1) != 0 && fh_free != 0 {
+    chosen = fh
+  }
+  if 0 <= iv[(p + F_HINT) & 524287] {
+    if chosen < 0 && fh_free != 0 {
+      if hint_has(p, fh) != 0 {
+        chosen = fh
+      }
+    }
+    if chosen < 0 {
+      chosen = hint_reg(p, blocked)
+    }
+    if chosen < 0 {
+      chosen = hint_of_hint(b, cur, blocked)
+    }
+  }
+  if chosen < 0 && fh_free != 0 {
+    chosen = fh
+  }
+  if 0 <= chosen {
+    return chosen
+  }
+  let free = (blocked ^ -1) & ORDER_MASK
+  if free == 0 {
+    return -1
+  }
+  var avoid = 0
+  let a1 = iv[(p + F_AVOID) & 524287]
+  if 0 <= a1 {
+    if 0 <= reg[a1 & 511] {
+      avoid = 1 << reg[a1 & 511]
+    }
+  }
+  let a2 = iv[(p + F_AVOID2) & 524287]
+  if 0 <= a2 {
+    if 0 <= reg[a2 & 511] {
+      avoid = avoid | (1 << reg[a2 & 511])
+    }
+  }
+  chosen = first_free((blocked | avoid) ^ -1)
+  if (free & avoid) != 0 {
+    if chosen < 0 {
+      chosen = first_free(blocked ^ -1)
+    }
+    if 0 <= chosen && (flags & 2) != 0 {
+      let plain = first_free(blocked ^ -1)
+      if 0 <= plain {
+        if ((CLOBBER_MASK >> plain) & 1) != ((CLOBBER_MASK >> chosen) & 1) {
+          return plain
+        }
+      }
+    }
+  }
+  return chosen
+}
+
+fn local_scan(f: i64) -> i64 {
+  let b = fns[(f * 8) & 511]
+  let wb = b / S
+  let n = fns[(f * 8 + 1) & 511]
+  let c1 = fns[(f * 8 + 3) & 511]
+  let s1 = fns[(f * 8 + 5) & 511]
+  let nk = make_keys(b, n)
+  if nk < 0 {
+    return -1
+  }
+  clear_reg(n)
+  var n_spilled = 0
+  var n_multi = 0
+  var i = 0
+  while i < 64 {
+    occ[i & 63] = -1
+    i += 1
+  }
+  var held = 0
+  var next_end = FAR
+  var ci = fns[(f * 8 + 2) & 511]
+  var si = fns[(f * 8 + 4) & 511]
+  var at = 0
+  while at < nk {
+    let cur = keys[at & 511] & 4294967295
+    at += 1
+    let p = b + cur * S
+    let r0 = iv[(p + F_OFF) & 524287]
+    let nr = iv[(p + F_N) & 524287]
+    let from = iv[r0 & 524287]
+    let to = iv[(r0 + nr * 2 - 1) & 524287]
+    if next_end <= from {
+      next_end = FAR
+      var m = held
+      while m != 0 {
+        let r = ctz(m)
+        if occ_end[r & 63] <= from {
+          held = held & ((1 << r) ^ -1)
+          occ[r & 63] = -1
+        } else {
+          next_end = imin(next_end, occ_end[r & 63])
+        }
+        m = m & (m - 1)
+      }
+    }
+    loop {
+      break if s1 <= si
+      break if from <= fixed[(si * 4) & 32767]
+      si += 1
+    }
+    loop {
+      break if c1 <= ci
+      break if from <= clob[ci & 8191]
+      ci += 1
+    }
+    var fixed_blocked = 0
+    var clobbered = 0
+    if nr == 1 {
+      w[cur & 511] = f64(weight_per_length(f32(ivw[(wb + cur) & 32767]), to - from))
+      var k = si
+      loop {
+        break if s1 <= k
+        break if to < fixed[(k * 4) & 32767]
+        fixed_blocked = fixed_blocked | regs_for(k, cur)
+        k += 1
+      }
+      if ci < c1 {
+        clobbered = i64(clob[ci & 8191] < to)
+      }
+    } else {
+      var len = 0
+      var k = si
+      var c = ci
+      var x = r0
+      while x < r0 + nr * 2 {
+        let xf = iv[x & 524287]
+        let xt = iv[(x + 1) & 524287]
+        len += xt - xf
+        loop {
+          break if s1 <= k
+          break if xf <= fixed[(k * 4) & 32767]
+          k += 1
+        }
+        loop {
+          break if s1 <= k
+          break if xt < fixed[(k * 4) & 32767]
+          fixed_blocked = fixed_blocked | regs_for(k, cur)
+          k += 1
+        }
+        loop {
+          break if c1 <= c
+          break if xf <= clob[c & 8191]
+          c += 1
+        }
+        if c < c1 {
+          clobbered = clobbered | i64(clob[c & 8191] < xt)
+        }
+        x += 2
+      }
+      w[cur & 511] = f64(weight_per_length(f32(ivw[(wb + cur) & 32767]), len))
+    }
+    var clobber = 0
+    if clobbered != 0 {
+      clobber = CLOBBER_MASK
+    }
+    let allowed = iv[(p + F_ALLOWED) & 524287]
+    var multi_blocked = 0
+    var k = 0
+    while k < n_multi {
+      let v = multi[k & 511]
+      let q = b + v * S
+      if iv[(iv[(q + F_OFF) & 524287] + iv[(q + F_N) & 524287] * 2 - 1) & 524287] <= from {
+        n_multi -= 1
+        multi[k & 511] = multi[n_multi & 511]
+      } else {
+        if 0 <= reg[v & 511] {
+          if intersects(q, p, from) != 0 {
+            multi_blocked = multi_blocked | (1 << reg[v & 511])
+          }
+        }
+        k += 1
+      }
+    }
+    var chosen = choose(b, cur, (allowed ^ -1) | held | fixed_blocked | clobber | multi_blocked)
+    if chosen < 0 {
+      var o = 0
+      while o < N_ORDER {
+        let r = i64(order[o & 31])
+        if ((held >> r) & 1) != 0 {
+          cost[r & 63] = w[(occ[r & 63]) & 511]
+        } else {
+          cost[r & 63] = 0.0
+        }
+        o += 1
+      }
+      if multi_blocked != 0 {
+        var k2 = 0
+        while k2 < n_multi {
+          let v = multi[k2 & 511]
+          let r = reg[v & 511]
+          if 0 <= r {
+            if ((multi_blocked >> r) & 1) != 0 {
+              if intersects(b + v * S, p, from) != 0 {
+                cost[r & 63] = f64(f32(cost[r & 63]) + f32(w[v & 511]))
+              }
+            }
+          }
+          k2 += 1
+        }
+      }
+      var best = -1
+      let can = allowed & ((clobber | fixed_blocked) ^ -1)
+      var o2 = 0
+      while o2 < N_ORDER {
+        let r = i64(order[o2 & 31])
+        if ((can >> r) & 1) != 0 {
+          if best < 0 {
+            best = r
+          } else if cost[r & 63] < cost[best & 63] {
+            best = r
+          }
+        }
+        o2 += 1
+      }
+      if 0 <= best {
+        if cost[best & 63] < w[cur & 511] {
+          chosen = best
+          if ((held >> best) & 1) != 0 {
+            let v = occ[best & 63]
+            reg[v & 511] = -1
+            spilled[n_spilled & 511] = v
+            n_spilled += 1
+            held = held & ((1 << best) ^ -1)
+            occ[best & 63] = -1
+          }
+          if ((multi_blocked >> best) & 1) != 0 {
+            var k3 = 0
+            while k3 < n_multi {
+              let v = multi[k3 & 511]
+              if reg[v & 511] == best {
+                if intersects(b + v * S, p, from) != 0 {
+                  reg[v & 511] = -1
+                  spilled[n_spilled & 511] = v
+                  n_spilled += 1
+                }
+              }
+              k3 += 1
+            }
+          }
+        }
+      }
+    }
+    if chosen < 0 {
+      spilled[n_spilled & 511] = cur
+      n_spilled += 1
+    } else {
+      reg[cur & 511] = chosen
+      loc[cur & 511] = chosen
+      if 1 < nr {
+        multi[n_multi & 511] = cur
+        n_multi += 1
+      } else {
+        occ[chosen & 63] = cur
+        occ_end[chosen & 63] = to
+        next_end = imin(next_end, to)
+        held = held | (1 << chosen)
+      }
+    }
+  }
+  if n_spilled == 0 {
+    return 0
+  }
+  return assign_slots(b, n, n_spilled)
+}
+
+# FixedPoint::regs_for
+fn regs_for(k: i64, v: i64) -> i64 {
+  if fixed[(k * 4 + 1) & 32767] == v {
+    return fixed[(k * 4 + 2) & 32767] & (fixed[(k * 4 + 3) & 32767] ^ -1)
+  }
+  return fixed[(k * 4 + 2) & 32767]
+}
+
+fn assign_slots(b: i64, n: i64, n_spilled: i64) -> i64 {
+  clear_web(n)
+  var i = 0
+  while i < n_spilled {
+    let v = spilled[i & 511]
+    let r0 = iv[(b + v * S + F_OFF) & 524287]
+    web[v & 511] = v
+    ext_from[v & 511] = iv[r0 & 524287]
+    ext_to[v & 511] = iv[(r0 + iv[(b + v * S + F_N) & 524287] * 2 - 1) & 524287]
+    i += 1
+  }
+  i = 0
+  while i < n_spilled {
+    let v = spilled[i & 511]
+    let s = iv[(b + v * S + F_ALIAS) & 524287]
+    if 0 <= s {
+      if 0 <= web[s & 511] {
+        let x = find_root(s)
+        let y = find_root(v)
+        if x != y {
+          ext_from[x & 511] = imin(ext_from[x & 511], ext_from[y & 511])
+          ext_to[x & 511] = imax(ext_to[x & 511], ext_to[y & 511])
+          web[y & 511] = x
+        }
+      }
+    }
+    i += 1
+  }
+  var n_roots = 0
+  i = 0
+  while i < n_spilled {
+    let v = spilled[i & 511]
+    if find_root(v) == v {
+      # stable_sort by ext_from; the roots are almost in order
+      let from = ext_from[v & 511]
+      var j = n_roots
+      loop {
+        break if j <= 0
+        let y = roots[(j - 1) & 511]
+        break if ext_from[y & 511] <= from
+        roots[j & 511] = y
+        j -= 1
+      }
+      roots[j & 511] = v
+      n_roots += 1
+    }
+    i += 1
+  }
+  var n_slots = 0
+  i = 0
+  while i < n_roots {
+    let v = roots[i & 511]
+    let from = ext_from[v & 511]
+    var s = 0
+    loop {
+      break if n_slots <= s
+      break if slot_end[s & 511] <= from
+      s += 1
+    }
+    if s == n_slots {
+      n_slots += 1
+    }
+    slot_end[s & 511] = ext_to[v & 511]
+    slot_of[v & 511] = s
+    i += 1
+  }
+  i = 0
+  while i < n_spilled {
+    let v = spilled[i & 511]
+    loc[v & 511] = -1 - slot_of[find_root(v) & 511]
+    i += 1
+  }
+  return n_slots
+}
+
+# xorshift64, the same generator as the C++ side.
+fn rnd() -> i64 {
+  var x = rng[0]
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  rng[0] = x
+  return x
+}
+
+fn back(v: i64, d: i64) -> i64 {
+  return imax(v - 1 - d, -1)
+}
+
+# makes function f; its numbers of clobbers and fixed points and its ranges go behind those of f - 1
+fn make(f: i64, first: i64, heap: i64) -> i64 {
+  var free = heap
+  let n = 128 + (rnd() & 255)
+  let end = 2 * n + 64
+  fns[(f * 8) & 511] = first
+  fns[(f * 8 + 1) & 511] = n
+  var c = 0
+  var s = 0
+  if 0 < f {
+    c = fns[((f - 1) * 8 + 3) & 511]
+    s = fns[((f - 1) * 8 + 5) & 511]
+  }
+  fns[(f * 8 + 2) & 511] = c
+  fns[(f * 8 + 4) & 511] = s
+  var p = rnd() & 31
+  while p < end {
+    clob[c & 8191] = p
+    c += 1
+    p += 20 + (rnd() & 31)
+  }
+  p = rnd() & 15
+  while p < end {
+    let x = rnd()
+    fixed[(s * 4) & 32767] = p
+    fixed[(s * 4 + 1) & 32767] = -1
+    if (x & 3) == 0 {
+      fixed[(s * 4 + 1) & 32767] = p / 2
+    }
+    fixed[(s * 4 + 2) & 32767] = 5
+    if ((x >> 2) & 1) != 0 {
+      fixed[(s * 4 + 2) & 32767] = 2
+    }
+    fixed[(s * 4 + 3) & 32767] = 1
+    s += 1
+    p += 8 + ((x >> 8) & 31)
+  }
+  fns[(f * 8 + 3) & 511] = c
+  fns[(f * 8 + 5) & 511] = s
+  var v = 0
+  while v < n {
+    let q = first + v * S
+    let x = rnd()
+    let y = rnd()
+    let z = rnd()
+    var from = 2 * v
+    if f % 4 == 3 {
+      from += x & 15
+    }
+    let kind = (x >> 8) & 15
+    var lm = 255
+    if kind < 14 {
+      lm = 63
+    }
+    if kind < 10 {
+      lm = 15
+    }
+    let ln = 2 + ((x >> 16) & lm)
+    var base = 0
+    iv[(q + F_ALLOWED) & 524287] = 65519
+    if ((x >> 28) & 3) == 0 {
+      base = 16
+      iv[(q + F_ALLOWED) & 524287] = 4294901760
+    }
+    if (y & 31) == 0 {
+      iv[(q + F_ALLOWED) & 524287] = 0
+    }
+    if ((y >> 5) & 15) == 0 {
+      let k = 2 + ((y >> 9) & 3)
+      let gap = 1 + ((y >> 12) & 15)
+      var part = 1
+      if 0 < k {
+        part = ln / k + 1
+      }
+      iv[(q + F_OFF) & 524287] = free
+      iv[(q + F_N) & 524287] = k
+      var j = 0
+      while j < k {
+        iv[free & 524287] = from + j * (part + gap)
+        iv[(free + 1) & 524287] = from + j * (part + gap) + part
+        free += 2
+        j += 1
+      }
+    } else {
+      iv[(q + F_OFF) & 524287] = q + F_R0
+      iv[(q + F_N) & 524287] = 1
+      iv[(q + F_R0) & 524287] = from
+      iv[(q + F_R0 + 1) & 524287] = from + ln
+    }
+    iv[(q + F_PARENT) & 524287] = -1
+    iv[(q + F_GROUP) & 524287] = -1
+    iv[(q + F_COPIES) & 524287] = 0
+    iv[(q + F_HINT) & 524287] = -1
+    iv[(q + F_HINT + 1) & 524287] = -1
+    iv[(q + F_HINT + 2) & 524287] = -1
+    iv[(q + F_FHINT) & 524287] = -1
+    iv[(q + F_AVOID) & 524287] = -1
+    iv[(q + F_AVOID2) & 524287] = -1
+    iv[(q + F_ALIAS) & 524287] = -1
+    if ((y >> 20) & 1) != 0 {
+      iv[(q + F_HINT) & 524287] = back(v, (y >> 21) & 7)
+    }
+    if 0 <= iv[(q + F_HINT) & 524287] && ((y >> 24) & 3) == 0 {
+      iv[(q + F_HINT + 1) & 524287] = back(v, (y >> 26) & 31)
+    }
+    if ((y >> 32) & 7) == 0 {
+      iv[(q + F_FHINT) & 524287] = base + ((y >> 35) & 15)
+    }
+    iv[(q + F_FLAGS) & 524287] = i64(((y >> 39) & 3) == 0) | (((y >> 55) & 1) << 1)
+    if ((y >> 41) & 7) == 0 {
+      iv[(q + F_AVOID) & 524287] = back(v, (y >> 44) & 15)
+    }
+    if ((y >> 48) & 15) == 0 {
+      iv[(q + F_AVOID2) & 524287] = back(v, (y >> 52) & 7)
+    }
+    if ((y >> 56) & 15) == 0 {
+      iv[(q + F_ALIAS) & 524287] = back(v, (y >> 60) & 7)
+    }
+    ivw[(q / S) & 32767] = f64((1 + (z & 1023)) << (((z >> 10) & 3) * 3))
+    v += 1
+  }
+  return free
+}
+
+# Prints x & INT64_MAX as 20 decimal digits and a newline, as the C++ side does with %020llu.
+fn print_u(x: i64) -> i64 {
+  var m = x & 9223372036854775807
+  var i = 0
+  while i < 20 @bound(20) invariant 0 <= i && i <= 20 {
+    outb[(19 - i) & 63] = u8(m % 10 + 48)
+    m = m / 10
+    i += 1
+  }
+  outb[20] = u8(10)
+  let r = sys_write(1, outb, 0, 21)
+  return 0
+}
+
+data od {
+  ALL = hex "000102060708090a0b101112131415161718191a1b1c1d1e1f03050c0d0e0f"
+}
+
+entry fn main() -> i64 {
+  rng[0] = 88172645463325252
+  var i = 0
+  while i < N_ORDER {
+    order[i & 31] = od[i]
+    i += 1
+  }
+  var first = 0
+  var heap = IVS * S
+  var f = 0
+  while f < NF {
+    heap = make(f, first, heap)
+    first += fns[(f * 8 + 1) & 511] * S
+    f += 1
+  }
+  var h = 0
+  var r = 0
+  while r < ROUNDS {
+    f = 0
+    while f < NF {
+      let n = fns[(f * 8 + 1) & 511]
+      if 0 < n {
+        ivw[(fns[(f * 8) & 511] / S + r * 5 % n) & 32767] = f64(1 + r * 37 % 1000)
+      }
+      i = 0
+      while i < n {
+        loc[i & 511] = NO_LOC
+        i += 1
+      }
+      let slots = local_scan(f)
+      h = (h ^ slots) * 1099511628211
+      i = 0
+      while i < n {
+        h = (h ^ loc[i & 511]) * 1099511628211
+        i += 1
+      }
+      f += 1
+    }
+    r += 1
+  }
+  print_u(h)
+  sys_exit(0)
+  return 0
+}

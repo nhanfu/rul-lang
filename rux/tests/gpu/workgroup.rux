@@ -1,0 +1,267 @@
+# Workgroup arrays and gpu_barrier(): sorting each block of 256 by odd-even exchange (a loop with two barriers), a
+# three-point stencil over a shared tile, and a stride 2 tile read back mirrored.
+cap auto
+
+arena xs: f32 on gpu slot 0 min 0 max 1024
+arena ys: f32 on gpu slot 1 min 0 max 1024
+arena zs: f32 on gpu slot 2 min 0 max 1024
+arena host: f32 slot 3 min 0 max 1024
+arena out: f32 slot 4 min 0 max 1024
+
+gpu kernel fn sort() {
+  arena a: f32 on workgroup max 256
+  arena b: f32 on workgroup max 256
+  let i = gpu_local_id()
+  if gpu_id() < len(xs) { a[i] = xs[gpu_id()] }
+  gpu_barrier()
+  var j = 0
+  while j < 256 @bound(256) {
+    let i = gpu_local_id()
+    if i % 2 == j % 2 {
+      if i + 1 < len(a) {
+        if a[i + 1] < a[i] { b[i] = a[i + 1] } else { b[i] = a[i] }
+      } else {
+        b[i] = a[i]
+      }
+    } else {
+      if 0 < i {
+        if a[i] < a[i - 1] { b[i] = a[i - 1] } else { b[i] = a[i] }
+      } else {
+        b[i] = a[i]
+      }
+    }
+    gpu_barrier()
+    let me = gpu_local_id()
+    a[me] = b[me]
+    gpu_barrier()
+    j += 1
+  }
+  let k = gpu_local_id()
+  if gpu_id() < len(ys) { ys[gpu_id()] = a[k] }
+}
+
+gpu kernel fn blur(w: f32) {
+  arena t: f32 on workgroup len 256
+  let i = gpu_local_id()
+  if gpu_id() < len(ys) { t[i] = ys[gpu_id()] }
+  gpu_barrier()
+  let i = gpu_local_id()
+  var s = t[i]
+  if 0 < i { s += t[i - 1] * w }
+  if i + 1 < len(t) { s += t[i + 1] * w }
+  if gpu_id() < len(zs) { zs[gpu_id()] = s }
+}
+
+gpu kernel fn flip() {
+  arena p: f32 on workgroup max 512
+  let i = gpu_local_id()
+  if gpu_id() < len(zs) {
+    p[i * 2] = zs[gpu_id()]
+    p[i * 2 + 1] = zs[gpu_id()] * f32(2.0)
+  }
+  gpu_barrier()
+  let m = gpu_local_id()
+  if gpu_id() < len(xs) { xs[gpu_id()] = p[(255 - m) * 2 + 1] - p[(255 - m) * 2] + f32(f64(m)) }
+}
+
+# ---- printing, for rux/check_gpu.sh: `run KERNEL COUNT PARAMS`, `in ARRAY ..`, `out ARRAY ..`; an f32 is printed times 65536
+arena txt: u8 slot 20 len 262144
+arena pos: i64 slot 21 len 1
+
+fn put(c: i64) -> i64 {
+  let n = pos[0]
+  if 0 <= n && n < len(txt) {
+    txt[n] = truncate_u8(c)
+    pos[0] = n + 1
+  }
+  return 0
+}
+
+fn num(v: i64) -> i64 {
+  put(32)
+  var x = v
+  if x < 0 {
+    put(45)
+    x = 0 - x
+  }
+  if x < 0 { return 0 }
+  var d = 1
+  var k = 0
+  while k < 19 @bound(19) {
+    if 0 < d && d <= x / 10 { d = d * 10 }
+    k += 1
+  }
+  var j = 0
+  while j < 19 @bound(19) {
+    if 0 < d {
+      let q = x / d % 10
+      if 0 <= q && q <= 9 { put(48 + q) }
+      d = d / 10
+    }
+    j += 1
+  }
+  return 0
+}
+
+# an f32 in the printed output: its digits and an f, so the check of the gpu gate gives it a tolerance
+fn numf(v: i64) -> i64 {
+  num(v)
+  put(102)
+  return 0
+}
+
+fn word(a: i64, b: i64, c: i64) -> i64 {
+  put(a)
+  put(b)
+  if 0 <= c { put(c) }
+  return 0
+}
+
+fn flush() -> i64 {
+  let n = pos[0]
+  if 0 <= n && n <= len(txt) {
+    sys_write(1, txt, 0, n)
+  }
+  pos[0] = 0
+  return 0
+}
+
+fn line(a: i64, b: i64) -> i64 {
+  put(a)
+  put(32)
+  put(b)
+  return 0
+}
+
+# print(tag, name): `in NAME ..` or `out NAME ..` of the CPU array `out`
+fn print(tag: i64, name: i64) -> i64 {
+  if tag == 105 { word(105, 110, -1) } else { word(111, 117, 116) }
+  put(32)
+  word(name, 115, -1)
+  var k = 0
+  while k < 1024 @bound(1024) invariant 0 <= k {
+    if k < len(out) { numf(i64_sat(f64(out[k]) * 65536.0)) }
+    k += 1
+  }
+  put(10)
+  flush()
+  return 0
+}
+
+fn fetch_x(g: i64) -> i64 {
+  let r = gpu_download(g, out, xs)
+  switch r {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(20) }
+  }
+  return 0
+}
+
+fn fetch_y(g: i64) -> i64 {
+  let r = gpu_download(g, out, ys)
+  switch r {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(21) }
+  }
+  return 0
+}
+
+fn fetch_z(g: i64) -> i64 {
+  let r = gpu_download(g, out, zs)
+  switch r {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(22) }
+  }
+  return 0
+}
+
+# sorted(): every block of 256 of `out` rises
+fn sorted() -> i64 {
+  var k = 1
+  while k < 1024 @bound(1024) invariant 0 <= k {
+    if 0 < k && k < len(out) && k % 256 != 0 {
+      if out[k] < out[k - 1] { return 0 }
+    }
+    k += 1
+  }
+  return 1
+}
+
+# title(a, b, c, d): `run NAME` for a kernel name of four letters
+fn title(a: i64, b: i64, c: i64, d: i64) -> i64 {
+  word(114, 117, 110)
+  put(32)
+  word(a, b, c)
+  put(d)
+  return 0
+}
+
+entry fn main() -> i64 {
+  grow(host, 1024)
+  var k = 0
+  while k < 1024 @bound(1024) invariant 0 <= k {
+    if k < len(host) { host[k] = f32(f64(k * 7919 % 1009 - 500)) * f32(0.25) }
+    k += 1
+  }
+  grow(ys, 1024)
+  grow(zs, 1024)
+  var g = 0
+  let o = gpu_open()
+  switch o {
+    SysResult.Ok(h) => { g = h }
+    SysResult.Err(e) => { sys_exit(2) }
+  }
+  let u = gpu_upload(g, xs, host)
+  switch u {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(3) }
+  }
+  # a count that does not fill whole workgroups is refused
+  let bad = gpu_run(g, sort, 1000)
+  switch bad {
+    SysResult.Ok(v) => { sys_exit(4) }
+    SysResult.Err(e) => { if e != -22 { sys_exit(5) } }
+  }
+
+  fetch_x(g)
+  title(115, 111, 114, 116)
+  num(1024)
+  put(10)
+  print(105, 120)
+  let r1 = gpu_run(g, sort, 1024)
+  switch r1 {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(6) }
+  }
+  fetch_y(g)
+  print(111, 121)
+  if sorted() == 0 { sys_exit(7) }
+
+  title(98, 108, 117, 114)
+  num(1024)
+  num(32768)
+  put(10)
+  print(105, 121)
+  let r2 = gpu_run(g, blur, 1024, f32(0.5))
+  switch r2 {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(8) }
+  }
+  fetch_z(g)
+  print(111, 122)
+
+  title(102, 108, 105, 112)
+  num(1024)
+  put(10)
+  print(105, 122)
+  let r3 = gpu_run(g, flip, 1024)
+  switch r3 {
+    SysResult.Ok(v) => { }
+    SysResult.Err(e) => { sys_exit(9) }
+  }
+  fetch_x(g)
+  print(111, 120)
+  gpu_close(g)
+  sys_exit(0)
+  return 0
+}

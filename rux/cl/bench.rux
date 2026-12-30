@@ -1,0 +1,1356 @@
+# rux/cl/bench.rux: rul-bench: the sections, the ten pipelines and processes of the rul command.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rux.softf64
+use cl.defs
+use cl.build
+use cl.f64
+use cl.out
+use cl.print
+use cl.read
+
+const G_AV0 = 173
+const G_PIPE = 176
+const G_WST = 177
+const G_SPB = 178
+const G_RXNS = 190
+const G_RINT = 191
+const G_RN = 192
+# ---------------------------------------------------------------- starting the compiled program
+#
+# Command::new(exe).arg(data).output() without a shell: fork, then in the child stdin and stderr on
+# /dev/null, stdout on <tmp>/x.out, and execv of the program (a name without `/` is looked up in
+# PATH like posix_spawnp: an empty element is the current directory, /bin:/usr/bin when PATH is
+# unset, EACCES is kept while the search goes on; no shell for a file that is not a program). A
+# failed exec sends its errno to the parent through a close-on-exec pipe (std's spawn does the
+# same). Region 12: [0] a 0 byte (memchr gives the region's address), [4, 8) an errno, [8, 13)
+# `PATH`, the two argument strings from SP_ARG, the candidate path from SP_CAND, PATH from SP_PATH.
+const SP_ARG = 16
+const SP_CAND = 16384
+const SP_PATH = 32768
+const SM_G = -7046029254386353131
+const SM_M1 = -4658895280553007687
+const SM_M2 = -7723592293110705685
+const FNV_P = 1099511628211
+
+extern "libc.so.6" fn _exit(i64) -> i64
+extern "libc.so.6" fn fork() -> i64
+extern "libc.so.6" fn execv(nul, mut) -> i64
+extern "libc.so.6" fn dup2(i64, i64) -> i64
+extern "libc.so.6" fn waitpid(i64, mut, i64) -> i64
+extern "libc.so.6" fn pipe2(mut, i64) -> i64
+extern "libc.so.6" fn __errno_location() -> i64
+extern "libc.so.6" fn write(i64, i64, i64) -> i64
+extern "libc.so.6" fn memchr(ro, i64, i64) -> i64
+extern "libc.so.6" fn getenv(nul) -> i64
+extern "libc.so.6" fn strlen(i64) -> i64
+extern "libc.so.6" fn memcpy(mut, i64, i64) -> i64
+extern "libc.so.6" fn open(nul, i64, i64) -> i64
+extern "libc.so.6" fn close(i64) -> i64
+extern "libc.so.6" fn read(i64, mut, i64) -> i64
+
+data d0 {
+K_DPATH = "/bin:/usr/bin"
+K_BS_P01 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0anode $a = ArenaInput f64x8 fg=1 pol=simd a=0\x0anode $thr = ConstF64 f64x1 fg=1 pol=simd const=1000.0\x0anode $m = CmpGt maskx8 fg=1 pol=simd a=$a b=$thr\x0anode $sq = Mul f64x8 fg=1 pol=simd a=$a b=$a\x0anode $sel = SelectZero f64x8 fg=1 pol=simd a=$m b=$sq\x0anode $sum = ReduceSum f64x1 fg=1 pol=simd a=$sel\x0aoutput $sum\x0a"
+K_BS_P02 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0anode $a = ArenaInput f64x8 fg=1 pol=simd a=0\x0anode $thr = ConstF64 f64x1 fg=1 pol=simd const=500.0\x0anode $rate = ConstF64 f64x1 fg=1 pol=simd const=0.15\x0anode $m = CmpGt maskx8 fg=1 pol=simd a=$a b=$thr\x0anode $tax = Mul f64x8 fg=1 pol=simd a=$a b=$rate\x0anode $sel = SelectZero f64x8 fg=1 pol=simd a=$m b=$tax\x0anode $sum = ReduceSum f64x1 fg=1 pol=simd a=$sel\x0aoutput $sum\x0a"
+K_BS_P03 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0anode $a = ArenaInput f64x8 fg=1 pol=simd a=0\x0anode $thr = ConstF64 f64x1 fg=1 pol=simd const=1500.0\x0anode $m = CmpLt maskx8 fg=1 pol=simd a=$a b=$thr\x0anode $div_k = ConstF64 f64x1 fg=1 pol=simd const=4.0\x0anode $scaled = Div f64x8 fg=1 pol=simd a=$a b=$div_k\x0anode $lo = ConstF64 f64x1 fg=1 pol=simd const=50.0\x0anode $hi = ConstF64 f64x1 fg=1 pol=simd const=300.0\x0anode $c_lo = Max f64x8 fg=1 pol=simd a=$scaled b=$lo\x0anode $clamped = Min f64x8 fg=1 pol=simd a=$c_lo b=$hi\x0anode $sel = SelectZero f64x8 fg=1 pol=simd a=$m b=$clamped\x0anode $sum = ReduceSum f64x1 fg=1 pol=simd a=$sel\x0aoutput $sum\x0a"
+K_BS_P04 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0aproof 1 rule=slice_bounds target=0 lo=100 hi=900 witness=0\x0anode $a = ArenaInput f64x8 fg=1 pol=simd a=0\x0anode $win = ArenaSlice f64x8 fg=1 pol=simd proof=1 a=$a\x0anode $sum = ReduceSum f64x1 fg=1 pol=simd a=$win\x0aoutput $sum\x0a"
+K_BS_P05 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0aproof 1 rule=slice_bounds target=0 lo=0 hi=500 witness=0\x0anode $a = ArenaInput f64x8 fg=1 pol=simd a=0\x0anode $win = ArenaSlice f64x8 fg=1 pol=simd proof=1 a=$a\x0anode $sq = Mul f64x8 fg=1 pol=simd a=$win b=$win\x0anode $max = ReduceMax f64x1 fg=1 pol=simd a=$sq\x0aoutput $max\x0a"
+K_BS_P06 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0aarena 1 len=100000 lane=f64x8\x0anode $a = ArenaInput f64x8 fg=1 pol=simd a=0\x0anode $b = ArenaInput f64x8 fg=1 pol=simd a=1\x0anode $diff = Sub f64x8 fg=1 pol=simd a=$a b=$b\x0anode $thr = ConstF64 f64x1 fg=1 pol=simd const=10.0\x0anode $m = CmpGt maskx8 fg=1 pol=simd a=$diff b=$thr\x0anode $sel = SelectZero f64x8 fg=1 pol=simd a=$m b=$diff\x0anode $sum = ReduceSum f64x1 fg=1 pol=simd a=$sel\x0aoutput $sum\x0a"
+K_BS_P07 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0aarena 1 len=100000 lane=f64x8\x0anode $a = ArenaInput f64x8 fg=1 pol=simd a=0\x0anode $b = ArenaInput f64x8 fg=1 pol=simd a=1\x0anode $prod = Mul f64x8 fg=1 pol=simd a=$a b=$b\x0anode $w = Add f64x8 fg=1 pol=simd a=$prod b=$a\x0anode $target = ConstF64 f64x1 fg=1 pol=simd const=100.0\x0anode $bonus_k = ConstF64 f64x1 fg=1 pol=simd const=250.0\x0anode $eq = CmpEq maskx8 fg=1 pol=simd a=$a b=$target\x0anode $bonus = SelectZero f64x8 fg=1 pol=simd a=$eq b=$bonus_k\x0anode $w2 = Add f64x8 fg=1 pol=simd a=$w b=$bonus\x0anode $max = ReduceMax f64x1 fg=1 pol=simd a=$w2\x0aoutput $max\x0a"
+K_BS_P08 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0anode $a = ArenaInput f64x8 a=0\x0anode $thr = ConstF64 f64x1 const=1200.0\x0anode $m = CmpGt maskx8 a=$a b=$thr\x0anode $comp = FilterCompact f64x8 a=$m b=$a\x0anode $dbl = Add f64x8 a=$comp b=$comp\x0anode $sum = ReduceSum f64x1 a=$dbl\x0aoutput $sum\x0a"
+K_BS_P09 = "cap 0x0\x0aarena 0 len=100000 lane=f64x8\x0aarena 1 len=100000 lane=f64x8\x0aproof 1 rule=gather_bounds target=0 lo=0 hi=100000 witness=1\x0anode $target = ArenaInput f64x8 a=0\x0anode $idx = ArenaInput f64x8 a=1\x0anode $gathered = Gather f64x8 proof=1 a=$target b=$idx\x0anode $sum = ReduceSum f64x1 a=$gathered\x0aoutput $sum\x0a"
+K_BS_P10 = "cap 0x1\x0aarena 0 len=100000 lane=f64x8 mut=true\x0anode $a_v1 = ArenaInput f64x8 fg=1 pol=simd a=0\x0anode $bonus = ConstF64 f64x1 fg=1 pol=simd const=5.0\x0anode $updated = Add f64x8 fg=1 pol=simd a=$a_v1 b=$bonus\x0anode $a_v2 = ArenaMutate f64x8 fg=1 pol=simd a=0 b=$updated\x0anode $sum = ReduceSum f64x1 fg=1 pol=simd a=$a_v2\x0anode $net = RingEnqueue f64x1 fg=1 pol=simd a=$sum\x0aoutput $net\x0a"
+K_S41 = " >"
+K_S43 = " 2>"
+K_S52 = " bytes"
+K_S139 = " 2>/dev/null"
+K_S214 = " | "
+K_S217 = " | Time="
+K_S315 = "b.err"
+K_S362 = "exec cp --"
+K_S369 = " --report"
+K_S370 = "b.out"
+K_S371 = "cp --"
+K_S372 = " && exec chmod 755 --"
+K_S373 = "c.err"
+K_S378 = " -> "
+K_S394 = " ns | Codegen="
+K_S395 = " ns | Total="
+K_S396 = " us\x0a"
+K_S400 = "RUL_BENCH_QUICK"
+K_S405 = "t.err"
+K_S413 = "AOT native execution failed: expected 8-byte f64 output on stdout, got "
+K_S416 = ", observed bits="
+K_S447 = "risk_pipeline.rl"
+K_S448 = "risk_pipeline_aot"
+K_S452 = " B, Compile="
+K_S453 = " ns)\x0a"
+K_S464 = "risk.bin"
+K_S465 = "risk_sorted.bin"
+K_S466 = "=== 2. PRODUCTION RUNTIME BENCHMARK ("
+K_S467 = " Records = "
+K_S468 = " SoA) ===\x0a"
+K_S469 = "[A] Rul (.rl) Tier 0 Interpreter (1-Core)"
+K_S470 = "[B] Rul (.rl) Tier 2 Fused Tiles (1-Core)"
+K_S471 = "[C] Rul (.rl) Tier 2 + ZoneMap, Sorted Column"
+K_S472 = "[D] Rul (.rl) AOT Native ELF64 (1-Core)"
+K_S473 = "[E] Rul (.rl) AOT Native ELF64, Sorted Column"
+K_S474 = "the risk pipeline (Tier 0 vs Tier 2)"
+K_S475 = "the risk pipeline (Tier 0 vs AOT ELF64)"
+K_S476 = "the risk pipeline (sorted column, Tier 2)"
+K_S477 = "the risk pipeline (sorted column, AOT ELF64)"
+K_S478 = "  Verified Output Sum : "
+K_S479 = " (Tier 0 == Tier 2 == AOT ELF64)\x0a\x0a"
+K_S480 = "=== 3. AI AGENT HARDWARE TELEMETRY REWARD VECTOR ===\x0a  { \x22verify_ns\x22: "
+K_S481 = ", \x22exec_ns\x22: "
+K_S482 = ", \x22bandwidth_gbps\x22: "
+K_S483 = ", \x22interm_bytes\x22: "
+K_S484 = ", \x22reward_score\x22: "
+K_S485 = " }\x0a\x0a"
+K_S486 = "=== 4. 10-PIPELINE DIFFERENTIAL & ZERO-RUNTIME AOT SUITE (T0 == T1 == T2 == AOT_ELF64) ===\x0aPIPELINE                   | NODES | .RL BYTES | ELF64 BIN | AOT COMPILE | VERIFY (ns) | T0=T1=T2=AOT | PROOF / SCHEDULE CERTIFICATE\x0a-------------------------------------------------------------------------------------------------------------------------------------------\x0a"
+K_S487 = "s_a.bin"
+K_S488 = "s_ab.bin"
+K_S489 = "s.rul"
+K_S490 = "s.rl"
+K_S491 = "s.exe"
+K_S492 = " B | "
+K_S493 = " ns | "
+K_S494 = " ns |         PASS | "
+K_S495 = "result mismatch on suite pipeline P"
+K_S496 = ": Tier 0 bits="
+K_S497 = "h.rul"
+K_S498 = "hf.rul"
+K_S499 = "hq.rul"
+K_S500 = "hfq.rul"
+K_S501 = "h.rl"
+K_S502 = "hf.rl"
+K_S503 = "hq.rl"
+K_S504 = "hfq.rl"
+K_S505 = "hq.bin"
+K_S506 = "horner50_data.bin"
+K_S507 = "=== 5. BM-HORNER-50 (50-STEP HORNER POLYNOMIAL, "
+K_S508 = " ELEMS = "
+K_S509 = " SoA) ===\x0a  AOT ELF64 (Mul+Add 104 Nodes) : "
+K_S510 = "horner50_aot"
+K_S511 = "  AOT ELF64 (FMA 54 Nodes)      : "
+K_S512 = "horner50_fma_aot"
+K_S513 = "hq.exe"
+K_S514 = "hfq.exe"
+K_S515 = "[A] Rul (.rl) AOT Native ELF64 Mul+Add (1-Core)"
+K_S516 = "[B] Rul (.rl) AOT Native ELF64 FMA (1-Core)"
+K_S517 = "[C] Rul (.rl) Tier 2 Mul+Add (Cross-Check)"
+K_S518 = "[D] Rul (.rl) Tier 2 FMA (Cross-Check)"
+K_S519 = "BM-HORNER-50 Mul+Add (AOT ELF64 vs Tier 2)"
+K_S520 = "BM-HORNER-50 FMA (AOT ELF64 vs Tier 2)"
+K_S521 = "  Verified Horner-50 Output Sum : FMA_AOT="
+K_S522 = " (MulAdd_AOT="
+K_S523 = ") | Tier 2 == AOT ELF64 on "
+K_S524 = " Elems: PASS\x0a\x0a"
+K_S525 = " B (MachineCode="
+K_S526 = "tr.rul"
+K_S527 = "trq.rul"
+K_S528 = "tr.rl"
+K_S529 = "trq.rl"
+K_S530 = "trq.bin"
+K_S531 = "trq.exe"
+K_S532 = "transcendental_ln_exp_data.bin"
+K_S533 = "=== 6. BM-TRANSCENDENTAL-LN-EXP (VECTORIZED AVX2 LN + EXP, "
+K_S534 = " SoA) ===\x0a  AOT ELF64 Size     : "
+K_S535 = "transcendental_ln_exp_aot"
+K_S536 = "[A] Rul (.rl) AOT AVX2 Ln + Exp (1-Core)"
+K_S537 = "[B] Rul (.rl) Tier 2 Ln + Exp (Cross-Check)"
+K_S538 = "BM-TRANSCENDENTAL-LN-EXP (AOT ELF64 vs Tier 2)"
+K_S539 = "  Verified Transcendental Sum : AOT="
+K_S540 = " | Tier 2 == AOT ELF64 on "
+K_S541 = " Elems: PASS\x0a"
+K_S542 = "P01_FilterSquareSum"
+K_S543 = "Shape-Trivial (Fused 8-Acc)"
+K_S544 = "P02_ThresholdTaxSum"
+K_S545 = "P03_CmpLtDivClampSum"
+K_S546 = "CmpLt+Div+Min+Max (L1Tile)"
+K_S547 = "P04_ProvenSliceWindowSum"
+K_S548 = "ProofEntry(Slice)+L1Tile"
+K_S549 = "P05_SliceSquareMax"
+K_S550 = "P06_TwoColumnSpreadSum"
+K_S551 = "Dual ReadLease+L1Tile"
+K_S552 = "P07_TwoColCmpEqWeightedMax"
+K_S553 = "Dual ReadLease+CmpEq+L1Tile"
+K_S554 = "P08_StreamCompactDoubleSum"
+K_S555 = "Compacted Subcolumn Shape"
+K_S556 = "P09_ProvenIndirectGather"
+K_S557 = "ProofEntry(GatherBounds)"
+K_S558 = "P10_AffineMutateNetRing"
+K_S559 = "AffineConsume(v1->v2)+L1Tile"
+K_S578 = "usage: rul_bench compile <input.rl|.rul> <output_exe>"
+K_S579 = "AOT I/O error: "
+K_S580 = "[AOT COMPILED OK] "
+K_S581 = " | ELF64="
+K_S582 = " B) | Verify="
+K_S583 = " ns (< 1 ms, Zero Runtime)\x0a"
+K_S584 = "usage: rul_bench exec-aot <compiled_exe> <arena_data.bin>"
+K_S585 = "AOT native execution failed: standalone binary exited with status None"
+K_S586 = "AOT native binary contract assertion failed (non-finite output)"
+K_S587 = "AOT native binary detected out-of-bounds Gather or Region index"
+K_S588 = "AOT native execution failed: standalone binary exited with status Some("
+K_S589 = ")"
+K_S590 = "x.out"
+K_S591 = "[AOT EXEC OK] Binary="
+K_S592 = " | Output="
+K_S593 = "a `rul-bench exec-aot` argument longer than 16 KiB"
+K_S594 = "/dev/null"
+K_S595 = "`rul-bench exec-aot` could not open its output file or /dev/null"
+K_S596 = "`rul-bench exec-aot`: pipe2 failed"
+K_S597 = "`rul-bench exec-aot`: fork failed"
+K_S598 = "a `rul-bench exec-aot` path longer than 16 KiB"
+K_S622 = "exec timeout -s KILL 60"
+K_S623 = "fz.x"
+K_S624 = "fuzz_failure.rl"
+K_S625 = "fuzz_failure.rul"
+K_S626 = "fuzz_failure.bin"
+K_S627 = "fz.rul"
+K_S628 = "fz.rl"
+K_S629 = "c.rul"
+K_S630 = "c.bin"
+K_S631 = "fuzz failure: "
+K_S632 = " exited with "
+K_S633 = " rejected its input without a diagnostic on stderr"
+K_S634 = " on adversarial case "
+K_S635 = " on columnar case "
+K_S636 = " on structured case "
+K_S637 = " (seed "
+K_S638 = "); input saved as target/fuzz_failure."
+K_S639 = "rul and .bin"
+K_S640 = "rul"
+K_S641 = "rl"
+}
+
+# bench_default(): the suite (see above)
+fn bench_default(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_work: arena i64, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  r_globals[defs::G_BQ] = print::bd_env(r_benchstr, "K_S400.off", "K_S400.len")
+  r_globals[defs::G_BDIR] = 0
+  # the scratch directory first: tmp() builds its path in the command buffer
+  out::tmp(r_globals, r_cmd, r_scratch)
+  print::bd_mkdir(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_s0(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_s1(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  bd_s2(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  bd_s3(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  bd_s4(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  bd_s5(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  bd_s6(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr)
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  return 0
+}
+
+# bd_decat(k): the decimal number in region 5 from k (up to the first non-digit)
+fn bd_decat(r_file: arena u8, k: i64) -> i64 {
+  var i = 0
+  var v = 0
+  i = k + 0
+  loop {
+    let c = i64(r_file[i])
+    let lo = c < 48
+    break if lo || (57 < c)
+    let t = v * 10
+    v = t + (c - 48)
+    i = i + 1
+  }
+  return v
+}
+
+# decw(v, w): v >= 0 right-aligned in w columns ({:>w})
+fn decw(r_out: arena u8, r_globals: arena i64, v: i64, w: i64) -> i64 {
+  let p = w - f64::ndig(v)
+  if 0 < p {
+    print::sp(r_out, r_globals, p)
+  }
+  out::dec(r_out, r_globals, v)
+  return 0
+}
+
+# bd_s2(): the risk pipeline on the records and on the sorted records
+fn bd_s2(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_work: arena i64, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  let n = print::bd_n(r_globals, 0)
+  r_globals[G_RN] = n
+  print::bd_dir(r_globals, 1)
+  print::bd_data(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S464.off", "K_S464.len", 0, n)
+  print::bd_data(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S465.off", "K_S465.len", 1, n)
+  out::puts(r_out, r_globals, "K_S466.off", "K_S466.len")
+  out::dec(r_out, r_globals, n)
+  out::puts(r_out, r_globals, "K_S467.off", "K_S467.len")
+  print::bd_mb(r_out, r_globals, n * 8)
+  out::puts(r_out, r_globals, "K_S468.off", "K_S468.len")
+  print::bd_th(r_out, r_globals)
+  print::bd_dir2(r_globals, 0, 1)
+  print::bd_fl(r_globals, 1)
+  print::bd_t2(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S447.off", "K_S447.len", "K_S464.off", "K_S464.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 0)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S469.off", "K_S469.len", n)
+  let ra = print::bd_hexout(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_fl(r_globals, 3)
+  print::bd_t2(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S447.off", "K_S447.len", "K_S464.off", "K_S464.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 0)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S470.off", "K_S470.len", n)
+  let rb = print::bd_hexout(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  r_globals[G_RINT] = print::hex16at(r_file, 17)
+  print::bd_fl(r_globals, 0)
+  print::bd_t2(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S447.off", "K_S447.len", "K_S465.off", "K_S465.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 0)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S471.off", "K_S471.len", n)
+  let rc = print::bd_hexout(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S448.off", "K_S448.len", "K_S464.off", "K_S464.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 1)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S472.off", "K_S472.len", n)
+  let rd = print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  r_globals[G_RXNS] = r_globals[defs::G_TMED]
+  print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S448.off", "K_S448.len", "K_S465.off", "K_S465.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 1)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S473.off", "K_S473.len", n)
+  let re = print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_same(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, ra, rb, "K_S474.off", "K_S474.len")
+  print::bd_same(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, ra, rd, "K_S475.off", "K_S475.len")
+  print::bd_same(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, ra, rc, "K_S476.off", "K_S476.len")
+  print::bd_same(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, ra, re, "K_S477.off", "K_S477.len")
+  out::puts(r_out, r_globals, "K_S478.off", "K_S478.len")
+  print::fmte6(r_out, r_globals, r_work, r_digits, ra)
+  out::puts(r_out, r_globals, "K_S479.off", "K_S479.len")
+  return 0
+}
+
+# bd_s3(): the telemetry vector of section 2
+fn bd_s3(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_work: arena i64, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  let by = r_globals[G_RN] * 8
+  let v = r_globals[defs::G_RVNS]
+  let x = r_globals[G_RXNS]
+  let im = r_globals[G_RINT]
+  let bw = print::bd_ratio(by, x)
+  let rw = print::fdiv(bw, softf64::fadd(defs::F64_ONE, print::bd_ratio(im, by)))
+  out::puts(r_out, r_globals, "K_S480.off", "K_S480.len")
+  out::dec(r_out, r_globals, v)
+  out::puts(r_out, r_globals, "K_S481.off", "K_S481.len")
+  out::dec(r_out, r_globals, x)
+  out::puts(r_out, r_globals, "K_S482.off", "K_S482.len")
+  print::fw(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, bw, 2, 0)
+  out::puts(r_out, r_globals, "K_S483.off", "K_S483.len")
+  out::dec(r_out, r_globals, im)
+  out::puts(r_out, r_globals, "K_S484.off", "K_S484.len")
+  print::fw(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, rw, 2, 0)
+  out::puts(r_out, r_globals, "K_S485.off", "K_S485.len")
+  return 0
+}
+
+# bd_s4(): the ten pipelines
+fn bd_s4(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  var k = 0
+  out::puts(r_out, r_globals, "K_S486.off", "K_S486.len")
+  print::bd_dir(r_globals, 1)
+  print::bd_data(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S487.off", "K_S487.len", 4, 100000)
+  let fd = print::bd_open(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S488.off", "K_S488.len")
+  print::bd_col(r_globals, r_wbytes, fd, 4, 100000, 2000)
+  print::bd_col(r_globals, r_wbytes, fd, 5, 100000, 500)
+  sys_close(fd)
+  k = 1 + 0
+  loop {
+    break if !(k < 11)
+    bd_case(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, k)
+    k = k + 1
+  }
+  out::putc(r_out, r_globals, 10)
+  return 0
+}
+
+# bd_case(k): pipeline k of section 4: its row (a differing result is an error)
+fn bd_case(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, k: i64) -> i64 {
+  print::bd_dir(r_globals, 1)
+  let fd = print::bd_open(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S489.off", "K_S489.len")
+  out::to(r_out, r_globals, fd)
+  bd_pinfo(r_out, r_globals, k, 2)
+  out::to(r_out, r_globals, 1)
+  sys_close(fd)
+  print::bd_asm(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S489.off", "K_S489.len", "K_S490.off", "K_S490.len")
+  let rls = print::bd_size(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S490.off", "K_S490.len", 1)
+  let tc = print::bd_aot(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S490.off", "K_S490.len", "K_S491.off", "K_S491.len")
+  let es = r_globals[defs::G_ELFSZ]
+  let tv = print::bd_vfy(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S490.off", "K_S490.len")
+  let two = bd_pinfo(r_out, r_globals, k, 4)
+  let r0 = bd_case_t(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1, two)
+  let r1 = bd_case_t(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2, two)
+  let r2 = bd_case_t(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, two)
+  let r3 = bd_case_t(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 4, two)
+  bd_samek(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, r0, r1, k)
+  bd_samek(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, r0, r2, k)
+  bd_samek(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, r0, r3, k)
+  out::flush(r_out, r_globals)
+  bd_pinfo(r_out, r_globals, k, 0)
+  print::sp(r_out, r_globals, 26 - r_globals[defs::G_OUTL])
+  out::puts(r_out, r_globals, "K_S214.off", "K_S214.len")
+  decw(r_out, r_globals, bd_pinfo(r_out, r_globals, k, 3), 5)
+  out::puts(r_out, r_globals, "K_S214.off", "K_S214.len")
+  decw(r_out, r_globals, rls, 7)
+  out::puts(r_out, r_globals, "K_S492.off", "K_S492.len")
+  decw(r_out, r_globals, es, 7)
+  out::puts(r_out, r_globals, "K_S492.off", "K_S492.len")
+  decw(r_out, r_globals, tc, 8)
+  out::puts(r_out, r_globals, "K_S493.off", "K_S493.len")
+  decw(r_out, r_globals, tv, 8)
+  out::puts(r_out, r_globals, "K_S494.off", "K_S494.len")
+  bd_pinfo(r_out, r_globals, k, 1)
+  out::putc(r_out, r_globals, 10)
+  out::flush(r_out, r_globals)
+  return 0
+}
+
+# bd_case_t(route, two): the result of the current pipeline (s.rl / s.exe) on its data: route 0
+# Tier 2, 1 Tier 0, 2 Tier 1, 4 the executable
+fn bd_case_t(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, route: i64, two: i64) -> i64 {
+  print::bd_dir(r_globals, 1)
+  if route == 4 {
+    if two == 1 {
+      print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S491.off", "K_S491.len", "K_S488.off", "K_S488.len")
+    } else {
+      print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S491.off", "K_S491.len", "K_S487.off", "K_S487.len")
+    }
+    print::bd_run1(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    return print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  print::bd_fl(r_globals, route)
+  if two == 1 {
+    print::bd_t2(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S490.off", "K_S490.len", "K_S488.off", "K_S488.len")
+  } else {
+    print::bd_t2(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S490.off", "K_S490.len", "K_S487.off", "K_S487.len")
+  }
+  print::bd_run1(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  return print::bd_hexout(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+}
+
+# bd_samek(a, b, k): `result mismatch on suite pipeline P<k>: ...` unless the Tier 0 result a and
+# the result b of another route are equivalent
+fn bd_samek(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, a: i64, b: i64, k: i64) -> i64 {
+  if f64::feq(a, b) == 1 {
+    return 0
+  }
+  out::m_reset(r_globals)
+  out::w_c(r_globals, r_wbytes, "K_S495.off", "K_S495.len")
+  if k < 10 {
+    out::w_byte(r_globals, r_wbytes, 48)
+  }
+  read::m_num(r_out, r_globals, r_wbytes, k, 0)
+  out::w_c(r_globals, r_wbytes, "K_S496.off", "K_S496.len")
+  print::bd_mhex(r_globals, r_wbytes, a)
+  out::w_c(r_globals, r_wbytes, "K_S416.off", "K_S416.len")
+  print::bd_mhex(r_globals, r_wbytes, b)
+  out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  return 0
+}
+
+# bd_s5(): BM-HORNER-50
+fn bd_s5(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_work: arena i64, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  let n = print::bd_n(r_globals, 0)
+  let q = print::bd_n(r_globals, 2)
+  print::bd_dir(r_globals, 1)
+  print::bd_prog(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S497.off", "K_S497.len", 1, n)
+  print::bd_prog(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S498.off", "K_S498.len", 2, n)
+  print::bd_prog(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S499.off", "K_S499.len", 1, q)
+  print::bd_prog(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S500.off", "K_S500.len", 2, q)
+  print::bd_asm(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S497.off", "K_S497.len", "K_S501.off", "K_S501.len")
+  print::bd_asm(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S498.off", "K_S498.len", "K_S502.off", "K_S502.len")
+  print::bd_asm(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S499.off", "K_S499.len", "K_S503.off", "K_S503.len")
+  print::bd_asm(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S500.off", "K_S500.len", "K_S504.off", "K_S504.len")
+  print::bd_data(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S505.off", "K_S505.len", 2, q)
+  print::bd_dir(r_globals, 0)
+  print::bd_data(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S506.off", "K_S506.len", 2, n)
+  out::puts(r_out, r_globals, "K_S507.off", "K_S507.len")
+  out::dec(r_out, r_globals, n)
+  out::puts(r_out, r_globals, "K_S508.off", "K_S508.len")
+  print::bd_mb(r_out, r_globals, n * 8)
+  out::puts(r_out, r_globals, "K_S509.off", "K_S509.len")
+  print::bd_dir2(r_globals, 1, 0)
+  bd_elf(r_out, r_globals, print::bd_aot(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S501.off", "K_S501.len", "K_S510.off", "K_S510.len"))
+  out::puts(r_out, r_globals, "K_S511.off", "K_S511.len")
+  bd_elf(r_out, r_globals, print::bd_aot(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S502.off", "K_S502.len", "K_S512.off", "K_S512.len"))
+  print::bd_dir(r_globals, 1)
+  print::bd_aot(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S503.off", "K_S503.len", "K_S513.off", "K_S513.len")
+  print::bd_aot(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S504.off", "K_S504.len", "K_S514.off", "K_S514.len")
+  print::bd_th(r_out, r_globals)
+  print::bd_dir(r_globals, 0)
+  print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S510.off", "K_S510.len", "K_S506.off", "K_S506.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 2)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S515.off", "K_S515.len", n)
+  let ha = print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S512.off", "K_S512.len", "K_S506.off", "K_S506.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 2)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S516.off", "K_S516.len", n)
+  let hb = print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_dir(r_globals, 1)
+  print::bd_fl(r_globals, 0)
+  print::bd_t2(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S503.off", "K_S503.len", "K_S505.off", "K_S505.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 4)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S517.off", "K_S517.len", q)
+  let hc = print::bd_hexout(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_t2(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S504.off", "K_S504.len", "K_S505.off", "K_S505.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 4)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S518.off", "K_S518.len", q)
+  let hd = print::bd_hexout(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S513.off", "K_S513.len", "K_S505.off", "K_S505.len")
+  print::bd_run1(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  let hqa = print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S514.off", "K_S514.len", "K_S505.off", "K_S505.len")
+  print::bd_run1(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  let hfa = print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_same(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, hqa, hc, "K_S519.off", "K_S519.len")
+  print::bd_same(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, hfa, hd, "K_S520.off", "K_S520.len")
+  out::puts(r_out, r_globals, "K_S521.off", "K_S521.len")
+  print::fmte6(r_out, r_globals, r_work, r_digits, hb)
+  out::puts(r_out, r_globals, "K_S522.off", "K_S522.len")
+  print::fmte6(r_out, r_globals, r_work, r_digits, ha)
+  out::puts(r_out, r_globals, "K_S523.off", "K_S523.len")
+  out::dec(r_out, r_globals, q)
+  out::puts(r_out, r_globals, "K_S524.off", "K_S524.len")
+  return 0
+}
+
+# bd_elf(ns): `<size> B (MachineCode=<bytes> B, Compile=<ns> ns)` of the last bd_aot
+fn bd_elf(r_out: arena u8, r_globals: arena i64, ns: i64) -> i64 {
+  let es = r_globals[defs::G_ELFSZ]
+  let mc = r_globals[defs::G_MCSZ]
+  out::dec(r_out, r_globals, es)
+  out::puts(r_out, r_globals, "K_S525.off", "K_S525.len")
+  out::dec(r_out, r_globals, mc)
+  out::puts(r_out, r_globals, "K_S452.off", "K_S452.len")
+  out::dec(r_out, r_globals, ns)
+  out::puts(r_out, r_globals, "K_S453.off", "K_S453.len")
+  return 0
+}
+
+# bd_s6(): BM-TRANSCENDENTAL-LN-EXP
+fn bd_s6(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_work: arena i64, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  let n = print::bd_n(r_globals, 1)
+  let q = print::bd_n(r_globals, 2)
+  print::bd_dir(r_globals, 1)
+  print::bd_prog(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S526.off", "K_S526.len", 3, n)
+  print::bd_prog(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S527.off", "K_S527.len", 3, q)
+  print::bd_asm(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S526.off", "K_S526.len", "K_S528.off", "K_S528.len")
+  print::bd_asm(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S527.off", "K_S527.len", "K_S529.off", "K_S529.len")
+  print::bd_data(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S530.off", "K_S530.len", 3, q)
+  print::bd_aot(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S529.off", "K_S529.len", "K_S531.off", "K_S531.len")
+  print::bd_dir(r_globals, 0)
+  print::bd_data(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S532.off", "K_S532.len", 3, n)
+  out::puts(r_out, r_globals, "K_S533.off", "K_S533.len")
+  out::dec(r_out, r_globals, n)
+  out::puts(r_out, r_globals, "K_S508.off", "K_S508.len")
+  print::bd_mb(r_out, r_globals, n * 8)
+  out::puts(r_out, r_globals, "K_S534.off", "K_S534.len")
+  print::bd_dir2(r_globals, 1, 0)
+  bd_elf(r_out, r_globals, print::bd_aot(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S528.off", "K_S528.len", "K_S535.off", "K_S535.len"))
+  print::bd_th(r_out, r_globals)
+  print::bd_dir(r_globals, 0)
+  print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S535.off", "K_S535.len", "K_S532.off", "K_S532.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 3)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S536.off", "K_S536.len", n)
+  let ta = print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_dir(r_globals, 1)
+  print::bd_fl(r_globals, 0)
+  print::bd_t2(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S529.off", "K_S529.len", "K_S530.off", "K_S530.len")
+  print::bd_trun(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 4)
+  print::bd_row(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, "K_S537.off", "K_S537.len", q)
+  let tb = print::bd_hexout(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_x(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S531.off", "K_S531.len", "K_S530.off", "K_S530.len")
+  print::bd_run1(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  print::bd_same(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, print::bd_rawout(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr), tb, "K_S538.off", "K_S538.len")
+  out::puts(r_out, r_globals, "K_S539.off", "K_S539.len")
+  print::fmte(r_out, r_globals, r_work, r_digits, ta, 9)
+  out::puts(r_out, r_globals, "K_S540.off", "K_S540.len")
+  out::dec(r_out, r_globals, q)
+  out::puts(r_out, r_globals, "K_S541.off", "K_S541.len")
+  return 0
+}
+
+# bd_pinfo(k, what): pipeline k (1..10) of src/suite10.rs: what 0 prints its name, 1 its certificate,
+# 2 writes its .rul text (N = 100,000; msgs.txt BS_P01..BS_P10) to the current output; what 3
+# returns its node count, 4 returns 1 when it reads two columns (the a and b arenas)
+fn bd_pinfo(r_out: arena u8, r_globals: arena i64, k: i64, what: i64) -> i64 {
+  if k == 1 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S542.off", "K_S542.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S543.off", "K_S543.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P01.off", "K_BS_P01.len")
+      return 0
+    }
+    if what == 3 {
+      return 6
+    }
+    return 0
+  }
+  if k == 2 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S544.off", "K_S544.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S543.off", "K_S543.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P02.off", "K_BS_P02.len")
+      return 0
+    }
+    if what == 3 {
+      return 7
+    }
+    return 0
+  }
+  if k == 3 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S545.off", "K_S545.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S546.off", "K_S546.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P03.off", "K_BS_P03.len")
+      return 0
+    }
+    if what == 3 {
+      return 11
+    }
+    return 0
+  }
+  if k == 4 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S547.off", "K_S547.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S548.off", "K_S548.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P04.off", "K_BS_P04.len")
+      return 0
+    }
+    if what == 3 {
+      return 3
+    }
+    return 0
+  }
+  if k == 5 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S549.off", "K_S549.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S548.off", "K_S548.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P05.off", "K_BS_P05.len")
+      return 0
+    }
+    if what == 3 {
+      return 4
+    }
+    return 0
+  }
+  if k == 6 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S550.off", "K_S550.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S551.off", "K_S551.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P06.off", "K_BS_P06.len")
+      return 0
+    }
+    if what == 3 {
+      return 7
+    }
+    return 1
+  }
+  if k == 7 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S552.off", "K_S552.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S553.off", "K_S553.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P07.off", "K_BS_P07.len")
+      return 0
+    }
+    if what == 3 {
+      return 10
+    }
+    return 1
+  }
+  if k == 8 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S554.off", "K_S554.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S555.off", "K_S555.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P08.off", "K_BS_P08.len")
+      return 0
+    }
+    if what == 3 {
+      return 6
+    }
+    return 0
+  }
+  if k == 9 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S556.off", "K_S556.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S557.off", "K_S557.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P09.off", "K_BS_P09.len")
+      return 0
+    }
+    if what == 3 {
+      return 4
+    }
+    return 1
+  }
+  if k == 10 {
+    if what == 0 {
+      out::puts(r_out, r_globals, "K_S558.off", "K_S558.len")
+      return 0
+    }
+    if what == 1 {
+      out::puts(r_out, r_globals, "K_S559.off", "K_S559.len")
+      return 0
+    }
+    if what == 2 {
+      out::puts(r_out, r_globals, "K_BS_P10.off", "K_BS_P10.len")
+      return 0
+    }
+    if what == 3 {
+      return 6
+    }
+    return 0
+  }
+  return 0
+}
+
+# bench_usage(off, len): rul-bench's usage error for a command without its second path
+fn bench_usage(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  if out::argc(r_globals) < 3 {
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, off, len)
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  return 0
+}
+
+# bench_compile(): `compile <input> <output_exe>`: compile_rl_to_executable (a verify error is
+# `AOT verification failed: ...`, the output file `AOT I/O error: ...`), code by the Rul x86-64
+# backend as `rul build` makes it
+fn bench_compile(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_work: arena i64, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  bench_usage(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S578.off", "K_S578.len")
+  let t0 = out::now()
+  let t = build::load(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, 1)
+  r_globals[defs::G_IMG] = t
+  r_globals[defs::G_VPRE] = 3
+  build::verify(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1, t, 0)
+  r_globals[defs::G_VPRE] = 0
+  let t1 = out::now()
+  let vns = t1 - t0
+  out::c_reset(r_globals)
+  build::c_tool_t(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  out::c_const(r_globals, r_cmd, "K_S369.off", "K_S369.len")
+  build::c_image(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1, t)
+  out::c_const(r_globals, r_cmd, "K_S41.off", "K_S41.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S370.off", "K_S370.len")
+  out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S315.off", "K_S315.len")
+  let rc = out::c_run(r_out, r_globals, r_cmd)
+  let cns = out::now() - t1
+  if !(rc == 0) {
+    out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S315.off", "K_S315.len")
+    f64::shape_err(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_work, r_digits, r_benchstr, out::read_path(r_globals, r_file, r_path))
+    out::unsup(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  out::p_reset(r_globals)
+  out::p_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  let fd = out::open_path(r_globals, r_path, 577, 493)
+  if fd < 0 {
+    let e = 0 - fd
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S579.off", "K_S579.len")
+    out::m_errno(r_out, r_globals, r_wbytes, e)
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  sys_close(fd)
+  out::c_reset(r_globals)
+  out::c_const(r_globals, r_cmd, "K_S371.off", "K_S371.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S370.off", "K_S370.len")
+  out::c_byte(r_globals, r_cmd, 32)
+  out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  out::c_const(r_globals, r_cmd, "K_S372.off", "K_S372.len")
+  out::c_byte(r_globals, r_cmd, 32)
+  out::c_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  out::c_const(r_globals, r_cmd, "K_S43.off", "K_S43.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S373.off", "K_S373.len")
+  if !(out::c_run(r_out, r_globals, r_cmd) == 0) {
+    out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S373.off", "K_S373.len")
+    let cn = out::read_path(r_globals, r_file, r_path)
+    out::unsup(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  let esz = build::fsize(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  let mcb = f64::mcbytes(r_file, esz)
+  out::puts(r_out, r_globals, "K_S580.off", "K_S580.len")
+  out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  out::puts(r_out, r_globals, "K_S378.off", "K_S378.len")
+  out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  out::puts(r_out, r_globals, "K_S581.off", "K_S581.len")
+  out::dec(r_out, r_globals, esz)
+  out::puts(r_out, r_globals, "K_S525.off", "K_S525.len")
+  out::dec(r_out, r_globals, mcb)
+  out::puts(r_out, r_globals, "K_S582.off", "K_S582.len")
+  out::dec(r_out, r_globals, vns)
+  out::puts(r_out, r_globals, "K_S394.off", "K_S394.len")
+  out::dec(r_out, r_globals, cns)
+  out::puts(r_out, r_globals, "K_S395.off", "K_S395.len")
+  out::dec(r_out, r_globals, vns + cns)
+  out::puts(r_out, r_globals, "K_S583.off", "K_S583.len")
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  return 0
+}
+
+# bench_exec(): `exec-aot <exe> <data>`: run_compiled_executable: the program runs with the data
+# path as its one argument; its 8-byte stdout is the f64 result ({:.6e})
+fn bench_exec(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_work: arena i64, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  bench_usage(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S584.off", "K_S584.len")
+  let t0 = out::now()
+  let r = spawn(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1, 2)
+  let t1 = out::now()
+  if r < (-999) {
+    let e = (-1000) - r
+    out::m_reset(r_globals)
+    out::w_c(r_globals, r_wbytes, "K_S579.off", "K_S579.len")
+    out::m_errno(r_out, r_globals, r_wbytes, e)
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  out::m_reset(r_globals)
+  if r == (-1) {
+    out::w_c(r_globals, r_wbytes, "K_S585.off", "K_S585.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if r == 70 {
+    out::w_c(r_globals, r_wbytes, "K_S586.off", "K_S586.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if r == 71 {
+    out::w_c(r_globals, r_wbytes, "K_S587.off", "K_S587.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  if !(r == 0) {
+    out::w_c(r_globals, r_wbytes, "K_S588.off", "K_S588.len")
+    read::m_num(r_out, r_globals, r_wbytes, r, 0)
+    out::w_c(r_globals, r_wbytes, "K_S589.off", "K_S589.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  let sz = build::tsize(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S590.off", "K_S590.len")
+  if !(sz == 8) {
+    out::w_c(r_globals, r_wbytes, "K_S413.off", "K_S413.len")
+    read::m_num(r_out, r_globals, r_wbytes, sz, 0)
+    out::w_c(r_globals, r_wbytes, "K_S52.off", "K_S52.len")
+    out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  }
+  let bits = print::u64at(r_file, 0)
+  out::puts(r_out, r_globals, "K_S591.off", "K_S591.len")
+  out::puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  out::puts(r_out, r_globals, "K_S592.off", "K_S592.len")
+  print::fmte6(r_out, r_globals, r_work, r_digits, bits)
+  out::puts(r_out, r_globals, "K_S217.off", "K_S217.len")
+  # {:.2} of the microseconds (truncated at the second decimal)
+  let ns = t1 - t0
+  out::dec(r_out, r_globals, ns / 1000)
+  out::putc(r_out, r_globals, 46)
+  let cs = (ns % 1000) / 10
+  if cs < 10 {
+    out::putc(r_out, r_globals, 48)
+  }
+  out::dec(r_out, r_globals, cs)
+  out::puts(r_out, r_globals, "K_S396.off", "K_S396.len")
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0)
+  return 0
+}
+
+# sp_str(i, at): argument `i` and a NUL at region 12 offset `at`; returns the offset after the NUL
+# (unsupported when it does not fit before SP_CAND)
+fn sp_str(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, i: i64, p1: i64) -> i64 {
+  var k = 0
+  let l = out::alen(r_argtab, i)
+  let end = p1 + l
+  if 16380 < end {
+    read::unsup_c(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S593.off", "K_S593.len")
+  }
+  k = 0 + 0
+  loop {
+    break if !(k < l)
+    let cb = truncate_u8(out::ab(r_args, r_argtab, i, k))
+    r_benchstr[p1 + k] = cb
+    k = k + 1
+  }
+  r_benchstr[end] = u8(0)
+  return end + 1
+}
+
+# spawn(i, j): run argument `i` with argument `j` as its one argument (see above); returns its exit
+# code, -1 when a signal ended it, -1000 - errno when it could not be started
+fn spawn(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, i: i64, j: i64) -> i64 {
+  var rfd = 0
+  var wfd = 0
+  var got = 0
+  var r = 0
+  var pid = 0
+  var tries = 0
+  var ofd = 0
+  var nfd = 0
+  let z = 0 + 0
+  let one = 1 + 0
+  let zb = u8(0)
+  r_benchstr[0] = zb
+  let a1 = sp_str(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, i, "SP_ARG")
+  let a2 = sp_str(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, j, a1)
+  # the address of region 12 (memchr finds its 0 byte at offset 0)
+  let base = memchr(ro(r_benchstr, z, one), z, one)
+  r_globals[G_SPB] = base
+  let av0 = base + "SP_ARG"
+  let av1 = base + a1
+  r_globals[G_AV0] = av0
+  let g1 = "G_AV0" + 1
+  let g2 = "G_AV0" + 2
+  r_globals[g1] = av1
+  r_globals[g2] = 0
+  # stdout file and /dev/null, opened with libc (kernel descriptors, close-on-exec; dup2 gives the
+  # child plain copies)
+  out::p_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S590.off", "K_S590.len")
+  ofd = sp_open(r_benchstr, "SP_CAND", sp_path(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "SP_CAND"), 524865, 384)
+  out::p_reset(r_globals)
+  out::p_c(r_globals, r_path, "K_S594.off", "K_S594.len")
+  nfd = sp_open(r_benchstr, "SP_CAND", sp_path(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "SP_CAND"), 524288, 0)
+  let ob = ofd < 0
+  if ob || (nfd < 0) {
+    read::unsup_c(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S595.off", "K_S595.len")
+  }
+  r_globals[G_PIPE] = 0
+  let cp = "G_PIPE" + 0
+  let cloexec = 524288 + 0
+  if pipe2(mut(r_globals, cp, one), cloexec) < 0 {
+    read::unsup_c(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S596.off", "K_S596.len")
+  }
+  let fds = r_globals[G_PIPE]
+  rfd = fds & 4294967295
+  wfd = fds >> 32
+  out::flush(r_out, r_globals)
+  pid = fork()
+  if pid == 0 {
+    sp_child(r_args, r_globals, r_argtab, r_benchstr, ofd, nfd, wfd, i)
+  }
+  sp_close(wfd)
+  sp_close(ofd)
+  sp_close(nfd)
+  if pid < 0 {
+    sp_close(rfd)
+    read::unsup_c(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S597.off", "K_S597.len")
+  }
+  # the child's errno, when its exec failed (4 bytes; end of file when the exec worked)
+  r_benchstr[4] = zb
+  r_benchstr[5] = zb
+  r_benchstr[6] = zb
+  r_benchstr[7] = zb
+  loop {
+    let left = 4 - got
+    break if left < 1
+    let pos = 4 + got
+    let rf = rfd + 0
+    r = read(rf, mut(r_benchstr, pos, left), left)
+    break if r < 1
+    got = got + r
+  }
+  sp_close(rfd)
+  let cpid = pid + 0
+  let cw = "G_WST" + 0
+  loop {
+    r_globals[G_WST] = 0
+    break if (-1) < waitpid(cpid, mut(r_globals, cw, one), z)
+    tries = tries + 1
+    break if 1000 < tries
+  }
+  if got == 4 {
+    return (-1000) - sp_u32(r_benchstr, 4)
+  }
+  let st = r_globals[G_WST] & 65535
+  if !((st & 127) == 0) {
+    return -1
+  }
+  return (st >> 8) & 255
+}
+
+# sp_path(at): the path buffer and a NUL at region 12 offset `at`; returns the length with the NUL
+fn sp_path(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, p0: i64) -> i64 {
+  var k = 0
+  let l = r_globals[defs::G_PATHL]
+  let end = p0 + l
+  if 32760 < end {
+    read::unsup_c(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S598.off", "K_S598.len")
+  }
+  loop {
+    break if !(k < l)
+    let b = r_path[k]
+    r_benchstr[p0 + k] = b
+    k = k + 1
+  }
+  r_benchstr[end] = u8(0)
+  return l + 1
+}
+
+# sp_open(at, len, flags, mode): libc open of the NUL-terminated path at region 12 [at, at + len)
+fn sp_open(r_benchstr: arena u8, at: i64, len: i64, flags: i64, mode: i64) -> i64 {
+  let f = flags + 0
+  let m = mode + 0
+  let fd = open(nul(r_benchstr, at, len), f, m)
+  return fd
+}
+
+# sp_close(fd): libc close of a kernel descriptor
+fn sp_close(fd: i64) -> i64 {
+  let f = fd + 0
+  let r = close(f)
+  return 0
+}
+
+# sp_u32(at): the little-endian u32 at region 12 offset `at`
+fn sp_u32(r_benchstr: arena u8, at: i64) -> i64 {
+  let b0 = r_benchstr[at]
+  let b1 = r_benchstr[at + 1]
+  let b2 = r_benchstr[at + 2]
+  let b3 = r_benchstr[at + 3]
+  let c0 = i64(b0)
+  let c1 = i64(b1)
+  let c2 = i64(b2)
+  let c3 = i64(b3)
+  let s1 = c1 << 8
+  let s2 = c2 << 16
+  let s3 = c3 << 24
+  let x = c0 | s1
+  return x | (s2 | s3)
+}
+
+# sp_fail(wfd, e): in the child: send errno `e` to the parent and exit 127
+fn sp_fail(r_globals: arena i64, r_benchstr: arena u8, wfd: i64, e: i64) -> i64 {
+  let e0 = e & 255
+  let e1 = (e >> 8) & 255
+  let e2 = (e >> 16) & 255
+  let b0 = truncate_u8(e0)
+  let b1 = truncate_u8(e1)
+  let b2 = truncate_u8(e2)
+  let b3 = u8(0)
+  r_benchstr[4] = b0
+  r_benchstr[5] = b1
+  r_benchstr[6] = b2
+  r_benchstr[7] = b3
+  let p = r_globals[G_SPB] + 4
+  let four = 4 + 0
+  let wf = wfd + 0
+  let w = write(wf, p, four)
+  let code = 127 + 0
+  _exit(code)
+  sys_exit(63)
+  return 0
+}
+
+# sp_errno(): errno after a failed call (copied from __errno_location)
+fn sp_errno(r_benchstr: arena u8) -> i64 {
+  let ep = __errno_location()
+  let four = 4 + 0
+  let at = 4 + 0
+  let r = memcpy(mut(r_benchstr, at, four), ep, four)
+  return sp_u32(r_benchstr, 4)
+}
+
+# sp_exec(at, len): execv of the NUL-terminated path at region 12 [at, at + len) (len counts the
+# NUL); returns errno (it returns only when the exec failed)
+fn sp_exec(r_globals: arena i64, r_benchstr: arena u8, at: i64, len: i64) -> i64 {
+  let three = 3 + 0
+  let av = "G_AV0" + 0
+  let er = execv(nul(r_benchstr, at, len), mut(r_globals, av, three))
+  return sp_errno(r_benchstr)
+}
+
+# sp_child(ofd, nfd, wfd, i): the child side (never returns)
+# stdin and stderr go to /dev/null (nfd), stdout to ofd. An errno that means "try the next one" keeps
+# the PATH search going; any other errno, or the end of the search, is sent to the parent through wfd.
+fn sp_child(r_args: arena u8, r_globals: arena i64, r_argtab: arena i64, r_benchstr: arena u8, ofd: i64, nfd: i64, wfd: i64, i: i64) -> i64 {
+  if dup2(nfd, 0) < 0 || dup2(ofd, 1) < 0 || dup2(nfd, 2) < 0 {
+    sp_fail(r_globals, r_benchstr, wfd, sp_errno(r_benchstr))
+  }
+  let l = out::alen(r_argtab, i)
+  let pl = l + 1
+  if l == 0 {
+    sp_fail(r_globals, r_benchstr, wfd, 2)
+  }
+  var slash = 0
+  var k = 0
+  while k < l {
+    if out::ab(r_args, r_argtab, i, k) == 47 {
+      slash = 1
+    }
+    k += 1
+  }
+  # a path with a `/` is run as it is
+  if slash == 1 {
+    let e0 = sp_exec(r_globals, r_benchstr, SP_ARG, pl)
+    sp_fail(r_globals, r_benchstr, wfd, e0)
+  }
+  # PATH (or /bin:/usr/bin)
+  r_benchstr[8] = u8(80)
+  r_benchstr[9] = u8(65)
+  r_benchstr[10] = u8(84)
+  r_benchstr[11] = u8(72)
+  r_benchstr[12] = u8(0)
+  let pv = getenv(nul(r_benchstr, 8, 5))
+  var plen = 13
+  if pv == 0 {
+    k = 0
+    while k < 13 {
+      r_benchstr[SP_PATH + k] = u8(d0[K_DPATH.off + k])
+      k += 1
+    }
+  } else {
+    plen = strlen(pv)
+    let room1 = defs::SP_CAP - SP_PATH - 1
+    if room1 < plen {
+      plen = room1
+    }
+    let mc = memcpy(mut(r_benchstr, SP_PATH, plen), pv, plen)
+  }
+  var e = 2
+  var acc = 0
+  var s = 0
+  # each element: <dir>/<name> (just <name> for an empty element)
+  loop {
+    var j = s
+    loop {
+      break if !(j < plen)
+      break if i64(r_benchstr[SP_PATH + j]) == 58
+      j += 1
+    }
+    let dl = j - s
+    let need = dl + pl
+    if need + 1 < 16000 {
+      var c = SP_CAND
+      k = 0
+      while k < dl {
+        r_benchstr[c] = r_benchstr[SP_PATH + s + k]
+        c += 1
+        k += 1
+      }
+      if 0 < dl {
+        r_benchstr[c] = u8(47)
+        c += 1
+      }
+      k = 0
+      while k < pl {
+        r_benchstr[c] = r_benchstr[SP_ARG + k]
+        c += 1
+        k += 1
+      }
+      e = sp_exec(r_globals, r_benchstr, SP_CAND, c - SP_CAND)
+      if e == 13 {
+        acc = 1
+      }
+      let goon = e == 110 || acc == 1 || e == 20 || e == 19 || e == 2 || e == 116
+      if !goon {
+        sp_fail(r_globals, r_benchstr, wfd, e)
+      }
+    }
+    # the end of this element
+    break if !(j < plen)
+    s = j + 1
+  }
+  if acc == 1 {
+    e = 13
+  }
+  sp_fail(r_globals, r_benchstr, wfd, e)
+  return 0
+}
+
+# fz_next(): the next number of the SplitMix64 stream in G_RNG
+fn fz_next(r_globals: arena i64) -> i64 {
+  let s = r_globals[defs::G_RNG] + "SM_G"
+  r_globals[defs::G_RNG] = s
+  let c = (s ^ (s >> 30)) * "SM_M1"
+  let f = (c ^ (c >> 27)) * "SM_M2"
+  return f ^ (f >> 31)
+}
+
+# fz_bound(n): a number in [0, n), n > 0
+fn fz_bound(r_globals: arena i64, n: i64) -> i64 {
+  return (fz_next(r_globals) >> 1) % n
+}
+
+# fz_mix(g, v): digest global g = (g ^ v) * FNV prime
+fn fz_mix(r_globals: arena i64, g: i64, v: i64) -> i64 {
+  r_globals[g] = (r_globals[g] ^ v) * "FNV_P"
+  return 0
+}
+
+# fz_inc(g): global g += 1
+fn fz_inc(r_globals: arena i64, g: i64) -> i64 {
+  r_globals[g] = r_globals[g] + 1
+  return 0
+}
+
+# fz_cmd(off, len): a new command `exec timeout -s KILL 60 '<driver dir>/<tool>'`
+fn fz_cmd(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  out::c_reset(r_globals)
+  out::c_const(r_globals, r_cmd, "K_S622.off", "K_S622.len")
+  out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len)
+  return 0
+}
+
+# fz_rc(rc, max, off, len): a fuzz failure unless 0 <= rc <= max; a non-zero rc needs its
+# diagnostic on stderr (Diags)
+fn fz_rc(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, rc: i64, max: i64, off: i64, len: i64) -> i64 {
+  let neg = rc < 0
+  if neg || (max < rc) {
+    fz_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len, rc)
+  }
+  if rc == 0 {
+    return 0
+  }
+  if build::tsize(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S405.off", "K_S405.len") < 1 {
+    fz_fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len, -2)
+  }
+  fz_inc(r_globals, defs::G_FA + 8)
+  return 0
+}
+
+# fz_elf(machine): 1 when <tmp>/fz.x is an ELF64 image for e_machine `machine`
+fn fz_elf(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, machine: i64) -> i64 {
+  if build::tsize(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S623.off", "K_S623.len") < 64 {
+    return 0
+  }
+  let mg = build::u32at(r_file, 0) == 1179403647
+  let c2 = read::u8at(r_file, 4) == 2
+  let em = build::u16at(r_file, 18) == machine
+  return i64((mg && c2) && em)
+}
+
+# fz_save(off, len, ext): copy <tmp>/<name> to target/fuzz_failure.<ext> (ext 0 rl, 1 rul, 2 bin)
+fn fz_save(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64, ext: i64) -> i64 {
+  out::c_reset(r_globals)
+  out::c_const(r_globals, r_cmd, "K_S362.off", "K_S362.len")
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, off, len)
+  if ext == 0 {
+    print::bd_ctd(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S624.off", "K_S624.len", 0)
+  }
+  if ext == 1 {
+    print::bd_ctd(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S625.off", "K_S625.len", 0)
+  }
+  if ext == 2 {
+    print::bd_ctd(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S626.off", "K_S626.len", 0)
+  }
+  out::c_const(r_globals, r_cmd, "K_S139.off", "K_S139.len")
+  out::c_run(r_out, r_globals, r_cmd)
+  return 0
+}
+
+# fz_fail(off, len, rc): `fuzz failure: <what> ...` on the current case, its input saved; rc >= 0
+# an exit code (128 + n: signal n, 137 also a timeout), -1 a result mismatch, -2 a rejection
+# without a diagnostic
+fn fz_fail(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64, rc: i64) -> i64 {
+  out::flush(r_out, r_globals)
+  let w = r_globals[defs::G_FZW]
+  let k = r_globals[defs::G_FZK]
+  print::bd_mkdir(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  let w0 = w == 0
+  if w0 {
+    if r_globals[defs::G_FZX] == 1 {
+      fz_save(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S627.off", "K_S627.len", 1)
+    } else {
+      fz_save(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S628.off", "K_S628.len", 0)
+    }
+  }
+  let w1 = w == 1
+  if w1 {
+    fz_save(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S629.off", "K_S629.len", 1)
+    fz_save(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S630.off", "K_S630.len", 2)
+  }
+  let w2 = w == 2
+  if w2 {
+    fz_save(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S489.off", "K_S489.len", 1)
+  }
+  out::m_reset(r_globals)
+  out::w_c(r_globals, r_wbytes, "K_S631.off", "K_S631.len")
+  out::w_c(r_globals, r_wbytes, off, len)
+  if (-1) < rc {
+    out::w_c(r_globals, r_wbytes, "K_S632.off", "K_S632.len")
+    read::m_num(r_out, r_globals, r_wbytes, rc, 0)
+  }
+  if rc == (-2) {
+    out::w_c(r_globals, r_wbytes, "K_S633.off", "K_S633.len")
+  }
+  if w0 {
+    out::w_c(r_globals, r_wbytes, "K_S634.off", "K_S634.len")
+  }
+  if w1 {
+    out::w_c(r_globals, r_wbytes, "K_S635.off", "K_S635.len")
+  }
+  if w2 {
+    out::w_c(r_globals, r_wbytes, "K_S636.off", "K_S636.len")
+  }
+  read::m_num(r_out, r_globals, r_wbytes, k, 0)
+  out::w_c(r_globals, r_wbytes, "K_S637.off", "K_S637.len")
+  read::m_num(r_out, r_globals, r_wbytes, r_globals[defs::G_FZSEED], 16)
+  out::w_c(r_globals, r_wbytes, "K_S638.off", "K_S638.len")
+  if w1 {
+    out::w_c(r_globals, r_wbytes, "K_S639.off", "K_S639.len")
+  } else {
+    let rt = r_globals[defs::G_FZX] == 1
+    if rt || (!w0) {
+      out::w_c(r_globals, r_wbytes, "K_S640.off", "K_S640.len")
+    } else {
+      out::w_c(r_globals, r_wbytes, "K_S641.off", "K_S641.len")
+    }
+  }
+  out::fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  return 0
+}
+
+# fz_copy(a, b): append region 5 [a, b) to the write buffer
+fn fz_copy(r_globals: arena i64, r_file: arena u8, r_wbytes: arena u8, a: i64, p1: i64) -> i64 {
+  var k = 0
+  k = a + 0
+  loop {
+    break if !(k < p1)
+    out::w_byte(r_globals, r_wbytes, i64(r_file[k]))
+    k = k + 1
+  }
+  return 0
+}

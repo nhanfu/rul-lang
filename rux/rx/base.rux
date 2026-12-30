@@ -1,0 +1,1398 @@
+# rux/rx/base.rux: packages, modules, the lexer and data blocks of the Rux compiler (rux/rux.rux): the first stage.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use zig.ascii
+use rx.defs
+
+const TK_CAP = 2000000
+const AST_CAP = 1500000
+const MSG_CAP = 4096
+const G_LINE = 1
+const G_LS = 2
+const C_DOT = 46
+const NPUNCT = 46
+
+data d0 {
+K_TD_SELF = "self"
+K_TD_CHECK = "::check"
+K_TD_ARG = "NAME::check takes one variable:"
+K_TD_MANY = "too many variables of refined types in one function (256):"
+K_S0 = "too many tokens"
+K_S1 = "unterminated string"
+K_S2 = "unexpected character"
+K_S4 = "asm"
+K_LEAK_ASM = "`asm { }` blocks are not Rux: write the function in Rux"
+K_S5 = "NONE"
+K_S6 = "NET_RING"
+K_S7 = "STORAGE_DMA"
+K_S8 = "GPU_DISPATCH"
+K_S9 = "DIVERGE"
+K_S10 = "FS_READ"
+K_S11 = "FS_WRITE"
+K_S12 = "NET"
+K_S13 = "CLOCK"
+K_S14 = "STDIO"
+K_S15 = "TASK"
+K_S16 = "FFI"
+K_S17 = "fg"
+K_S18 = "pol"
+K_S19 = "tok"
+K_S20 = "proof"
+K_S21 = "unterminated attribute"
+K_S22 = "program too large"
+K_S23 = "expected a type"
+K_TD_PLACE = "a refined type is allowed for a parameter, a result, a `let` and a `var` only (not yet for regions or fields)"
+K_S24 = "i64"
+K_S25 = "u8"
+K_S26 = "f64"
+K_S27 = "bool"
+K_S28 = "unknown type"
+K_SZ_I8 = "i8"
+K_SZ_I16 = "i16"
+K_SZ_I32 = "i32"
+K_SZ_U16 = "u16"
+K_SZ_U32 = "u32"
+K_SZ_U64 = "u64"
+K_SZ_USIZE = "usize"
+K_SZ_ISIZE = "isize"
+K_SZ_F32 = "f32"
+K_SR_WORD = "SysResult"
+K_SR_TYPE = "SysResult is only the result type of a function:"
+K_FIN = "Fin"
+K_FIN_E2 = "a Fin type is a parameter type in this version (D-P11)"
+K_S577 = "Io"
+K_S578 = "Future"
+K_S579 = "ConcFuture"
+K_S615 = "Group"
+K_MOD_EXT = ".rux"
+K_MOD_ROOT = "program"
+K_PK_FILE = "rux.toml"
+K_PK_PFILE = "/package.toml"
+K_PUNCT ="<<=1\x03>>=2\x03->\x00\x10\x02=>\x00\x11\x02==\x00\x22\x02!=\x00#\x02<=\x00 \x02>=\x00!\x02<<\x00\x1b\x02>>\x00\x1c\x02&&\x00&\x02||\x00'\x02+=\x00)\x02-=\x00*\x02*=\x00+\x02/=\x00,\x02%=\x00-\x02&=\x00.\x02|=\x00/\x02^=\x000\x02..\x003\x02::\x004\x02:\x00\x00\x0c\x01{\x00\x00\x05\x01}\x00\x00\x06\x01(\x00\x00\x07\x01)\x00\x00\x08\x01[\x00\x00\x09\x01]\x00\x00\x0a\x01,\x00\x00\x0b\x01;\x00\x00\x0d\x01@\x00\x00\x0e\x01.\x00\x00\x0f\x01=\x00\x00\x12\x01+\x00\x00\x13\x01-\x00\x00\x14\x01*\x00\x00\x15\x01/\x00\x00\x16\x01%\x00\x00\x17\x01&\x00\x00\x18\x01|\x00\x00\x19\x01^\x00\x00\x1a\x01<\x00\x00\x1e\x01>\x00\x00\x1f\x01!\x00\x00(\x01?\x00\x005\x01"
+}
+
+# putc(c): append byte `c` to the buffer the output is going to (G_DST: 0 header, 1 body, 2 message)
+fn putc(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, c: i64) -> i64 {
+  let d = r_globals[defs::G_DST]
+  let b = u8(c & 255)
+  if d == 0 {
+    let n = r_globals[defs::G_HL]
+    if n < defs::HDR_CAP {
+      r_hdr[n] = b
+    } else {
+      r_globals[defs::G_OVF] = 1
+    }
+    r_globals[defs::G_HL] = n + 1
+  }
+  if d == 1 {
+    let m = r_globals[defs::G_BL]
+    if m < defs::BODY_CAP {
+      r_body[m] = b
+    } else {
+      r_globals[defs::G_OVF] = 1
+    }
+    r_globals[defs::G_BL] = m + 1
+  }
+  if d == 3 {
+    let q = r_ob[defs::G_CSB]
+    if q < defs::CS_BYTES {
+      r_ob[defs::OB_CSB + q] = c & 255
+    } else {
+      r_globals[defs::G_OVF] = 1
+    }
+    r_ob[defs::G_CSB] = q + 1
+  }
+  if d == 2 {
+    let k = r_globals[defs::G_ML]
+    if k < "MSG_CAP" {
+      r_text[k] = b
+      r_globals[defs::G_ML] = k + 1
+    }
+  }
+  return 0
+}
+
+# puts(off, len): append constant text
+fn puts(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    putc(r_hdr, r_body, r_globals, r_text, r_ob, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# putr(start, end): append source bytes [start, end)
+fn putr(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, start: i64, end: i64) -> i64 {
+  var i = 0
+  i = start + 0
+  loop {
+    break if !(i < end)
+    putc(r_hdr, r_body, r_globals, r_text, r_ob, i64(r_src[i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# putt(t): append the text of token t
+fn putt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  var d = 0
+  var s = r_toks[(t << 2) + defs::TK_START]
+  var e = r_toks[(t << 2) + defs::TK_END]
+  if e < 0 {
+    putn(r_hdr, r_body, r_globals, r_text, r_ob, s)
+    return 0
+  }
+  if r_globals[defs::G_DST] == 2 || r_mod[defs::M_ORIG] == 1 {
+    s = mod_s(r_src, r_toks, r_mod, t)
+    e = mod_e(r_src, r_toks, r_mod, t)
+  } else if r_mod[defs::M_POOL] != 0 {
+    if mod_flat(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_mod, t) == 1 {
+      return 0
+    }
+  }
+  d = dot_at(r_src, s, e)
+  if d < 0 {
+    putr(r_src, r_hdr, r_body, r_globals, r_text, r_ob, s, e)
+    return 0
+  }
+  if enum_find(r_src, r_globals, r_toks, r_ast, r_regs, r_ob, t) < 0 {
+    putr(r_src, r_hdr, r_body, r_globals, r_text, r_ob, s, e)
+    return 0
+  }
+  putr(r_src, r_hdr, r_body, r_globals, r_text, r_ob, s, d)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, 95)
+  putr(r_src, r_hdr, r_body, r_globals, r_text, r_ob, d + 1, e)
+  return 0
+}
+
+# putn(v): append v in decimal
+fn putn(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, p0: i64) -> i64 {
+  var v = 0
+  v = p0 + 0
+  if v < 0 {
+    putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_MINUS)
+    v = 0 - v
+  }
+  if 9 < v {
+    putn(r_hdr, r_body, r_globals, r_text, r_ob, v / 10)
+  }
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, (v % 10) + defs::C_ZERO)
+  return 0
+}
+
+fn putnl(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64) -> i64 {
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_NL)
+  return 0
+}
+
+fn putsp(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64) -> i64 {
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_SP)
+  return 0
+}
+
+# tkeq(t, off, len): 1 when token t has exactly the constant text at off, len
+fn tkeq(r_src: arena u8, r_toks: arena i64, t: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  let s = r_toks[(t << 2) + defs::TK_START]
+  if r_toks[(t << 2) + defs::TK_END] < 0 {
+    return vnum_eq(s, off, len)
+  }
+  if !((r_toks[(t << 2) + defs::TK_END] - s) == len) {
+    return 0
+  }
+  loop {
+    break if !(i < len)
+    let a = i64(r_src[s + i])
+    if !(a == i64(d0[off + i])) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# tkeqt(a, b): 1 when tokens a and b have the same text
+fn tkeqt(r_src: arena u8, r_toks: arena i64, p0: i64, p1: i64) -> i64 {
+  var i = 0
+  let s = r_toks[(p0 << 2) + defs::TK_START]
+  let n = r_toks[(p0 << 2) + defs::TK_END] - s
+  let s2 = r_toks[(p1 << 2) + defs::TK_START]
+  if !(n == (r_toks[(p1 << 2) + defs::TK_END] - s2)) {
+    return 0
+  }
+  i = n
+  loop {
+    break if i < 1
+    i = i - 1
+    let a = i64(r_src[s + i])
+    if !(a == i64(r_src[s2 + i])) {
+      return 0
+    }
+  }
+  return 1
+}
+
+# tklen(t): length of the text of token t
+fn tklen(r_toks: arena i64, t: i64) -> i64 {
+  let s = r_toks[(t << 2) + defs::TK_START]
+  return r_toks[(t << 2) + defs::TK_END] - s
+}
+
+# tkbyte(t, i): byte i of the text of token t
+fn tkbyte(r_src: arena u8, r_toks: arena i64, t: i64, i: i64) -> i64 {
+  return i64(r_src[r_toks[(t << 2) + defs::TK_START] + i])
+}
+
+# fail(tok, off, len): print `name:line:col: message` on stderr and exit with code 1
+fn fail(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, tok: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  r_globals[defs::G_DST] = 2
+  r_globals[defs::G_ML] = 1024
+  putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COLON)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_SP)
+  puts(r_hdr, r_body, r_globals, r_text, r_ob, off, len)
+  putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  sys_write(2, r_text, 1024, r_globals[defs::G_ML] - 1024)
+  sys_exit(1)
+  return 0
+}
+
+# failt(tok, off, len): fail with the message followed by the text of the token in backquotes
+fn failt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, tok: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  r_globals[defs::G_DST] = 2
+  r_globals[defs::G_ML] = 1024
+  putpos(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COLON)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_SP)
+  puts(r_hdr, r_body, r_globals, r_text, r_ob, off, len)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_SP)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_BT)
+  putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, tok)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_BT)
+  putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+  sys_write(2, r_text, 1024, r_globals[defs::G_ML] - 1024)
+  sys_exit(1)
+  return 0
+}
+
+# cfail(tok, off, len): a check failure; fatal unless --no-check
+fn cfail(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, tok: i64, p1: i64, len: i64) -> i64 {
+  if r_globals[defs::G_NOCHECK] == 0 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok, p1, len)
+  }
+  return 0
+}
+
+# cfailt(tok, off, len): like cfail, with the token text
+fn cfailt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, tok: i64, p1: i64, len: i64) -> i64 {
+  if r_globals[defs::G_NOCHECK] == 0 {
+    failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, p1, len)
+  }
+  return 0
+}
+
+# bat(i): source byte i, 0 past the end
+fn bat(r_src: arena u8, r_globals: arena i64, i: i64) -> i64 {
+  if !(i < r_globals[defs::G_SRCLEN]) {
+    return 0
+  }
+  return i64(r_src[i])
+}
+
+fn isidst(p0: i64) -> i64 {
+  return i64(ascii::is_alphabetic(p0) == 1 || p0 == 95)
+}
+
+fn isidc(p0: i64) -> i64 {
+  return i64(ascii::is_alphanumeric(p0) == 1 || p0 == 95)
+}
+
+fn ishex(p0: i64) -> i64 {
+  return i64(ascii::digit(p0) < 16)
+}
+
+# tok(kind, start, end): append a token at the current line
+fn tok(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, kind: i64, start: i64, end: i64) -> i64 {
+  let n = r_globals[defs::G_NT]
+  if !(n < "TK_CAP") {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, "K_S0.off", "K_S0.len")
+  }
+  r_toks[(n << 2) + defs::TK_KIND] = kind
+  r_toks[(n << 2) + defs::TK_START] = start
+  r_toks[(n << 2) + defs::TK_END] = end
+  let ln = r_globals[G_LINE]
+  let col1 = (start - r_globals[G_LS]) + 1
+  let pos = (r_mod[defs::M_CUR] << 44) | (ln << 20) | col1
+  r_toks[(n << 2) + defs::TK_POS] = pos
+  r_globals[defs::G_NT] = n + 1
+  return 0
+}
+
+# lex_num(p): a number token starting at p; returns the position after it
+fn lex_num(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64) -> i64 {
+  var q = 0
+  var k = 0
+  var r = 0
+  q = p + 0
+  k = defs::T_INT + 0
+  let c0 = bat(r_src, r_globals, p)
+  let c1 = bat(r_src, r_globals, p + 1)
+  let z = c0 == defs::C_ZERO
+  let x1 = c1 == 120
+  if z && (x1 || (c1 == 88)) {
+    q = p + 2
+    loop {
+      break if ishex(bat(r_src, r_globals, q)) == 0
+      q = q + 1
+    }
+  } else {
+    loop {
+      break if ascii::is_digit(bat(r_src, r_globals, q)) == 0
+      q = q + 1
+    }
+    let d0 = bat(r_src, r_globals, q)
+    let d1 = bat(r_src, r_globals, q + 1)
+    let dot = d0 == "C_DOT"
+    if dot && (ascii::is_digit(d1) == 1) {
+      k = defs::T_FLOAT + 0
+      q = q + 1
+      loop {
+        break if ascii::is_digit(bat(r_src, r_globals, q)) == 0
+        q = q + 1
+      }
+      let e0 = bat(r_src, r_globals, q)
+      let ee1 = e0 == 101
+      if ee1 || (e0 == 69) {
+        let f1 = q + 1
+        let fc = bat(r_src, r_globals, f1)
+        let sg1 = fc == 43
+        let sg = sg1 || (fc == 45)
+        r = f1 + 0
+        if sg {
+          r = f1 + 1
+        }
+        if ascii::is_digit(bat(r_src, r_globals, r)) == 1 {
+          q = r + 0
+          loop {
+            break if ascii::is_digit(bat(r_src, r_globals, q)) == 0
+            q = q + 1
+          }
+        }
+      }
+    }
+  }
+  tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, k, p, q)
+  return q
+}
+
+# lex_str(p): a string token starting at the quote at p; returns the position after it
+fn lex_str(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64) -> i64 {
+  var q = 0
+  q = p + 1
+  loop {
+    if !(q < r_globals[defs::G_SRCLEN]) {
+      tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_STR, p, p)
+      fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_NT] - 1, "K_S1.off", "K_S1.len")
+    }
+    let c = bat(r_src, r_globals, q)
+    if c == defs::C_NL {
+      tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_STR, p, p)
+      fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_NT] - 1, "K_S1.off", "K_S1.len")
+    }
+    break if c == defs::C_QUOTE
+    if c == 92 {
+      q = q + 1
+    }
+    q = q + 1
+  }
+  q = q + 1
+  tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_STR, p, q)
+  return q
+}
+
+# lex_punct(p, c): an operator or punctuation token at p; returns the position after it
+fn lex_punct(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64, c: i64) -> i64 {
+  var i = 0
+  var o = 0
+  let c1 = bat(r_src, r_globals, p)
+  let p1_x = p + 1
+  let d1 = bat(r_src, r_globals, p1_x)
+  let p2 = p + 2
+  let d2 = bat(r_src, r_globals, p2)
+  let p3 = p + 3
+  let d3 = bat(r_src, r_globals, p3)
+  let sh = c == 62
+  let s1 = d1 == 62
+  let s2 = d2 == 115
+  let nic = isidc(d3) == 0
+  if ((sh && s1) && s2) && nic {
+    tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_SHRS, p, p3)
+    return p3
+  }
+  let lt = c == 60
+  let gt = c == 62
+  let u1 = d1 == 117
+  let uu = u1 && (isidc(d2) == 0)
+  if lt && uu {
+    tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_LTU, p, p2)
+    return p2
+  }
+  if gt && uu {
+    tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_GTU, p, p2)
+    return p2
+  }
+  i = 0
+  loop {
+    break if !(i < "NPUNCT")
+    o = i * 5
+    let ob = "K_PUNCT.off" + o
+    let r0i = i64(d0[ob])
+    let rli = i64(d0[ob + 4])
+    if r0i == c {
+      let r1i = i64(d0[ob + 1])
+      let r2i = i64(d0[ob + 2])
+      let need2 = 1 < rli
+      let need3 = 2 < rli
+      let bad2 = !(r1i == d1)
+      let bad3 = !(r2i == d2)
+      let f2 = need2 && bad2
+      if !(f2 || (need3 && bad3)) {
+        let rki = i64(d0[ob + 3])
+        let e = p + rli
+        tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rki, p, e)
+        return e
+      }
+    }
+    i = i + 1
+  }
+  tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_EOF, p, p1_x)
+  fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_NT] - 1, "K_S2.off", "K_S2.len")
+  return p
+}
+
+# step(p): lex one item at p (blank, comment or token); returns the position after it
+fn step(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p: i64) -> i64 {
+  var q = 0
+  let c = bat(r_src, r_globals, p)
+  if c == defs::C_NL {
+    r_globals[G_LINE] = r_globals[G_LINE] + 1
+    let p1 = p + 1
+    r_globals[G_LS] = p1
+    return p1
+  }
+  let s = c == defs::C_SP
+  let tb = c == 9
+  let cr = c == 13
+  if (s || tb) || cr {
+    return p + 1
+  }
+  if c == defs::C_HASH {
+    q = p + 0
+    loop {
+      let d = bat(r_src, r_globals, q)
+      break if !(q < r_globals[defs::G_SRCLEN])
+      break if d == defs::C_NL
+      q = q + 1
+    }
+    return q
+  }
+  if isidst(c) == 1 {
+    q = p + 1
+    loop {
+      let d__2 = bat(r_src, r_globals, q)
+      let ic = isidc(d__2)
+      let isdot = d__2 == 46
+      let q1 = q + 1
+      let dotid = isdot && (isidst(bat(r_src, r_globals, q1)) == 1)
+      let cont = (ic == 1) || dotid
+      let iscl = d__2 == 58
+      let q2 = q + 2
+      let d2 = bat(r_src, r_globals, q1)
+      let dn2 = bat(r_src, r_globals, q2)
+      let cc2 = d2 == 58
+      let ns2 = isidst(dn2) == 1
+      let ccb = (iscl && cc2) && ns2
+      break if !(cont || ccb)
+      if ccb {
+        q = q + 1
+      }
+      q = q + 1
+    }
+    tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_IDENT, p, q)
+    if tkeq(r_src, r_toks, r_globals[defs::G_NT] - 1, "K_S4.off", "K_S4.len") == 1 {
+      fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_NT] - 1, "K_LEAK_ASM.off", "K_LEAK_ASM.len")
+    }
+    return q
+  }
+  if c == 39 {
+    if isidst(bat(r_src, r_globals, p + 1)) == 1 {
+      q = p + 2
+      loop {
+        break if isidc(bat(r_src, r_globals, q)) == 0
+        q = q + 1
+      }
+      tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_IDENT, p, q)
+      return q
+    }
+  }
+  if ascii::is_digit(c) == 1 {
+    return lex_num(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p)
+  }
+  if c == defs::C_QUOTE {
+    return lex_str(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p)
+  }
+  return lex_punct(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, c)
+}
+
+# lex(): split the source into tokens
+fn lex(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, from: i64, n: i64) -> i64 {
+  var p = from
+  r_globals[G_LINE] = 1
+  r_globals[G_LS] = from
+  r_globals[defs::G_SRCLEN] = n
+  loop {
+    break if !(p < n)
+    p = step(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p)
+  }
+  tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_EOF, n, n)
+  return 0
+}
+
+# capval(tok): the value of a capability name, -1 when unknown
+fn capval(r_src: arena u8, r_toks: arena i64, tok: i64) -> i64 {
+  if tkeq(r_src, r_toks, tok, "K_S5.off", "K_S5.len") == 1 {
+    return 0
+  }
+  if tkeq(r_src, r_toks, tok, "K_S6.off", "K_S6.len") == 1 {
+    return 1
+  }
+  if tkeq(r_src, r_toks, tok, "K_S7.off", "K_S7.len") == 1 {
+    return 2
+  }
+  if tkeq(r_src, r_toks, tok, "K_S8.off", "K_S8.len") == 1 {
+    return 4
+  }
+  if tkeq(r_src, r_toks, tok, "K_S9.off", "K_S9.len") == 1 {
+    return 8
+  }
+  if tkeq(r_src, r_toks, tok, "K_S10.off", "K_S10.len") == 1 {
+    return 16
+  }
+  if tkeq(r_src, r_toks, tok, "K_S11.off", "K_S11.len") == 1 {
+    return 32
+  }
+  if tkeq(r_src, r_toks, tok, "K_S12.off", "K_S12.len") == 1 {
+    return 64
+  }
+  if tkeq(r_src, r_toks, tok, "K_S13.off", "K_S13.len") == 1 {
+    return 128
+  }
+  if tkeq(r_src, r_toks, tok, "K_S14.off", "K_S14.len") == 1 {
+    return 256
+  }
+  if tkeq(r_src, r_toks, tok, "K_S15.off", "K_S15.len") == 1 {
+    return 512
+  }
+  if tkeq(r_src, r_toks, tok, "K_S16.off", "K_S16.len") == 1 {
+    return 1024
+  }
+  return -1
+}
+
+# tkint(t): the value of an integer token (decimal or 0x hex)
+fn tkint(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  var i = 0
+  var v = 0
+  var base = 0
+  var d = 0
+  if r_toks[(t << 2) + defs::TK_END] < 0 {
+    return r_toks[(t << 2) + defs::TK_START]
+  }
+  v = 0 + 0
+  base = 10 + 0
+  let n = tklen(r_toks, t)
+  let z = tkbyte(r_src, r_toks, t, 0) == defs::C_ZERO
+  if z && (2 < n) {
+    if tkbyte(r_src, r_toks, t, 1) == 120 {
+      base = 16 + 0
+      i = 2 + 0
+    }
+  }
+  loop {
+    break if !(i < n)
+    let c = tkbyte(r_src, r_toks, t, i)
+    d = c - defs::C_ZERO
+    if 9 < d {
+      d = c - 87
+      if c < 91 {
+        d = c - 55
+      }
+    }
+    v = (v * base) + d
+    i = i + 1
+  }
+  return v
+}
+
+fn pk(r_globals: arena i64, r_toks: arena i64) -> i64 {
+  return r_toks[(r_globals[defs::G_P] << 2) + defs::TK_KIND]
+}
+
+# is_node_attr(): 1 when the next tokens are `@fg`, `@pol`, `@tok` or `@proof` followed by `(`
+fn is_node_attr(r_src: arena u8, r_globals: arena i64, r_toks: arena i64) -> i64 {
+  if !(pk(r_globals, r_toks) == defs::T_AT) {
+    return 0
+  }
+  let p = r_globals[defs::G_P]
+  let q = p + 1
+  if !(r_toks[(q << 2) + defs::TK_KIND] == defs::T_IDENT) {
+    return 0
+  }
+  if !(r_toks[((p + 2) << 2) + defs::TK_KIND] == defs::T_LPAREN) {
+    return 0
+  }
+  let a = tkeq(r_src, r_toks, q, "K_S17.off", "K_S17.len")
+  let b = tkeq(r_src, r_toks, q, "K_S18.off", "K_S18.len")
+  let c = tkeq(r_src, r_toks, q, "K_S19.off", "K_S19.len")
+  let d = tkeq(r_src, r_toks, q, "K_S20.off", "K_S20.len")
+  let ab = a + b
+  return i64(0 < (ab + (c + d)))
+}
+
+# parse_node_attrs(n): the attributes after a call, stored as the token range [A_C, A_D) of the node
+fn parse_node_attrs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64) -> i64 {
+  var depth = 0
+  if is_node_attr(r_src, r_globals, r_toks) == 0 {
+    return 0
+  }
+  let st = r_globals[defs::G_P]
+  r_ast[(n << 3) + defs::A_C] = st
+  loop {
+    break if is_node_attr(r_src, r_globals, r_toks) == 0
+    adv(r_globals, r_toks)
+    adv(r_globals, r_toks)
+    adv(r_globals, r_toks)
+    depth = 1 + 0
+    loop {
+      let k = pk(r_globals, r_toks)
+      if k == defs::T_EOF {
+        fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_S21.off", "K_S21.len")
+      }
+      if k == defs::T_LPAREN {
+        depth = depth + 1
+      }
+      if k == defs::T_RPAREN {
+        depth = depth - 1
+      }
+      adv(r_globals, r_toks)
+      break if depth == 0
+    }
+  }
+  let en = r_globals[defs::G_P]
+  r_ast[(n << 3) + defs::A_D] = en
+  return 0
+}
+
+fn pk1(r_globals: arena i64, r_toks: arena i64) -> i64 {
+  return r_toks[((r_globals[defs::G_P] + 1) << 2) + defs::TK_KIND]
+}
+
+fn adv(r_globals: arena i64, r_toks: arena i64) -> i64 {
+  let p = r_globals[defs::G_P]
+  if r_toks[(p << 2) + defs::TK_KIND] == defs::T_EOF {
+    return p
+  }
+  r_globals[defs::G_P] = p + 1
+  return p
+}
+
+# expect(kind, off, len): consume a token of that kind or fail with the message
+fn expect(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, kind: i64, off: i64, len: i64) -> i64 {
+  if !(pk(r_globals, r_toks) == kind) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], off, len)
+  }
+  return adv(r_globals, r_toks)
+}
+
+fn kw(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, p0: i64, p1: i64) -> i64 {
+  let p = r_globals[defs::G_P]
+  if !(r_toks[(p << 2) + defs::TK_KIND] == defs::T_IDENT) {
+    return 0
+  }
+  return tkeq(r_src, r_toks, p, p0, p1)
+}
+
+# kw1(off, len): the token after the current one is the keyword
+fn kw1(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, off: i64, len: i64) -> i64 {
+  let q = r_globals[defs::G_P] + 1
+  if !(r_toks[(q << 2) + defs::TK_KIND] == defs::T_IDENT) {
+    return 0
+  }
+  return tkeq(r_src, r_toks, q, off, len)
+}
+
+fn accept(r_globals: arena i64, r_toks: arena i64, p0: i64) -> i64 {
+  if pk(r_globals, r_toks) == p0 {
+    adv(r_globals, r_toks)
+    return 1
+  }
+  return 0
+}
+
+fn nnew(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, p0: i64, p1: i64) -> i64 {
+  let n = r_globals[defs::G_NN]
+  if !(n < "AST_CAP") {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p1, "K_S22.off", "K_S22.len")
+  }
+  r_ast[(n << 3) + defs::A_KIND] = p0
+  r_ast[(n << 3) + defs::A_TOK] = p1
+  r_globals[defs::G_NN] = n + 1
+  return n
+}
+
+# td_resolved(t): the module pass has rewritten the token t to `module::name`, the same text in every unit
+fn td_resolved(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  return i64(0 < r_mod[defs::M_POOL] && r_toks[(t << 2) + defs::TK_START] >= r_mod[defs::M_POOL] + defs::MOD_HDR)
+}
+
+# td_find(t): the refined type (rx/refine.rux) named like the token t, one of this unit or a resolved name, or -1
+fn td_find(r_src: arena u8, r_toks: arena i64, r_ob: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_ob[defs::OB_TDN])
+    if (r_ob[defs::OB_TD + 4 * i + 3] == r_mod[defs::M_CUR] || td_resolved(r_src, r_toks, r_mod, t) == 1) && tkeqt(r_src, r_toks, r_ob[defs::OB_TD + 4 * i], t) == 1 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# td_copy(e, to): a copy of the condition e with `self` replaced by the token `to`
+fn td_copy(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, e: i64, to: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  var t = r_ast[(e << 3) + defs::A_TOK]
+  if k == defs::E_IDENT && tkeq(r_src, r_toks, t, "K_TD_SELF.off", "K_TD_SELF.len") == 1 {
+    t = to
+  }
+  let n = nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, k, t)
+  if k == defs::E_UN || k == defs::E_BIN {
+    r_ast[(n << 3) + defs::A_A] = td_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A], to)
+  }
+  if k == defs::E_BIN {
+    r_ast[(n << 3) + defs::A_B] = td_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_B], to)
+  }
+  return n
+}
+
+# td_check_call(n): the call n is `NAME::check(x)` of a refined type NAME: the condition of NAME about x, else 0
+fn td_check_call(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64) -> i64 {
+  let t = r_ast[(n << 3) + defs::A_TOK]
+  let s = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  let head = e - s - "K_TD_CHECK.len"
+  if head < 1 {
+    return 0
+  }
+  var j = 0
+  loop {
+    break if !(j < "K_TD_CHECK.len")
+    if i64(r_src[s + head + j]) != i64(d0["K_TD_CHECK.off" + j]) {
+      return 0
+    }
+    j = j + 1
+  }
+  var i = 0
+  var found = -1
+  loop {
+    break if !(i < r_ob[defs::OB_TDN])
+    let nt = r_ob[defs::OB_TD + 4 * i]
+    let ns = r_toks[(nt << 2) + defs::TK_START]
+    if (r_ob[defs::OB_TD + 4 * i + 3] == r_mod[defs::M_CUR] || td_resolved(r_src, r_toks, r_mod, t) == 1) && r_toks[(nt << 2) + defs::TK_END] - ns == head {
+      var k = 0
+      var same = 1
+      loop {
+        break if !(k < head)
+        if i64(r_src[ns + k]) != i64(r_src[s + k]) {
+          same = 0
+        }
+        k = k + 1
+      }
+      if same == 1 {
+        found = i
+      }
+    }
+    i = i + 1
+  }
+  if found < 0 {
+    return 0
+  }
+  let x = r_ast[(n << 3) + defs::A_A]
+  if x == 0 || r_ast[(x << 3) + defs::A_KIND] != defs::E_IDENT || r_ast[(x << 3) + defs::A_NEXT] != 0 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_TD_ARG.off", "K_TD_ARG.len")
+  }
+  let ctr = r_ob[defs::OB_TD + 4 * found + 2]
+  return td_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, r_ast[(ctr << 3) + defs::A_A], r_ast[(x << 3) + defs::A_TOK])
+}
+
+# tdv_find(t): the refined type of the variable named by the token t, or -1
+fn tdv_find(r_src: arena u8, r_toks: arena i64, r_ob: arena i64, t: i64) -> i64 {
+  var i = r_ob[defs::OB_TDVN] - 1
+  loop {
+    break if i < 0
+    if tkeqt(r_src, r_toks, r_ob[defs::OB_TDV + 2 * i], t) == 1 {
+      return r_ob[defs::OB_TDV + 2 * i + 1]
+    }
+    i = i - 1
+  }
+  return -1
+}
+
+# tdv_add(t, td): the variable named by the token t is declared; kept when it has a refined type or hides one
+fn tdv_add(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, t: i64, td: i64) -> i64 {
+  if td < 0 && tdv_find(r_src, r_toks, r_ob, t) < 0 {
+    return 0
+  }
+  let n = r_ob[defs::OB_TDVN]
+  if !(n < defs::TDV_MAX) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_TD_MANY.off", "K_TD_MANY.len")
+  }
+  r_ob[defs::OB_TDV + 2 * n] = t
+  r_ob[defs::OB_TDV + 2 * n + 1] = td
+  r_ob[defs::OB_TDVN] = n + 1
+  return 0
+}
+
+# parse_type(): i64, u8, f64 or bool; returns the type code
+fn parse_type(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  let p = r_globals[defs::G_P]
+  if !(pk(r_globals, r_toks) == defs::T_IDENT) {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, "K_S23.off", "K_S23.len")
+  }
+  if td_find(r_src, r_toks, r_ob, r_mod, p) >= 0 {
+    fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, "K_TD_PLACE.off", "K_TD_PLACE.len")
+  }
+  if tkeq(r_src, r_toks, p, "K_S24.off", "K_S24.len") == 1 {
+    adv(r_globals, r_toks)
+    return defs::Y_I64
+  }
+  if tkeq(r_src, r_toks, p, "K_S25.off", "K_S25.len") == 1 {
+    adv(r_globals, r_toks)
+    return defs::Y_U8
+  }
+  if tkeq(r_src, r_toks, p, "K_S26.off", "K_S26.len") == 1 {
+    adv(r_globals, r_toks)
+    return defs::Y_F64
+  }
+  if tkeq(r_src, r_toks, p, "K_S27.off", "K_S27.len") == 1 {
+    adv(r_globals, r_toks)
+    return defs::Y_BOOL
+  }
+  let sz = sz_named(r_src, r_toks, p)
+  if 0 < sz {
+    adv(r_globals, r_toks)
+    if int_ty(sz) == 1 {
+      r_ob[defs::G_SIZED] = 1
+    }
+    return sz
+  }
+  if tkeq(r_src, r_toks, p, "K_S577.off", "K_S577.len") == 1 {
+    adv(r_globals, r_toks)
+    return defs::Y_IO
+  }
+  if tkeq(r_src, r_toks, p, "K_S578.off", "K_S578.len") == 1 {
+    adv(r_globals, r_toks)
+    return defs::Y_FUT
+  }
+  if tkeq(r_src, r_toks, p, "K_S579.off", "K_S579.len") == 1 {
+    adv(r_globals, r_toks)
+    return defs::Y_CFUT
+  }
+  if tkeq(r_src, r_toks, p, "K_S615.off", "K_S615.len") == 1 {
+    adv(r_globals, r_toks)
+    return defs::Y_GRP
+  }
+  if tkeq(r_src, r_toks, p, "K_FIN.off", "K_FIN.len") == 1 {
+    failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_FIN_E2.off", "K_FIN_E2.len")
+  }
+  if tkeq(r_src, r_toks, p, "K_SR_WORD.off", "K_SR_WORD.len") == 1 {
+    failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_SR_TYPE.off", "K_SR_TYPE.len")
+  }
+  failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, p, "K_S28.off", "K_S28.len")
+  return 0
+}
+
+fn sz_named(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  if tkeq(r_src, r_toks, t, "K_SZ_F32.off", "K_SZ_F32.len") == 1 {
+    return defs::Y_F32
+  }
+  if tkeq(r_src, r_toks, t, "K_SZ_I8.off", "K_SZ_I8.len") == 1 {
+    return defs::Y_I8
+  }
+  if tkeq(r_src, r_toks, t, "K_SZ_I16.off", "K_SZ_I16.len") == 1 {
+    return defs::Y_I16
+  }
+  if tkeq(r_src, r_toks, t, "K_SZ_U16.off", "K_SZ_U16.len") == 1 {
+    return defs::Y_U16
+  }
+  if tkeq(r_src, r_toks, t, "K_SZ_U64.off", "K_SZ_U64.len") == 1 {
+    return defs::Y_U64
+  }
+  if tkeq(r_src, r_toks, t, "K_SZ_I32.off", "K_SZ_I32.len") == 1 {
+    return defs::Y_I32
+  }
+  if tkeq(r_src, r_toks, t, "K_SZ_U32.off", "K_SZ_U32.len") == 1 {
+    return defs::Y_U32
+  }
+  if tkeq(r_src, r_toks, t, "K_SZ_USIZE.off", "K_SZ_USIZE.len") == 1 {
+    return defs::Y_U64
+  }
+  if tkeq(r_src, r_toks, t, "K_SZ_ISIZE.off", "K_SZ_ISIZE.len") == 1 {
+    return defs::Y_I64
+  }
+  return 0
+}
+
+fn int_ty(t: i64) -> i64 {
+  return i64(defs::Y_I8 <= t && t <= defs::Y_U64)
+}
+
+fn ext_ty(t: i64) -> i64 {
+  return i64(defs::Y_I8 <= t && t <= defs::Y_F32)
+}
+
+fn is_fp(t: i64) -> i64 {
+  return i64(t == defs::Y_F64 || t == defs::Y_F32)
+}
+
+# dot_at(start, end): the position of the first `.` in the source bytes [start, end), -1 when none
+fn dot_at(r_src: arena u8, start: i64, end: i64) -> i64 {
+  var i = 0
+  i = start + 0
+  loop {
+    break if !(i < end)
+    if i64(r_src[i]) == 46 {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# enum_find(tok): the index of the enum named by the part of the identifier before its first `.`, -1 when none
+fn enum_find(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_ob: arena i64, tok: i64) -> i64 {
+  var k = 0
+  var s = 0
+  var e = 0
+  var d = 0
+  var nt = 0
+  let s0 = r_toks[(tok << 2) + defs::TK_START]
+  let e0 = r_toks[(tok << 2) + defs::TK_END]
+  s = s0 + 0
+  e = e0 + 0
+  d = dot_at(r_src, s, e)
+  if d < 0 {
+    return -1
+  }
+  if (-1) < region_named(r_src, r_globals, r_toks, r_ast, r_regs, r_ob, tok) {
+    return -1
+  }
+  k = 0 + 0
+  let n = r_globals[defs::G_NENUM]
+  loop {
+    break if !(k < n)
+    nt = r_globals[(k * 4) + defs::ENUM_TAB]
+    let ns = r_toks[(nt << 2) + defs::TK_START]
+    let nl = r_toks[(nt << 2) + defs::TK_END] - ns
+    if nl == (d - s) {
+      if bytes_eq(r_src, ns, s, nl) == 1 {
+        return k
+      }
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# bytes_eq(a, b, n): 1 when the n source bytes at a and at b are equal
+fn bytes_eq(r_src: arena u8, a: i64, b: i64, n: i64) -> i64 {
+  var i = 0
+  i = 0 + 0
+  loop {
+    break if !(i < n)
+    let ia = a + i
+    let ib = b + i
+    let x = i64(r_src[ia])
+    if !(x == i64(r_src[ib])) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# md_key(u, s, e): 1 when a data block of unit u has the key whose name is the source bytes [s, e) (D-N35)
+fn md_key(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_ob: arena i64, u: i64, s: i64, e: i64) -> i64 {
+  var g = 0
+  loop {
+    break if !(g < r_globals[defs::G_NDATA])
+    if r_ob[defs::OB_DU + g] == u + 1 {
+      let dn = r_ob[defs::OB_DN + g]
+      var t = r_ast[(dn << 3) + defs::A_A] + 1
+      loop {
+        break if !(t < r_ast[(dn << 3) + defs::A_B])
+        if r_toks[(t << 2) + defs::TK_KIND] == defs::T_IDENT && r_toks[((t + 1) << 2) + defs::TK_KIND] == defs::T_ASSIGN {
+          let ts = r_toks[(t << 2) + defs::TK_START]
+          if r_toks[(t << 2) + defs::TK_END] - ts == e - s && md_same(r_src, ts, s, e - s) == 1 {
+            return 1
+          }
+        }
+        t = t + 1
+      }
+    }
+    g = g + 1
+  }
+  return 0
+}
+
+# md_any(): 1 when a module has a data block
+fn md_any(r_globals: arena i64, r_ob: arena i64) -> i64 {
+  var g = 0
+  loop {
+    break if !(g < r_globals[defs::G_NDATA])
+    if 1 < r_ob[defs::OB_DU + g] {
+      return 1
+    }
+    g = g + 1
+  }
+  return 0
+}
+
+# md_same(a, b, n): 1 when the source bytes [a, a+n) and [b, b+n) are equal
+fn md_same(r_src: arena u8, a: i64, b: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < n)
+    if i64(r_src[a + i]) != i64(r_src[b + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# region_named(tok): the index of the declared region whose name is the token (the whole name, dots included), -1 when none
+fn region_named(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_ob: arena i64, p0: i64) -> i64 {
+  let rs = rp_sub(r_src, r_toks, r_ast, r_ob, p0)
+  if (-1) < rs {
+    return rs
+  }
+  var i = 0
+  i = 0 + 0
+  let n = r_globals[defs::G_NREG]
+  loop {
+    break if !(i < n)
+    if tkeqt(r_src, r_toks, r_regs[(i << 3) + defs::R_TOK], p0) == 1 {
+      if (r_regs[(i << 3) + defs::R_FLAGS] & defs::RG_GEN) == 0 || r_globals[defs::G_ARN] == i + 1 {
+        return i
+      }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# name_hash(t): a hash of the text of the token t, a slot of OB_FHT (the same bytes that tkeqt compares)
+fn name_hash(r_src: arena u8, r_toks: arena i64, t: i64) -> i64 {
+  var i = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  var h = 0
+  loop {
+    break if !(i < e)
+    h = (h * 31 + i64(r_src[i])) & (defs::FHT_SIZE - 1)
+    i = i + 1
+  }
+  return h
+}
+
+# fn_at(t): the function that the name token t names, or -1; OB_FHT must be filled by linear::fn_index. Of several functions
+# with that name, the lowest index is found first (they are inserted in index order along one probe chain)
+fn fn_at(r_src: arena u8, r_toks: arena i64, r_funs: arena i64, r_ob: arena i64, t: i64) -> i64 {
+  var h = name_hash(r_src, r_toks, t)
+  loop {
+    let f = r_ob[defs::OB_FHT + h] - 1
+    break if f < 0
+    if tkeqt(r_src, r_toks, r_funs[(f << 4) + defs::FN_TOK], t) == 1 {
+      return f
+    }
+    h = (h + 1) & (defs::FHT_SIZE - 1)
+  }
+  return -1
+}
+
+# fn_find(t): the index of the first function named by token t, -1 when none (the answer of gen1::find_fn). Lowering runs
+# after linear::check_all, which fills OB_FHT, so a real name token uses fn_at. A virtual token (TK_END < 0) has no text
+# to hash, so it searches the functions one by one
+fn fn_find(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_funs: arena i64, r_ob: arena i64, t: i64) -> i64 {
+  if r_toks[(t << 2) + defs::TK_END] < 0 {
+    var i = 0
+    loop {
+      break if !(i < r_globals[defs::G_NFN])
+      if tkeqt(r_src, r_toks, r_funs[(i << 4) + defs::FN_TOK], t) == 1 {
+        return i
+      }
+      i = i + 1
+    }
+    return -1
+  }
+  return fn_at(r_src, r_toks, r_funs, r_ob, t)
+}
+
+fn put_unit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, u: i64) -> i64 {
+  var i = 0
+  if u == 0 {
+    let fl = r_globals[defs::G_FNAMEL]
+    loop {
+      break if !(i < fl)
+      putc(r_hdr, r_body, r_globals, r_text, r_ob, i64(r_text[i]))
+      i = i + 1
+    }
+    return 0
+  }
+  if 0 < r_mod[defs::MOD_U + 16 * u + defs::MU_KIND] {
+    return pk_file(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, u, 0)
+  }
+  let t = r_mod[defs::MOD_U + 16 * u + defs::MU_TOK]
+  i = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  loop {
+    break if !(i < e)
+    let c = i64(r_src[i])
+    if c == 46 {
+      putc(r_hdr, r_body, r_globals, r_text, r_ob, 47)
+    } else {
+      putc(r_hdr, r_body, r_globals, r_text, r_ob, c)
+    }
+    i = i + 1
+  }
+  puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_MOD_EXT.off", "K_MOD_EXT.len")
+  return 0
+}
+
+fn putpos(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, tok: i64) -> i64 {
+  let pos = r_toks[(tok << 2) + defs::TK_POS]
+  put_unit(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, pos >> 44)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COLON)
+  putn(r_hdr, r_body, r_globals, r_text, r_ob, (pos >> 20) & 16777215)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COLON)
+  putn(r_hdr, r_body, r_globals, r_text, r_ob, pos & 1048575)
+  return 0
+}
+
+fn mod_s(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  let s = r_toks[(t << 2) + defs::TK_START]
+  if r_mod[defs::M_POOL] == 0 || s < r_mod[defs::M_POOL] || r_toks[(t << 2) + defs::TK_END] < 0 {
+    return s
+  }
+  return mod_rd(r_src, s - 8)
+}
+
+fn mod_e(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  let s = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  if r_mod[defs::M_POOL] == 0 || s < r_mod[defs::M_POOL] || e < 0 {
+    return e
+  }
+  return mod_rd(r_src, s - 8) + (mod_rd(r_src, s - 4) & 16777215)
+}
+
+fn mod_rd(r_src: arena u8, p: i64) -> i64 {
+  return i64(r_src[p]) | (i64(r_src[p + 1]) << 8) | (i64(r_src[p + 2]) << 16) | (i64(r_src[p + 3]) << 24)
+}
+
+fn mod_kind(r_toks: arena i64, t: i64) -> i64 {
+  if t < 0 {
+    return defs::T_EOF
+  }
+  return r_toks[(t << 2) + defs::TK_KIND]
+}
+
+fn pk_is(r_mod: arena i64, u: i64) -> i64 {
+  return i64(r_mod[defs::MOD_U + 16 * u + defs::MU_KIND] == defs::UK_PACKAGE)
+}
+
+fn path_add(r_path: arena u8, r_mod: arena i64, b: i64) -> i64 {
+  let n = r_mod[defs::M_PL]
+  if n < defs::PTH_CAP {
+    r_path[n] = u8(b & 255)
+    r_mod[defs::M_PL] = n + 1
+  }
+  return 0
+}
+
+fn mod_plen(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, v: i64) -> i64 {
+  let p = r_mod[defs::MOD_U + 16 * v + defs::MU_TOK]
+  return mod_e(r_src, r_toks, r_mod, p) - mod_s(r_src, r_toks, r_mod, p) + 3 - pk_is(r_mod, v)
+}
+
+fn mod_flat(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  let s = r_toks[(t << 2) + defs::TK_START]
+  let e = r_toks[(t << 2) + defs::TK_END]
+  if s < r_mod[defs::M_POOL] + defs::MOD_HDR {
+    return 0
+  }
+  let k = i64(r_src[s - 1])
+  if k != defs::MW_CONST && k != defs::MW_ENUM && k != defs::MW_STRUCT && k != defs::MW_REGION && k != defs::MW_SPEC && k != defs::MW_CHAN {
+    return 0
+  }
+  let v = mod_rd(r_src, s - defs::MOD_HDR)
+  var i = s + "K_MOD_ROOT.len" + 2
+  if 0 < v {
+    i = s + mod_plen(r_src, r_toks, r_mod, v)
+  }
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, 109)
+  putn(r_hdr, r_body, r_globals, r_text, r_ob, v)
+  putc(r_hdr, r_body, r_globals, r_text, r_ob, 95)
+  loop {
+    break if !(i < e)
+    let c = i64(r_src[i])
+    # E.V of an enum becomes m1_E_V; P.f, the offset of field f of struct P, stays a field of record m1_P
+    if c == 46 && k != defs::MW_STRUCT {
+      putc(r_hdr, r_body, r_globals, r_text, r_ob, 95)
+    } else {
+      putc(r_hdr, r_body, r_globals, r_text, r_ob, c)
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+fn pk_s(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  return mod_s(r_src, r_toks, r_mod, t) + i64(mod_kind(r_toks, t) == defs::T_STR)
+}
+
+fn pk_e(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64) -> i64 {
+  return mod_e(r_src, r_toks, r_mod, t) - i64(mod_kind(r_toks, t) == defs::T_STR)
+}
+
+fn pk_ch(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, c: i64, add: i64) -> i64 {
+  if add == 1 {
+    return path_add(r_path, r_mod, c)
+  }
+  return putc(r_hdr, r_body, r_globals, r_text, r_ob, c)
+}
+
+fn pk_data(r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, off: i64, len: i64, add: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    pk_ch(r_hdr, r_body, r_globals, r_text, r_ob, r_path, r_mod, i64(d0[off + i]), add)
+    i = i + 1
+  }
+  return 0
+}
+
+fn pk_range(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, e: i64, add: i64) -> i64 {
+  var i = s + 0
+  loop {
+    break if !(i < e)
+    pk_ch(r_hdr, r_body, r_globals, r_text, r_ob, r_path, r_mod, i64(r_src[i]), add)
+    i = i + 1
+  }
+  return 0
+}
+
+fn pk_file(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, u: i64, add: i64) -> i64 {
+  let k = r_mod[defs::MOD_U + 16 * u + defs::MU_KIND]
+  if k == defs::UK_PROGRAM {
+    return pk_data(r_hdr, r_body, r_globals, r_text, r_ob, r_path, r_mod, "K_PK_FILE.off", "K_PK_FILE.len", add)
+  }
+  let d = r_mod[defs::MOD_U + 16 * u + defs::MU_DEP]
+  let p = pk_find(r_mod, d, defs::PI_PATH)
+  pk_range(r_src, r_hdr, r_body, r_globals, r_text, r_ob, r_path, r_mod, pk_s(r_src, r_toks, r_mod, p), pk_e(r_src, r_toks, r_mod, p), add)
+  if k == defs::UK_MANIFEST {
+    return pk_data(r_hdr, r_body, r_globals, r_text, r_ob, r_path, r_mod, "K_PK_PFILE.off", "K_PK_PFILE.len", add)
+  }
+  pk_ch(r_hdr, r_body, r_globals, r_text, r_ob, r_path, r_mod, 47, add)
+  pk_range(r_src, r_hdr, r_body, r_globals, r_text, r_ob, r_path, r_mod, pk_ns(r_src, r_toks, r_mod, d), pk_ne(r_src, r_toks, r_mod, d), add)
+  return pk_data(r_hdr, r_body, r_globals, r_text, r_ob, r_path, r_mod, "K_MOD_EXT.off", "K_MOD_EXT.len", add)
+}
+
+fn pk_ns(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, d: i64) -> i64 {
+  let t = r_mod[defs::PK_T + 4 * d + 2]
+  return dot_at(r_src, mod_s(r_src, r_toks, r_mod, t), mod_e(r_src, r_toks, r_mod, t)) + 1
+}
+
+fn pk_ne(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, d: i64) -> i64 {
+  return mod_e(r_src, r_toks, r_mod, r_mod[defs::PK_T + 4 * d + 2])
+}
+
+fn pk_find(r_mod: arena i64, d: i64, id: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_mod[defs::M_KN])
+    if r_mod[defs::PK_K + 4 * i] == d && r_mod[defs::PK_K + 4 * i + 3] == id {
+      return r_mod[defs::PK_K + 4 * i + 2]
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# vnum_eq(v, off, len): the decimal text of v is the constant text at off, len
+fn vnum_eq(v: i64, off: i64, len: i64) -> i64 {
+  var nd = 1
+  var q = v
+  var i = 0
+  var p = 1
+  var dg = 0
+  loop {
+    break if q < 10
+    q = q / 10
+    nd = nd + 1
+  }
+  if !(nd == len) {
+    return 0
+  }
+  i = 1
+  loop {
+    break if !(i < nd)
+    p = p * 10
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < nd)
+    dg = (v / p) % 10
+    if !((dg + defs::C_ZERO) == i64(d0[off + i])) {
+      return 0
+    }
+    p = p / 10
+    i = i + 1
+  }
+  return 1
+}
+
+# rp_sub(tok): the region that the region parameter named by tok stands for in the copy being lowered or scanned, -1 when
+# no copy is active or tok names no region parameter of it (D-N26)
+fn rp_sub(r_src: arena u8, r_toks: arena i64, r_ast: arena i64, r_ob: arena i64, tok: i64) -> i64 {
+  let sp = r_ob[defs::G_RSP]
+  if sp == 0 {
+    return -1
+  }
+  let b = defs::OB_RS + defs::RS_W * (sp - 1)
+  var p = r_ob[defs::OB_RPL + r_ob[b]]
+  loop {
+    break if p == 0
+    if tkeqt(r_src, r_toks, r_ast[(p << 3) + defs::A_TOK], tok) == 1 {
+      return r_ob[b + 3 + r_ast[(p << 3) + defs::A_D]]
+    }
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  return -1
+}

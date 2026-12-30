@@ -1,0 +1,618 @@
+# rux/x6/oguard.rux: fewer bounds checks and less index arithmetic, after x6/oloop and before x6/ora.
+#
+# local: in code entered only from its top (no label inside), an operation computed before is copied instead,
+# and an index checked once against an arena of fixed length is not checked again against one as long.
+# hoist: in an innermost loop, an operation on values the loop does not change moves before the loop.
+# guard: a counted loop that reads or writes a[inv + i] on every trip checks the whole range once, before the
+# loop. It traps exactly when some trip would have trapped. The stores the loop would have done first are
+# then skipped: a trap ends the process and an arena of role plain is not seen outside it.
+# bases: an innermost loop reads where its arenas are once, before the loop, those without a fixed address
+# (x6/ocom, static_addr).
+# rotate: the exit test of a loop goes to its end, so a trip takes one jump.
+use x6.defs
+use x6.base
+use x6.ocom
+use x6.oopt
+use x6.oloop
+
+# operations remembered by local, 4 words each: kind and flags, a, b, the vreg that holds the value
+const MAX_EXPR = 24
+# instructions of a loop body that hoist and guard look at
+const MAX_LOOP = 96
+# arenas of one loop whose place bases keeps in a vreg
+const MAX_BASES = 6
+
+# the length of the arena of `slot` when it cannot change, else 0
+fn length(r_globals: arena i64, r_regdecl: arena i64, slot: i64) -> i64 {
+  if ((r_globals[ocom::G_VARLEN] >> slot) & 1) != 0 || base::rd(r_regdecl, slot, 2) != 0 {
+    return 0
+  }
+  let n = base::rd(r_regdecl, slot, 3)
+  if n != base::rd(r_regdecl, slot, 4) || n < 0 || 0x7FFFFFFF < n {
+    return 0
+  }
+  return n
+}
+
+# drop the remembered operations that read or hold v; returns how many are left
+fn forget_expr(r_tab: arena i64, n: i64, v: i64) -> i64 {
+  var k = 0
+  var m = 0
+  while k < n {
+    let flags = r_tab[k * 4] & 255
+    var gone = i64(r_tab[k * 4 + 1] == v || r_tab[k * 4 + 3] == v)
+    if (flags & ocom::F_IMM) == 0 && r_tab[k * 4 + 2] == v {
+      gone = 1
+    }
+    if gone == 0 {
+      var w = 0
+      while w < 4 {
+        r_tab[m * 4 + w] = r_tab[k * 4 + w]
+        w = w + 1
+      }
+      m = m + 1
+    }
+    k = k + 1
+  }
+  return m
+}
+
+fn find_expr(r_tab: arena i64, n: i64, key: i64, a: i64, b: i64) -> i64 {
+  var k = 0
+  while k < n {
+    if r_tab[k * 4] == key && r_tab[k * 4 + 1] == a && r_tab[k * 4 + 2] == b {
+      return r_tab[k * 4 + 3]
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+# r_vi here: V_FLAG the stretch of code in which V_CONST is a bound of the vreg (unsigned v < V_CONST)
+fn local(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: arena i64, r_tab: arena i64) -> i64 {
+  let nv = r_globals[ocom::G_NVR]
+  var v = 0
+  while v < nv {
+    r_vi[v * 8 + ocom::V_FLAG] = 0
+    v = v + 1
+  }
+  if len(r_tab) < MAX_EXPR * 4 {
+    grow(r_tab, MAX_EXPR * 4 - len(r_tab))
+  }
+  var stretch = 1
+  var n = 0
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    let op = r_ir[i * 8]
+    if op == ocom::I_LABEL || op == ocom::I_OPAQUE {
+      stretch = stretch + 1
+      n = 0
+    }
+    if op == ocom::I_RLOAD || op == ocom::I_RSTORE {
+      let m = length(r_globals, r_regdecl, r_ir[i * 8 + 4])
+      if 0 < m && (r_ir[i * 8 + 5] & ocom::F_AIMM) == 0 {
+        let x = r_ir[i * 8 + 2]
+        var bound = m
+        if r_vi[x * 8 + ocom::V_FLAG] == stretch {
+          let have = r_vi[x * 8 + ocom::V_CONST]
+          if have <= m {
+            r_ir[i * 8 + 5] = r_ir[i * 8 + 5] | ocom::F_SAFE
+            bound = have
+          }
+        }
+        # the access traps unless the index is below m, so it is from here on
+        r_vi[x * 8 + ocom::V_FLAG] = stretch
+        r_vi[x * 8 + ocom::V_CONST] = bound
+      }
+    }
+    var key = -1
+    var a = -1
+    var b = -1
+    if op == ocom::I_BIN {
+      key = (r_ir[i * 8 + 4] << 8) | r_ir[i * 8 + 5]
+      a = r_ir[i * 8 + 2]
+      b = r_ir[i * 8 + 3]
+      let have = find_expr(r_tab, n, key, a, b)
+      if -1 < have {
+        r_ir[i * 8] = ocom::I_MOV
+        r_ir[i * 8 + 2] = have
+        r_ir[i * 8 + 3] = -1
+        r_ir[i * 8 + 4] = 0
+        r_ir[i * 8 + 5] = 0
+        key = -1
+      }
+    }
+    let d = r_ir[i * 8 + 1]
+    if -1 < d && op != ocom::I_OPAQUE {
+      n = forget_expr(r_tab, n, d)
+      var carry = 0
+      var bound = 0
+      if r_ir[i * 8] == ocom::I_MOV {
+        let s = r_ir[i * 8 + 2]
+        if r_vi[s * 8 + ocom::V_FLAG] == stretch {
+          carry = 1
+          bound = r_vi[s * 8 + ocom::V_CONST]
+        }
+      }
+      r_vi[d * 8 + ocom::V_FLAG] = 0
+      if carry == 1 {
+        r_vi[d * 8 + ocom::V_FLAG] = stretch
+        r_vi[d * 8 + ocom::V_CONST] = bound
+      }
+      if -1 < key && d != a && n < MAX_EXPR {
+        if (r_ir[i * 8 + 5] & ocom::F_IMM) != 0 || d != b {
+          r_tab[n * 4] = key
+          r_tab[n * 4 + 1] = a
+          r_tab[n * 4 + 2] = b
+          r_tab[n * 4 + 3] = d
+          n = n + 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+fn branches(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_JMP || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC)
+}
+
+# where label l is, or -1
+fn place_of(r_globals: arena i64, r_ir: arena i64, l: i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_LABEL && r_ir[i * 8 + 4] == l {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# the label after the loop whose back jump is at j, or -1
+fn exit_of(r_globals: arena i64, r_ir: arena i64, j: i64) -> i64 {
+  var k = j + 1
+  while k < r_globals[ocom::G_NIR] && r_ir[k * 8] == ocom::I_NOP {
+    k = k + 1
+  }
+  if k < r_globals[ocom::G_NIR] {
+    if r_ir[k * 8] == ocom::I_LABEL {
+      return k
+    }
+  }
+  return -1
+}
+
+# The back jump of the innermost loop that starts at the label at h, or -1. The loop is entered at h only, has
+# no call or opaque node, and every jump in it goes forward, to a label inside it or to the one after it.
+fn inner_end(r_globals: arena i64, r_ir: arena i64, h: i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let top = r_ir[h * 8 + 4]
+  var j = h + 1
+  while j < n {
+    let op = r_ir[j * 8]
+    # a jump table has edges that branches() does not list
+    if op == ocom::I_CALL || op == ocom::I_CALLI || op == ocom::I_OPAQUE || op == ocom::I_RET || op == ocom::I_SWITCH || op == ocom::I_CASE {
+      return -1
+    }
+    if op == ocom::I_JMP && r_ir[j * 8 + 4] == top {
+      break
+    }
+    j = j + 1
+    if MAX_LOOP < j - h {
+      return -1
+    }
+  }
+  if j == n || oloop::refs(r_ir, top, 0, n) != 1 {
+    return -1
+  }
+  let exit = exit_of(r_globals, r_ir, j)
+  if exit < 0 {
+    return -1
+  }
+  var i = h + 1
+  while i < j {
+    let op = r_ir[i * 8]
+    if branches(op) == 1 {
+      let to = place_of(r_globals, r_ir, r_ir[i * 8 + 4])
+      if to <= i || (j < to && to != exit) {
+        return -1
+      }
+    }
+    if op == ocom::I_LABEL {
+      let l = r_ir[i * 8 + 4]
+      if oloop::refs(r_ir, l, 0, n) != oloop::refs(r_ir, l, h, j) {
+        return -1
+      }
+    }
+    i = i + 1
+  }
+  return j
+}
+
+# 1 when no instruction of (h, j) writes v
+fn outside(r_ir: arena i64, h: i64, j: i64, v: i64) -> i64 {
+  var i = h + 1
+  while i < j {
+    if r_ir[i * 8 + 1] == v {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# move instruction i to position h, before what is there; h < i
+fn move_to(r_ir: arena i64, i: i64, h: i64) -> i64 {
+  var w = 0
+  while w < 8 {
+    let held = r_ir[i * 8 + w]
+    var k = i
+    while h < k {
+      r_ir[k * 8 + w] = r_ir[(k - 1) * 8 + w]
+      k = k - 1
+    }
+    r_ir[h * 8 + w] = held
+    w = w + 1
+  }
+  return 0
+}
+
+# the reads of v in (from, to)
+fn reads(r_ir: arena i64, r_use: arena i64, v: i64, from: i64, to: i64) -> i64 {
+  var i = from + 1
+  var c = 0
+  while i < to {
+    if r_ir[i * 8] != ocom::I_NOP {
+      let cnt = ocom::nops(r_ir, r_use, i)
+      var k = 0
+      while k < cnt {
+        if ocom::use_at(r_ir, r_use, i, k) == v {
+          c = c + 1
+        }
+        k = k + 1
+      }
+    }
+    i = i + 1
+  }
+  return c
+}
+
+# r_vi here: V_DEFS and V_USES of the whole function (oopt::count)
+fn hoist(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64) -> i64 {
+  var h = 0
+  while h < r_globals[ocom::G_NIR] {
+    if r_ir[h * 8] != ocom::I_LABEL {
+      h = h + 1
+      continue
+    }
+    let j = inner_end(r_globals, r_ir, h)
+    if j < 0 {
+      h = h + 1
+      continue
+    }
+    var i = h + 1
+    while i < j {
+      if r_ir[i * 8] == ocom::I_BIN {
+        let d = r_ir[i * 8 + 1]
+        var ok = i64(r_vi[d * 8 + ocom::V_DEFS] == 1)
+        if oloop::only_def(r_ir, h, j, d) != i || outside(r_ir, h, j, r_ir[i * 8 + 2]) == 0 {
+          ok = 0
+        }
+        if (r_ir[i * 8 + 5] & ocom::F_IMM) == 0 && outside(r_ir, h, j, r_ir[i * 8 + 3]) == 0 {
+          ok = 0
+        }
+        if ok == 1 {
+          if reads(r_ir, r_use, d, i, j) == r_vi[d * 8 + ocom::V_USES] {
+            move_to(r_ir, i, h)
+            h = h + 1
+          }
+        }
+      }
+      i = i + 1
+    }
+    h = h + 1
+  }
+  return 0
+}
+
+# 1 when a trip can go past instruction i without running it: a jump of the loop (h, j) goes over it
+fn skipped(r_globals: arena i64, r_ir: arena i64, h: i64, j: i64, test: i64, i: i64) -> i64 {
+  var p = h + 1
+  while p < i {
+    if p != test && branches(r_ir[p * 8]) == 1 {
+      if i < place_of(r_globals, r_ir, r_ir[p * 8 + 4]) {
+        return 1
+      }
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+# the first branch of the loop (h, j) when it is `counter >= constant, leave`, else -1
+fn exit_test(r_globals: arena i64, r_ir: arena i64, h: i64, j: i64) -> i64 {
+  var t = h + 1
+  while t < j && branches(r_ir[t * 8]) == 0 {
+    t = t + 1
+  }
+  if t == j {
+    return -1
+  }
+  if r_ir[t * 8] != ocom::I_JCC || (r_ir[t * 8 + 5] >> 8) != 0x8D || (r_ir[t * 8 + 5] & ocom::F_IMM) == 0 {
+    return -1
+  }
+  let exit = exit_of(r_globals, r_ir, j)
+  if r_ir[t * 8 + 4] != r_ir[exit * 8 + 4] {
+    return -1
+  }
+  # no other way out
+  var i = h + 1
+  while i < j {
+    if i != t && branches(r_ir[i * 8]) == 1 && r_ir[i * 8 + 4] == r_ir[exit * 8 + 4] {
+      return -1
+    }
+    i = i + 1
+  }
+  return t
+}
+
+# 1 for an instruction that cannot trap and writes no more than its vreg, or a load or store
+fn quiet(op: i64) -> i64 effects(none) {
+  if op == ocom::I_NOP || op == ocom::I_CONST || op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_CMP {
+    return 1
+  }
+  if op == ocom::I_FBIN || op == ocom::I_FCMP || op == ocom::I_CVT {
+    return 1
+  }
+  if op == ocom::I_NOT || op == ocom::I_CAST || op == ocom::I_SEL || op == ocom::I_RLEN || op == ocom::I_RLOAD || op == ocom::I_RSTORE {
+    return 1
+  }
+  return i64(op == ocom::I_LABEL || op == ocom::I_GUARD || op == ocom::I_RBASE || branches(op) == 1)
+}
+
+# 1 when the only traps of the loop (h, j) are those of loads and stores, and what it stores is not seen outside
+fn only_bounds(r_ir: arena i64, r_regdecl: arena i64, h: i64, j: i64) -> i64 {
+  var i = h + 1
+  while i < j {
+    let op = r_ir[i * 8]
+    if quiet(op) == 0 {
+      return 0
+    }
+    if op == ocom::I_RSTORE {
+      if base::rd(r_regdecl, r_ir[i * 8 + 4], 2) != 0 {
+        return 0
+      }
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# the loop-invariant v of the index x = counter + v read by instruction i, or -1
+fn base_of(r_ir: arena i64, h: i64, j: i64, i: i64) -> i64 {
+  var test = h + 1
+  while branches(r_ir[test * 8]) == 0 {
+    test = test + 1
+  }
+  let counter = r_ir[test * 8 + 2]
+  let x = r_ir[i * 8 + 2]
+  let d = oloop::only_def(r_ir, h, j, x)
+  if d <= test || i <= d {
+    return -1
+  }
+  if r_ir[d * 8] != ocom::I_BIN || r_ir[d * 8 + 4] != ocom::B_ADD || r_ir[d * 8 + 5] != 0 {
+    return -1
+  }
+  var v = -1
+  if r_ir[d * 8 + 2] == counter {
+    v = r_ir[d * 8 + 3]
+  } else {
+    if r_ir[d * 8 + 3] == counter {
+      v = r_ir[d * 8 + 2]
+    }
+  }
+  if v < 0 {
+    return -1
+  }
+  if outside(r_ir, h, j, v) == 0 {
+    return -1
+  }
+  return v
+}
+
+# an I_GUARD before position h: trap unless the unsigned v + off is at most `limit`
+fn put_guard(r_globals: arena i64, r_ir: arena i64, h: i64, v: i64, off: i64, limit: i64) -> i64 {
+  let at = ocom::put_a(r_globals, r_ir, ocom::I_GUARD, v)
+  r_ir[at * 8 + 3] = limit
+  r_ir[at * 8 + 4] = off
+  r_ir[at * 8 + 5] = ocom::F_IMM
+  move_to(r_ir, at, h)
+  return 0
+}
+
+# 1 when one of the guards in [from, to) is that of v with a limit no higher
+fn guarded(r_ir: arena i64, from: i64, to: i64, v: i64, limit: i64) -> i64 {
+  var i = from
+  while i < to {
+    if r_ir[i * 8] == ocom::I_GUARD && r_ir[i * 8 + 2] == v && r_ir[i * 8 + 3] <= limit {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# guard the loop at the label at h; returns how many instructions were put before it
+fn guard_at(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: arena i64, h: i64) -> i64 {
+  var j = inner_end(r_globals, r_ir, h)
+  if j < 0 {
+    return 0
+  }
+  var test = exit_test(r_globals, r_ir, h, j)
+  if test < 0 || only_bounds(r_ir, r_regdecl, h, j) == 0 {
+    return 0
+  }
+  let counter = r_ir[test * 8 + 2]
+  let limit = r_ir[test * 8 + 3]
+  var step = oloop::only_def(r_ir, h, j, counter)
+  if step <= test {
+    return 0
+  }
+  if oloop::offset_of(r_ir, step, counter) == 0 || r_ir[step * 8 + 4] != ocom::B_ADD || r_ir[step * 8 + 3] <= 0 {
+    return 0
+  }
+  if skipped(r_globals, r_ir, h, j, test, step) == 1 {
+    return 0
+  }
+  let by = r_ir[step * 8 + 3]
+  let start = oloop::entry_of(r_globals, r_ir, r_vi, h, counter)
+  if start < 0 || limit <= start || 0x7FFFFFFF < limit || 0x7FFFFFFF < by {
+    return 0
+  }
+  # the indexes of one trip and another span this much
+  let width = (limit - start - 1) / by * by + 1
+  var put = 0
+  var at = h
+  var i = test + 1
+  while i < step {
+    let op = r_ir[i * 8]
+    if (op == ocom::I_RLOAD || op == ocom::I_RSTORE) && (r_ir[i * 8 + 5] & (ocom::F_AIMM | ocom::F_SAFE)) == 0 {
+      let n = length(r_globals, r_regdecl, r_ir[i * 8 + 4])
+      if width <= n && skipped(r_globals, r_ir, h, j, test, i) == 0 {
+        let v = base_of(r_ir, at, j, i)
+        if -1 < v {
+          r_ir[i * 8 + 5] = r_ir[i * 8 + 5] | ocom::F_SAFE
+          if guarded(r_ir, h, at, v, n - width) == 0 {
+            put_guard(r_globals, r_ir, at, v, start, n - width)
+            put = put + 1
+            at = at + 1
+            j = j + 1
+            test = test + 1
+            step = step + 1
+            i = i + 1
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  return put
+}
+
+fn guard(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_regdecl: arena i64) -> i64 {
+  var h = 0
+  # code without checks has nothing to move before the loop
+  while h < r_globals[ocom::G_NIR] * r_globals[defs::G_CHECKED] {
+    if r_ir[h * 8] == ocom::I_LABEL {
+      h = h + guard_at(r_globals, r_ir, r_vi, r_regdecl, h)
+    }
+    h = h + 1
+  }
+  return 0
+}
+
+# keep in a vreg where each arena of the loop at h is; returns how many instructions were put before it
+fn bases_at(r_globals: arena i64, r_ir: arena i64, r_tab: arena i64, h: i64) -> i64 {
+  var j = inner_end(r_globals, r_ir, h)
+  if j < 0 {
+    return 0
+  }
+  # pairs of (slot, vreg) in r_tab
+  var n = 0
+  var at = h
+  var i = h + 1
+  while i < j {
+    let op = r_ir[i * 8]
+    # an arena that no node resizes or moves stays where it is
+    if (op == ocom::I_RLOAD || op == ocom::I_RSTORE) && (r_ir[i * 8 + 5] & ocom::F_AIMM) == 0 && ((r_globals[ocom::G_VARLEN] >> r_ir[i * 8 + 4]) & 1) == 0 && ((r_globals[ocom::G_STATIC] >> r_ir[i * 8 + 4]) & 1) == 0 {
+      let slot = r_ir[i * 8 + 4]
+      var c = 0
+      while c < n && r_tab[c * 2] != slot {
+        c = c + 1
+      }
+      if c == n && n < MAX_BASES {
+        let v = r_globals[ocom::G_NVR]
+        r_globals[ocom::G_NVR] = v + 1
+        let put = ocom::put(r_globals, r_ir, ocom::I_RBASE, v)
+        r_ir[put * 8 + 4] = slot
+        move_to(r_ir, put, at)
+        r_tab[n * 2] = slot
+        r_tab[n * 2 + 1] = v
+        n = n + 1
+        at = at + 1
+        i = i + 1
+        j = j + 1
+      }
+      if c < n {
+        r_ir[i * 8 + 6] = r_tab[c * 2 + 1]
+      }
+    }
+    i = i + 1
+  }
+  return n
+}
+
+fn bases(r_globals: arena i64, r_ir: arena i64, r_tab: arena i64) -> i64 {
+  var h = 0
+  while h < r_globals[ocom::G_NIR] {
+    if r_ir[h * 8] == ocom::I_LABEL {
+      h = h + bases_at(r_globals, r_ir, r_tab, h)
+    }
+    h = h + 1
+  }
+  return 0
+}
+
+# `label H, test leave, body, jmp H` to `label H, test leave, label B, body, test-not-leave B`
+fn rotate(r_globals: arena i64, r_ir: arena i64) -> i64 {
+  var h = 0
+  while h < r_globals[ocom::G_NIR] {
+    if r_ir[h * 8] != ocom::I_LABEL {
+      h = h + 1
+      continue
+    }
+    let j = inner_end(r_globals, r_ir, h)
+    if j < 0 {
+      h = h + 1
+      continue
+    }
+    var t = h + 1
+    while t < j && r_ir[t * 8] == ocom::I_NOP {
+      t = t + 1
+    }
+    let exit = exit_of(r_globals, r_ir, j)
+    if r_ir[t * 8] == ocom::I_JCC && r_ir[t * 8 + 4] == r_ir[exit * 8 + 4] {
+      let body = r_globals[ocom::G_NLAB]
+      r_globals[ocom::G_NLAB] = body + 1
+      let flags = r_ir[t * 8 + 5]
+      r_ir[j * 8] = ocom::I_JCC
+      r_ir[j * 8 + 2] = r_ir[t * 8 + 2]
+      r_ir[j * 8 + 3] = r_ir[t * 8 + 3]
+      r_ir[j * 8 + 4] = body
+      r_ir[j * 8 + 5] = (flags & 255) | (((flags >> 8) ^ 1) << 8)
+      let at = ocom::put_l(r_globals, r_ir, ocom::I_LABEL, body)
+      move_to(r_ir, at, t + 1)
+      h = j + 1
+    }
+    h = h + 1
+  }
+  return 0
+}
+
+fn tighten(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, r_vi: arena i64, r_regdecl: arena i64, r_tab: arena i64) -> i64 {
+  local(r_globals, r_ir, r_vi, r_regdecl, r_tab)
+  oopt::cleanup(r_globals, r_ir, r_use, r_vi)
+  oopt::count(r_globals, r_ir, r_use, r_vi)
+  hoist(r_globals, r_ir, r_use, r_vi)
+  guard(r_globals, r_ir, r_vi, r_regdecl)
+  local(r_globals, r_ir, r_vi, r_regdecl, r_tab)
+  oopt::cleanup(r_globals, r_ir, r_use, r_vi)
+  bases(r_globals, r_ir, r_tab)
+  rotate(r_globals, r_ir)
+  oopt::count(r_globals, r_ir, r_use, r_vi)
+  oopt::peephole(r_globals, r_ir, r_vi)
+  oopt::cleanup(r_globals, r_ir, r_use, r_vi)
+  return 0
+}

@@ -1,0 +1,885 @@
+# rux/opt/o/out.rux: stage 2 of opt.rux (keep the live nodes, share constants), hashing, reading the input image, the units, the
+# JSON report and writing the output image.
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rul.opcode
+use o.defs
+use o.base
+
+const S2B = 262144
+const S3B = 524288
+const OUTB = 786432
+const G_N = 0
+const G_OUTN = 4
+const G_NODE = 10
+const G_CONST = 11
+const G_FFI = 13
+const G_CB = 15
+const G_FB = 17
+const G_MINOR = 19
+const G_CHAN = 64
+const G_POOLED = 21
+const G_SUNK = 23
+const FNV_BASIS = -3750763034362895579
+const FNV_PRIME = 0x100000001b3
+const OPT_SINK = 1
+const K_JFLAG_OFF = 24
+const K_J1_OFF = 30
+const K_J1_LEN = 24
+const K_J2_OFF = 54
+const K_J2_LEN = 33
+const K_J3_OFF = 87
+const K_J3_LEN = 19
+const K_J4_OFF = 106
+const K_J4_LEN = 22
+const K_J5_OFF = 128
+const K_J5_LEN = 23
+const K_J6_OFF = 151
+const K_J6_LEN = 22
+const K_J7_OFF = 173
+const K_J7_LEN = 23
+const K_J8_OFF = 196
+const K_J8_LEN = 20
+const K_J9_OFF = 216
+const K_J9_LEN = 25
+const K_J10_OFF = 241
+const K_J10_LEN = 20
+const K_J11_OFF = 261
+const K_J11_LEN = 36
+
+data optd {
+}
+
+# hoistall(s, isf, n, m): hoisted duplicate constants (count >= 2, and at depth > 0 or in a
+# function), each copied to stage 2 at m. Done only when n + hoist count <= 65000.
+fn hoistall(r_g: arena i64, r_f: arena i64, r_e: arena i64, s: i64, isf: i64, n: i64, m: i64, r_out: arena u8) -> i64 {
+  var hc = 0
+  var mm = m
+  let ne0 = base::gget(r_g, defs::G_NENT, r_out)
+  var e = 0
+  while e < ne0 {
+    let cnt0 = base::enget(r_e, defs::EN_COUNT, e, r_out, r_g)
+    let dep = base::enget(r_e, defs::EN_DEPTH, e, r_out, r_g)
+    if 1 < cnt0 && (0 < dep || isf == 1) {
+      hc = hc + 1
+    }
+    e = e + 1
+  }
+  if n + hc < 65001 {
+    e = 0
+    while e < ne0 {
+      let cnt1 = base::enget(r_e, defs::EN_COUNT, e, r_out, r_g)
+      let dep1 = base::enget(r_e, defs::EN_DEPTH, e, r_out, r_g)
+      if 1 < cnt1 && (0 < dep1 || isf == 1) {
+        base::enset(r_e, defs::EN_CANON, e, mm, r_out, r_g)
+        let src1 = base::enget(r_e, defs::EN_SRC, e, r_out, r_g)
+        base::cpf(r_f, s + src1, S2B + mm, r_out, r_g)
+        mm = mm + 1
+      }
+      e = e + 1
+    }
+  }
+  return mm
+}
+
+# s2node(s, k, m): stage 2 for node k of the unit at s; returns the new stage 2 length
+fn s2node(r_g: arena i64, r_f: arena i64, r_s: arena i64, r_e: arena i64, s: i64, k: i64, m: i64, r_out: arena u8) -> i64 {
+  var dn = 0
+  var r = m
+  let lvm = base::scget(r_s, defs::SC_LIVE, k, r_out, r_g) == 1
+  let ckm = base::ckey(r_f, s, k, r_out, r_g) == 1
+  if lvm && ckm {
+    let e = base::scget(r_s, defs::SC_ENTOF, k, r_out, r_g)
+    let cnt = base::enget(r_e, defs::EN_COUNT, e, r_out, r_g)
+    if 1 < cnt {
+      let canon = base::enget(r_e, defs::EN_CANON, e, r_out, r_g)
+      if defs::K_NOOP < canon {
+        base::scset(r_s, defs::SC_MAP1, k, canon, r_out, r_g)
+        let seen = base::enget(r_e, defs::EN_SEEN, e, r_out, r_g)
+        if seen == 1 {
+          base::gset(r_g, G_POOLED, base::gget(r_g, G_POOLED, r_out) + 1, r_out)
+        }
+        if seen == 0 {
+          base::enset(r_e, defs::EN_SEEN, e, 1, r_out, r_g)
+        }
+        dn = 1
+      }
+      let nocanon = canon == defs::K_NOOP
+      let dep = base::enget(r_e, defs::EN_DEPTH, e, r_out, r_g)
+      if nocanon && dep == 0 {
+        base::enset(r_e, defs::EN_CANON, e, m, r_out, r_g)
+        base::enset(r_e, defs::EN_SEEN, e, 1, r_out, r_g)
+        base::scset(r_s, defs::SC_MAP1, k, m, r_out, r_g)
+        base::cpf(r_f, s + k, S2B + m, r_out, r_g)
+        r = m + 1
+        dn = 1
+      }
+    }
+  }
+  if lvm && dn == 0 {
+    base::scset(r_s, defs::SC_MAP1, k, m, r_out, r_g)
+    base::cpf(r_f, s + k, S2B + m, r_out, r_g)
+    r = m + 1
+  }
+  return r
+}
+
+# stage2(s, isf, n): build stage 2 of the unit (Func header first when isf); returns its length
+fn stage2(r_g: arena i64, r_f: arena i64, r_s: arena i64, r_e: arena i64, s: i64, isf: i64, n: i64, r_out: arena u8) -> i64 {
+  var m = 0
+  var k = 0
+  while k < n {
+    base::scset(r_s, defs::SC_MAP1, k, defs::K_NOOP, r_out, r_g)
+    k = k + 1
+  }
+  if isf == 1 {
+    base::cpf(r_f, s, S2B, r_out, r_g)
+    base::scset(r_s, defs::SC_MAP1, 0, 0, r_out, r_g)
+    m = 1
+  }
+  m = hoistall(r_g, r_f, r_e, s, isf, n, m, r_out)
+  k = 0
+  if isf == 1 {
+    k = 1
+  }
+  while k < n {
+    m = s2node(r_g, r_f, r_s, r_e, s, k, m, r_out)
+    k = k + 1
+  }
+  return m
+}
+
+# uses(m, root, n): use counts over stage 2 (SC_USE); the output root counts once
+fn uses(r_g: arena i64, r_f: arena i64, r_s: arena i64, m: i64, root: i64, n: i64, r_out: arena u8) -> i64 {
+  var i = 0
+  while i < m {
+    base::scset(r_s, defs::SC_USE, i, 0, r_out, r_g)
+    i = i + 1
+  }
+  if root < n && defs::K_NOOP < root {
+    let r = base::scget(r_s, defs::SC_MAP1, root, r_out, r_g)
+    if r < m && defs::K_NOOP < r {
+      let u = base::scget(r_s, defs::SC_USE, r, r_out, r_g)
+      base::scset(r_s, defs::SC_USE, r, u + 1, r_out, r_g)
+    }
+  }
+  i = 0
+  while i < m {
+    base::visit(r_g, r_f, r_s, 2, S2B, i, m, r_out)
+    i = i + 1
+  }
+  return 0
+}
+
+# pure1(i): 1 when the stage 2 node at index i is a pure intervening node (const or LocalGet, PURE, proof 0)
+fn pure1(r_f: arena i64, i: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 0
+  let fi = S2B + i
+  let op = base::fget(r_f, fi, 0, r_out, r_g)
+  let tok = base::fget(r_f, fi, 4, r_out, r_g)
+  let pidx = base::fget(r_f, fi, 3, r_out, r_g)
+  let c123 = op == opcode::CONSTI64 || op == opcode::CONSTF64 || op == opcode::LOCALGET
+  if tok == 0 && pidx == 0 && c123 {
+    r = 1
+  }
+  return r
+}
+
+# iscmp(op): 1 for CmpGt, CmpLt, CmpEq, CmpLtU
+fn iscmp(op: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 0
+  if op == opcode::CMPGT || op == opcode::CMPLT || op == opcode::CMPEQ || op == opcode::CMPLTU {
+    r = 1
+  }
+  return r
+}
+
+# allpure(lo, hi, skip): 1 when every stage 2 node in [lo, hi) is skip or pure1
+fn allpure(r_f: arena i64, lo: i64, hi: i64, skip: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 1
+  var j = lo
+  while j < hi {
+    let eq = j == skip
+    let pm = pure1(r_f, j, r_out, r_g) == 1
+    if !(eq || pm) {
+      r = 0
+    }
+    j = j + 1
+  }
+  return r
+}
+
+# rot(cond, idx): move ORD[cond] to idx-1, shifting ORD[cond+1..idx) down by one (slice rotate_left)
+fn rot(r_s: arena i64, cond: i64, idx: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let t = base::scget(r_s, defs::SC_ORD, cond, r_out, r_g)
+  var j = cond
+  let im1 = idx - 1
+  while j < im1 {
+    let v = base::scget(r_s, defs::SC_ORD, j + 1, r_out, r_g)
+    base::scset(r_s, defs::SC_ORD, j, v, r_out, r_g)
+    j = j + 1
+  }
+  base::scset(r_s, defs::SC_ORD, im1, t, r_out, r_g)
+  return 0
+}
+
+# cmpmove(cmp, cond, idx): pure nodes of (cmp, idx) keep their order, then cmp, then cond
+fn cmpmove(r_s: arena i64, cmp: i64, cond: i64, idx: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var wp = cmp
+  var j = cmp + 1
+  while j < idx {
+    if j != cond {
+      base::scset(r_s, defs::SC_ORD, wp, j, r_out, r_g)
+      wp = wp + 1
+    }
+    j = j + 1
+  }
+  base::scset(r_s, defs::SC_ORD, wp, cmp, r_out, r_g)
+  base::scset(r_s, defs::SC_ORD, wp + 1, cond, r_out, r_g)
+  return 0
+}
+
+# sinkcond(cond, idx): the If/BrIf at idx consumes cond (single use); returns 1 when it was moved
+fn sinkcond(r_f: arena i64, r_s: arena i64, cond: i64, idx: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 0
+  let fc = S2B + cond
+  let cop = base::fget(r_f, fc, 0, r_out, r_g)
+  let ctok = base::fget(r_f, fc, 4, r_out, r_g)
+  let cp = base::fget(r_f, fc, 3, r_out, r_g)
+  let ctp = ctok == 0 && cp == 0
+  let cmpok = iscmp(cop, r_out, r_g) == 1 && ctp
+  if cmpok {
+    let adj = cond + 1
+    if adj != idx {
+      if allpure(r_f, adj, idx, defs::K_NOOP, r_out, r_g) == 1 {
+        rot(r_s, cond, idx, r_out, r_g)
+        r = 1
+      }
+    }
+  }
+  let nt = cop == opcode::MASKNOT && ctp
+  if nt {
+    let cmp = base::fget(r_f, fc, 5, r_out, r_g)
+    if cmp < cond {
+      let cu = base::scget(r_s, defs::SC_USE, cmp, r_out, r_g)
+      if cu == 1 {
+        let fm = S2B + cmp
+        let mop = base::fget(r_f, fm, 0, r_out, r_g)
+        let mtok = base::fget(r_f, fm, 4, r_out, r_g)
+        let mp = base::fget(r_f, fm, 3, r_out, r_g)
+        let mtp = mtok == 0 && mp == 0
+        let mok = iscmp(mop, r_out, r_g) == 1 && mtp
+        if mok {
+          let adj1 = cmp + 1 == cond
+          let adj2 = cond + 1 == idx
+          if !(adj1 && adj2) {
+            if allpure(r_f, cmp + 1, idx, cond, r_out, r_g) == 1 {
+              cmpmove(r_s, cmp, cond, idx, r_out, r_g)
+              r = 1
+            }
+          }
+        }
+      }
+    }
+  }
+  return r
+}
+
+# sink(m): branch sinking over stage 2 (SC_ORD is the new order); returns the number of moves
+fn sink(r_f: arena i64, r_s: arena i64, m: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var sunk = 0
+  if OPT_SINK == 1 {
+    var i = 0
+    while i < m {
+      base::scset(r_s, defs::SC_ORD, i, i, r_out, r_g)
+      i = i + 1
+    }
+    i = 0
+    while i < m {
+      let fi = S2B + i
+      let bop = base::fget(r_f, fi, 0, r_out, r_g)
+      if bop == opcode::IF || bop == opcode::BRIF {
+        let cond = base::fget(r_f, fi, 5, r_out, r_g)
+        if cond < i {
+          if base::scget(r_s, defs::SC_USE, cond, r_out, r_g) == 1 {
+            let d = sinkcond(r_f, r_s, cond, i, r_out, r_g)
+            sunk = sunk + d
+          }
+        }
+      }
+      i = i + 1
+    }
+  }
+  return sunk
+}
+
+# emit(s, n, m, sunk): append the unit's stage 2 (or stage 3, after the sink permutation) to OUT
+# and map the unit's nodes through GMAP
+fn emit(r_out: arena u8, r_g: arena i64, r_f: arena i64, r_s: arena i64, s: i64, n: i64, m: i64, sunk: i64) -> i64 {
+  let nb = base::gget(r_g, G_OUTN, r_out)
+  var i = 0
+  if sunk == 0 {
+    while i < m {
+      base::cpf(r_f, S2B + i, OUTB + nb + i, r_out, r_g)
+      i = i + 1
+    }
+    i = 0
+    while i < n {
+      let mp0 = base::scget(r_s, defs::SC_MAP1, i, r_out, r_g)
+      if defs::K_NOOP < mp0 {
+        base::scset(r_s, defs::SC_GMAP, s + i, nb + mp0, r_out, r_g)
+      }
+      i = i + 1
+    }
+  }
+  if sunk != 0 {
+    while i < m {
+      let s2i = base::scget(r_s, defs::SC_ORD, i, r_out, r_g)
+      base::scset(r_s, defs::SC_MAP2, s2i, i, r_out, r_g)
+      base::cpf(r_f, S2B + s2i, S3B + i, r_out, r_g)
+      i = i + 1
+    }
+    base::gset(r_g, defs::G_RN, m, r_out)
+    i = 0
+    while i < m {
+      base::remap(r_out, r_g, r_f, r_s, S3B, i, m, defs::SC_MAP2)
+      i = i + 1
+    }
+    i = 0
+    while i < n {
+      let mp5 = base::scget(r_s, defs::SC_MAP1, i, r_out, r_g)
+      if defs::K_NOOP < mp5 {
+        let c5v = base::scget(r_s, defs::SC_MAP2, mp5, r_out, r_g)
+        base::scset(r_s, defs::SC_GMAP, s + i, nb + c5v, r_out, r_g)
+      }
+      i = i + 1
+    }
+    i = 0
+    while i < m {
+      base::cpf(r_f, S3B + i, OUTB + nb + i, r_out, r_g)
+      i = i + 1
+    }
+  }
+  base::gset(r_g, G_OUTN, nb + m, r_out)
+  return 0
+}
+
+# put32(pos, v) / put64(pos, v): little-endian words at output position pos
+fn put32(r_out: arena u8, pos: i64, v: i64, r_g: arena i64) -> i64 {
+  base::put8(r_out, pos, v, r_g)
+  base::put8(r_out, pos + 1, v >> 8, r_g)
+  base::put8(r_out, pos + 2, v >> 16, r_g)
+  base::put8(r_out, pos + 3, v >> 24, r_g)
+  return 0
+}
+
+fn put64(r_out: arena u8, pos: i64, v: i64, r_g: arena i64) -> i64 {
+  put32(r_out, pos, v, r_g)
+  put32(r_out, pos + 4, v >> 32, r_g)
+  return 0
+}
+
+# fnvb(h, v): fold one byte (low 8 bits of v) into the FNV-1a state h
+fn fnvb(h: i64, v: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  let bv = v & 255
+  let x = h ^ bv
+  return x * FNV_PRIME
+}
+
+# fnvq(h, v): fold the eight little-endian bytes of v
+fn fnvq(h0: i64, v: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var h = h0
+  var i = 0
+  while i < 8 {
+    h = fnvb(h, v >> (i * 8), r_out, r_g)
+    i = i + 1
+  }
+  return h
+}
+
+# fnvr(h, lo, hi): fold output bytes [lo, hi)
+fn fnvr(r_out: arena u8, h0: i64, lo: i64, hi: i64, r_g: arena i64) -> i64 {
+  var h = h0
+  var i = lo
+  while i < hi {
+    if i < 0 {
+      base::fail(r_out, r_g, 8)
+    }
+    if i < 0 {
+      sys_exit(1)
+    }
+    if i >= len(r_out) {
+      base::fail(r_out, r_g, 8)
+    }
+    if i >= len(r_out) {
+      sys_exit(1)
+    }
+    h = fnvb(h, i64(r_out[i]), r_out, r_g)
+    i = i + 1
+  }
+  return h
+}
+
+# flush(n): write the first n bytes of the output buffer to stdout, retrying partial writes
+fn flush(r_out: arena u8, n: i64, r_g: arena i64) -> i64 {
+  var o = 0
+  while o < n {
+    if o < 0 {
+      base::fail(r_out, r_g, 16)
+    }
+    if o < 0 {
+      sys_exit(1)
+    }
+    if n - o < 0 {
+      base::fail(r_out, r_g, 16)
+    }
+    if n - o < 0 {
+      sys_exit(1)
+    }
+    if n - o > len(r_out) - o {
+      base::fail(r_out, r_g, 16)
+    }
+    if n - o > len(r_out) - o {
+      sys_exit(1)
+    }
+    let w = sys_write(1, r_out, o, n - o)
+    if w < 1 {
+      sys_exit(3)
+    }
+    o = o + w
+  }
+  return 0
+}
+
+# hdr(): globals from the 64-byte header and the section offsets; returns the node count
+fn hdr(r_in: arena u8, r_g: arena i64, r_out: arena u8) -> i64 {
+  let na = base::b32(r_in, 24, r_out, r_g)
+  let np = base::b32(r_in, 28, r_out, r_g)
+  let nn = base::b32(r_in, 32, r_out, r_g)
+  let on = base::b32(r_in, 36, r_out, r_g)
+  let cb = base::b32(r_in, 40, r_out, r_g)
+  let lb = base::b32(r_in, 44, r_out, r_g)
+  let fb = base::b32(r_in, 48, r_out, r_g)
+  let mi = base::b8(r_in, 5, r_out, r_g)
+  base::gset(r_g, G_MINOR, mi, r_out)
+  base::gset(r_g, defs::G_NA, na, r_out)
+  base::gset(r_g, defs::G_NP, np, r_out)
+  base::gset(r_g, G_N, nn, r_out)
+  base::gset(r_g, defs::G_OUTNODE, on, r_out)
+  base::gset(r_g, G_CB, cb, r_out)
+  base::gset(r_g, defs::G_LB, lb, r_out)
+  base::gset(r_g, G_FB, fb, r_out)
+  if mi == 1 {
+    base::gset(r_g, defs::G_EB, base::b32(r_in, 52, r_out, r_g), r_out)
+  }
+  let pr = 64 + na * 16
+  base::gset(r_g, defs::G_PROOF, pr, r_out)
+  let nd = pr + np * 16
+  base::gset(r_g, G_NODE, nd, r_out)
+  let cs = nd + nn * 16
+  base::gset(r_g, G_CONST, cs, r_out)
+  let ls = cs + cb
+  base::gset(r_g, defs::G_LINK, ls, r_out)
+  let fs = ls + lb
+  base::gset(r_g, G_FFI, fs, r_out)
+  let xs = fs + fb
+  base::gset(r_g, defs::G_EXP, xs, r_out)
+  return nn
+}
+
+# loadn(n): the input nodes into frame set IN (frame k = node k)
+fn loadn(r_in: arena u8, r_g: arena i64, r_f: arena i64, n: i64, r_out: arena u8) -> i64 {
+  var k = 0
+  while k < n {
+    let off = base::gget(r_g, G_NODE, r_out) + k * 16
+    base::fset(r_f, k, 0, base::b8(r_in, off, r_out, r_g), r_out, r_g)
+    base::fset(r_f, k, 1, base::b8(r_in, off + 1, r_out, r_g), r_out, r_g)
+    base::fset(r_f, k, 2, base::b8(r_in, off + 2, r_out, r_g), r_out, r_g)
+    base::fset(r_f, k, 3, base::b8(r_in, off + 3, r_out, r_g), r_out, r_g)
+    base::fset(r_f, k, 4, base::b32(r_in, off + 4, r_out, r_g), r_out, r_g)
+    base::fset(r_f, k, 5, base::b32(r_in, off + 8, r_out, r_g), r_out, r_g)
+    base::fset(r_f, k, 6, base::b32(r_in, off + 12, r_out, r_g), r_out, r_g)
+    k = k + 1
+  }
+  return 0
+}
+
+# chans(): scalar channel slots from the ChanDecl proofs (slot 0..63 -> region 2 word 64+slot)
+fn chans(r_in: arena u8, r_g: arena i64, r_out: arena u8) -> i64 {
+  var p = 0
+  let np = base::gget(r_g, defs::G_NP, r_out)
+  let pb = base::gget(r_g, defs::G_PROOF, r_out)
+  while p < np {
+    let off = pb + p * 16
+    if base::b16(r_in, off, r_out, r_g) == 13 {
+      let w = base::b32(r_in, off + 12, r_out, r_g)
+      if (w >> 16) == 0 {
+        let kind = w & 255
+        let el = (w >> 8) & 255
+        let eok = el == 1 || el == 2 || el == 3 || el == 5
+        let kok = kind == 0 || kind == 1
+        if eok && kok {
+          let slot = base::b16(r_in, off + 2, r_out, r_g)
+          if slot < 64 {
+            if kind == 0 {
+              base::gset(r_g, G_CHAN + slot, 1, r_out)
+            }
+            if kind == 1 {
+              base::gset(r_g, G_CHAN + slot, 0, r_out)
+            }
+          }
+        }
+      }
+    }
+    p = p + 1
+  }
+  return 0
+}
+
+# hasfunc(n): 1 when some node is a Func
+fn hasfunc(r_f: arena i64, n: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 0
+  var i = 0
+  while i < n {
+    if base::fget(r_f, i, 0, r_out, r_g) == opcode::FUNC {
+      r = 1
+    }
+    i = i + 1
+  }
+  return r
+}
+
+# unit(s, n, isf, root): optimize the unit of n nodes at frame s (root: output node or K_NOOP)
+fn unit(r_in: arena u8, r_out: arena u8, r_g: arena i64, r_f: arena i64, r_s: arena i64, r_h: arena i64, r_e: arena i64, s: i64, n: i64, isf: i64, root: i64) -> i64 {
+  var m = 0
+  if 0 < n {
+    base::elems(r_in, r_g, r_f, r_s, s, n, r_out)
+    base::live(r_g, r_f, r_s, s, n, root, r_out)
+    base::cpass(r_g, r_f, r_s, r_h, r_e, s, n, r_out)
+    m = stage2(r_g, r_f, r_s, r_e, s, isf, n, r_out)
+    remapall(r_out, r_g, r_f, r_s, m, n)
+    uses(r_g, r_f, r_s, m, root, n, r_out)
+    let sunk = sink(r_f, r_s, m, r_out, r_g)
+    base::gset(r_g, G_SUNK, base::gget(r_g, G_SUNK, r_out) + sunk, r_out)
+    emit(r_out, r_g, r_f, r_s, s, n, m, sunk)
+  }
+  return 0
+}
+
+# remapall(m, n): remap every stage 2 node through MAP1 (operand range n)
+fn remapall(r_out: arena u8, r_g: arena i64, r_f: arena i64, r_s: arena i64, m: i64, n: i64) -> i64 {
+  var i = 0
+  base::gset(r_g, defs::G_RN, n, r_out)
+  while i < m {
+    base::remap(r_out, r_g, r_f, r_s, S2B, i, m, defs::SC_MAP1)
+    i = i + 1
+  }
+  return 0
+}
+
+# run(n): every top-level unit in input order: a Func .. End unit is optimized, any other
+# top-level node is copied as it is (Rust: defensive pass-through)
+fn run(r_in: arena u8, r_out: arena u8, r_g: arena i64, r_f: arena i64, r_s: arena i64, r_h: arena i64, r_e: arena i64, n: i64) -> i64 {
+  var i = 0
+  while i < n {
+    let op = base::fget(r_f, i, 0, r_out, r_g)
+    if op == opcode::FUNC {
+      let start = i
+      var depth = 1
+      i = i + 1
+      while i < n && 0 < depth {
+        let f = base::fget(r_f, i, 0, r_out, r_g)
+        if f == opcode::BLOCK || f == opcode::LOOP || f == opcode::IF || f == opcode::FUNC {
+          depth = depth + 1
+        }
+        if f == opcode::END {
+          depth = depth - 1
+        }
+        i = i + 1
+      }
+      unit(r_in, r_out, r_g, r_f, r_s, r_h, r_e, start, i - start, 1, defs::K_NOOP)
+    }
+    if op != opcode::FUNC {
+      let og = base::gget(r_g, G_OUTN, r_out)
+      base::scset(r_s, defs::SC_GMAP, i, og, r_out, r_g)
+      base::cpf(r_f, i, OUTB + og, r_out, r_g)
+      base::gset(r_g, G_OUTN, og + 1, r_out)
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# putnum(v): the decimal digits of v >= 0 at the output position
+fn putnum(r_out: arena u8, r_g: arena i64, v: i64) -> i64 {
+  var p = 1
+  var r = v
+  loop {
+    let lt = r < p * 10
+    break if lt
+    p = p * 10
+  }
+  loop {
+    if p < 1 {
+      base::fail(r_out, r_g, 17)
+    }
+    if p < 1 {
+      sys_exit(1)
+    }
+    let d = r / p
+    r = r - d * p
+    base::putc(r_out, r_g, d + 48)
+    p = p / 10
+    break if p == 0
+  }
+  return 0
+}
+
+# nconst(base, n, op): how many of the frames base..base+n-1 have opcode op
+fn nconst(r_f: arena i64, base: i64, n: i64, op: i64, r_out: arena u8, r_g: arena i64) -> i64 {
+  var i = 0
+  var c = 0
+  while i < n {
+    if base::fget(r_f, base + i, 0, r_out, r_g) == op {
+      c = c + 1
+    }
+    i = i + 1
+  }
+  return c
+}
+
+# jsonflag(): 1 when argv[1] is exactly `--json`
+fn jsonflag(r_out: arena u8, r_g: arena i64) -> i64 {
+  var r = 0
+  if len(r_out) < 16 {
+    base::fail(r_out, r_g, 16)
+  }
+  if len(r_out) < 16 {
+    sys_exit(1)
+  }
+  if sys_argv(0, r_out, 0, 16) == 6 {
+    r = 1
+    var i = 0
+    while i < 6 {
+      if i >= len(r_out) {
+        base::fail(r_out, r_g, 8)
+      }
+      if i >= len(r_out) {
+        sys_exit(1)
+      }
+      if i64(r_out[i]) != i64(optd[K_JFLAG_OFF + i]) {
+        r = 0
+      }
+      i = i + 1
+    }
+  }
+  return r
+}
+
+# report(n): the `rul optimize --json` line for the image on stdin, on stdout. The label is
+# argv[2], copied into the output buffer (region 1) after the first field; the write is skipped.
+# elapsed_ns is always 0 here (the check script removes it on both sides).
+fn report(r_out: arena u8, r_g: arena i64, r_f: arena i64, n: i64) -> i64 {
+  base::setpos(r_g, 0, r_out)
+  base::puts(r_out, r_g, K_J1_OFF, K_J1_LEN)
+  let lp = base::opos(r_g, r_out)
+  if lp < 0 {
+    base::fail(r_out, r_g, 16)
+  }
+  if lp < 0 {
+    sys_exit(1)
+  }
+  if 4096 > len(r_out) - lp {
+    base::fail(r_out, r_g, 16)
+  }
+  if 4096 > len(r_out) - lp {
+    sys_exit(1)
+  }
+  let ll = sys_argv(1, r_out, lp, 4096)
+  if ll < 0 {
+    base::fail(r_out, r_g, 6)
+  }
+  base::setpos(r_g, lp + ll, r_out)
+  base::puts(r_out, r_g, K_J2_OFF, K_J2_LEN)
+  putnum(r_out, r_g, n)
+  base::puts(r_out, r_g, K_J3_OFF, K_J3_LEN)
+  let on = base::gget(r_g, G_OUTN, r_out)
+  putnum(r_out, r_g, on)
+  base::puts(r_out, r_g, K_J4_OFF, K_J4_LEN)
+  putnum(r_out, r_g, nconst(r_f, 0, n, opcode::CONSTI64, r_out, r_g))
+  base::puts(r_out, r_g, K_J5_OFF, K_J5_LEN)
+  putnum(r_out, r_g, nconst(r_f, OUTB, on, opcode::CONSTI64, r_out, r_g))
+  base::puts(r_out, r_g, K_J6_OFF, K_J6_LEN)
+  putnum(r_out, r_g, nconst(r_f, 0, n, opcode::CONSTF64, r_out, r_g))
+  base::puts(r_out, r_g, K_J7_OFF, K_J7_LEN)
+  putnum(r_out, r_g, nconst(r_f, OUTB, on, opcode::CONSTF64, r_out, r_g))
+  base::puts(r_out, r_g, K_J8_OFF, K_J8_LEN)
+  putnum(r_out, r_g, base::gget(r_g, G_POOLED, r_out))
+  base::puts(r_out, r_g, K_J9_OFF, K_J9_LEN)
+  putnum(r_out, r_g, base::gget(r_g, defs::G_DEAD, r_out))
+  base::puts(r_out, r_g, K_J10_OFF, K_J10_LEN)
+  putnum(r_out, r_g, base::gget(r_g, G_SUNK, r_out))
+  base::puts(r_out, r_g, K_J11_OFF, K_J11_LEN)
+  base::putnl(r_out, r_g)
+  flush(r_out, base::opos(r_g, r_out), r_g)
+  return 0
+}
+
+# cpyb(src, dst, len): copy len input bytes at src to the output at dst
+fn cpyb(r_in: arena u8, r_out: arena u8, src: i64, dst: i64, len: i64, r_g: arena i64) -> i64 {
+  var i = 0
+  while i < len {
+    base::put8(r_out, dst + i, base::b8(r_in, src + i, r_out, r_g), r_g)
+    i = i + 1
+  }
+  return 0
+}
+
+# wrnodes(dst, outn): the optimized frames as 16-byte node records at dst
+fn wrnodes(r_out: arena u8, r_f: arena i64, dst: i64, outn: i64, r_g: arena i64) -> i64 {
+  var j = 0
+  while j < outn {
+    let fi = OUTB + j
+    let p0 = dst + j * 16
+    base::put8(r_out, p0, base::fget(r_f, fi, 0, r_out, r_g), r_g)
+    base::put8(r_out, p0 + 1, base::fget(r_f, fi, 1, r_out, r_g), r_g)
+    base::put8(r_out, p0 + 2, base::fget(r_f, fi, 2, r_out, r_g), r_g)
+    base::put8(r_out, p0 + 3, base::fget(r_f, fi, 3, r_out, r_g), r_g)
+    put32(r_out, p0 + 4, base::fget(r_f, fi, 4, r_out, r_g), r_g)
+    put32(r_out, p0 + 8, base::fget(r_f, fi, 5, r_out, r_g), r_g)
+    put32(r_out, p0 + 12, base::fget(r_f, fi, 6, r_out, r_g), r_g)
+    j = j + 1
+  }
+  return 0
+}
+
+# wrproofs(dst, np, hf): proof records. GatherIndexInBounds witnesses map through GMAP, but only
+# in a program without Func units (hf == 0), as in the Rust code.
+fn wrproofs(r_in: arena u8, r_out: arena u8, r_g: arena i64, r_s: arena i64, dst: i64, np: i64, hf: i64) -> i64 {
+  let pin = base::gget(r_g, defs::G_PROOF, r_out)
+  let n = base::gget(r_g, G_N, r_out)
+  var j = 0
+  while j < np {
+    let si = pin + j * 16
+    let di = dst + j * 16
+    cpyb(r_in, r_out, si, di, 16, r_g)
+    let rule = base::b16(r_in, si, r_out, r_g)
+    if rule == 2 && hf == 0 {
+      let w = base::b32(r_in, si + 12, r_out, r_g)
+      if w < n {
+        let g = base::scget(r_s, defs::SC_GMAP, w, r_out, r_g)
+        if defs::K_NOOP < g {
+          put32(r_out, di + 12, g, r_g)
+        }
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# secfold(h, tag, len, start): fold one optional section (tag, 8-byte length, bytes) into h
+fn secfold(r_out: arena u8, h0: i64, tag: i64, len: i64, start: i64, r_g: arena i64) -> i64 {
+  var h = h0
+  if 0 < len {
+    h = fnvb(h, tag, r_out, r_g)
+    h = fnvq(h, len, r_out, r_g)
+    h = fnvr(r_out, h, start, start + len, r_g)
+  }
+  return h
+}
+
+# wrhash(bodyend): header hash = FNV-1a over arenas, proofs, nodes, then each optional section
+# (tag 0xD5 const, 0xD6 link, 0xD7 ffi, 0xD8 export) as tag, u64 length, bytes; stored at word 8
+fn wrhash(r_out: arena u8, r_g: arena i64, bodyend: i64) -> i64 {
+  var h = FNV_BASIS
+  h = fnvr(r_out, h, 64, bodyend, r_g)
+  let cb = base::gget(r_g, G_CB, r_out)
+  let lb = base::gget(r_g, defs::G_LB, r_out)
+  let fb = base::gget(r_g, G_FB, r_out)
+  let eb = base::gget(r_g, defs::G_EB, r_out)
+  let ol = bodyend + cb
+  let of = ol + lb
+  let ox = of + fb
+  h = secfold(r_out, h, 213, cb, bodyend, r_g)
+  h = secfold(r_out, h, 214, lb, ol, r_g)
+  h = secfold(r_out, h, 215, fb, of, r_g)
+  h = secfold(r_out, h, 216, eb, ox, r_g)
+  put64(r_out, 8, h, r_g)
+  return 0
+}
+
+# write(newout, hf): the whole image; returns its length
+fn write(r_in: arena u8, r_out: arena u8, r_g: arena i64, r_f: arena i64, r_s: arena i64, newout: i64, hf: i64) -> i64 {
+  let on = base::gget(r_g, G_OUTN, r_out)
+  let na = base::gget(r_g, defs::G_NA, r_out)
+  let np = base::gget(r_g, defs::G_NP, r_out)
+  let cb = base::gget(r_g, G_CB, r_out)
+  let lb = base::gget(r_g, defs::G_LB, r_out)
+  let fb = base::gget(r_g, G_FB, r_out)
+  let eb = base::gget(r_g, defs::G_EB, r_out)
+  let oc0 = base::gget(r_g, G_CONST, r_out)
+  let ol0 = base::gget(r_g, defs::G_LINK, r_out)
+  let of0 = base::gget(r_g, G_FFI, r_out)
+  let ox0 = base::gget(r_g, defs::G_EXP, r_out)
+  let pa = na * 16
+  let pout = 64 + pa
+  let nout = pout + np * 16
+  let cout = nout + on * 16
+  let lout = cout + cb
+  let fout = lout + lb
+  let xout = fout + fb
+  let t = xout + eb
+  if 65536 < t {
+    if t - 65536 > 268435456 - len(r_out) {
+      base::fail(r_out, r_g, 15)
+    }
+    if t - 65536 > 268435456 - len(r_out) {
+      sys_exit(1)
+    }
+    grow(r_out, t - 65536)
+  }
+  cpyb(r_in, r_out, 0, 0, 64, r_g)
+  put32(r_out, 32, on, r_g)
+  put32(r_out, 36, newout, r_g)
+  cpyb(r_in, r_out, 64, 64, pa, r_g)
+  wrproofs(r_in, r_out, r_g, r_s, pout, np, hf)
+  wrnodes(r_out, r_f, nout, on, r_g)
+  cpyb(r_in, r_out, oc0, cout, cb, r_g)
+  cpyb(r_in, r_out, ol0, lout, lb, r_g)
+  cpyb(r_in, r_out, of0, fout, fb, r_g)
+  cpyb(r_in, r_out, ox0, xout, eb, r_g)
+  wrhash(r_out, r_g, cout)
+  return t
+}
+
+# ginit(n): GMAP[k] = -1 for k < n; the report counters start at 0
+fn ginit(r_g: arena i64, r_s: arena i64, n: i64, r_out: arena u8) -> i64 {
+  var k = 0
+  base::gset(r_g, G_POOLED, 0, r_out)
+  base::gset(r_g, defs::G_DEAD, 0, r_out)
+  base::gset(r_g, G_SUNK, 0, r_out)
+  while k < n {
+    base::scset(r_s, defs::SC_GMAP, k, defs::K_NOOP, r_out, r_g)
+    k = k + 1
+  }
+  return 0
+}
+
+# outmap(out, n, hf): the output node in the new numbering. A Func program keeps the old index when
+# the node was not mapped; a program without Func units must map it (Rust: map_u32).
+fn outmap(r_out: arena u8, r_g: arena i64, r_s: arena i64, out: i64, n: i64, hf: i64) -> i64 {
+  var r = out
+  if 0 < n && out < n {
+    let g = base::scget(r_s, defs::SC_GMAP, out, r_out, r_g)
+    let gl = defs::K_NOOP < g
+    if gl {
+      r = g
+    }
+    if hf == 0 && !gl {
+      base::fail(r_out, r_g, 4)
+    }
+  }
+  return r
+}

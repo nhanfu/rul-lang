@@ -1,0 +1,237 @@
+use zig.key { Key, hash, eq }
+use zig.panic as std
+use zig.store { Block }
+use zig.table
+
+struct ArrayHashMap<T> {
+  count: i64,
+  cap: i64,
+  mem: Block<i64>,
+  tab: Block<i64>,
+  next: Block<i64>,
+  slots: i64,
+  found: i64,
+  value: i64,
+  item: [T; 1]
+}
+
+fn index_of<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
+  if p.slots < 1 {
+    return 0 - 1
+  }
+  let h = hash(k)
+  let mask = p.slots - 1
+  var i = h & mask
+  var rounds = 0
+  while 1 == 1 @bound(1000000) {
+    if 1000000 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    let e = store::get(p.tab, i * 2)
+    if e == 0 {
+      return 0 - 1
+    }
+    if store::get(p.tab, i * 2 + 1) == h {
+      if eq(truncate_t(store::get(p.mem, (e - 1) * 4)), k) == 1 {
+        return e - 1
+      }
+    }
+    i = (i + 1) & mask
+  }
+  return 0 - 1
+}
+
+fn reindex<T>(p: ArrayHashMap<T>) -> i64 {
+  store::fill(p.tab, 0, p.slots * 2, 0)
+  var i = 0
+  var rounds = 0
+  while i < p.count @bound(1000000) {
+    if 1000000 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    table::add(p.tab, p.slots, store::get(p.mem, i * 4 + 2), i)
+    i += 1
+  }
+  return 0
+}
+
+fn reserve<T>(p: ArrayHashMap<T>, n: i64) -> i64 {
+  if n <= p.cap {
+    return 1
+  }
+  if 262144 < n {
+    return 0 - 1
+  }
+  let size = store::room(n * 4)
+  let slots = size / 2
+  if store::take(p.next, slots * 2) < 0 {
+    return 0 - 1
+  }
+  if store::resize(p.mem, size, p.count * 4) < 0 {
+    store::give(p.next)
+    return 0 - 1
+  }
+  store::swap(p.tab, p.next)
+  store::give(p.next)
+  p.cap = size / 4
+  p.slots = slots
+  reindex(p)
+  return 1
+}
+
+fn check<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
+  if i < 0 || p.count <= i {
+    std::panic()
+  }
+  return i * 4
+}
+
+fn key_at<T>(p: ArrayHashMap<T>, i: i64) -> T {
+  return truncate_t(store::get(p.mem, check(p, i)))
+}
+
+fn value_at<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
+  return store::get(p.mem, check(p, i) + 1)
+}
+
+fn set_value_at<T>(p: ArrayHashMap<T>, i: i64, v: i64) -> i64 {
+  store::set(p.mem, check(p, i) + 1, v)
+  return 0
+}
+
+fn get_or_put<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
+  let old = index_of(p, k)
+  if 0 <= old {
+    p.found = 1
+    return old
+  }
+  p.found = 0
+  let n = p.count
+  if reserve(p, n + 1) < 0 {
+    return 0 - 1
+  }
+  let h = hash(k)
+  p.count = n + 1
+  let at = n * 4
+  store::set(p.mem, at, i64(k))
+  store::set(p.mem, at + 1, 0)
+  store::set(p.mem, at + 2, h)
+  table::add(p.tab, p.slots, h, n)
+  return n
+}
+
+fn fetch_put<T: Key>(p: ArrayHashMap<T>, k: T, v: i64) -> i64 {
+  let i = get_or_put(p, k)
+  if i < 0 {
+    return 0 - 1
+  }
+  p.value = value_at(p, i)
+  set_value_at(p, i, v)
+  return p.found
+}
+
+fn put<T: Key>(p: ArrayHashMap<T>, k: T, v: i64) -> i64 {
+  if fetch_put(p, k, v) < 0 {
+    return 0 - 1
+  }
+  return 1
+}
+
+fn get<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
+  let i = index_of(p, k)
+  if i < 0 {
+    return 0
+  }
+  p.value = value_at(p, i)
+  return 1
+}
+
+fn get_or<T: Key>(p: ArrayHashMap<T>, k: T, v: i64) -> i64 {
+  if get(p, k) == 1 {
+    return p.value
+  }
+  return v
+}
+
+fn contains<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
+  if index_of(p, k) < 0 {
+    return 0
+  }
+  return 1
+}
+
+fn take_out<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
+  let at = check(p, i)
+  p.item[0] = truncate_t(store::get(p.mem, at))
+  p.value = store::get(p.mem, at + 1)
+  let s = table::slot(p.tab, p.slots, store::get(p.mem, at + 2), i)
+  table::drop(p.tab, p.slots, s)
+  return 0
+}
+
+fn swap_remove_at<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
+  take_out(p, i)
+  let n = p.count - 1
+  if i < n {
+    let from = n * 4
+    let s = table::slot(p.tab, p.slots, store::get(p.mem, from + 2), n)
+    store::set(p.tab, s * 2, i + 1)
+    store::copy(p.mem, from, i * 4, 4)
+  }
+  p.count = n
+  return 0
+}
+
+fn ordered_remove_at<T>(p: ArrayHashMap<T>, i: i64) -> i64 {
+  take_out(p, i)
+  let n = p.count - 1
+  let at = i * 4
+  store::copy(p.mem, at + 4, at, (n - i) * 4)
+  table::close_gap(p.tab, p.slots, i)
+  p.count = n
+  return 0
+}
+
+fn swap_remove<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
+  let i = index_of(p, k)
+  if i < 0 {
+    return 0
+  }
+  swap_remove_at(p, i)
+  return 1
+}
+
+fn ordered_remove<T: Key>(p: ArrayHashMap<T>, k: T) -> i64 {
+  let i = index_of(p, k)
+  if i < 0 {
+    return 0
+  }
+  ordered_remove_at(p, i)
+  return 1
+}
+
+fn pop<T>(p: ArrayHashMap<T>) -> i64 {
+  if p.count < 1 {
+    return 0
+  }
+  swap_remove_at(p, p.count - 1)
+  return 1
+}
+
+fn clear<T>(p: ArrayHashMap<T>) -> i64 {
+  p.count = 0
+  reindex(p)
+  return 0
+}
+
+fn deinit<T>(p: ArrayHashMap<T>) -> i64 {
+  store::give(p.mem)
+  store::give(p.tab)
+  p.count = 0
+  p.cap = 0
+  p.slots = 0
+  return 0
+}
+

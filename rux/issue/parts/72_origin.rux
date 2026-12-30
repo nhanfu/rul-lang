@@ -1,0 +1,327 @@
+
+# ---------------------------------------------------------------- the project's git origin
+# Rust resolve_git_origin_repo, parse_github_remote_url and validate_github_host_port. Every error
+# here is REPO_RESOLUTION_FAILED with no context, and its message goes through redact_text.
+
+# pre_ci(off, len, koff, klen): 1 when heap[off, off+len) starts with constant [koff, koff+klen),
+# ignoring ASCII case
+fn rl::pre_ci(off: i64, len: i64, ko: i64, kl: i64) -> i64 {
+  var r = 0
+  if len >= kl {
+    r = rl::eq_ci(off, kl, ko, kl)
+  }
+  return r
+}
+
+# rfind_byte(off, len, c): index of the last byte c in heap[off, off+len), or -1
+fn rl::rfind_byte(off: i64, len: i64, c: i64) -> i64 {
+  var r = -1
+  var i = len - 1
+  while i >= 0 {
+    if i64(heap[off + i]) == c {
+      r = i
+      break
+    }
+    i = i - 1
+  }
+  return r
+}
+
+# repo_errk(koff, klen): REPO_RESOLUTION_FAILED with a constant message; returns 1
+fn rl::repo_errk(ko: i64, kl: i64) -> i64 {
+  rl::err_const(K_S_REPO_OFF, K_S_REPO_LEN, ko, kl)
+  return 1
+}
+
+# repo_err3(aoff, alen, off, len): REPO_RESOLUTION_FAILED with constant A, heap text, constant
+# B = the second half chosen by the caller in G (words 2236, 2237); returns 1
+fn rl::repo_err3(ao: i64, al: i64, off: i64, len: i64) -> i64 {
+  let s = rl::app_const(ao, al)
+  rl::app_heap(off, len)
+  let bo = gl[2236]
+  let bl = gl[2237]
+  rl::app_const(bo, bl)
+  let e = gl[2]
+  rl::err_set(K_S_REPO_OFF, K_S_REPO_LEN, s, e - s)
+  return 1
+}
+
+# err_host(off, len): Unsupported non-GitHub remote host '<host>'; returns 1
+fn rl::err_host(off: i64, len: i64) -> i64 {
+  gl[2236] = K_RM_HOST_B_OFF
+  gl[2237] = K_RM_HOST_B_LEN
+  return rl::repo_err3(K_RM_HOST_A_OFF, K_RM_HOST_A_LEN, off, len)
+}
+
+# host_port(off, len, any): Rust validate_github_host_port (any = 1 allows every port but 0);
+# 0 ok, 1 error recorded
+fn rl::host_port(off: i64, len: i64, any: i64) -> i64 {
+  var i = 0
+  var v = 0
+  var big = 0
+  let c = rl::find_byte(off, len, 58)
+  if c < 0 {
+    if rl::eq_ci(off, len, K_GITHUB_OFF, K_GITHUB_LEN) == 1 {
+      return 0
+    }
+    rl::err_host(off, len)
+    return 1
+  }
+  if rl::eq_ci(off, c, K_GITHUB_OFF, K_GITHUB_LEN) != 1 {
+    rl::err_host(off, c)
+    return 1
+  }
+  let po = off + c + 1
+  let pl = len - c - 1
+  gl[2236] = K_QUOTE_OFF
+  gl[2237] = K_QUOTE_LEN
+  if pl == 0 {
+    rl::repo_err3(K_RM_PORT_A_OFF, K_RM_PORT_A_LEN, po, pl)
+    return 1
+  }
+  v = 0
+  big = 0
+  i = 0
+  while i < pl {
+    let bi = i64(heap[po + i])
+    if !(47 < bi && bi < 58) {
+      rl::repo_err3(K_RM_PORT_A_OFF, K_RM_PORT_A_LEN, po, pl)
+      return 1
+    }
+    v = v * 10 + (bi - 48)
+    if 65535 < v {
+      big = 1
+      v = 65536
+    }
+    i = i + 1
+  }
+  if big == 1 {
+    rl::repo_err3(K_RM_PORT_A_OFF, K_RM_PORT_A_LEN, po, pl)
+    return 1
+  }
+  let zero = v == 0
+  let not443 = !(v == 443)
+  let strict = any == 0
+  let refuse = zero || (strict && not443)
+  if refuse {
+    let s = rl::app_const(K_RM_UPORT_A_OFF, K_RM_UPORT_A_LEN)
+    rl::app_dec(v)
+    rl::app_const(K_RM_UPORT_B_OFF, K_RM_UPORT_B_LEN)
+    let e = gl[2]
+    rl::err_set(K_S_REPO_OFF, K_S_REPO_LEN, s, e - s)
+    return 1
+  }
+  return 0
+}
+
+# parse_remote(off, len): Rust parse_github_remote_url. 0 ok (G_R = owner/name), 1 error recorded
+# (the caller redacts the message)
+fn rl::parse_remote(off: i64, len: i64) -> i64 {
+  var to = 0
+  var tl = 0
+  var po = 0
+  var pl = 0
+  var ro = 0
+  var rl = 0
+  rl::trim(off, len)
+  to = gl[120]
+  tl = gl[121]
+  if tl == 0 {
+    rl::repo_errk(K_RM_EMPTY_OFF, K_RM_EMPTY_LEN)
+    return 1
+  }
+  po = -1
+  pl = 0
+  if rl::pre_ci(to, tl, K_HTTPS_OFF, K_HTTPS_LEN) == 1 {
+    ro = to + 8
+    rl = tl - 8
+    let j = rl::find_byte(ro, rl, 47)
+    if j < 0 {
+      rl::repo_errk(K_RM_HTTPS_OFF, K_RM_HTTPS_LEN)
+      return 1
+    }
+    po = ro + j + 1
+    pl = rl - j - 1
+    let k = rl::rfind_byte(ro, j, 64)
+    let hasat = -1 < k
+    let hpo = ro
+    let hpl = j
+    if hasat {
+      ro = ro + k + 1
+      rl = j - k - 1
+    }
+    if !hasat {
+      ro = hpo
+      rl = hpl
+    }
+    if rl::host_port(ro, rl, 0) == 1 {
+      return 1
+    }
+  }
+  if rl::pre_ci(to, tl, K_SSH_OFF, K_SSH_LEN) == 1 {
+    ro = to + 6
+    rl = tl - 6
+    let j2 = rl::find_byte(ro, rl, 47)
+    if j2 < 0 {
+      rl::repo_errk(K_RM_SSH_OFF, K_RM_SSH_LEN)
+      return 1
+    }
+    po = ro + j2 + 1
+    pl = rl - j2 - 1
+    let k2 = rl::find_byte(ro, j2, 64)
+    let hasat2 = -1 < k2
+    let hpo2 = ro
+    let hpl2 = j2
+    if hasat2 {
+      if rl::eq_ci(ro, k2, K_GIT_OFF, K_GIT_LEN) != 1 {
+        rl::repo_errk(K_RM_SSHU_OFF, K_RM_SSHU_LEN)
+        return 1
+      }
+      ro = ro + k2 + 1
+      rl = j2 - k2 - 1
+    }
+    if !hasat2 {
+      ro = hpo2
+      rl = hpl2
+    }
+    if rl::host_port(ro, rl, 1) == 1 {
+      return 1
+    }
+  }
+  if rl::pre_ci(to, tl, K_GITAT_OFF, K_GITAT_LEN) == 1 {
+    ro = to + 4
+    rl = tl - 4
+    let j3 = rl::find_byte(ro, rl, 58)
+    if j3 < 0 {
+      rl::repo_errk(K_RM_SCP_OFF, K_RM_SCP_LEN)
+      return 1
+    }
+    if rl::eq_ci(ro, j3, K_GITHUB_OFF, K_GITHUB_LEN) != 1 {
+      rl::err_host(ro, j3)
+      return 1
+    }
+    po = ro + j3 + 1
+    pl = rl - j3 - 1
+  }
+  if po == -1 {
+    rl::repo_errk(K_RM_SCHEME_OFF, K_RM_SCHEME_LEN)
+    return 1
+  }
+  let q = rl::find_byte(po, pl, 63)
+  let h = rl::find_byte(po, pl, 35)
+  if -1 < q || -1 < h {
+    rl::repo_errk(K_RM_QUERY_OFF, K_RM_QUERY_LEN)
+    return 1
+  }
+  if 0 < pl {
+    if i64(heap[po + pl - 1]) == 47 {
+      pl = pl - 1
+    }
+  }
+  if 3 < pl {
+    if rl::eq_hc(po + pl - 4, 4, K_DOTGIT_OFF, K_DOTGIT_LEN) == 1 {
+      pl = pl - 4
+    }
+  }
+  return rl::validate_slug(po, pl)
+}
+
+# redact_err(): pass the recorded error message through redact_text
+fn rl::redact_err() -> i64 {
+  let mo = gl[2112]
+  let ml = gl[2113]
+  rl::redact_text(mo, ml)
+  let ro = gl[120]
+  let rl = gl[121]
+  gl[2112] = ro
+  gl[2113] = rl
+  return 0
+}
+
+# resolve_origin(): Rust resolve_git_origin_repo then canonicalize_repo_slug for --project-dir
+# (default "."). 0 ok (G_R = owner/name), 1 error recorded
+fn rl::resolve_origin() -> i64 {
+  var do = 0
+  var dl = 0
+  var ro = 0
+  var rl = 0
+  var eo = 0
+  var el = 0
+  do = gl[32]
+  dl = gl[33]
+  if dl < 0 {
+    do = rl::app_const(K_DOT_OFF, K_DOT_LEN)
+    dl = K_DOT_LEN
+  }
+  rl::c_reset()
+  rl::c_heap(do, dl)
+  let pl = gl[2220]
+  gl[2241] = 0
+  # stat(2) of the NUL-terminated path in cmd[0, pl) relative to AT_FDCWD; st_mode lands in word 2241
+  let sp = sys_stat(-100, cmd, 0, pl, 0, gl, 2240)
+  let mode = gl[2241]
+  let isd = (mode & 61440) == 16384
+  let okdir = sp == 0 && isd
+  if !okdir {
+    rl::redact_text(do, dl)
+    ro = gl[120]
+    rl = gl[121]
+    gl[2236] = K_OR_DIR_B_OFF
+    gl[2237] = K_OR_DIR_B_LEN
+    rl::repo_err3(K_OR_DIR_A_OFF, K_OR_DIR_A_LEN, ro, rl)
+    return 1
+  }
+  rl::pr_begin(do, dl)
+  rl::pr_prog(K_GIT_OFF, K_GIT_LEN)
+  rl::pr_arg(K_A_REMOTE_OFF, K_A_REMOTE_LEN, 0, 0)
+  rl::pr_arg(K_A_GETURL_OFF, K_A_GETURL_LEN, 0, 0)
+  rl::pr_arg(K_A_ORIGIN_OFF, K_A_ORIGIN_LEN, 0, 0)
+  rl::pr_exec()
+  let st = gl[2222]
+  let spawnerr = (st < -1 || st == -1) && !(st == -3)
+  if spawnerr {
+    let se = rl::pr_spawn_err()
+    let see = gl[2]
+    rl::redact_text(se, see - se)
+    eo = gl[120]
+    el = gl[121]
+    rl::redact_text(do, dl)
+    ro = gl[120]
+    rl = gl[121]
+    let s = rl::app_const(K_OR_RUN_A_OFF, K_OR_RUN_A_LEN)
+    rl::app_heap(ro, rl)
+    rl::app_const(K_OR_RUN_B_OFF, K_OR_RUN_B_LEN)
+    rl::app_heap(eo, el)
+    let e = gl[2]
+    rl::err_set(K_S_REPO_OFF, K_S_REPO_LEN, s, e - s)
+    return 1
+  }
+  if st != 0 {
+    let xo = gl[2225]
+    let xl = gl[2226]
+    rl::trim(xo, xl)
+    let to = gl[120]
+    let tl = gl[121]
+    rl::redact_text(to, tl)
+    ro = gl[120]
+    rl = gl[121]
+    gl[2236] = K_DOT_OFF
+    gl[2237] = 0
+    rl::repo_err3(K_OR_FAIL_OFF, K_OR_FAIL_LEN, ro, rl)
+    return 1
+  }
+  let oo = gl[2223]
+  let ol = gl[2224]
+  if rl::parse_remote(oo, ol) == 1 {
+    rl::redact_err()
+    return 1
+  }
+  ro = gl[120]
+  rl = gl[121]
+  if rl::eq_ci(ro, rl, K_UPSTREAM_OFF, K_UPSTREAM_LEN) == 1 {
+    let uc = rl::app_const(K_UPSTREAM_OFF, K_UPSTREAM_LEN)
+    gl[120] = uc
+    gl[121] = K_UPSTREAM_LEN
+  }
+  return 0
+}

@@ -1,0 +1,264 @@
+use zig.ord { Ord, lt }
+use zig.panic as std
+use zig.store { Block }
+
+struct PriorityDequeue<T> {
+  len: i64,
+  cap: i64,
+  mem: Block<i64>,
+  value: i64,
+  dir: i64,
+  item: [T; 1]
+}
+
+fn reserve<T>(p: PriorityDequeue<T>, n: i64) -> i64 {
+  if n <= p.cap {
+    return 1
+  }
+  if 1000000 < n {
+    return 0 - 1
+  }
+  let size = store::room(n * 2)
+  if store::resize(p.mem, size, p.len * 2) < 0 {
+    return 0 - 1
+  }
+  p.cap = size / 2
+  return 1
+}
+
+fn key<T>(p: PriorityDequeue<T>, i: i64) -> T {
+  return truncate_t(store::get(p.mem, i * 2))
+}
+
+fn load<T>(p: PriorityDequeue<T>, i: i64) -> i64 {
+  p.item[0] = key(p, i)
+  p.value = store::get(p.mem, i * 2 + 1)
+  return 1
+}
+
+fn swap<T>(p: PriorityDequeue<T>, i: i64, j: i64) -> i64 {
+  let from = i * 2
+  let to = j * 2
+  let k = store::get(p.mem, from)
+  let v = store::get(p.mem, from + 1)
+  store::copy(p.mem, to, from, 2)
+  store::set(p.mem, to, k)
+  store::set(p.mem, to + 1, v)
+  return 0
+}
+
+fn find<T: Ord>(p: PriorityDequeue<T>, k: T) -> i64 {
+  var i = 0
+  var rounds = 0
+  while i < p.len @bound(1000000) {
+    if 1000000 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    if lt(key(p, i), k) == 0 {
+      if lt(k, key(p, i)) == 0 {
+        return i
+      }
+    }
+    i += 1
+  }
+  return 0 - 1
+}
+
+fn clear<T>(p: PriorityDequeue<T>) -> i64 {
+  p.len = 0
+  return 0
+}
+
+fn deinit<T>(p: PriorityDequeue<T>) -> i64 {
+  store::give(p.mem)
+  p.len = 0
+  p.cap = 0
+  return 0
+}
+
+fn min_layer(i: i64) -> i64 {
+  var n = i + 1
+  var level = 0
+  var rounds = 0
+  while 1 < n @bound(24) {
+    if 24 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    n = n / 2
+    level += 1
+  }
+  return 1 - level % 2
+}
+
+fn better<T: Ord>(p: PriorityDequeue<T>, i: i64, j: i64) -> i64 {
+  if p.dir == 1 {
+    return lt(key(p, i), key(p, j))
+  }
+  return lt(key(p, j), key(p, i))
+}
+
+fn best<T: Ord>(p: PriorityDequeue<T>, i: i64, j: i64) -> i64 {
+  if better(p, i, j) == 1 {
+    return i
+  }
+  return j
+}
+
+fn sift_up<T: Ord>(p: PriorityDequeue<T>, start: i64) -> i64 {
+  var at = start
+  if at < 1 {
+    return 0
+  }
+  let up = (at - 1) / 2
+  p.dir = 1 - min_layer(at)
+  if better(p, at, up) == 1 {
+    swap(p, at, up)
+    at = up
+  } else {
+    p.dir = 1 - p.dir
+  }
+  var rounds = 0
+  while 2 < at @bound(24) {
+    if 24 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    let grand = ((at - 1) / 2 - 1) / 2
+    if better(p, at, grand) == 0 {
+      return 0
+    }
+    swap(p, at, grand)
+    at = grand
+  }
+  return 0
+}
+
+fn best_below<T: Ord>(p: PriorityDequeue<T>, i: i64) -> i64 {
+  let kid = i * 2 + 1
+  let grand = kid * 2 + 1
+  let n = p.len
+  if grand + 3 < n {
+    let left = best(p, grand, grand + 1)
+    let right = best(p, grand + 2, grand + 3)
+    return best(p, left, right)
+  }
+  if n <= grand {
+    if n <= kid + 1 {
+      return kid
+    }
+    return best(p, kid, kid + 1)
+  }
+  if n <= grand + 1 {
+    return best(p, grand, kid + 1)
+  }
+  let left2 = best(p, grand, grand + 1)
+  if n <= grand + 2 {
+    return best(p, left2, kid + 1)
+  }
+  return best(p, left2, grand + 2)
+}
+
+fn sift_down<T: Ord>(p: PriorityDequeue<T>, start: i64) -> i64 {
+  var at = start
+  p.dir = min_layer(at)
+  var rounds = 0
+  while at * 2 + 1 < p.len @bound(24) {
+    if 24 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    let grand = at * 4 + 3
+    let low = best_below(p, at)
+    if better(p, low, at) == 0 {
+      return 0
+    }
+    swap(p, low, at)
+    if low < grand {
+      return 0
+    }
+    let up = (low - 1) / 2
+    if better(p, up, low) == 1 {
+      swap(p, up, low)
+    }
+    at = low
+  }
+  return 0
+}
+
+fn add<T: Ord>(p: PriorityDequeue<T>, k: T, v: i64) -> i64 {
+  let n = p.len
+  if reserve(p, n + 1) < 0 {
+    return 0 - 1
+  }
+  store::set(p.mem, n * 2, i64(k))
+  store::set(p.mem, n * 2 + 1, v)
+  p.len = n + 1
+  sift_up(p, n)
+  return 1
+}
+
+fn max_index<T: Ord>(p: PriorityDequeue<T>) -> i64 {
+  if p.len < 3 {
+    return p.len - 1
+  }
+  p.dir = 0
+  return best(p, 1, 2)
+}
+
+fn peek_min<T>(p: PriorityDequeue<T>) -> i64 {
+  if p.len < 1 {
+    return 0
+  }
+  return load(p, 0)
+}
+
+fn peek_max<T: Ord>(p: PriorityDequeue<T>) -> i64 {
+  if p.len < 1 {
+    return 0
+  }
+  return load(p, max_index(p))
+}
+
+fn remove_index<T: Ord>(p: PriorityDequeue<T>, i: i64) -> i64 {
+  if i < 0 || p.len <= i {
+    std::panic()
+  }
+  load(p, i)
+  let n = p.len - 1
+  p.len = n
+  if i == n {
+    return 1
+  }
+  store::copy(p.mem, n * 2, i * 2, 2)
+  sift_up(p, i)
+  sift_down(p, i)
+  return 1
+}
+
+fn remove_min<T: Ord>(p: PriorityDequeue<T>) -> i64 {
+  if p.len < 1 {
+    return 0
+  }
+  return remove_index(p, 0)
+}
+
+fn remove_max<T: Ord>(p: PriorityDequeue<T>) -> i64 {
+  if p.len < 1 {
+    return 0
+  }
+  return remove_index(p, max_index(p))
+}
+
+fn update<T: Ord>(p: PriorityDequeue<T>, old: T, k: T) -> i64 {
+  let v = p.value
+  let i = find(p, old)
+  if i < 0 {
+    return 0
+  }
+  remove_index(p, i)
+  add(p, k, v)
+  return 1
+}
+

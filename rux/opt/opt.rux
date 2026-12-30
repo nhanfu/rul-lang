@@ -1,0 +1,329 @@
+# rux/opt/opt.rux: the single-pass SSA optimizer of the Rul compiler, written in Rux.
+#
+# Port of src/optimizer.rs (`optimize_program`, `optimize_ssa_unit`, `remap_frame_operands`,
+# `for_each_ssa_operand`, `is_dce_eligible`, `infer_unit_elems`). It reads one verified `.rl`
+# image on stdin and writes the optimized `.rl` image on stdout, byte for byte what
+# `rul optimize in.rl -o out.rl` writes. Passes per SSA unit (a `Func .. End` unit, or the whole
+# program when it has no Func): dead-code elimination (backward liveness), constant pooling
+# (ConstI64 and bit-identical ConstF64; duplicates at function entry or depth 0 are shared),
+# and sinking of single-use Cmp / MaskNot(Cmp) to the If or BrIf that consumes them.
+#
+# Operands are unit-relative (node 0 of a Func unit is the Func header), as in the Rust code.
+# The input must already verify (rux/build/vfy); the output is not verified here, the check
+# script runs the verifier on it. Errors print `ERR opt <what>` and exit 1.
+# With the argument `--json LABEL` it writes the `rul optimize --json` line for the input instead of
+# the image (same counts as the Rust report; see the JSON section).
+#
+# With `--lint CUR_CHARS COMPACT_CHARS CUR_TOKENS COMPACT_TOKENS` it writes the `lint_program` report
+# (the LintReport JSON object, src/optimizer.rs) instead; the caller measures the compact_rul_format
+# figures (the lint section).
+#
+# Regions: r_in = 0 (input image, stdin), r_out = 1 (output image), r_g = 2 (globals),
+# r_f = 3 (frames: 4 sets of 8 words per node: IN, STAGE2, STAGE3, OUT; word 0 opcode, 1 type-lane
+# byte, 2 schedule byte, 3 proof_idx, 4 token word, 5 in_a, 6 in_b), r_s = 4 (per-node scratch
+# arrays, 9 arrays of CAPN), r_h = 5 (constant-pool hash table: stamp, entry pairs), r_e = 6
+# (constant-pool entries, 5 arrays), r_l = 7 (lint only: local-slot arrays in words 0..1023, and the
+# findings log from LOGB).
+#
+# Data: the group `optd` holds the opcode class tables (K_CLS, K_DCE, K_ELEM: one byte per opcode
+# value, taken from the former src/optimizer.rs generator) and every message; `*_OFF` / `*_LEN` are
+# the byte offset and length of each message in the group.
+#
+# The passes are modules that take the regions of this program as region parameters (doc/design/module-state.md
+# sections 9 to 11): o/base.rux (reading and the passes), o/out.rux (stage 2 and writing the image), o/lint.rux and
+# o/lintrep.rux (the lint report); o/defs.rux holds the global slots they share with this file.
+
+cap STDIO|CLOCK|DIVERGE
+
+use rul.opcode
+use o.defs
+use o.base
+use o.lint
+use o.lintrep
+use o.out
+
+arena r_in: u8 slot 0 min 0 max 268435456 input
+arena r_out: u8 slot 1 min 0 max 268435456
+arena r_g: i64 slot 2 min 0 max 512
+arena r_f: i64 slot 3 min 0 max 8388608
+arena r_s: i64 slot 4 min 0 max 2359296
+arena r_h: i64 slot 5 min 0 max 1048576
+arena r_e: i64 slot 6 min 0 max 1310720
+arena r_l: i64 slot 7 min 0 max 33554432
+
+const CAPN = 262144
+const HT = 524288
+const G_HASFUNC = 7
+const MAXN = 262144
+const G_OCAP = 59
+const L_SIGT = 330
+const L_HOT = 600
+
+# The data group: opcode class tables, then the messages (the order fixes the offsets below).
+data optd {
+  K_ERR = "ERR opt "
+  K_HEXDIGITS = "0123456789abcdef"
+  K_JFLAG = "--json"
+  K_J1 = "{\"status\":\"ok\",\"input\":\""
+  K_J2 = "\",\"output\":null,\"original_nodes\":"
+  K_J3 = ",\"optimized_nodes\":"
+  K_J4 = ",\"original_const_i64\":"
+  K_J5 = ",\"optimized_const_i64\":"
+  K_J6 = ",\"original_const_f64\":"
+  K_J7 = ",\"optimized_const_f64\":"
+  K_J8 = ",\"pooled_constants\":"
+  K_J9 = ",\"eliminated_dead_nodes\":"
+  K_J10 = ",\"sunk_branch_cmps\":"
+  K_J11 = ",\"elapsed_ns\":0,\"output_bytes\":null}"
+  K_CLS = hex "000000121000001000100000000000001414141414141414141412121212121214121214121414011212141414141414120000000000000014141200000000001200000000000000000000000000000000001213130012000f0507120600000010100010020000000000030400000000000a120a0a120e12120b0b0a140c0a0a0a0a120b0d111100000000141005120000080900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_DCE = hex "00000100000101000000000000000000010101020101010101010101010101010101010001010101010301010101010000000000000000000101010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_ELEM = hex "00040105060208060208000000000000050505050306010103030101010101010601010501030301030805050505050505000000000000000503010000000000050000000000000000000000000000000808080807080808080808080800000008020208080808080808080800000000020202020202020208020202020202020202020202020202020202020202020202080800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  K_LFLAG = "--lint"
+  K_LH1 = "{\"node_count\":"
+  K_LH2 = ",\"func_count\":"
+  K_LH3 = ",\"lint_ns\":"
+  K_LH4 = ",\"total_findings\":"
+  K_LH5 = ",\"estimated_node_savings\":"
+  K_LH6 = ",\"estimated_token_savings\":"
+  K_LH7 = ",\"advisors\":{\"dup_const_pool\":{\"finding_count\":"
+  K_LD1 = ",\"total_dup_const_i64\":"
+  K_LD2 = ",\"total_dup_const_f64\":"
+  K_LD3 = ",\"total_duplicate_constants\":"
+  K_LD4 = ",\"total_dead_pure_nodes\":"
+  K_LD5 = ",\"total_removable_nodes\":"
+  K_LD7 = ",\"functions\":["
+  K_LFID = "{\"func_id\":"
+  K_LFNM = ",\"func_name\":"
+  K_LNULL = "null"
+  K_LTRUE = "true"
+  K_LFALSE = "false"
+  K_LDF1 = ",\"dup_const_i64\":"
+  K_LDF2 = ",\"dup_const_f64\":"
+  K_LDF3 = ",\"duplicate_constants\":"
+  K_LDF4 = ",\"dead_pure_nodes\":"
+  K_LDF5 = ",\"removable_nodes\":"
+  K_LREC = "],\"recommendation\":\""
+  K_LEND = "\"},"
+  K_LQB = "\"}"
+  K_LDR1 = "Run `rul_lint_and_optimize` with `output_rl_path`/`output_rul_path` (or `rul opt`) to eliminate "
+  K_LDR2 = " duplicate constant(s) and "
+  K_LDR3 = " dead pure SSA node(s) ("
+  K_LDR4 = " nodes total)."
+  K_LDR0 = "No duplicate constants or dead pure SSA nodes detected."
+  K_LB0 = "\"broken_branch_fusion\":{\"finding_count\":"
+  K_LB1 = ",\"auto_fixable_count\":"
+  K_LB2 = ",\"sites\":["
+  K_LBS1 = ",\"branch_node_idx\":"
+  K_LBS2 = ",\"branch_opcode\":\""
+  K_LBS3 = "\",\"cond_node_idx\":"
+  K_LBS4 = ",\"cmp_node_idx\":"
+  K_LBS5 = ",\"cmp_opcode\":\""
+  K_LBS6 = "\",\"via_mask_not\":"
+  K_LBS7 = ",\"distance\":"
+  K_LBS8 = ",\"auto_fixable\":"
+  K_LBS9 = ",\"reason\":\""
+  K_LOPIF = "If"
+  K_LOPBRIF = "BrIf"
+  K_LCGT = "CmpGt"
+  K_LCLT = "CmpLt"
+  K_LCEQ = "CmpEq"
+  K_LCLTU = "CmpLtU"
+  K_LRS0 = "sinkable_by_optimizer"
+  K_LRS1 = "multi_use_condition"
+  K_LRS2 = "intervening_effect_or_compute_ops"
+  K_LBR0 = "All Cmp*/MaskNot(Cmp*) branch conditions are immediately adjacent to their If/BrIf consumers."
+  K_LBR1 = "Found "
+  K_LBR2 = " separated Cmp*/MaskNot(Cmp*) branch site(s); all "
+  K_LBR3 = " are auto-fixable by `rul_lint_and_optimize` (Pass 3 sinking) to restore AOT cmp+jcc fusion."
+  K_LBR4 = " separated Cmp*/MaskNot(Cmp*) branch site(s) ("
+  K_LBR5 = " auto-fixable by optimizer); move Cmp* immediately before its consuming If/BrIf (avoiding intervening LocalSet/Call/side effects) for zero-materialization AOT branch fusion."
+  K_LS0 = "\"register_spill_pressure\":{\"finding_count\":"
+  K_LS1 = ",\"aot_callee_saved_gprs\":6,\"aot_total_gprs\":10,\"max_local_slots\":64,\"functions\":["
+  K_LSF1 = ",\"live_local_slots\":"
+  K_LSF2 = ",\"gpr_home_budget\":"
+  K_LSF3 = ",\"has_call_or_syscall\":"
+  K_LSF4 = ",\"estimated_spilled_slots\":"
+  K_LSF5 = ",\"hot_loop_slots\":["
+  K_LSH1 = "{\"slot\":"
+  K_LSH2 = ",\"score\":"
+  K_LSH3 = ",\"loop_refs\":"
+  K_LSH4 = ",\"total_refs\":"
+  K_LSH5 = ",\"likely_spilled\":"
+  K_LSC1 = "Function uses "
+  K_LSC2 = " live GPR locals across Call/FfiCall/Sys* barriers (AOT preserves 6 callee-saved GPR homes); ~"
+  K_LSC3 = " slot(s) ("
+  K_LSC4 = ") risk spilling to [rbp - disp]. Factor cold/setup code into helper functions or reuse dead local slots."
+  K_LSL1 = "Leaf function uses "
+  K_LSL2 = " live GPR locals (AOT provides 10 total GPR homes); ~"
+  K_LSL4 = ") risk spilling to [rbp - disp]. Reuse dead local slots or split cold branches into helpers."
+  K_LLOC = "local "
+  K_LSR0 = "All functions fit within AOT's GPR home budget (6 callee-saved across calls/syscalls, 10 in leaf functions)."
+  K_LSR1 = " function(s) exceed AOT's GPR home budget (6 with Call/FfiCall/Sys*, 10 leaf) and risk spilling loop-carried locals to [rbp - disp]; reuse dead local slots or split cold paths into helper functions."
+  K_LL0 = "\"scalar_byte_loop\":{\"finding_count\":"
+  K_LL1 = ",\"loops\":["
+  K_LLF1 = ",\"loop_node_idx\":"
+  K_LLF2 = ",\"end_node_idx\":"
+  K_LLF3 = ",\"body_nodes\":"
+  K_LLF4 = ",\"pattern\":\""
+  K_LLF5 = "\",\"u8_region_loads\":"
+  K_LLF6 = ",\"u8_const_loads\":"
+  K_LLF7 = ",\"u8_region_stores\":"
+  K_LLF8 = ",\"u8_compares\":"
+  K_LLF9 = ",\"aot_bulk_fast_path_eligible\":"
+  K_LLF10 = ",\"recommendation\":\""
+  K_LPC = "byte_copy"
+  K_LPM = "byte_compare"
+  K_LPS = "byte_scan_or_transform"
+  K_LLE = "Loop matches AOT's canonical bulk-u8 fast path (8-byte/SIMD lowering); for higher-level string/span operations consider reusing `stdlib/str_buf` helpers (`str::eq_span`, `str::find_substr`, `str::append_input_span`)."
+  K_LLC = "Restructure byte copy into canonical bulk-copy shape (<= 40 nodes: `CmpLt(i, limit) -> MaskNot -> BrIf 1 -> RegionLoad/ConstDataLoad u8x1 -> RegionStore u8x1 -> Add(i, 1) -> LocalSet(i) -> Br 0`) so AOT lowers to the 8-byte/SIMD bulk-copy fast path, or delegate to `stdlib/str_buf` (`str::append_input_span`)."
+  K_LLM = "Restructure byte compare into canonical bulk-eq shape or call `stdlib/str_buf` (`str::eq_span`, `str::find_substr`) to leverage AOT bulk-compare lowering."
+  K_LLS = "1-byte-per-iteration `u8x1` loop detected; consider widening to canonical bulk-copy/bulk-eq loop structure, 8-byte `i64x1` chunk loads where alignment/bounds allow, or `stdlib/str_buf` span helpers."
+  K_LLR0 = "No 1-byte-per-iteration u8x1 scalar loops detected."
+  K_LLR1 = "Detected "
+  K_LLR2 = " u8x1 scalar byte loop(s) ("
+  K_LLR3 = " outside AOT's canonical bulk-u8 fast path); restructure hot byte copy/compare loops into canonical bulk shape or use `stdlib/str_buf` span helpers (`str::eq_span`, `str::find_substr`, `str::append_input_span`)."
+  K_LLR4 = " u8x1 byte loop(s) matching AOT's canonical bulk-u8 fast path; consider `stdlib/str_buf` span helpers for higher-level string ops."
+  K_LC0 = "\"compact_rul_format\":{\"finding_count\":"
+  K_LC1 = ",\"current_chars\":"
+  K_LC2 = ",\"compact_chars\":"
+  K_LC3 = ",\"char_savings\":"
+  K_LC4 = ",\"char_savings_pct\":"
+  K_LC5 = ",\"current_est_tokens\":"
+  K_LC6 = ",\"compact_est_tokens\":"
+  K_LC7 = ",\"token_savings\":"
+  K_LC8 = ",\"token_savings_pct\":"
+  K_LCR1 = "Emit lossless Compact .rul (`output_rul_path` with `emit_compact_rul: true` or `rul decompile --compact`) to save ~"
+  K_LCR2 = " BPE tokens ("
+  K_LCR3 = "%) and "
+  K_LCR4 = " chars ("
+  K_LCR5 = "%)."
+  K_LCR0 = "Source is already at or below Compact .rul token density."
+  K_LRECS = "},\"recommendations\":["
+}
+
+const K_HEXDIGITS_LEN = 16
+const K_JFLAG_LEN = 6
+const K_CLS_LEN = 256
+const K_DCE_LEN = 256
+const K_ELEM_LEN = 256
+
+# ---------------------------------------------------------------- input bytes (region 0)
+
+# ---------------------------------------------------------------- frame words (region 3)
+
+# ---------------------------------------------------------------- output bytes (region 1)
+
+# ---------------------------------------------------------------- scratch arrays (region 4)
+
+# ---------------------------------------------------------------- operand visit (for_each_ssa_operand)
+
+# ---------------------------------------------------------------- operand remap (remap_frame_operands)
+
+# ---------------------------------------------------------------- globals (region 2)
+
+# ---------------------------------------------------------------- element types (infer_unit_elems)
+
+# ---------------------------------------------------------------- dead-code elimination (is_dce_eligible)
+
+# ---------------------------------------------------------------- constant pooling (pass 2)
+
+# ---------------------------------------------------------------- stage 2: keep live nodes, share constants
+
+# ---------------------------------------------------------------- hashing and output words
+
+# ---------------------------------------------------------------- reading the input image
+
+# ---------------------------------------------------------------- the units
+
+# ---------------------------------------------------------------- the JSON report (`--json`)
+
+# ---------------------------------------------------------------- writing the output image
+
+# ---------------------------------------------------------------- the lint report (`--lint`)
+#
+# Port of `lint_program` (src/optimizer.rs): four static advisors over each SSA unit, in one forward
+# scan per unit after the element inference, liveness and use counts that the optimizer also uses:
+# dup_const_pool (duplicate constants and dead pure nodes), broken_branch_fusion (Cmp / MaskNot(Cmp)
+# conditions away from their If / BrIf), register_spill_pressure (GPR locals over the AOT home
+# budget) and scalar_byte_loop (u8x1 loops, with the canonical bulk-u8 shape check). The fifth
+# advisor, compact_rul_format, needs the decompiled text, so the caller passes its four figures.
+#
+# Findings go to a log in region 7 (from LOGB) as records [kind, length, func_id, fields...]
+# (kind 1 dup, 2 branch, 3 spill, 4 loop); the report is written from the log at the end, in the
+# field order of LintReport::to_json. Region 7 words 0..1023 hold the per-unit local-slot arrays
+# (L_LU used, L_LE elem, L_LS score, L_LLR loop refs, L_LTR total refs), the FuncSig params (L_SIG),
+# the region elements (L_REL) and the ranked GPR slots (L_GS).
+
+# ---------------------------------------------------------------- function names
+
+# ---------------------------------------------------------------- one unit (lint_ssa_unit)
+
+# ---------------------------------------------------------------- the canonical bulk-u8 loop shape
+#
+# is_canonical_bulk_u8_loop_shape for the Loop at unit node li closed at ei. The unit base is G_BS,
+# its size G_BN; li, the LocalSet index and the loop variable slot are G_BLI, G_BLS, G_BSL; the body
+# scan keeps load1, load2, store value, CmpEq (idx, a, b), MaskNot (idx, in) and If (idx, cond) in
+# G_B1, G_B2, G_BST, G_BEQ, G_BEQA, G_BEQB, G_BNI, G_BNIN, G_BIF, G_BIFC (-1 = none).
+
+# ---------------------------------------------------------------- unit results
+
+# ---------------------------------------------------------------- the report (LintReport::to_json)
+
+# main: read the image on stdin, optimize it, write the image on stdout
+entry fn opt::main() -> i64 {
+  grow(r_out, 65536)
+  grow(r_g, 512)
+  grow(r_f, 8388608)
+  grow(r_s, 2359296)
+  grow(r_h, 1048576)
+  grow(r_e, 1310720)
+  let argc = sys_argc()
+  let isjson = argc == 2
+  let islint = argc == 5
+  if !(argc == 0 || isjson || islint) {
+    base::fail(r_out, r_g, 5)
+  }
+  if isjson && out::jsonflag(r_out, r_g) != 1 {
+    base::fail(r_out, r_g, 5)
+  }
+  if islint {
+    if lintrep::lintflag(r_out, r_g) != 1 {
+      base::fail(r_out, r_g, 5)
+    }
+    base::gset(r_g, defs::G_CC, lintrep::largnum(r_out, r_g, 1), r_out)
+    base::gset(r_g, defs::G_KC, lintrep::largnum(r_out, r_g, 2), r_out)
+    base::gset(r_g, defs::G_CT, lintrep::largnum(r_out, r_g, 3), r_out)
+    base::gset(r_g, defs::G_KT, lintrep::largnum(r_out, r_g, 4), r_out)
+    base::gset(r_g, defs::G_T0, sys_clock(1), r_out)
+  }
+  let n = out::hdr(r_in, r_g, r_out)
+  if !(n < 262145) {
+    base::fail(r_out, r_g, 3)
+  }
+  out::loadn(r_in, r_g, r_f, n, r_out)
+  out::chans(r_in, r_g, r_out)
+  let hf = out::hasfunc(r_f, n, r_out, r_g)
+  if islint {
+    lint::llint(r_in, r_g, r_f, r_s, r_h, r_e, r_l, n, hf, r_out)
+    let ll = lintrep::lrender(r_in, r_out, r_g, r_l, n)
+    out::flush(r_out, ll, r_g)
+    sys_exit(0)
+  }
+  out::ginit(r_g, r_s, n, r_out)
+  let out = base::gget(r_g, defs::G_OUTNODE, r_out)
+  if hf == 1 {
+    out::run(r_in, r_out, r_g, r_f, r_s, r_h, r_e, n)
+  }
+  if hf == 0 && 0 < n {
+    out::unit(r_in, r_out, r_g, r_f, r_s, r_h, r_e, 0, n, 0, out)
+  }
+  if isjson {
+    out::report(r_out, r_g, r_f, n)
+    sys_exit(0)
+  }
+  let newout = out::outmap(r_out, r_g, r_s, out, n, hf)
+  let total = out::write(r_in, r_out, r_g, r_f, r_s, newout, hf)
+  out::flush(r_out, total, r_g)
+  sys_exit(0)
+  return 0
+}

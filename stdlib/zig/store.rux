@@ -1,0 +1,353 @@
+use zig.panic as std
+
+arena store_mem: i64 min 0 max 4194304
+arena store_free: [i64; 32]
+arena store_live: [i64; 1]
+
+# Every function of a module can be called by any program, so no function here takes or returns a position in
+# store_mem: the position of a window is only in a Block, and only this module reads the fields of a Block.
+# `at` is where `append` writes next (a function takes at most 4 parameters).
+# A Block has one owner, the place that holds it. An empty Block (all fields 0) owns nothing.
+opaque struct Block<T> {
+  off: i64,
+  size: i64,
+  at: i64,
+  tag: [T; 1]
+}
+
+# A table of windows named by a row number from 1. A wrong row number reaches another window of the same table at most.
+# A free row has the size 0, its first word is the next free row.
+opaque struct Rows<T> {
+  count: i64,
+  spare: i64,
+  tab: Block<i64>,
+  hand: Block<i64>,
+  tag: [T; 1]
+}
+
+# the new window of resize, empty outside a call
+arena store_next: Block<i64>
+
+fn class(n: i64) -> i64 {
+  var k = 3
+  var size = 8
+  while size < n && k < 22 @bound(20) {
+    size = size * 2
+    k += 1
+  }
+  return k
+}
+
+fn room(n: i64) -> i64 {
+  var size = 8
+  var rounds = 0
+  while size < n && size < 4194304 @bound(20) {
+    if 20 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    size = size * 2
+  }
+  return size
+}
+
+fn size(b: Block<i64>) -> i64 {
+  return b.size
+}
+
+fn get(b: Block<i64>, i: i64) -> i64 {
+  if 0 <= i && i < b.size {
+    let at = b.off + i
+    if 0 <= at && at < len(store_mem) {
+      return store_mem[at]
+    }
+  }
+  std::panic()
+  return 0
+}
+
+fn set(b: Block<i64>, i: i64, v: i64) -> i64 {
+  if 0 <= i && i < b.size {
+    let at = b.off + i
+    if 0 <= at && at < len(store_mem) {
+      store_mem[at] = v
+      return 0
+    }
+  }
+  std::panic()
+  return 0
+}
+
+# take(b, n): b gets a window of at least n words. 1, or -1 and no change when there is no room.
+fn take(b: Block<i64>, n: i64) -> i64 {
+  if 0 < b.size {
+    std::panic()
+  }
+  if n < 1 || 4194304 < n {
+    return 0 - 1
+  }
+  let k = class(n)
+  let size = room(n)
+  if k < 0 || 30 < k {
+    return 0 - 1
+  }
+  let head = store_free[k]
+  if 0 < head {
+    b.off = head - 1
+    b.size = size
+    store_free[k] = get(b, 0)
+    store_live[0] = store_live[0] + 1
+    return 1
+  }
+  let off = store_free[31]
+  let end = off + size
+  let have = len(store_mem)
+  if 4194304 < end {
+    return 0 - 1
+  }
+  if have < end {
+    var more = end - have
+    if more < have {
+      more = have
+    }
+    if more < 4096 {
+      more = 4096
+    }
+    if 4194304 - have < more {
+      more = 4194304 - have
+    }
+    # always true here; it gives the proof of grow its bounds (`more` is assigned in the arms above)
+    if 0 <= more && more <= 4194304 - have {
+      grow(store_mem, more)
+    }
+  }
+  store_free[31] = end
+  b.off = off
+  b.size = size
+  store_live[0] = store_live[0] + 1
+  return 1
+}
+
+# give(b): the window goes back to its free list and b is empty, so a second give does nothing.
+fn give(b: Block<i64>) -> i64 {
+  if b.size < 1 {
+    return 0
+  }
+  let k = class(b.size)
+  if 0 <= k && k < 31 {
+    set(b, 0, store_free[k])
+    store_free[k] = b.off + 1
+    store_live[0] = store_live[0] - 1
+  }
+  b.off = 0
+  b.size = 0
+  return 0
+}
+
+fn swap(a: Block<i64>, b: Block<i64>) -> i64 {
+  let off = a.off
+  let size = a.size
+  a.off = b.off
+  a.size = b.size
+  b.off = off
+  b.size = size
+  return 0
+}
+
+fn check(b: Block<i64>, i: i64, n: i64) -> i64 {
+  if i < 0 || n < 0 || b.size < i || b.size - i < n {
+    std::panic()
+  }
+  return 0
+}
+
+fn seek(b: Block<i64>, at: i64) -> i64 {
+  b.at = at
+  return 0
+}
+
+# append(a, from, b, n): n words of a into b at the place of the last seek or append. The ranges may overlap when a and b
+# are one window.
+fn append(a: Block<i64>, from: i64, b: Block<i64>, n: i64) -> i64 {
+  let to = b.at
+  if n < 1 {
+    return 0
+  }
+  check(a, from, n)
+  check(b, to, n)
+  var i = 0
+  var step = 1
+  if from < to {
+    i = n - 1
+    step = 0 - 1
+  }
+  var left = n
+  var rounds2 = 0
+  while 0 < left @bound(8) {
+    if 8 <= rounds2 {
+      std::panic()
+    }
+    rounds2 += 1
+    var some = 999999
+    if left < some {
+      some = left
+    }
+    left = left - some
+    var rounds = 0
+    while 0 < some @bound(1000000) {
+      if 1000000 <= rounds {
+        std::panic()
+      }
+      rounds += 1
+      let x = a.off + from + i
+      let y = b.off + to + i
+      if 0 <= x && x < len(store_mem) && 0 <= y && y < len(store_mem) {
+        store_mem[y] = store_mem[x]
+      } else {
+        std::panic()
+      }
+      i = i + step
+      some = some - 1
+    }
+  }
+  b.at = to + n
+  return 0
+}
+
+fn copy(b: Block<i64>, from: i64, to: i64, n: i64) -> i64 {
+  seek(b, to)
+  return append(b, from, b, n)
+}
+
+fn fill(b: Block<i64>, at: i64, n: i64, v: i64) -> i64 {
+  var i = 0
+  var rounds2 = 0
+  while i < n @bound(8) {
+    if 8 <= rounds2 {
+      std::panic()
+    }
+    rounds2 += 1
+    var lim = i + 999999
+    if n < lim {
+      lim = n
+    }
+    var rounds = 0
+    while i < lim @bound(1000000) {
+      if 1000000 <= rounds {
+        std::panic()
+      }
+      rounds += 1
+      set(b, at + i, v)
+      i += 1
+    }
+  }
+  return 0
+}
+
+# resize(b, n, used): b gets a new window of at least n words with its first `used` words. 1, or -1 and no change.
+fn resize(b: Block<i64>, n: i64, used: i64) -> i64 {
+  check(b, 0, used)
+  if take(store_next, n) < 0 {
+    return 0 - 1
+  }
+  seek(store_next, 0)
+  append(b, 0, store_next, used)
+  swap(b, store_next)
+  give(store_next)
+  return 1
+}
+
+# hold(r, k): the window of row k is in r.hand until the next hold. A row that is free or outside the table: panic.
+fn hold(r: Rows<i64>, k: i64) -> i64 {
+  r.hand.off = 0
+  r.hand.size = 0
+  if k < 1 || r.count < k {
+    std::panic()
+  }
+  r.hand.off = get(r.tab, k * 2 - 2)
+  r.hand.size = get(r.tab, k * 2 - 1)
+  return 0
+}
+
+fn row_get(r: Rows<i64>, k: i64, i: i64) -> i64 {
+  hold(r, k)
+  return get(r.hand, i)
+}
+
+fn row_set(r: Rows<i64>, k: i64, i: i64, v: i64) -> i64 {
+  hold(r, k)
+  return set(r.hand, i, v)
+}
+
+# row_take(r, n): the number of a new row with a window of at least n words, or -1 and no change.
+fn row_take(r: Rows<i64>, n: i64) -> i64 {
+  var k = r.spare
+  if k < 1 {
+    k = r.count + 1
+    if size(r.tab) < k * 2 {
+      if resize(r.tab, k * 2, r.count * 2) < 0 {
+        return 0 - 1
+      }
+    }
+  }
+  r.hand.off = 0
+  r.hand.size = 0
+  if take(r.hand, n) < 0 {
+    return 0 - 1
+  }
+  if 0 < r.spare {
+    r.spare = get(r.tab, k * 2 - 2)
+  } else {
+    r.count = k
+  }
+  set(r.tab, k * 2 - 2, r.hand.off)
+  set(r.tab, k * 2 - 1, r.hand.size)
+  return k
+}
+
+# row_give(r, k): gives row k back. Row 0 is no row, and a free row stays free.
+fn row_give(r: Rows<i64>, k: i64) -> i64 {
+  if k == 0 {
+    return 0
+  }
+  hold(r, k)
+  if size(r.hand) < 1 {
+    return 0
+  }
+  give(r.hand)
+  set(r.tab, k * 2 - 2, r.spare)
+  set(r.tab, k * 2 - 1, 0)
+  r.spare = k
+  return 0
+}
+
+fn rows_deinit(r: Rows<i64>) -> i64 {
+  var k = 1
+  var rounds = 0
+  while k <= r.count @bound(600000) {
+    if 600000 <= rounds {
+      std::panic()
+    }
+    rounds += 1
+    row_give(r, k)
+    k += 1
+  }
+  give(r.tab)
+  r.count = 0
+  r.spare = 0
+  return 0
+}
+
+# deinit(): the memory of the store goes back to the system. Panic while a Block still has a window in it.
+fn deinit() -> i64 {
+  if store_live[0] != 0 {
+    std::panic()
+  }
+  free(store_mem)
+  var i = 0
+  while i < 32 @bound(32) {
+    store_free[i] = 0
+    i += 1
+  }
+  return 0
+}

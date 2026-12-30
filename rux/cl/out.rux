@@ -1,0 +1,1208 @@
+# rux/cl/out.rux: the output, files, messages and errors of the rul command (rux/cli.rux).
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use cl.defs
+
+const MAXARGS = 1024
+const G_ARGC = 2
+const G_TDL = 6
+const G_TMPOK = 11
+const AT_FDCWD = -100
+
+extern "libc.so.6" fn system(nul) -> i64
+extern "libc.so.6" fn readlink(nul, mut, i64) -> i64
+extern "libc.so.6" fn getpid() -> i64
+extern "libc.so.6" fn mkdir(nul, i64) -> i64
+extern "libc.so.6" fn _exit(i64) -> i64
+
+data d0 {
+K_E090_HINT = "\x0a  [RUL-E090] hint: Invalid Section 5d c_export contract ("
+K_E090_REST = "). Ensure every `c_export` targets a local `Func`, matches `func_sig` scalar/return types, binds pairwise-distinct `Plain` `u8`/`i64`/`f64` regions with `pre=leased post=leased` for `buf_ro` (a `buf_mut` parameter is refused: a c_export takes no writable caller buffer), and touches no `Input`/`Output` regions.\x0a  fix: c_export 0 func=0 sym=\x22rul_compute\x22 params=buf_ro(0),i64 ret=i64"
+K_S0 = "\x5cn"
+K_S1 = "\x5cr"
+K_S2 = "\x5ct"
+K_S3 = "\x5cb"
+K_S4 = "\x5cf"
+K_S5 = "\x5cu00"
+K_S6 = "/proc/self/exe"
+K_S7 = "/tmp/rul-"
+K_S8 = "rm -rf"
+K_S9 = "No such file or directory"
+K_S10 = "Permission denied"
+K_S11 = "File exists"
+K_S12 = "Not a directory"
+K_S13 = "Is a directory"
+K_S14 = "File name too long"
+K_S15 = "Too many levels of symbolic links"
+K_S16 = "Argument list too long"
+K_S17 = "Exec format error"
+K_S18 = "Cannot allocate memory"
+K_S19 = "Text file busy"
+K_S20 = "No space left on device"
+K_S21 = "Read-only file system"
+K_S22 = "Unknown error "
+K_S23 = " (os error "
+K_S24 = "InvalidExportMetadata { reason: \x22"
+K_S25 = "Error: \x22"
+K_S26 = "\x22\x0a"
+K_S27 = "Error: "
+K_S28 = ": "
+K_S29 = "{\x22schema_version\x22:1,\x22status\x22:\x22error\x22,\x22file\x22:\x22"
+K_S30 = "\x22,\x22error\x22:\x22"
+K_S31 = "\x22,\x22diagnostic\x22:null}"
+K_S32 = "rul-selfhost: "
+K_TOOL_REMOVED = "rul-selfhost: this debugging command was removed; use the Rust `rul` or read the .rl with `rul decompile`\x0a"
+K_S33 = "src/main.rul"
+K_S34 = "src/main.rl"
+K_S35 = "main.rul"
+K_S36 = "main.rl"
+K_S37 = "no entry file found (expected `src/main.rul` or pass a `.rul`/`.rl` path explicitly)"
+K_S600 = "\x5cu{"
+K_S601 = "\x5c\x22"
+K_S602 = "\x5c\x5c"
+K_S603 = "\x5c0"
+K_S950 = "TIER0_EXEC_ERROR: "
+K_S951 = "TIER1_EXEC_ERROR: "
+K_S952 = "TIER2_EXEC_ERROR: "
+}
+
+# putc(c): append byte `c` to the output buffer (written out when full)
+fn putc(r_out: arena u8, r_globals: arena i64, c: i64) -> i64 {
+  if r_globals[defs::G_OUTL] == defs::OUT_CAP {
+    flush(r_out, r_globals)
+  }
+  let m = r_globals[defs::G_OUTL]
+  r_out[m] = truncate_u8(c)
+  r_globals[defs::G_OUTL] = m + 1
+  return 0
+}
+
+# flush(): write the output buffer to the current descriptor and empty it
+fn flush(r_out: arena u8, r_globals: arena i64) -> i64 {
+  let n = r_globals[defs::G_OUTL]
+  let fd = r_globals[defs::G_FD]
+  if 0 < n {
+    sys_write(fd, r_out, 0, n)
+  }
+  r_globals[defs::G_OUTL] = 0
+  return 0
+}
+
+# to(fd): send the following output to `fd` (1 stdout, 2 stderr)
+fn to(r_out: arena u8, r_globals: arena i64, fd: i64) -> i64 {
+  flush(r_out, r_globals)
+  r_globals[defs::G_FD] = fd
+  return 0
+}
+
+# puts(off, len): append constant data bytes
+fn puts(r_out: arena u8, r_globals: arena i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    putc(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# putr(slot, off, len): append bytes of a u8 region
+fn putr(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    putc(r_out, r_globals, rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, off + i))
+    i = i + 1
+  }
+  return 0
+}
+
+# rb(slot, i): byte `i` of u8 region `slot` (0, 4, 5, 6, 7, 8, 9, 11 or 12)
+fn rb(r_args: arena u8, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, i: i64) -> i64 {
+  var v = 0
+  if slot == 0 {
+    let b0 = r_args[i]
+    v = i64(b0)
+  }
+  if slot == 4 {
+    let b4 = r_cmd[i]
+    v = i64(b4)
+  }
+  if slot == 5 {
+    let b5 = r_file[i]
+    v = i64(b5)
+  }
+  if slot == 6 {
+    let b6 = r_path[i]
+    v = i64(b6)
+  }
+  if slot == 7 {
+    let b7 = r_drvdir[i]
+    v = i64(b7)
+  }
+  if slot == 8 {
+    let b8 = r_scratch[i]
+    v = i64(b8)
+  }
+  if slot == 9 {
+    let b9 = r_wbytes[i]
+    v = i64(b9)
+  }
+  if slot == 11 {
+    let b11 = r_digits[i]
+    v = i64(b11)
+  }
+  if slot == 12 {
+    let b12 = r_benchstr[i]
+    v = i64(b12)
+  }
+  return v
+}
+
+# dec(v): append `v` in decimal (v >= 0)
+fn dec(r_out: arena u8, r_globals: arena i64, v: i64) -> i64 {
+  let q = v / 10
+  let r = v - (q * 10)
+  if 0 < q {
+    dec(r_out, r_globals, q)
+  }
+  putc(r_out, r_globals, r + 48)
+  return 0
+}
+
+# udec(v): append `v` as an unsigned (u64) decimal
+fn udec(r_out: arena u8, r_globals: arena i64, v: i64) -> i64 {
+  if v < 0 {
+    let q = (v >> 1) / 5
+    let r = v - (q * 10)
+    dec(r_out, r_globals, q)
+    putc(r_out, r_globals, r + 48)
+    return 0
+  }
+  dec(r_out, r_globals, v)
+  return 0
+}
+
+# hex(v): append `v` as `0x` and lowercase hex digits, like Rust's {:#x}
+fn hex(r_out: arena u8, r_globals: arena i64, v: i64) -> i64 {
+  putc(r_out, r_globals, 48)
+  putc(r_out, r_globals, 120)
+  hexd(r_out, r_globals, v)
+  return 0
+}
+
+fn hexd(r_out: arena u8, r_globals: arena i64, p0: i64) -> i64 {
+  let q = p0 >> 4
+  if 0 < q {
+    hexd(r_out, r_globals, q)
+  }
+  let d = p0 & 15
+  if d < 10 {
+    putc(r_out, r_globals, d + 48)
+  } else {
+    putc(r_out, r_globals, d + 87)
+  }
+  return 0
+}
+
+# putj(c): append byte `c` escaped for a JSON string (like escape_json_string: \" \\ \b \f \n \r \t,
+# the other ASCII controls and DEL as \u00xx; putrj handles U+0080..U+009F)
+fn putj(r_out: arena u8, r_globals: arena i64, c: i64) -> i64 {
+  let q = c == 34
+  if q || (c == 92) {
+    putc(r_out, r_globals, 92)
+    putc(r_out, r_globals, c)
+    return 0
+  }
+  if c == 10 {
+    puts(r_out, r_globals, "K_S0.off", "K_S0.len")
+    return 0
+  }
+  if c == 13 {
+    puts(r_out, r_globals, "K_S1.off", "K_S1.len")
+    return 0
+  }
+  if c == 9 {
+    puts(r_out, r_globals, "K_S2.off", "K_S2.len")
+    return 0
+  }
+  if c == 8 {
+    puts(r_out, r_globals, "K_S3.off", "K_S3.len")
+    return 0
+  }
+  if c == 12 {
+    puts(r_out, r_globals, "K_S4.off", "K_S4.len")
+    return 0
+  }
+  let lo = c < 32
+  if lo || (c == 127) {
+    puts(r_out, r_globals, "K_S5.off", "K_S5.len")
+    putc(r_out, r_globals, (c >> 4) + 48)
+    let l = c & 15
+    if l < 10 {
+      putc(r_out, r_globals, l + 48)
+    } else {
+      putc(r_out, r_globals, l + 87)
+    }
+    return 0
+  }
+  putc(r_out, r_globals, c)
+  return 0
+}
+
+# putrj(slot, off, len): append region bytes escaped for a JSON string
+fn putrj(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  var n = 0
+  loop {
+    break if !(i < len)
+    let ix = off + i
+    let c = rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, ix)
+    # U+0080..U+009F (C2 80..C2 9F) are controls too: \u0080..\u009f
+    let c2 = c == 194
+    let may = c2 && ((i + 1) < len)
+    n = 0
+    if may {
+      n = rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, ix + 1)
+    }
+    let n0 = 127 < n
+    if n0 && (n < 160) {
+      puts(r_out, r_globals, "K_S5.off", "K_S5.len")
+      hexd(r_out, r_globals, n)
+      i = i + 2
+    } else {
+      putj(r_out, r_globals, c)
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# load_args(): copy every argument into region 0 and record (offset, length) in region 3
+fn load_args(r_args: arena u8, r_globals: arena i64, r_argtab: arena i64) -> i64 {
+  var i = 0
+  var off = 0
+  var n = 0
+  n = sys_argc()
+  if "MAXARGS" < n {
+    n = "MAXARGS" + 0
+  }
+  r_globals[G_ARGC] = n
+  loop {
+    break if !(i < n)
+    let len = sys_argv(i, r_args, off, defs::ARG_CAP - off)
+    let t = i * 2
+    r_argtab[t] = off
+    r_argtab[t + 1] = len
+    off = off + len
+    i = i + 1
+  }
+  return 0
+}
+
+fn argc(r_globals: arena i64) -> i64 {
+  return r_globals[G_ARGC]
+}
+
+fn aoff(r_argtab: arena i64, p0: i64) -> i64 {
+  return r_argtab[p0 * 2]
+}
+
+fn alen(r_argtab: arena i64, p0: i64) -> i64 {
+  return r_argtab[(p0 * 2) + 1]
+}
+
+# ab(i, k): byte `k` of argument `i`
+fn ab(r_args: arena u8, r_argtab: arena i64, i: i64, k: i64) -> i64 {
+  return i64(r_args[aoff(r_argtab, i) + k])
+}
+
+# puta(i): append argument `i`
+fn puta(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, i: i64) -> i64 {
+  let o = aoff(r_argtab, i)
+  putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, o, alen(r_argtab, i))
+  return 0
+}
+
+# putaj(i): append argument `i`, escaped for JSON
+fn putaj(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, i: i64) -> i64 {
+  let o = aoff(r_argtab, i)
+  putrj(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, o, alen(r_argtab, i))
+  return 0
+}
+
+# aeq(i, off, len): 1 when argument `i` equals the constant data bytes [off, off+len)
+fn aeq(r_args: arena u8, r_argtab: arena i64, i: i64, off: i64, len: i64) -> i64 {
+  var k = 0
+  if !(alen(r_argtab, i) == len) {
+    return 0
+  }
+  loop {
+    break if !(k < len)
+    let a = ab(r_args, r_argtab, i, k)
+    if !(a == i64(d0[off + k])) {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# dash(i): 1 when argument `i` starts with '-'
+fn dash(r_args: arena u8, r_argtab: arena i64, i: i64) -> i64 {
+  if alen(r_argtab, i) == 0 {
+    return 0
+  }
+  return i64(ab(r_args, r_argtab, i, 0) == 45)
+}
+
+# ends_rul(i): 1 when argument `i` ends in `.rul` (any case), like is_rul_source_extension
+fn ends_rul(r_args: arena u8, r_argtab: arena i64, i: i64) -> i64 {
+  let l = alen(r_argtab, i)
+  if l < 5 {
+    return 0
+  }
+  let p = l - 4
+  let b0 = ab(r_args, r_argtab, i, p)
+  let b1 = ab(r_args, r_argtab, i, p + 1)
+  let b2 = ab(r_args, r_argtab, i, p + 2)
+  let b3 = ab(r_args, r_argtab, i, p + 3)
+  let l1 = b1 | 32
+  let l2 = b2 | 32
+  let l3 = b3 | 32
+  let c0 = b0 == 46
+  let c1 = l1 == 114
+  let c2 = l2 == 117
+  let c3 = l3 == 108
+  let c01 = c0 && c1
+  return i64(c01 && (c2 && c3))
+}
+
+# c_reset(): empty the command buffer (region 4)
+fn c_reset(r_globals: arena i64) -> i64 {
+  r_globals[defs::G_CMDL] = 0
+  return 0
+}
+
+# c_byte(b): append byte `b` to the command buffer
+fn c_byte(r_globals: arena i64, r_cmd: arena u8, p0: i64) -> i64 {
+  let n = r_globals[defs::G_CMDL]
+  let full = defs::CMD_CAP < n
+  if full || (defs::CMD_CAP == n) {
+    return 0
+  }
+  r_cmd[n] = truncate_u8(p0)
+  r_globals[defs::G_CMDL] = n + 1
+  return 0
+}
+
+# c_const(off, len): append constant data bytes
+fn c_const(r_globals: arena i64, r_cmd: arena u8, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    c_byte(r_globals, r_cmd, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# c_qbyte(b): append byte `b` inside a single-quoted shell word (' becomes '\'')
+fn c_qbyte(r_globals: arena i64, r_cmd: arena u8, b: i64) -> i64 {
+  if b == 39 {
+    c_byte(r_globals, r_cmd, 39)
+    c_byte(r_globals, r_cmd, 92)
+    c_byte(r_globals, r_cmd, 39)
+  }
+  c_byte(r_globals, r_cmd, b)
+  return 0
+}
+
+# c_qr(slot, off, len): append region bytes inside a single-quoted shell word
+fn c_qr(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    c_qbyte(r_globals, r_cmd, rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, off + i))
+    i = i + 1
+  }
+  return 0
+}
+
+# c_qc(off, len): append constant bytes inside a single-quoted shell word
+fn c_qc(r_globals: arena i64, r_cmd: arena u8, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    c_qbyte(r_globals, r_cmd, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# c_arg(i): append argument `i` as one quoted shell word
+fn c_arg(r_args: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, i: i64) -> i64 {
+  c_byte(r_globals, r_cmd, 32)
+  c_byte(r_globals, r_cmd, 39)
+  let o = aoff(r_argtab, i)
+  c_qr(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, o, alen(r_argtab, i))
+  c_byte(r_globals, r_cmd, 39)
+  return 0
+}
+
+# c_tool(off, len): append ` '<driver dir>/<name>'`
+fn c_tool(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  c_byte(r_globals, r_cmd, 32)
+  c_byte(r_globals, r_cmd, 39)
+  c_qr(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 7, 0, r_globals[G_TDL])
+  c_byte(r_globals, r_cmd, 47)
+  c_qc(r_globals, r_cmd, off, len)
+  c_byte(r_globals, r_cmd, 39)
+  return 0
+}
+
+# c_tmp(off, len): append ` '<scratch dir>/<name>'`
+fn c_tmp(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  tmp(r_globals, r_cmd, r_scratch)
+  c_byte(r_globals, r_cmd, 32)
+  c_byte(r_globals, r_cmd, 39)
+  c_qr(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 8, 0, r_globals[defs::G_TML])
+  c_byte(r_globals, r_cmd, 47)
+  c_qc(r_globals, r_cmd, off, len)
+  c_byte(r_globals, r_cmd, 39)
+  return 0
+}
+
+# c_run(): run the command buffer with system(); returns the exit code (128 + signal when killed,
+# and G_SIG = 1)
+fn c_run(r_out: arena u8, r_globals: arena i64, r_cmd: arena u8) -> i64 {
+  flush(r_out, r_globals)
+  c_byte(r_globals, r_cmd, 0)
+  let n = r_globals[defs::G_CMDL]
+  let z = 0 + 0
+  let st = system(nul(r_cmd, z, n))
+  let sig = st & 127
+  let killed = 0 < sig
+  r_globals[defs::G_SIG] = i64(killed)
+  if killed {
+    return sig + 128
+  }
+  return (st >> 8) & 255
+}
+
+# init_dir(): region 7 = the directory of the driver executable (readlink /proc/self/exe)
+fn init_dir(r_globals: arena i64, r_cmd: arena u8, r_drvdir: arena u8) -> i64 {
+  var i = 0
+  var last = 0
+  c_reset(r_globals)
+  c_const(r_globals, r_cmd, "K_S6.off", "K_S6.len")
+  c_byte(r_globals, r_cmd, 0)
+  let n = r_globals[defs::G_CMDL]
+  let z = 0 + 0
+  let cap = defs::PATH_CAP + 0
+  let r = readlink(nul(r_cmd, z, n), mut(r_drvdir, z, cap), cap)
+  last = 0 + 0
+  if 0 < r {
+    loop {
+      break if !(i < r)
+      if i64(r_drvdir[i]) == 47 {
+        last = i + 0
+      }
+      i = i + 1
+    }
+  }
+  r_globals[G_TDL] = last
+  return 0
+}
+
+# tmp(): create the scratch directory /tmp/rul-<pid> (once)
+fn tmp(r_globals: arena i64, r_cmd: arena u8, r_scratch: arena u8) -> i64 {
+  var i = 0
+  var pid = 0
+  var d = 0
+  if r_globals[G_TMPOK] == 1 {
+    return 0
+  }
+  r_globals[G_TMPOK] = 1
+  pid = getpid()
+  c_reset(r_globals)
+  c_const(r_globals, r_cmd, "K_S7.off", "K_S7.len")
+  # the pid in decimal, most significant digit first
+  d = 1 + 0
+  loop {
+    break if !(9 < (pid / d))
+    d = d * 10
+  }
+  loop {
+    break if !(0 < d)
+    let dig = (pid / d) & 0
+    let m = pid / d
+    pid = pid - (m * d)
+    c_byte(r_globals, r_cmd, m + 48)
+    d = d / 10
+  }
+  # copy the name into region 8, then mkdir it
+  let n = r_globals[defs::G_CMDL]
+  loop {
+    break if !(i < n)
+    r_scratch[i] = r_cmd[i]
+    i = i + 1
+  }
+  r_globals[defs::G_TML] = n
+  c_byte(r_globals, r_cmd, 0)
+  let n2 = r_globals[defs::G_CMDL]
+  let z = 0 + 0
+  let mode = 448 + 0
+  let r = mkdir(nul(r_cmd, z, n2), mode)
+  return 0
+}
+
+# done(code): flush, remove the scratch directory, exit with `code`
+fn done(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, p0: i64) -> i64 {
+  flush(r_out, r_globals)
+  if r_globals[G_TMPOK] == 1 {
+    c_reset(r_globals)
+    c_const(r_globals, r_cmd, "K_S8.off", "K_S8.len")
+    let ml = r_globals[defs::G_TML]
+    c_byte(r_globals, r_cmd, 32)
+    c_byte(r_globals, r_cmd, 39)
+    c_qr(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 8, 0, ml)
+    c_byte(r_globals, r_cmd, 39)
+    c_run(r_out, r_globals, r_cmd)
+  }
+  # SysExit keeps 0..63; a larger status (a native program's, passed on by `rul run`) goes to _exit
+  if 63 < p0 {
+    let code = p0 + 0
+    let x = _exit(code)
+  }
+  sys_exit(p0)
+  return 0
+}
+
+# p_reset(): empty the path buffer (region 6)
+fn p_reset(r_globals: arena i64) -> i64 {
+  r_globals[defs::G_PATHL] = 0
+  return 0
+}
+
+# p_byte(b): append a byte to the path buffer
+fn p_byte(r_globals: arena i64, r_path: arena u8, p0: i64) -> i64 {
+  let n = r_globals[defs::G_PATHL]
+  if n < defs::PATH_CAP {
+    r_path[n] = truncate_u8(p0)
+    r_globals[defs::G_PATHL] = n + 1
+  }
+  return 0
+}
+
+# p_r(slot, off, len) / p_c(off, len) / p_arg(i): append region bytes, constant bytes, an argument
+fn p_r(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    p_byte(r_globals, r_path, rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, off + i))
+    i = i + 1
+  }
+  return 0
+}
+
+fn p_c(r_globals: arena i64, r_path: arena u8, p0: i64, p1: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < p1)
+    p_byte(r_globals, r_path, i64(d0[p0 + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+fn p_arg(r_args: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, p0: i64) -> i64 {
+  let o = aoff(r_argtab, p0)
+  p_r(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, o, alen(r_argtab, p0))
+  return 0
+}
+
+# p_tmp(off, len): path = <scratch dir>/<name>
+fn p_tmp(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  tmp(r_globals, r_cmd, r_scratch)
+  p_reset(r_globals)
+  p_r(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 8, 0, r_globals[defs::G_TML])
+  p_byte(r_globals, r_path, 47)
+  p_c(r_globals, r_path, off, len)
+  return 0
+}
+
+# open_path(flags, mode): SysOpenAt of the path buffer; the descriptor or -errno
+fn open_path(r_globals: arena i64, r_path: arena u8, flags: i64, mode: i64) -> i64 {
+  let z = 0 + 0
+  let l = r_globals[defs::G_PATHL]
+  let f = flags + 0
+  let m = mode + 0
+  let dir = "AT_FDCWD" + 0
+  return sys_open_at(dir, r_path, z, l, f, m)
+}
+
+# read_path(): read the whole file named by the path buffer into region 5; its length or -errno
+fn read_path(r_globals: arena i64, r_file: arena u8, r_path: arena u8) -> i64 {
+  var n = 0
+  var r = 0
+  let fd = open_path(r_globals, r_path, 0, 0)
+  if fd < 0 {
+    return fd
+  }
+  loop {
+    let have = len(r_file)
+    let want = n + 65536
+    if have < want {
+      let full = defs::FILE_CAP < want
+      if full {
+        break if full
+      }
+      grow(r_file, want - have)
+    }
+    r = sys_read(fd, r_file, n, 65536)
+    break if r < 1
+    n = n + r
+  }
+  sys_close(fd)
+  r_globals[defs::G_FILEL] = n
+  if r < 0 {
+    return r
+  }
+  return n
+}
+
+# write_path(): write region 9 [0, G_WL) to the file named by the path buffer (created or
+# truncated, mode 0644); 0 or -errno
+fn write_path(r_globals: arena i64, r_path: arena u8, r_wbytes: arena u8) -> i64 {
+  let fd = open_path(r_globals, r_path, 577, 420)
+  if fd < 0 {
+    return fd
+  }
+  sys_write(fd, r_wbytes, 0, r_globals[defs::G_WL])
+  sys_close(fd)
+  return 0
+}
+
+# w_byte(b) / w_c(off, len): append to the write buffer (region 9)
+fn w_byte(r_globals: arena i64, r_wbytes: arena u8, p0: i64) -> i64 {
+  let n = r_globals[defs::G_WL]
+  let have = len(r_wbytes)
+  let short = have < n
+  if short || (have == n) {
+    grow(r_wbytes, 4096)
+  }
+  r_wbytes[n] = truncate_u8(p0)
+  r_globals[defs::G_WL] = n + 1
+  return 0
+}
+
+fn w_c(r_globals: arena i64, r_wbytes: arena u8, p0: i64, p1: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < p1)
+    w_byte(r_globals, r_wbytes, i64(d0[p0 + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# put_errno(e): append the io::Error text of errno `e`, like `No such file or directory (os error 2)`
+fn put_errno(r_out: arena u8, r_globals: arena i64, e: i64) -> i64 {
+  var k = 0
+  if e == 2 {
+    puts(r_out, r_globals, "K_S9.off", "K_S9.len")
+    k = 1 + 0
+  }
+  if e == 13 {
+    puts(r_out, r_globals, "K_S10.off", "K_S10.len")
+    k = 1 + 0
+  }
+  if e == 17 {
+    puts(r_out, r_globals, "K_S11.off", "K_S11.len")
+    k = 1 + 0
+  }
+  if e == 20 {
+    puts(r_out, r_globals, "K_S12.off", "K_S12.len")
+    k = 1 + 0
+  }
+  if e == 21 {
+    puts(r_out, r_globals, "K_S13.off", "K_S13.len")
+    k = 1 + 0
+  }
+  if e == 36 {
+    puts(r_out, r_globals, "K_S14.off", "K_S14.len")
+    k = 1 + 0
+  }
+  if e == 40 {
+    puts(r_out, r_globals, "K_S15.off", "K_S15.len")
+    k = 1 + 0
+  }
+  if e == 7 {
+    puts(r_out, r_globals, "K_S16.off", "K_S16.len")
+    k = 1 + 0
+  }
+  if e == 8 {
+    puts(r_out, r_globals, "K_S17.off", "K_S17.len")
+    k = 1 + 0
+  }
+  if e == 12 {
+    puts(r_out, r_globals, "K_S18.off", "K_S18.len")
+    k = 1 + 0
+  }
+  if e == 26 {
+    puts(r_out, r_globals, "K_S19.off", "K_S19.len")
+    k = 1 + 0
+  }
+  if e == 28 {
+    puts(r_out, r_globals, "K_S20.off", "K_S20.len")
+    k = 1 + 0
+  }
+  if e == 30 {
+    puts(r_out, r_globals, "K_S21.off", "K_S21.len")
+    k = 1 + 0
+  }
+  if k == 0 {
+    puts(r_out, r_globals, "K_S22.off", "K_S22.len")
+    dec(r_out, r_globals, e)
+  }
+  puts(r_out, r_globals, "K_S23.off", "K_S23.len")
+  dec(r_out, r_globals, e)
+  putc(r_out, r_globals, 41)
+  return 0
+}
+
+# now(): CLOCK_MONOTONIC in nanoseconds
+fn now() -> i64 {
+  return sys_clock(1)
+}
+
+# m_reset(): start a message in the write buffer (region 9)
+fn m_reset(r_globals: arena i64) -> i64 {
+  r_globals[defs::G_WL] = 0
+  return 0
+}
+
+# m_arg(i) / m_r(slot, off, len): append an argument / region bytes to the message
+fn m_arg(r_args: arena u8, r_globals: arena i64, r_argtab: arena i64, r_wbytes: arena u8, i: i64) -> i64 {
+  var k = 0
+  let l = alen(r_argtab, i)
+  loop {
+    break if !(k < l)
+    w_byte(r_globals, r_wbytes, ab(r_args, r_argtab, i, k))
+    k = k + 1
+  }
+  return 0
+}
+
+fn m_r(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, p0: i64, p1: i64, p2: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < p2)
+    w_byte(r_globals, r_wbytes, rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, p0, p1 + i))
+    i = i + 1
+  }
+  return 0
+}
+
+# m_re(slot, off, len): m_r, with the field bytes of the --diag layout escaped (0x1d, 0x1e, 0x1f
+# become 0x1d followed by 1, 2, 3; rl::vd_out undoes it), for message text inside a field
+fn m_re(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    let c = rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, off + i)
+    let lo = 28 < c
+    if lo && (c < 32) {
+      w_byte(r_globals, r_wbytes, 29)
+      w_byte(r_globals, r_wbytes, c - 28)
+    } else {
+      w_byte(r_globals, r_wbytes, c)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# m_errno(e): append the io::Error text of errno `e` to the message
+fn m_errno(r_out: arena u8, r_globals: arena i64, r_wbytes: arena u8, e: i64) -> i64 {
+  flush(r_out, r_globals)
+  # render into the output buffer, then move it into the message
+  put_errno(r_out, r_globals, e)
+  m_r1(r_out, r_globals, r_wbytes, r_globals[defs::G_OUTL])
+  r_globals[defs::G_OUTL] = 0
+  return 0
+}
+
+fn m_r1(r_out: arena u8, r_globals: arena i64, r_wbytes: arena u8, p0: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < p0)
+    w_byte(r_globals, r_wbytes, i64(r_out[i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# m_line(slot, off, len): append the first line of region bytes (stops at a newline)
+fn m_line(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    let c = rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, off + i)
+    break if c == 10
+    w_byte(r_globals, r_wbytes, c)
+    i = i + 1
+  }
+  return 0
+}
+
+# rpre(n, off, len): 1 when the first n bytes of region 5 start with the constant bytes
+fn rpre(r_args: arena u8, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, n: i64, off: i64, len: i64) -> i64 {
+  if n < len {
+    return 0
+  }
+  return rmatch(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 5, 0, off, len)
+}
+
+# rdec(slot, i): the decimal number at byte i of region `slot`
+fn rdec(r_args: arena u8, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, p1: i64) -> i64 {
+  var v = 0
+  var i = 0
+  i = p1 + 0
+  loop {
+    let c = rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, i)
+    let lo = c < 48
+    break if lo || (57 < c)
+    let t = v * 10
+    v = t + (c - 48)
+    i = i + 1
+  }
+  return v
+}
+
+# rmatch(slot, i, off, len): 1 when region `slot` holds the constant bytes [off, off+len) at i
+fn rmatch(r_args: arena u8, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, i: i64, off: i64, len: i64) -> i64 {
+  var k = 0
+  loop {
+    break if !(k < len)
+    let c = rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, i + k)
+    if !(c == i64(d0[off + k])) {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# rfind_end(slot, n, off, len): the index just after the first match of the constant bytes in the
+# first n bytes of region `slot`; -1 when there is none
+fn rfind_end(r_args: arena u8, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, n: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    let e = i + len
+    break if !(e < (n + 1))
+    if rmatch(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, i, off, len) == 1 {
+      return e
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+# rscan(slot, from, n, byte): the first index in [from, n) of region `slot` holding `byte`, or n
+fn rscan(r_args: arena u8, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, from: i64, n: i64, byte: i64) -> i64 {
+  var i = 0
+  i = from + 0
+  loop {
+    break if !(i < n)
+    if rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, i) == byte {
+      return i
+    }
+    i = i + 1
+  }
+  return n
+}
+
+# e090(): the message (region 9) is the verify error `... InvalidExportMetadata { reason: "<r>" }`:
+# append the RUL-E090 hint and fix lines as the Rust `rul` prints them; any other message is kept
+fn e090(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  if r_globals[defs::G_BENCH] == 1 {
+    return 0
+  }
+  let n = r_globals[defs::G_WL]
+  let rs = rfind_end(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 9, n, "K_S24.off", "K_S24.len")
+  if rs < 0 {
+    return 0
+  }
+  let rl = rscan(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 9, rs, n, 34) - rs
+  w_c(r_globals, r_wbytes, "K_E090_HINT.off", "K_E090_HINT.len")
+  m_r(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 9, rs, rl)
+  w_c(r_globals, r_wbytes, "K_E090_REST.off", "K_E090_REST.len")
+  return 0
+}
+
+# fail(): print `Error: <message>` on stderr and exit 1
+fn fail(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  # `rul run --mcp-diff`: the tier of the error first, on stdout
+  let md = r_globals[defs::G_MDT]
+  if 0 < md {
+    to(r_out, r_globals, 1)
+    md_pfx(r_out, r_globals, md)
+  }
+  to(r_out, r_globals, 2)
+  # rul-bench: main returns Err(String), which Rust prints as `Error: "<Debug of the message>"`
+  if r_globals[defs::G_BENCH] == 1 {
+    puts(r_out, r_globals, "K_S25.off", "K_S25.len")
+    putdbg(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, r_globals[defs::G_WL])
+    puts(r_out, r_globals, "K_S26.off", "K_S26.len")
+    done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  }
+  puts(r_out, r_globals, "K_S27.off", "K_S27.len")
+  # global 121 (rul link, L_PFX): 1 + the argument index of the module being loaded
+  let pf = r_globals[121]
+  if 0 < pf {
+    puta(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, pf - 1)
+    puts(r_out, r_globals, "K_S28.off", "K_S28.len")
+  }
+  putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 9, 0, r_globals[defs::G_WL])
+  putc(r_out, r_globals, 10)
+  done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  return 0
+}
+
+# fail_json(file): print `{"status":"error","file":...,"error":<message>,"diagnostic":null}` on
+# stdout and exit 1; file is an argument index, or -1 for ""
+fn fail_json(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, file: i64) -> i64 {
+  to(r_out, r_globals, 1)
+  puts(r_out, r_globals, "K_S29.off", "K_S29.len")
+  if (-1) < file {
+    putaj(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, file)
+  }
+  puts(r_out, r_globals, "K_S30.off", "K_S30.len")
+  putrj(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 9, 0, r_globals[defs::G_WL])
+  puts(r_out, r_globals, "K_S31.off", "K_S31.len")
+  putc(r_out, r_globals, 10)
+  done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1)
+  return 0
+}
+
+# removed_tool(): `rul inspect|graph|trace|autotune` were removed with their debugging tools (the
+# Rust `rul` still has them); the message names the command's replacement and exits 2 like unsup()
+fn removed_tool(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  to(r_out, r_globals, 2)
+  puts(r_out, r_globals, "K_TOOL_REMOVED.off", "K_TOOL_REMOVED.len")
+  done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  return 0
+}
+
+# unsup(): the stage reported a feature that is not ported to Rul yet: its stderr goes out as is,
+# exit 2
+fn unsup(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  to(r_out, r_globals, 2)
+  puts(r_out, r_globals, "K_S32.off", "K_S32.len")
+  putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 5, 0, r_globals[defs::G_FILEL])
+  done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  return 0
+}
+
+# add_arg(slot, off, len): append region bytes to region 0 as one more argument; its index
+fn add_arg(r_args: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, slot: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  var start = 0
+  let n = r_globals[G_ARGC]
+  if 0 < n {
+    let last = n - 1
+    let lo = aoff(r_argtab, last)
+    start = lo + alen(r_argtab, last)
+  }
+  loop {
+    break if !(i < len)
+    let b = truncate_u8(rb(r_args, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, slot, off + i))
+    r_args[start + i] = b
+    i = i + 1
+  }
+  let t = n * 2
+  r_argtab[t] = start
+  r_argtab[t + 1] = len
+  r_globals[G_ARGC] = n + 1
+  return n
+}
+
+# exists_c(off, len): 1 when the path (constant bytes) can be opened
+fn exists_c(r_globals: arena i64, r_path: arena u8, off: i64, len: i64) -> i64 {
+  p_reset(r_globals)
+  p_c(r_globals, r_path, off, len)
+  let fd = open_path(r_globals, r_path, 0, 0)
+  if (-1) < fd {
+    sys_close(fd)
+    return 1
+  }
+  return 0
+}
+
+# entry(i, json): resolve_entry_path: argument `i` (i >= 0), or the first of src/main.rul,
+# src/main.rl, main.rul, main.rl that exists; returns the argument index of the entry
+fn entry(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, i: i64, json: i64) -> i64 {
+  if (-1) < i {
+    return i
+  }
+  if exists_c(r_globals, r_path, "K_S33.off", "K_S33.len") == 1 {
+    return add_c(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S33.off", "K_S33.len")
+  }
+  if exists_c(r_globals, r_path, "K_S34.off", "K_S34.len") == 1 {
+    return add_c(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S34.off", "K_S34.len")
+  }
+  if exists_c(r_globals, r_path, "K_S35.off", "K_S35.len") == 1 {
+    return add_c(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S35.off", "K_S35.len")
+  }
+  if exists_c(r_globals, r_path, "K_S36.off", "K_S36.len") == 1 {
+    return add_c(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_S36.off", "K_S36.len")
+  }
+  m_reset(r_globals)
+  w_c(r_globals, r_wbytes, "K_S37.off", "K_S37.len")
+  if json == 1 {
+    fail_json(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, -1)
+  }
+  fail(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+  return -1
+}
+
+# add_c(off, len): append constant bytes as one more argument; its index
+fn add_c(r_args: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, off: i64, len: i64) -> i64 {
+  p_reset(r_globals)
+  p_c(r_globals, r_path, off, len)
+  return add_arg(r_args, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 6, 0, r_globals[defs::G_PATHL])
+}
+
+# putdbg(n): append region 9 [0, n) as the inside of Rust's `{:?}` of a str: \" \\ \t \r \n \0,
+# \u{..} for the other control characters, DEL, C1 controls and the non-printing or combining
+# characters listed in dbg_cp; everything else as it is
+fn putdbg(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, n: i64) -> i64 {
+  var i = 0
+  var c = 0
+  var l = 0
+  var j = 0
+  i = 0 + 0
+  loop {
+    break if !(i < n)
+    let b = i64(r_wbytes[i])
+    if b < 128 {
+      dbg_asc(r_out, r_globals, b)
+      i = i + 1
+      continue
+    }
+    l = 1 + 0
+    c = b + 0
+    if 191 < b {
+      l = 2 + 0
+      c = b & 31
+    }
+    if 223 < b {
+      l = 3 + 0
+      c = b & 15
+    }
+    if 239 < b {
+      l = 4 + 0
+      c = b & 7
+    }
+    let past = n < (i + l)
+    if past || (l == 1) {
+      putc(r_out, r_globals, b)
+      i = i + 1
+      continue
+    }
+    j = 1 + 0
+    loop {
+      break if !(j < l)
+      let low = i64(r_wbytes[i + j]) & 63
+      c = (c << 6) | low
+      j = j + 1
+    }
+    if dbg_cp(c) == 1 {
+      puts(r_out, r_globals, "K_S600.off", "K_S600.len")
+      hexd(r_out, r_globals, c)
+      putc(r_out, r_globals, 125)
+    } else {
+      putr(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 9, i, l)
+    }
+    i = i + l
+  }
+  return 0
+}
+
+# dbg_asc(b): one ASCII byte of putdbg
+fn dbg_asc(r_out: arena u8, r_globals: arena i64, b: i64) -> i64 {
+  if b == 34 {
+    puts(r_out, r_globals, "K_S601.off", "K_S601.len")
+    return 0
+  }
+  if b == 92 {
+    puts(r_out, r_globals, "K_S602.off", "K_S602.len")
+    return 0
+  }
+  if b == 9 {
+    puts(r_out, r_globals, "K_S2.off", "K_S2.len")
+    return 0
+  }
+  if b == 13 {
+    puts(r_out, r_globals, "K_S1.off", "K_S1.len")
+    return 0
+  }
+  if b == 10 {
+    puts(r_out, r_globals, "K_S0.off", "K_S0.len")
+    return 0
+  }
+  if b == 0 {
+    puts(r_out, r_globals, "K_S603.off", "K_S603.len")
+    return 0
+  }
+  let ctl = b < 32
+  if ctl || (b == 127) {
+    puts(r_out, r_globals, "K_S600.off", "K_S600.len")
+    hexd(r_out, r_globals, b)
+    putc(r_out, r_globals, 125)
+    return 0
+  }
+  putc(r_out, r_globals, b)
+  return 0
+}
+
+# dbg_cp(c): 1 when Rust's Debug escapes the code point c >= 0x80 (char::escape_debug): C1
+# controls, the soft hyphen, the combining diacritical marks U+0300..U+036F (grapheme extenders),
+# the zero-width and direction marks U+200B..U+200F and U+2028..U+202E, U+2060..U+2064 and the
+# BOM. Other non-printing or grapheme-extending characters go out as they are.
+fn dbg_cp(p0: i64) -> i64 {
+  let c1 = p0 < 160
+  let shy = p0 == 173
+  let cm0 = 767 < p0
+  let cm = cm0 && (p0 < 880)
+  let zw0 = 8202 < p0
+  let zw = zw0 && (p0 < 8208)
+  let ls0 = 8231 < p0
+  let ls = ls0 && (p0 < 8239)
+  let wj0 = 8287 < p0
+  let wj = wj0 && (p0 < 8293)
+  let bom = p0 == 65279
+  let a = c1 || shy
+  let b = cm || zw
+  let c = ls || wj
+  let ab = a || b
+  return i64(ab || (c || bom))
+}
+
+# md_pfx(t): the prefix of a tier's runtime error (G_MDT: 1 Tier 0, 2 Tier 1, 3 Tier 2)
+fn md_pfx(r_out: arena u8, r_globals: arena i64, t: i64) -> i64 {
+  if t == 1 {
+    puts(r_out, r_globals, "K_S950.off", "K_S950.len")
+  }
+  if t == 2 {
+    puts(r_out, r_globals, "K_S951.off", "K_S951.len")
+  }
+  if t == 3 {
+    puts(r_out, r_globals, "K_S952.off", "K_S952.len")
+  }
+  flush(r_out, r_globals)
+  return 0
+}

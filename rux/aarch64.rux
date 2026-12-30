@@ -1,0 +1,1737 @@
+# rux/aarch64.rul: AArch64 Linux code generator of the Rul compiler, written in Rul.
+#
+# Reads one verified `.rl` image on stdin and writes a static ELF64 executable on stdout with
+# e_machine = 183 (EM_AARCH64). The parts in rux/aarch64/ are joined by gen.sh. It runs on
+# the x86_64 tools (it is compiled by asm, vfy and x64), but its output runs on AArch64 Linux.
+#
+# Scope (step by step, see rux/golden/README.md "Changes"): the scalar core (i64 and u8
+# values, locals, Block, Loop, If, Br, BrIf, End, Func, Call, CallArg, Return, ConstI64, the
+# arithmetic and comparison operators) and the program output (`output`). Any other opcode
+# stops with `ERR unsupported opcode <op> at node <index>` and exit code 2.
+#
+# Code shape: every SSA value and every local lives in an 8-byte slot of the function frame,
+# addressed from sp: local k at [sp + 8k], node r at [sp + 8*(64+r)]. Each node loads its
+# operands into x10 and x11, computes in x10, and stores the result. x9 is the scratch register
+# for large frame offsets. Function arguments are x0..x3 and the result is x0 (AAPCS64 shape,
+# not the Rust ABI; only the program's own calls use it).
+#
+# Regions (as in x64.rul): 0 = input image, 1 = output ELF buffer, 2 = globals, 3 = function
+# table, 4 = call patches (code pos, function id), 5 = control stack, 6 = pending forward jumps,
+# 7 = region declarations of the compiled program, 8 = stderr message buffer.
+#
+# The reads of the image (a64/img.rux), the instruction encoding (a64/enc.rux) and the code of some nodes (a64/gen.rux)
+# are modules that take these regions as region parameters (doc/design/module-state.md section 10); a64/defs.rux
+# holds the global slots and constants they share with this file.
+
+cap STDIO|DIVERGE
+
+use rul.opcode
+use a64.defs
+use a64.enc
+use a64.gen
+use a64.img
+
+arena r_image: u8 slot 0 min 0 max 268435456 input
+arena r_out: u8 slot 1 min 0 max 67108864
+arena r_globals: i64 slot 2 min 64 max 64
+arena r_funcs: i64 slot 3 min 0 max 196608
+arena r_patches: i64 slot 4 min 0 max 4194304
+arena r_ctl: i64 slot 5 min 0 max 393216
+arena r_fwd: i64 slot 6 min 0 max 8388608
+arena r_regdecl: i64 slot 7 min 320 max 320
+arena r_err: u8 slot 8 min 0 max 256
+arena r_got: i64 slot 9 min 0 max 8388608
+
+const G_NN = 5
+const G_CDOFF = 8
+const G_CDLEN = 9
+const G_NFUNC = 11
+const G_OUT = 12
+const G_FUNCMODE = 13
+const G_LEAPOS = 14
+const G_INREG = 15
+const G_OUTREG = 16
+const G_MAINPOS = 17
+const G_FEND = 20
+const G_UNITS = 22
+const G_FRAME = 23
+const G_CODEEND = 26
+const G_RODATA = 27
+const G_RTSYS = 28
+const G_CAP = 29
+const G_VFD = 30
+const G_NTAB = 31
+const G_STARTPOS = 34
+
+# target switch: 0 = Linux ELF (rux/aarch64.rul), 1 = macOS Mach-O (generated
+# rux/aarch64_macos.rul by gen.sh, which sets this constant to 1)
+const TARGET_DARWIN = 0
+
+# AArch64 layout: ELF header (64) + two program headers (2 x 56), then code
+const ELF_BASE = 0x400000
+
+const X29 = 29
+const X30 = 30
+
+# condition codes (A64 encoding)
+const CC_EQ = 0
+const CC_LO = 3
+const CC_GE = 10
+const CC_LT = 11
+
+
+data d0 {
+K_HEX = "0123456789abcdef"
+K_N_PAGEZERO = "__PAGEZERO"
+K_N_TEXT = "__TEXT"
+K_N_TEXTSEC = "__text"
+K_N_CONST = "__const"
+K_N_DATA = "__DATA"
+K_N_GOT = "__got"
+K_N_LINKEDIT = "__LINKEDIT"
+K_S_DYLD = "/usr/lib/dyld"
+K_S_LIBSYS = "/usr/lib/libSystem.B.dylib"
+K_S_MAIN = "_main"
+K_S_MMAP = "_mmap"
+K_S_MPROT = "_mprotect"
+K_S_WRITE = "_write"
+K_S_EXIT = "__exit"
+K_S_ERRNO = "___error"
+K_S_UUID = "rul-aarch64-mach"
+K_S_IDENT = "rul_out"
+K_SHA_K = "\x42\x8a\x2f\x98\x71\x37\x44\x91\xb5\xc0\xfb\xcf\xe9\xb5\xdb\xa5\x39\x56\xc2\x5b\x59\xf1\x11\xf1\x92\x3f\x82\xa4\xab\x1c\x5e\xd5\xd8\x07\xaa\x98\x12\x83\x5b\x01\x24\x31\x85\xbe\x55\x0c\x7d\xc3\x72\xbe\x5d\x74\x80\xde\xb1\xfe\x9b\xdc\x06\xa7\xc1\x9b\xf1\x74\xe4\x9b\x69\xc1\xef\xbe\x47\x86\x0f\xc1\x9d\xc6\x24\x0c\xa1\xcc\x2d\xe9\x2c\x6f\x4a\x74\x84\xaa\x5c\xb0\xa9\xdc\x76\xf9\x88\xda\x98\x3e\x51\x52\xa8\x31\xc6\x6d\xb0\x03\x27\xc8\xbf\x59\x7f\xc7\xc6\xe0\x0b\xf3\xd5\xa7\x91\x47\x06\xca\x63\x51\x14\x29\x29\x67\x27\xb7\x0a\x85\x2e\x1b\x21\x38\x4d\x2c\x6d\xfc\x53\x38\x0d\x13\x65\x0a\x73\x54\x76\x6a\x0a\xbb\x81\xc2\xc9\x2e\x92\x72\x2c\x85\xa2\xbf\xe8\xa1\xa8\x1a\x66\x4b\xc2\x4b\x8b\x70\xc7\x6c\x51\xa3\xd1\x92\xe8\x19\xd6\x99\x06\x24\xf4\x0e\x35\x85\x10\x6a\xa0\x70\x19\xa4\xc1\x16\x1e\x37\x6c\x08\x27\x48\x77\x4c\x34\xb0\xbc\xb5\x39\x1c\x0c\xb3\x4e\xd8\xaa\x4a\x5b\x9c\xca\x4f\x68\x2e\x6f\xf3\x74\x8f\x82\xee\x78\xa5\x63\x6f\x84\xc8\x78\x14\x8c\xc7\x02\x08\x90\xbe\xff\xfa\xa4\x50\x6c\xeb\xbe\xf9\xa3\xf7\xc6\x71\x78\xf2"
+K_SHA_H = "\x6a\x09\xe6\x67\xbb\x67\xae\x85\x3c\x6e\xf3\x72\xa5\x4f\xf5\x3a\x51\x0e\x52\x7f\x9b\x05\x68\x8c\x1f\x83\xd9\xab\x5b\xe0\xcd\x19"
+K_ERR_OP = "ERR unsupported opcode "
+K_ERR_F32 = "ERR f32 is not supported by the aarch64 backend"
+K_ERR_DEPTH = "ERR @depth(N) is not supported by the aarch64 backend: it does not count the calls on the stack"
+K_AT = " at node "
+K_ERR_RL = "ERR input is not a valid .rl image"
+K_ERR_SHAPE = "ERR unsupported program shape "
+}
+
+# opcodes used by the code generator
+# ---------------------------------------------------------------- SHA-256 (FIPS 180-4)
+#
+# Used by the Mach-O writer for the ad-hoc code signature (one digest per 4 KiB page).
+# Working state lives in region 9 (the same region as the GOT records, at fixed high indices):
+# W[0..63] at SHA_W, the chaining value H[0..7] at SHA_H. Constants K and H0 are in the data
+# segment (K_SHA_K, K_SHA_H, big-endian words). 32-bit words are kept in i64 values, masked with
+# M32 after each addition. Checked against hashlib by rux/check_macho.py verify.
+
+const SHA_W = 65536
+# ---------------------------------------------------------------- columnar programs (M4 S1)
+# A program with an ArenaInput node runs as one loop over its arena (argv[1] is the raw f64 file).
+# Scope of this slice: one arena (len a multiple of 8, lane f64x8), the nodes ArenaInput, ConstF64,
+# Mul (f64x8 by f64x8 or by a broadcast f64x1), ReduceMax and ReduceSum (f64x8 -> f64x1); the output
+# must be a reduction. ReduceSum keeps 8 accumulators (element k goes to lane k & 7, from +0.0) and folds
+# them as (((a0+a1)+(a2+a3))+(a4+a5))+(a6+a7), the order of the oracle's stencil_reduce_sum_f64x8. Any other node stops the generator with `ERR unsupported opcode`.
+# Frame: [sp + 0, 128) struct stat for newfstatat, [sp + 128] the NUL for AT_EMPTY_PATH, node slot i
+# at [sp + 256 + 64*i] (64 bytes: 8 f64 lanes as four v registers, or one f64 in the low lane).
+# Registers: x19 arena base (mmap), x20 element index, x21 element count, x22 fd, x28 entry sp
+# (argv), v0..v3 operands. Exit 64 without argv[1], 66 when open, fstat or mmap fails or the file
+# is shorter than the arena (same codes as the x86_64 backend, no message on stderr).
+
+const X4 = 4
+const X5 = 5
+const X19 = 19
+const X20 = 20
+const X21 = 21
+const X22 = 22
+const LANE_F64X1 = 0x11
+const COL_STAT = 0
+const COL_NUL = 128
+# ---------------------------------------------------------------- Mach-O 64 writer (macOS variant)
+#
+# Used only when G_DARWIN = 1 (the generated rux/aarch64_macos.rul). Layout, file offsets:
+#   0      mach_header_64 (32 bytes) and 13 load commands (856 bytes), end at 888
+#   896    __text: the code, from the entry `start` (LC_MAIN entryoff)
+#   ro     __const: the program's constant data (cl bytes); __TEXT is padded to 16 KiB
+#   DATA   __DATA,__got: 8 bytes per import (bound by dyld), one 16 KiB segment
+#   LE     __LINKEDIT: bind info, export trie (_main), symtab (empty), strtab (1 byte),
+#          and the ad-hoc code signature (SuperBlob, CodeDirectory, SHA-256 of each page)
+# libSystem is called through the GOT: adrp x16 / ldr x16 / blr x16 (gotcall). The adrp and the
+# ldr offset are patched in macho_finish once the GOT address is known.
+# Imports and their order follow the Rust oracle (src/aot_macos.rs and its output): _mmap and
+# _mprotect in function mode, then _write, __exit and ___error. GOT codes: 0 _mmap, 1 _mprotect,
+# 2 _write, 3 __exit, 4 ___error; the slot is code (function mode) or code - 2 (no functions).
+
+const MACHO_TEXT_VA = 0x100000000
+const MACHO_HDR_LEN = 888
+
+# ---------------------------------------------------------------- input image (slot 0)
+
+# ---------------------------------------------------------------- output buffer (slot 1)
+
+# ---------------------------------------------------------------- output buffer (slot 1)
+
+# ---------------------------------------------------------------- errors (slot 8, stderr)
+
+# mstr(off, len): append constant data bytes
+fn cg::mstr(off: i64, len: i64) -> i64 effects(slots 2,8 owned->owned) {
+  var i = 0
+  loop {
+    break if i == len
+    enc::mputc(r_globals, r_err, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# mhex(v, n): append the low `n` hex digits of `v`
+fn cg::mhex(v: i64, n: i64) -> i64 effects(slots 2,8 owned->owned) {
+  var i = n - 1
+  loop {
+    break if i < 0
+    enc::mputc(r_globals, r_err, i64(d0[((v >> (i << 2)) & 15) + K_HEX.off]))
+    i = i - 1
+  }
+  return 0
+}
+
+# unsupported(op, node): report an opcode this generator does not handle
+fn cg::unsupported(op: i64, node: i64) -> i64 effects(slots 2,8 owned->owned) {
+  cg::mstr("K_ERR_OP.off", "K_ERR_OP.len")
+  cg::mhex(op, 2)
+  cg::mstr("K_AT.off", "K_AT.len")
+  cg::mhex(node, 8)
+  enc::die(r_globals, r_err)
+  return 0
+}
+
+# bad_shape(code): report a program shape this generator does not handle
+fn cg::bad_shape(code: i64) -> i64 effects(slots 2,8 owned->owned) {
+  cg::mstr("K_ERR_SHAPE.off", "K_ERR_SHAPE.len")
+  cg::mhex(code, 2)
+  enc::die(r_globals, r_err)
+  return 0
+}
+
+# ---------------------------------------------------------------- program tables
+
+# scan_regions(): fill the region declaration table from region_decl proofs
+fn cg::scan_regions() -> i64 effects(slots 0,2,7,8 owned->owned) {
+  var k
+  var np
+  var slot
+  var w
+  var base
+  var role
+  r_globals["G_INREG"] = -1
+  r_globals["G_OUTREG"] = -1
+  np = r_globals[defs::G_NP]
+  k = 0
+  loop {
+    break if k == np
+    let rule = img::pf(r_image, r_globals, k, 0)
+    if rule == 15 {
+      cg::mstr("K_ERR_DEPTH.off", "K_ERR_DEPTH.len")
+      enc::die(r_globals, r_err)
+    }
+    if rule == 14 {
+      cg::bad_shape(14)
+    }
+    if rule == 6 {
+      slot = img::pf(r_image, r_globals, k, 1)
+      if 63 < slot {
+        cg::bad_shape(6)
+      }
+      w = img::pf(r_image, r_globals, k, 4)
+      base = slot * 5
+      r_regdecl[base] = 1
+      let e = w & 255
+      r_regdecl[base + 1] = e
+      role = (w >> 8) & 255
+      r_regdecl[base + 2] = role
+      let lo = img::pf(r_image, r_globals, k, 2)
+      r_regdecl[base + 3] = lo
+      let hi = img::pf(r_image, r_globals, k, 3)
+      r_regdecl[base + 4] = hi
+      if role == 1 {
+        r_globals[G_INREG] = slot
+      }
+      if role == 2 {
+        r_globals[G_OUTREG] = slot
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# scan_funcs(): find each Func..End span; sets G_FUNCMODE and G_NFUNC
+fn cg::scan_funcs() -> i64 effects(slots 0,2,3,8 owned->owned) {
+  var i
+  var nn
+  var depth
+  var fid
+  var op
+  var nf
+  var win = r_globals[defs::G_NP]
+  if 255 < win {
+    win = 255
+  }
+  nn = r_globals[G_NN]
+  fid = 0
+  r_globals[G_FUNCMODE] = 0
+  r_globals[G_NFUNC] = 0
+  if nn == 0 {
+    cg::bad_shape(1)
+  }
+  if img::nop(r_image, r_globals, 0) == "opcode::FUNC" {
+    r_globals[G_FUNCMODE] = 1
+    i = 0
+    depth = 0
+    nf = 0
+    loop {
+      break if i == nn
+      op = img::nop(r_image, r_globals, i)
+      if op == "opcode::FUNC" {
+        if depth == 0 {
+          fid = img::na(r_image, r_globals, i)
+          img::ft_set(r_funcs, fid, 0, i)
+          img::ft_set(r_funcs, fid, 3, 0)
+          img::ft_set(r_funcs, fid, 4, win)
+          let f1 = fid + 1
+          if nf < f1 {
+            nf = f1
+          }
+        }
+        depth = depth + 1
+      }
+      let isb = op == "opcode::BLOCK"
+      let isl = op == "opcode::LOOP"
+      let isi = op == "opcode::IF"
+      if (isb || isl) || isi {
+        depth = depth + 1
+      }
+      if op == "opcode::END" {
+        depth = depth - 1
+        if depth == 0 {
+          img::ft_set(r_funcs, fid, 1, i)
+        }
+      }
+      i = i + 1
+    }
+    r_globals[G_NFUNC] = nf
+  }
+  return 0
+}
+
+# ---------------------------------------------------------------- control stack (slot 5)
+# entry fields: 0 kind (0 Block, 1 Loop, 2 If, 3 Func), 1 header code position,
+# 2 pending forward jump list head, 3 If false-jump position, 4 Else value store position,
+# 5 header node index (absolute)
+
+# ---------------------------------------------------------------- A64 instructions
+# Every instruction is one 32-bit word, appended little-endian with e4. Words are built from
+# the base encoding plus register and immediate fields (ARM ARM, "A64 base instruction" forms).
+
+# ---------------------------------------------------------------- emit helpers (output buffer)
+
+# estr(off, len): append `len` bytes of the data segment string at `off`
+fn cg::estr(off: i64, len: i64) -> i64 effects(slots 1,2 owned->owned) {
+  var i = 0
+  loop {
+    break if i == len
+    enc::e1(r_out, r_globals, i64(d0[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# name16(off, len): a 16-byte, NUL padded name (segname and sectname fields)
+fn cg::name16(off: i64, len: i64) -> i64 effects(slots 1,2 owned->owned) {
+  cg::estr(off, len)
+  enc::zeros(r_out, r_globals, 16 - len)
+  return 0
+}
+
+# ---------------------------------------------------------------- program tables (host side)
+
+# ---------------------------------------------------------------- node code generators
+# Each takes the absolute node index `i` and its function-relative index `r`. Operands are
+# loaded into x10 (left) and x11 (right); the result is stored in the node slot of `r`.
+
+# g_bin(i, r): two-operand integer, mask and shift operations
+fn cg::g_bin(i: i64, r: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
+  var op
+  var done = 0
+  op = img::nop(r_image, r_globals, i)
+  let is_u8 = img::nelem(r_image, r_globals, i) == 5
+  let a = img::na(r_image, r_globals, i)
+  let b = img::nb(r_image, r_globals, i)
+  enc::ldn(r_out, r_globals, "defs::X10", a)
+  if op == "opcode::MASKNOT" {
+    enc::movi(r_out, r_globals, "defs::X12", 1)
+    enc::alu3(r_out, r_globals, "0xCA000000", "defs::X10", "defs::X10", "defs::X12")
+    done = 1
+  } else {
+    enc::ldn(r_out, r_globals, "defs::X11", b)
+  }
+  if op == "opcode::ADD" {
+    enc::alu3(r_out, r_globals, "0x8B000000", "defs::X10", "defs::X10", "defs::X11")
+    done = 1
+  }
+  if op == "opcode::SUB" {
+    enc::alu3(r_out, r_globals, "0xCB000000", "defs::X10", "defs::X10", "defs::X11")
+    done = 1
+  }
+  if op == "opcode::MUL" {
+    enc::alu3(r_out, r_globals, "0x9B007C00", "defs::X10", "defs::X10", "defs::X11")
+    done = 1
+  }
+  let is_and = op == "opcode::BITAND"
+  if is_and || (op == "opcode::MASKAND") {
+    enc::alu3(r_out, r_globals, "0x8A000000", "defs::X10", "defs::X10", "defs::X11")
+    done = 1
+  }
+  let is_or = op == "opcode::BITOR"
+  if is_or || (op == "opcode::MASKOR") {
+    enc::alu3(r_out, r_globals, "0xAA000000", "defs::X10", "defs::X10", "defs::X11")
+    done = 1
+  }
+  if op == "opcode::BITXOR" {
+    enc::alu3(r_out, r_globals, "0xCA000000", "defs::X10", "defs::X10", "defs::X11")
+    done = 1
+  }
+  let is_shl = op == "opcode::SHL"
+  let is_shru = op == "opcode::SHRU"
+  let is_shrs = op == "opcode::SHRS"
+  if (is_shl || is_shru) || is_shrs {
+    if is_u8 {
+      enc::movi(r_out, r_globals, "defs::X12", 7)
+      enc::alu3(r_out, r_globals, "0x8A000000", "defs::X11", "defs::X11", "defs::X12")
+    }
+    if is_shrs {
+      if is_u8 {
+        enc::e4(r_out, r_globals, "0x93401D4A")
+      }
+      enc::alu3(r_out, r_globals, "0x9AC02800", "defs::X10", "defs::X10", "defs::X11")
+    }
+    if is_shl {
+      enc::alu3(r_out, r_globals, "0x9AC02000", "defs::X10", "defs::X10", "defs::X11")
+    }
+    if is_shru {
+      enc::alu3(r_out, r_globals, "0x9AC02400", "defs::X10", "defs::X10", "defs::X11")
+    }
+    if is_u8 {
+      enc::movi(r_out, r_globals, "defs::X12", 255)
+      enc::alu3(r_out, r_globals, "0x8A000000", "defs::X10", "defs::X10", "defs::X12")
+    }
+    done = 1
+  }
+  if op == "opcode::CMPEQ" {
+    enc::cmp10(r_out, r_globals)
+    enc::cset10(r_out, r_globals, "CC_EQ")
+    done = 1
+  }
+  if op == "opcode::CMPLT" {
+    enc::cmp10(r_out, r_globals)
+    enc::cset10(r_out, r_globals, "CC_LT")
+    done = 1
+  }
+  if op == "opcode::CMPLTU" {
+    enc::cmp10(r_out, r_globals)
+    enc::cset10(r_out, r_globals, "CC_LO")
+    done = 1
+  }
+  if op == "opcode::CMPGT" {
+    enc::cmp10(r_out, r_globals)
+    enc::cset10(r_out, r_globals, "defs::CC_GT")
+    done = 1
+  }
+  if done == 1 {
+    enc::stn(r_out, r_globals, "defs::X10", r)
+  } else {
+    cg::unsupported(op, i)
+  }
+  return 0
+}
+
+# g_cast(i, r): Cast between i64, u8 and mask, as g_cast in x64.rul. i64 to u8 keeps the low byte;
+# an integer to mask is (value != 0); widening is a no-op. Other pairs stop with `unsupported`.
+fn cg::g_cast(i: i64, r: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
+  var se
+  var de
+  var ok = 0
+  let a = img::na(r_image, r_globals, i)
+  let src = r_globals[defs::G_FSTART] + a
+  se = img::nelem(r_image, r_globals, src)
+  de = img::nelem(r_image, r_globals, i)
+  enc::ldn(r_out, r_globals, "defs::X10", a)
+  if se == de {
+    ok = 1
+  }
+  let de_u8 = de == 5
+  let se_i64 = se == 2
+  if se_i64 && de_u8 {
+    enc::movi(r_out, r_globals, "defs::X12", 255)
+    enc::alu3(r_out, r_globals, "0x8A000000", "defs::X10", "defs::X10", "defs::X12")
+    ok = 1
+  }
+  let se_u8 = se == 5
+  let from_small = se_u8 || (se == 3)
+  if from_small && ((de == 2) || de_u8) {
+    ok = 1
+  }
+  let from_int = se_i64 || se_u8
+  if from_int && (de == 3) {
+    enc::alu3(r_out, r_globals, "0xEB000000", "defs::SP", "defs::X10", "defs::SP")
+    enc::cset10(r_out, r_globals, "defs::CC_NE")
+    ok = 1
+  }
+  if ok == 0 {
+    cg::unsupported("opcode::CAST", i)
+  }
+  enc::stn(r_out, r_globals, "defs::X10", r)
+  return 0
+}
+
+# g_loop(i, r): Loop header; a loop with a proof gets its fuel (bound_hi) stored in its slot
+fn cg::g_loop(i: i64, r: i64) -> i64 effects(slots 0,1,2,5,8 owned->owned) {
+  let pk = img::nproof(r_image, r_globals, i)
+  if 0 < pk {
+    if r_globals[defs::G_PLEN] < pk {
+      cg::bad_shape(14)
+    }
+    enc::movi(r_out, r_globals, "defs::X10", img::pf(r_image, r_globals, (r_globals[defs::G_PBASE] + pk) - 1, 3))
+    enc::stn(r_out, r_globals, "defs::X10", r)
+  }
+  enc::ctl_push(r_globals, r_ctl, 1, i)
+  return 0
+}
+
+# g_end(i, r): End of a Block, Loop, If or of a function (returns its value in x0)
+fn cg::g_end(i: i64, r: i64) -> i64 effects(slots 0,1,2,5,6,8 owned->owned) {
+  let kind = enc::ctl(r_globals, r_ctl, 0, 0)
+  let a = img::na(r_image, r_globals, i)
+  let has = 0 < img::nb(r_image, r_globals, i)
+  if kind == 3 {
+    if has {
+      enc::ldn(r_out, r_globals, "defs::X0", a)
+    } else {
+      enc::movi(r_out, r_globals, "defs::X0", 0)
+    }
+    enc::pend_patch(r_out, r_globals, r_ctl, r_fwd, 0)
+    enc::epilogue(r_out, r_globals)
+  } else {
+    if (kind == 2) && has {
+      cg::unsupported("opcode::END", i)
+    }
+    if has {
+      enc::ldn(r_out, r_globals, "defs::X10", a)
+      enc::stn(r_out, r_globals, "defs::X10", r)
+    }
+    enc::pend_patch(r_out, r_globals, r_ctl, r_fwd, 0)
+    let j = enc::ctl(r_globals, r_ctl, 0, 3)
+    if (-1) < j {
+      enc::patch_here(r_out, r_globals, j)
+    }
+  }
+  enc::ctl_pop(r_globals)
+  return 0
+}
+
+# g_else(i): Else of the innermost If (a value on Else is not supported yet)
+fn cg::g_else(i: i64) -> i64 effects(slots 0,1,2,5,6,8 owned->owned) {
+  if 0 < img::nb(r_image, r_globals, i) {
+    cg::unsupported("opcode::ELSE", i)
+  }
+  enc::pend_add(r_globals, r_ctl, r_fwd, 0, enc::jmp(r_out, r_globals))
+  enc::patch_here(r_out, r_globals, enc::ctl(r_globals, r_ctl, 0, 3))
+  enc::ctl_set(r_globals, r_ctl, 0, 3, -1)
+  return 0
+}
+
+# node(i): generate code for absolute node `i` (supported opcodes only)
+fn cg::node(i: i64) -> i64 effects(slots 0,1,2,3,4,5,6,8,9 owned->owned) {
+  var op
+  var r
+  var done
+  var a
+  var b
+  var v
+  op = img::nop(r_image, r_globals, i)
+  done = 0
+  if op == "opcode::FUNC" {
+    gen::g_func(r_image, r_out, r_globals, r_funcs, r_ctl, i)
+    done = 1
+  }
+  r = i - r_globals[defs::G_FSTART]
+  a = img::na(r_image, r_globals, i)
+  b = img::nb(r_image, r_globals, i)
+  if img::is_bin(op) == 1 {
+    cg::g_bin(i, r)
+    done = 1
+  }
+  if op == "opcode::CONSTI64" {
+    v = a | (b << 32)
+    if img::nelem(r_image, r_globals, i) == 5 {
+      v = v & 255
+    }
+    enc::movi(r_out, r_globals, "defs::X10", v)
+    enc::stn(r_out, r_globals, "defs::X10", r)
+    done = 1
+  }
+  if op == "opcode::LOCALGET" {
+    if 63 < a {
+      cg::bad_shape(7)
+    }
+    enc::ldl(r_out, r_globals, "defs::X10", a)
+    enc::stn(r_out, r_globals, "defs::X10", r)
+    done = 1
+  }
+  if op == "opcode::LOCALSET" {
+    if 63 < a {
+      cg::bad_shape(7)
+    }
+    enc::ldn(r_out, r_globals, "defs::X10", b)
+    enc::stl(r_out, r_globals, "defs::X10", a)
+    enc::stn(r_out, r_globals, "defs::X10", r)
+    done = 1
+  }
+  if op == "opcode::BLOCK" {
+    enc::ctl_push(r_globals, r_ctl, 0, i)
+    done = 1
+  }
+  if op == "opcode::LOOP" {
+    cg::g_loop(i, r)
+    done = 1
+  }
+  if op == "opcode::IF" {
+    enc::ldn(r_out, r_globals, "defs::X10", a)
+    let pz = enc::cbz10(r_out, r_globals)
+    enc::ctl_push(r_globals, r_ctl, 2, i)
+    enc::ctl_set(r_globals, r_ctl, 0, 3, pz)
+    done = 1
+  }
+  if op == "opcode::ELSE" {
+    cg::g_else(i)
+    done = 1
+  }
+  if op == "opcode::END" {
+    cg::g_end(i, r)
+    done = 1
+  }
+  if op == "opcode::BR" {
+    gen::g_br(r_image, r_out, r_globals, r_ctl, r_fwd, r_got, a)
+    done = 1
+  }
+  if op == "opcode::BRIF" {
+    enc::ldn(r_out, r_globals, "defs::X10", a)
+    let ps = enc::cbz10(r_out, r_globals)
+    gen::g_br(r_image, r_out, r_globals, r_ctl, r_fwd, r_got, b)
+    enc::patch_here(r_out, r_globals, ps)
+    done = 1
+  }
+  if op == "opcode::RETURN" {
+    if 0 < a {
+      enc::ldn(r_out, r_globals, "defs::X0", a)
+    } else {
+      enc::movi(r_out, r_globals, "defs::X0", 0)
+    }
+    enc::epilogue(r_out, r_globals)
+    done = 1
+  }
+  if op == "opcode::CALL" {
+    gen::g_call(r_image, r_out, r_globals, r_patches, i, r)
+    done = 1
+  }
+  if op == "opcode::CALLARG" {
+    r_globals[defs::G_PCA] = i
+    done = 1
+  }
+  let is_div = op == "opcode::DIV"
+  if is_div || (op == "opcode::REM") {
+    gen::g_divrem(r_image, r_out, r_globals, r_got, i, r, op)
+    done = 1
+  }
+  if op == "opcode::CAST" {
+    cg::g_cast(i, r)
+    done = 1
+  }
+  if op == "opcode::ARGC" {
+    enc::e4(r_out, r_globals, "0xF940038A")
+    enc::movi(r_out, r_globals, "defs::X12", 1)
+    enc::alu3(r_out, r_globals, "0xCB000000", "defs::X10", "defs::X10", "defs::X12")
+    enc::stn(r_out, r_globals, "defs::X10", r)
+    done = 1
+  }
+  if op == "opcode::EXIT" {
+    gen::g_exit(r_image, r_out, r_globals, r_got, i)
+    done = 1
+  }
+  if op == "opcode::FAILEXIT" {
+    gen::g_failexit(r_out, r_globals, r_got)
+    done = 1
+  }
+  if done == 0 {
+    cg::unsupported(op, i)
+  }
+  return 0
+}
+
+# sha_init(): size region 9 for W and H, and set H to H0
+fn cg::sha_init() -> i64 effects(slots 9 owned->owned) {
+  var i
+  let len = len(r_got)
+  if len < 65608 {
+    grow(r_got, 65608 - len)
+  }
+  i = 0
+  loop {
+    break if i == 8
+    let ix2 = (i * 4) + "K_SHA_H.off"
+    let b0 = d0[ix2]
+    let b1 = d0[ix2 + 1]
+    let b2 = d0[ix2 + 2]
+    let b3 = d0[ix2 + 3]
+    let v0 = i64(b0)
+    let v1 = i64(b1)
+    let v2 = i64(b2)
+    let v3 = i64(b3)
+    let s0 = v0 << 24
+    let s1 = v1 << 16
+    let s2 = v2 << 8
+    let w01 = s0 | s1
+    let w = w01 | (s2 | v3)
+    r_got["defs::SHA_H" + i] = w
+    i = i + 1
+  }
+  return 0
+}
+
+# sha_k(t): the round constant K[t]
+fn cg::sha_k(t: i64) -> i64 effects(none) {
+  let ix2 = (t * 4) + "K_SHA_K.off"
+  let b0 = d0[ix2]
+  let b1 = d0[ix2 + 1]
+  let b2 = d0[ix2 + 2]
+  let b3 = d0[ix2 + 3]
+  let v0 = i64(b0)
+  let v1 = i64(b1)
+  let v2 = i64(b2)
+  let v3 = i64(b3)
+  let s0 = v0 << 24
+  let s1 = v1 << 16
+  let s2 = v2 << 8
+  let w01 = s0 | s1
+  return w01 | (s2 | v3)
+}
+
+# sha_block(off): the compression function over the 64 bytes of region 1 at `off`
+fn cg::sha_block(off: i64) -> i64 effects(slots 1,9 owned->owned) {
+  var a
+  var b
+  var c
+  var d
+  var e
+  var f
+  var g
+  var h
+  var t
+  var t1
+  var t2
+  var s
+  t = 0
+  loop {
+    break if t == 16
+    let w = gen::sha_be32(r_out, off + (t * 4))
+    r_got["SHA_W" + t] = w
+    t = t + 1
+  }
+  t = 16
+  loop {
+    break if t == 64
+    let w15 = r_got["SHA_W" + (t - 15)]
+    let w2 = r_got["SHA_W" + (t - 2)]
+    let w16 = r_got["SHA_W" + (t - 16)]
+    let w7 = r_got["SHA_W" + (t - 7)]
+    let r7 = gen::sha_rotr(w15, 7)
+    let r18 = gen::sha_rotr(w15, 18)
+    let sh3 = w15 >> 3
+    let s0 = (r7 ^ r18) ^ sh3
+    let r17 = gen::sha_rotr(w2, 17)
+    let r19 = gen::sha_rotr(w2, 19)
+    let sh10 = w2 >> 10
+    let s1 = (r17 ^ r19) ^ sh10
+    let m = (((w16 + s0) + w7) + s1) & "defs::M32"
+    r_got["SHA_W" + t] = m
+    t = t + 1
+  }
+  let ha = "defs::SHA_H" + 0
+  a = r_got[ha]
+  let hb = "defs::SHA_H" + 1
+  b = r_got[hb]
+  let hc = "defs::SHA_H" + 2
+  c = r_got[hc]
+  let hd = "defs::SHA_H" + 3
+  d = r_got[hd]
+  let he = "defs::SHA_H" + 4
+  e = r_got[he]
+  let hf = "defs::SHA_H" + 5
+  f = r_got[hf]
+  let hg = "defs::SHA_H" + 6
+  g = r_got[hg]
+  let hh = "defs::SHA_H" + 7
+  h = r_got[hh]
+  t = 0
+  loop {
+    break if t == 64
+    let e6 = gen::sha_rotr(e, 6)
+    let e11 = gen::sha_rotr(e, 11)
+    let e25 = gen::sha_rotr(e, 25)
+    let S1 = (e6 ^ e11) ^ e25
+    let ef = e & f
+    let ch = ef ^ ((e ^ "defs::M32") & g)
+    let kt = cg::sha_k(t)
+    let wt = r_got["SHA_W" + t]
+    t1 = ((((h + S1) + ch) + kt) + wt) & "defs::M32"
+    let a2 = gen::sha_rotr(a, 2)
+    let a13 = gen::sha_rotr(a, 13)
+    let a22 = gen::sha_rotr(a, 22)
+    let S0 = (a2 ^ a13) ^ a22
+    let ab = a & b
+    let ac = a & c
+    let bc = b & c
+    t2 = (S0 + ((ab ^ ac) ^ bc)) & "defs::M32"
+    h = g
+    g = f
+    f = e
+    e = (d + t1) & "defs::M32"
+    d = c
+    c = b
+    b = a
+    a = (t1 + t2) & "defs::M32"
+    t = t + 1
+  }
+  # H[i] = (H[i] + v) mod 2^32
+  s = r_got[ha]
+  r_got[ha] = (s + a) & "defs::M32"
+  s = r_got[hb]
+  r_got[hb] = (s + b) & "defs::M32"
+  s = r_got[hc]
+  r_got[hc] = (s + c) & "defs::M32"
+  s = r_got[hd]
+  r_got[hd] = (s + d) & "defs::M32"
+  s = r_got[he]
+  r_got[he] = (s + e) & "defs::M32"
+  s = r_got[hf]
+  r_got[hf] = (s + f) & "defs::M32"
+  s = r_got[hg]
+  r_got[hg] = (s + g) & "defs::M32"
+  s = r_got[hh]
+  r_got[hh] = (s + h) & "defs::M32"
+  return 0
+}
+
+# sha_range(s, n): SHA-256 of the `n` bytes of region 1 at `s`, into H. The padded tail is
+# built at the output position (which is restored afterwards) and must lie beyond `s + n`.
+fn cg::sha_range(s: i64, n: i64) -> i64 effects(slots 1,2,9 owned->owned) {
+  var t
+  var full
+  var i
+  var r
+  var nb
+  var fb
+  t = enc::pos(r_globals)
+  cg::sha_init()
+  full = n >> 6
+  fb = full * 64
+  i = 0
+  loop {
+    break if i == full
+    cg::sha_block(s + (i * 64))
+    i = i + 1
+  }
+  r = n - fb
+  let tb = s + fb
+  r_globals[defs::G_POS] = t
+  i = 0
+  loop {
+    break if i == r
+    enc::e1(r_out, r_globals, i64(r_out[tb + i]))
+    i = i + 1
+  }
+  enc::e1(r_out, r_globals, 128)
+  let one = (r + 9) < 65
+  nb = 2
+  if one {
+    nb = 1
+  }
+  enc::zero_to(r_out, r_globals, (t + (nb * 64)) - 8)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, n * 8)
+  cg::sha_block(t)
+  if one {
+  } else {
+    cg::sha_block(t + 64)
+  }
+  r_globals[defs::G_POS] = t
+  return 0
+}
+
+# col_open(): argv[1] is the arena file. Exit 64 without it; open the file, check its size against
+# the arena (len * 8 bytes) and map it read-only into x19. x20 = 0, x21 = len.
+fn cg::col_open() -> i64 effects(slots 0,1,2,8,9 owned->owned) {
+  if !(img::in32(r_image, 24) == 1) {
+    cg::bad_shape(1)
+  }
+  let len = img::in32(r_image, 68)
+  if !((len & 7) == 0) {
+    cg::bad_shape(2)
+  }
+  let need = len << 3
+  enc::e4(r_out, r_globals, "0xF9400389")
+  enc::e4(r_out, r_globals, "0xF100093F")
+  let p1 = enc::bcond(r_out, r_globals, "CC_GE")
+  enc::trap(r_out, r_globals, r_got, 64)
+  enc::patch(r_out, p1, enc::pos(r_globals))
+  enc::movi(r_out, r_globals, "defs::X0", -100)
+  enc::e4(r_out, r_globals, "0xF9400B81")
+  enc::movi(r_out, r_globals, "defs::X2", 0)
+  enc::movi(r_out, r_globals, "defs::X8", 56)
+  enc::svc0(r_out, r_globals)
+  enc::e4(r_out, r_globals, "0xF100001F")
+  let p2 = enc::bcond(r_out, r_globals, "CC_GE")
+  enc::trap(r_out, r_globals, r_got, 66)
+  enc::patch(r_out, p2, enc::pos(r_globals))
+  enc::alu3(r_out, r_globals, "0xAA000000", "X22", "defs::SP", "defs::X0")
+  enc::alu3(r_out, r_globals, "0xAA000000", "defs::X0", "defs::SP", "X22")
+  enc::e4(r_out, r_globals, "0x910203E1")
+  enc::e4(r_out, r_globals, "0x910003E2")
+  enc::movi(r_out, r_globals, "defs::X3", 4096)
+  enc::movi(r_out, r_globals, "defs::X8", 79)
+  enc::e4(r_out, r_globals, "0xF90043FF")
+  enc::svc0(r_out, r_globals)
+  enc::e4(r_out, r_globals, "0xF9401BE9")
+  enc::movi(r_out, r_globals, "defs::X10", need)
+  enc::alu3(r_out, r_globals, "0xEB000000", "defs::SP", "defs::X9", "defs::X10")
+  let p3 = enc::bcond(r_out, r_globals, "CC_GE")
+  enc::trap(r_out, r_globals, r_got, 66)
+  enc::patch(r_out, p3, enc::pos(r_globals))
+  enc::movi(r_out, r_globals, "defs::X0", 0)
+  enc::movi(r_out, r_globals, "defs::X1", need)
+  enc::movi(r_out, r_globals, "defs::X2", 1)
+  enc::movi(r_out, r_globals, "defs::X3", 2)
+  enc::alu3(r_out, r_globals, "0xAA000000", "X4", "defs::SP", "X22")
+  enc::movi(r_out, r_globals, "X5", 0)
+  enc::movi(r_out, r_globals, "defs::X8", 222)
+  enc::svc0(r_out, r_globals)
+  enc::e4(r_out, r_globals, "0xF100001F")
+  let p4 = enc::bcond(r_out, r_globals, "CC_GE")
+  enc::trap(r_out, r_globals, r_got, 66)
+  enc::patch(r_out, p4, enc::pos(r_globals))
+  enc::alu3(r_out, r_globals, "0xAA000000", "X19", "defs::SP", "defs::X0")
+  enc::movi(r_out, r_globals, "X21", len)
+  enc::movi(r_out, r_globals, "X20", 0)
+  return 0
+}
+
+# col_node(i): the code of one node inside the element loop
+fn cg::col_node(i: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
+  var op
+  var done
+  var s
+  var a
+  var b
+  var lane
+  var k
+  var o
+  var sa
+  var sb
+  done = 0
+  op = img::nop(r_image, r_globals, i)
+  s = img::col_slot(i)
+  a = img::na(r_image, r_globals, i)
+  b = img::nb(r_image, r_globals, i)
+  lane = img::nlane(r_image, r_globals, i)
+  if op == "opcode::ARENAINPUT" {
+    if !(lane == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    if !(a == 0) {
+      cg::bad_shape(op)
+    }
+    enc::e4(r_out, r_globals, "0x8B140E6B")
+    k = 0
+    loop {
+      break if k == 4
+      enc::e4(r_out, r_globals, "0x3DC00160")
+      o = k << 4
+      gen::qst(r_out, r_globals, 0, s + o)
+      enc::e4(r_out, r_globals, "0x9100416B")
+      k = k + 1
+    }
+    done = 1
+  }
+  if op == "opcode::CONSTF64" {
+    enc::movi(r_out, r_globals, "defs::X10", a | (b << 32))
+    enc::stsp(r_out, r_globals, "defs::X10", s)
+    done = 1
+  }
+  if op == "opcode::MUL" {
+    if !(lane == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    k = 0
+    loop {
+      break if k == 4
+      o = k << 4
+      let os = s + o
+      gen::col_opnd(r_image, r_out, r_globals, 0, a, o)
+      gen::col_opnd(r_image, r_out, r_globals, 1, b, o)
+      enc::e4(r_out, r_globals, "0x6E61DC00")
+      gen::qst(r_out, r_globals, 0, os)
+      k = k + 1
+    }
+    done = 1
+  }
+  if op == "opcode::FMA" {
+    if !(lane == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    let fb = b & "0xFFFF"
+    let fc = b >> 16
+    k = 0
+    loop {
+      break if k == 4
+      o = k << 4
+      let os4 = s + o
+      gen::col_opnd(r_image, r_out, r_globals, 0, fc, o)
+      gen::col_opnd(r_image, r_out, r_globals, 1, a, o)
+      gen::col_opnd(r_image, r_out, r_globals, 2, fb, o)
+      enc::e4(r_out, r_globals, "0x4E62CC20")
+      gen::qst(r_out, r_globals, 0, os4)
+      k = k + 1
+    }
+    done = 1
+  }
+  if op == "opcode::REDMAX" {
+    let sa1 = img::col_slot(a)
+    if !(img::nlane(r_image, r_globals, a) == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    k = 0
+    loop {
+      break if k == 4
+      o = k << 4
+      let oa1 = sa1 + o
+      let os1 = s + o
+      gen::qld(r_out, r_globals, 0, oa1)
+      gen::qld(r_out, r_globals, 1, os1)
+      enc::e4(r_out, r_globals, "0x4E60C421")
+      gen::qst(r_out, r_globals, 1, os1)
+      k = k + 1
+    }
+    done = 1
+  }
+  if op == "opcode::LN" {
+    if !(lane == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    if !(img::nlane(r_image, r_globals, a) == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    let sa_ln = img::col_slot(a)
+    k = 0
+    loop {
+      break if k == 4
+      o = k << 4
+      let ia_ln = sa_ln + o
+      gen::neon_ln(r_out, r_globals, ia_ln, s + o)
+      k = k + 1
+    }
+    done = 1
+  }
+  if op == "opcode::EXP" {
+    if !(lane == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    if !(img::nlane(r_image, r_globals, a) == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    let sa_exp = img::col_slot(a)
+    k = 0
+    loop {
+      break if k == 4
+      o = k << 4
+      let ia_exp = sa_exp + o
+      gen::neon_exp(r_out, r_globals, ia_exp, s + o)
+      k = k + 1
+    }
+    done = 1
+  }
+  if op == "opcode::REDSUM" {
+    let sa_rs = img::col_slot(a)
+    if !(img::nlane(r_image, r_globals, a) == "defs::LANE_F64X8") {
+      cg::bad_shape(op)
+    }
+    k = 0
+    loop {
+      break if k == 4
+      o = k << 4
+      let oa_rs = sa_rs + o
+      let os_rs = s + o
+      gen::qld(r_out, r_globals, 0, oa_rs)
+      gen::qld(r_out, r_globals, 1, os_rs)
+      enc::e4(r_out, r_globals, "0x4E60D421")
+      gen::qst(r_out, r_globals, 1, os_rs)
+      k = k + 1
+    }
+    done = 1
+  }
+  if done == 0 {
+    cg::unsupported(op, i)
+  }
+  return 0
+}
+
+# col_loop(nn): the element loop: the body is the nodes in order, x20 += 8 until x20 >= x21
+fn cg::col_loop(nn: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
+  var i
+  var h = enc::pos(r_globals)
+  i = 0
+  loop {
+    break if i == nn
+    cg::col_node(i)
+    i = i + 1
+  }
+  enc::e4(r_out, r_globals, "0x91002294")
+  enc::e4(r_out, r_globals, "0xEB15029F")
+  enc::patch(r_out, enc::bcond(r_out, r_globals, "CC_LT"), h)
+  return 0
+}
+
+# col_fold(nn): ReduceMax folds its 8 lanes into lane 0 (fmaxnm tree, then fmaxnmp); the output word
+# is loaded into x0 for start
+fn cg::col_fold(nn: i64) -> i64 effects(slots 0,1,2,8 owned->owned) {
+  var i
+  var op
+  var s
+  i = 0
+  loop {
+    break if i == nn
+    op = img::nop(r_image, r_globals, i)
+    if op == "opcode::REDMAX" {
+      s = img::col_slot(i)
+      gen::qld(r_out, r_globals, 0, s)
+      gen::qld(r_out, r_globals, 1, s + 16)
+      enc::e4(r_out, r_globals, "0x4E61C400")
+      gen::qld(r_out, r_globals, 2, s + 32)
+      gen::qld(r_out, r_globals, 3, s + 48)
+      enc::e4(r_out, r_globals, "0x4E63C442")
+      enc::e4(r_out, r_globals, "0x4E62C400")
+      enc::e4(r_out, r_globals, "0x7E70C800")
+      gen::dst(r_out, r_globals, 0, s)
+    }
+    if op == "opcode::REDSUM" {
+      s = img::col_slot(i)
+      gen::qld(r_out, r_globals, 0, s)
+      gen::qld(r_out, r_globals, 1, s + 16)
+      gen::qld(r_out, r_globals, 2, s + 32)
+      gen::qld(r_out, r_globals, 3, s + 48)
+      enc::e4(r_out, r_globals, "0x7E70D800")
+      enc::e4(r_out, r_globals, "0x7E70D821")
+      enc::e4(r_out, r_globals, "0x7E70D842")
+      enc::e4(r_out, r_globals, "0x7E70D863")
+      enc::e4(r_out, r_globals, "0x1E612800")
+      enc::e4(r_out, r_globals, "0x1E622800")
+      enc::e4(r_out, r_globals, "0x1E632800")
+      gen::dst(r_out, r_globals, 0, s)
+    }
+    i = i + 1
+  }
+  let out = img::in32(r_image, 36)
+  let oop = img::nop(r_image, r_globals, out)
+  let oisr = oop == "opcode::REDMAX"
+  if !(oisr || (oop == "opcode::REDSUM")) {
+    cg::bad_shape(oop)
+  }
+  enc::ldsp(r_out, r_globals, "defs::X0", img::col_slot(out))
+  return 0
+}
+
+# col_body(nn): the columnar body of a program with an arena (called by main in place of the node loop)
+fn cg::col_body(nn: i64) -> i64 effects(slots 0,1,2,8,9 owned->owned) {
+  let fr = ((nn << 6) + 271) & (-16)
+  enc::e4(r_out, r_globals, "0xA9BF7BFD")
+  enc::e4(r_out, r_globals, "0x910003FD")
+  enc::movi(r_out, r_globals, "defs::X9", fr)
+  enc::e4(r_out, r_globals, "0xCB2963FF")
+  cg::col_open()
+  gen::col_init(r_image, r_out, r_globals, nn)
+  cg::col_loop(nn)
+  cg::col_fold(nn)
+  enc::epilogue(r_out, r_globals)
+  return 0
+}
+
+# imp_name(code): the libSystem symbol name of GOT code `code`, with its NUL
+fn cg::imp_name(code: i64) -> i64 effects(slots 1,2 owned->owned) {
+  if code == 0 {
+    cg::estr("K_S_MMAP.off", "K_S_MMAP.len")
+  }
+  if code == 1 {
+    cg::estr("K_S_MPROT.off", "K_S_MPROT.len")
+  }
+  if code == 2 {
+    cg::estr("K_S_WRITE.off", "K_S_WRITE.len")
+  }
+  if code == 3 {
+    cg::estr("K_S_EXIT.off", "K_S_EXIT.len")
+  }
+  if code == 4 {
+    cg::estr("K_S_ERRNO.off", "K_S_ERRNO.len")
+  }
+  enc::e1(r_out, r_globals, 0)
+  return 0
+}
+
+# bind_one(code, slot): one BIND_OPCODE sequence for the GOT slot `slot` (ordinal 1, libSystem)
+fn cg::bind_one(code: i64, slot: i64) -> i64 effects(slots 1,2 owned->owned) {
+  enc::e1(r_out, r_globals, "0x11")
+  enc::e1(r_out, r_globals, "0x40")
+  cg::imp_name(code)
+  enc::e1(r_out, r_globals, "0x51")
+  enc::e1(r_out, r_globals, "0x72")
+  enc::uleb(r_out, r_globals, slot * 8)
+  enc::e1(r_out, r_globals, "0x90")
+  return 0
+}
+
+# blob_write(codesig, nslots, blob, text): the SuperBlob and CodeDirectory (big-endian) at
+# `codesig`, identifier "rul_out", and `nslots` zero hash slots. The output position ends at
+# codesig + blob. codeLimit is codesig; execSegLimit is the __TEXT size `text`.
+fn cg::blob_write(codesig: i64, nslots: i64, blob: i64, text: i64) -> i64 effects(slots 1,2 owned->owned) {
+  r_globals[defs::G_POS] = codesig
+  enc::be4(r_out, r_globals, "0xFADE0CC0")
+  enc::be4(r_out, r_globals, blob)
+  enc::be4(r_out, r_globals, 1)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 20)
+  enc::be4(r_out, r_globals, "0xFADE0C02")
+  enc::be4(r_out, r_globals, blob - 20)
+  enc::be4(r_out, r_globals, "0x00020400")
+  enc::be4(r_out, r_globals, "0x00020002")
+  enc::be4(r_out, r_globals, 96)
+  enc::be4(r_out, r_globals, 88)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, nslots)
+  enc::be4(r_out, r_globals, codesig)
+  enc::e1(r_out, r_globals, 32)
+  enc::e1(r_out, r_globals, 2)
+  enc::e1(r_out, r_globals, 0)
+  enc::e1(r_out, r_globals, 12)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, text)
+  enc::be4(r_out, r_globals, 0)
+  enc::be4(r_out, r_globals, 1)
+  cg::estr("K_S_IDENT.off", "K_S_IDENT.len")
+  enc::e1(r_out, r_globals, 0)
+  enc::zeros(r_out, r_globals, nslots * 32)
+  return 0
+}
+
+# sign_pages(codesig, nslots, text): the SHA-256 of each 4 KiB page of the file before `codesig`,
+# into the CodeDirectory hash slots (offset codesig + 20 + 96 + 32 * page)
+fn cg::sign_pages(codesig: i64, nslots: i64, text: i64) -> i64 effects(slots 1,2,9 owned->owned) {
+  var i
+  var n
+  i = 0
+  loop {
+    break if i == nslots
+    let start = i * 4096
+    let rem = codesig - start
+    n = 4096
+    if rem < 4096 {
+      n = rem
+    }
+    cg::sha_range(start, n)
+    let hp = codesig + 116
+    gen::sha_out(r_out, r_got, hp + (i * 32))
+    i = i + 1
+  }
+  return 0
+}
+
+# macho_finish(code_end, ro): the Mach-O image. The code is at 896..code_end and the constant
+# data (cl bytes) at ro; the bytes are already in the output buffer. Appends the segments, the
+# link-edit data and the code signature, then writes the header at offset 0. Leaves the output
+# position at the end of the file.
+fn cg::macho_finish(code_end: i64, ro: i64) -> i64 effects(slots 0,1,2,3,4,8,9 owned->owned) {
+  var cl
+  var text
+  var dfile
+  var lefile
+  var bind
+  var bsize
+  var exp
+  var esize
+  var symoff
+  var codesig
+  var nslots
+  var blob
+  var save
+  var lesz
+  var fm
+  var nimp
+  var k
+  var s
+  var ncall
+  cl = r_globals[G_CDLEN]
+  fm = r_globals[G_FUNCMODE]
+  # patch the entry branch and every recorded call, as finish does for the ELF image. Without this
+  # the calls keep their placeholder `bl #0` (branch to itself) and the process never exits.
+  let pcep = r_globals[defs::G_ENTRY]
+  if fm == 1 {
+    let pcout = r_globals[G_OUT]
+    if img::nop(r_image, r_globals, pcout) == "opcode::FUNC" {
+      enc::patch(r_out, pcep, img::ft(r_funcs, img::na(r_image, r_globals, pcout), 2))
+    } else {
+      cg::bad_shape(2)
+    }
+  } else {
+    enc::patch(r_out, pcep, r_globals[G_MAINPOS])
+  }
+  ncall = r_globals[defs::G_NCALL]
+  k = 0
+  loop {
+    break if k == ncall
+    let pcb = k * 2
+    let pcat = r_patches[pcb]
+    enc::patch(r_out, pcat, img::ft(r_funcs, r_patches[pcb + 1], 2))
+    k = k + 1
+  }
+  let f2 = fm * 2
+  nimp = 3 + f2
+  # __TEXT is padded to 16 KiB; __DATA (the GOT) follows as one 16 KiB segment
+  text = ((ro + cl) + 16383) & (-16384)
+  enc::zero_to(r_out, r_globals, text)
+  dfile = text
+  enc::zeros(r_out, r_globals, 16384)
+  lefile = enc::pos(r_globals)
+  # bind info (dyld fills the GOT)
+  bind = enc::pos(r_globals)
+  s = 0
+  loop {
+    break if s == nimp
+    cg::bind_one((s + 2) - f2, s)
+    s = s + 1
+  }
+  enc::e1(r_out, r_globals, 0)
+  bsize = enc::pos(r_globals)
+  bsize = bsize - bind
+  # export trie: one terminal node, _main at MACHO_CODE_START
+  exp = enc::pos(r_globals)
+  enc::e1(r_out, r_globals, 0)
+  enc::e1(r_out, r_globals, 1)
+  cg::estr("K_S_MAIN.off", "K_S_MAIN.len")
+  enc::e1(r_out, r_globals, 0)
+  enc::e1(r_out, r_globals, 9)
+  enc::e1(r_out, r_globals, 3)
+  enc::e1(r_out, r_globals, 0)
+  enc::e1(r_out, r_globals, "0x80")
+  enc::e1(r_out, r_globals, "0x07")
+  enc::e1(r_out, r_globals, 0)
+  esize = enc::pos(r_globals)
+  esize = esize - exp
+  # symtab (empty) and a one-byte strtab
+  symoff = enc::pos(r_globals)
+  enc::e1(r_out, r_globals, 0)
+  # code signature at a 16-byte boundary
+  let p1_x = enc::pos(r_globals) + 15
+  enc::zero_to(r_out, r_globals, p1_x & (-16))
+  codesig = enc::pos(r_globals)
+  nslots = (codesig + 4095) >> 12
+  blob = ((nslots * 32) + 96) + 20
+  lesz = (codesig + blob) - lefile
+  # GOT references: the adrp and ldr of each call site (region 9 pairs: position, code)
+  k = 0
+  loop {
+    break if k == r_globals[defs::G_NGOT]
+    let b = k * 2
+    let p0_x = r_got[b]
+    let so = ((r_got[b + 1] + f2) - 2) * 8
+    let gva = ("MACHO_TEXT_VA" + text) + so
+    let pva = "MACHO_TEXT_VA" + p0_x
+    let gp = gva >> 12
+    let d = gp - (pva >> 12)
+    let lo29 = (d & 3) << 29
+    let hi5 = ((d >> 2) & 524287) << 5
+    enc::w4at(r_out, p0_x, ("0x90000010" | lo29) | hi5)
+    let w2 = "0xF9400210" | (((gva & 4095) >> 3) << 10)
+    enc::w4at(r_out, p0_x + 4, w2)
+    k = k + 1
+  }
+  # code signature blob, with zero page hashes (filled in by the hashing step)
+  cg::blob_write(codesig, nslots, blob, text)
+  save = enc::pos(r_globals)
+  # header, written in place at 0 (the code starts at 896, so it does not overlap)
+  r_globals[defs::G_POS] = 0
+  enc::e4(r_out, r_globals, "0xFEEDFACF")
+  enc::e4(r_out, r_globals, "0x0100000C")
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 2)
+  enc::e4(r_out, r_globals, 13)
+  enc::e4(r_out, r_globals, 856)
+  enc::e4(r_out, r_globals, "0x00200085")
+  enc::e4(r_out, r_globals, 0)
+  # __PAGEZERO
+  enc::e4(r_out, r_globals, "0x19")
+  enc::e4(r_out, r_globals, 72)
+  cg::name16("K_N_PAGEZERO.off", "K_N_PAGEZERO.len")
+  enc::e8(r_out, r_globals, 0)
+  enc::e8(r_out, r_globals, "0x100000000")
+  enc::e8(r_out, r_globals, 0)
+  enc::e8(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  # __TEXT with __text and __const
+  enc::e4(r_out, r_globals, "0x19")
+  enc::e4(r_out, r_globals, 232)
+  cg::name16("K_N_TEXT.off", "K_N_TEXT.len")
+  enc::e8(r_out, r_globals, "MACHO_TEXT_VA")
+  enc::e8(r_out, r_globals, text)
+  enc::e8(r_out, r_globals, 0)
+  enc::e8(r_out, r_globals, text)
+  enc::e4(r_out, r_globals, 5)
+  enc::e4(r_out, r_globals, 5)
+  enc::e4(r_out, r_globals, 2)
+  enc::e4(r_out, r_globals, 0)
+  cg::name16("K_N_TEXTSEC.off", "K_N_TEXTSEC.len")
+  cg::name16("K_N_TEXT.off", "K_N_TEXT.len")
+  enc::e8(r_out, r_globals, "MACHO_TEXT_VA" + "defs::MACHO_CODE_START")
+  enc::e8(r_out, r_globals, code_end - "defs::MACHO_CODE_START")
+  enc::e4(r_out, r_globals, "defs::MACHO_CODE_START")
+  enc::e4(r_out, r_globals, 4)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, "0x80000400")
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  cg::name16("K_N_CONST.off", "K_N_CONST.len")
+  cg::name16("K_N_TEXT.off", "K_N_TEXT.len")
+  enc::e8(r_out, r_globals, "MACHO_TEXT_VA" + ro)
+  enc::e8(r_out, r_globals, cl)
+  enc::e4(r_out, r_globals, ro)
+  enc::e4(r_out, r_globals, 4)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  # __DATA with __got
+  enc::e4(r_out, r_globals, "0x19")
+  enc::e4(r_out, r_globals, 152)
+  cg::name16("K_N_DATA.off", "K_N_DATA.len")
+  let dva = "MACHO_TEXT_VA" + text
+  enc::e8(r_out, r_globals, dva)
+  enc::e8(r_out, r_globals, 16384)
+  enc::e8(r_out, r_globals, text)
+  enc::e8(r_out, r_globals, 16384)
+  enc::e4(r_out, r_globals, 3)
+  enc::e4(r_out, r_globals, 3)
+  enc::e4(r_out, r_globals, 1)
+  enc::e4(r_out, r_globals, 0)
+  cg::name16("K_N_GOT.off", "K_N_GOT.len")
+  cg::name16("K_N_DATA.off", "K_N_DATA.len")
+  enc::e8(r_out, r_globals, dva)
+  enc::e8(r_out, r_globals, nimp * 8)
+  enc::e4(r_out, r_globals, text)
+  enc::e4(r_out, r_globals, 3)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  # __LINKEDIT
+  let lva = dva + 16384
+  let lvm2 = (lesz + 16383) & (-16384)
+  enc::e4(r_out, r_globals, "0x19")
+  enc::e4(r_out, r_globals, 72)
+  cg::name16("K_N_LINKEDIT.off", "K_N_LINKEDIT.len")
+  enc::e8(r_out, r_globals, lva)
+  enc::e8(r_out, r_globals, lvm2)
+  enc::e8(r_out, r_globals, lefile)
+  enc::e8(r_out, r_globals, lesz)
+  enc::e4(r_out, r_globals, 1)
+  enc::e4(r_out, r_globals, 1)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  # LC_LOAD_DYLINKER, LC_UUID, LC_BUILD_VERSION, LC_MAIN
+  enc::e4(r_out, r_globals, "0xE")
+  enc::e4(r_out, r_globals, 32)
+  enc::e4(r_out, r_globals, 12)
+  cg::estr("K_S_DYLD.off", "K_S_DYLD.len")
+  enc::zeros(r_out, r_globals, 7)
+  enc::e4(r_out, r_globals, "0x1B")
+  enc::e4(r_out, r_globals, 24)
+  cg::estr("K_S_UUID.off", "K_S_UUID.len")
+  enc::e4(r_out, r_globals, "0x32")
+  enc::e4(r_out, r_globals, 24)
+  enc::e4(r_out, r_globals, 1)
+  enc::e4(r_out, r_globals, "0x000B0000")
+  enc::e4(r_out, r_globals, "0x000E0000")
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, "0x80000028")
+  enc::e4(r_out, r_globals, 24)
+  enc::e8(r_out, r_globals, "defs::MACHO_CODE_START")
+  enc::e8(r_out, r_globals, 0)
+  # LC_LOAD_DYLIB libSystem, LC_DYLD_INFO_ONLY, LC_SYMTAB, LC_DYSYMTAB, LC_CODE_SIGNATURE
+  enc::e4(r_out, r_globals, "0xC")
+  enc::e4(r_out, r_globals, 56)
+  enc::e4(r_out, r_globals, 24)
+  enc::e4(r_out, r_globals, 2)
+  enc::e4(r_out, r_globals, "0x00010000")
+  enc::e4(r_out, r_globals, "0x00010000")
+  cg::estr("K_S_LIBSYS.off", "K_S_LIBSYS.len")
+  enc::zeros(r_out, r_globals, 6)
+  enc::e4(r_out, r_globals, "0x80000022")
+  enc::e4(r_out, r_globals, 48)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, bind)
+  enc::e4(r_out, r_globals, bsize)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, exp)
+  enc::e4(r_out, r_globals, esize)
+  enc::e4(r_out, r_globals, 2)
+  enc::e4(r_out, r_globals, 24)
+  enc::e4(r_out, r_globals, symoff)
+  enc::e4(r_out, r_globals, 0)
+  enc::e4(r_out, r_globals, symoff)
+  enc::e4(r_out, r_globals, 1)
+  enc::e4(r_out, r_globals, "0xB")
+  enc::e4(r_out, r_globals, 80)
+  enc::zeros(r_out, r_globals, 72)
+  enc::e4(r_out, r_globals, "0x1D")
+  enc::e4(r_out, r_globals, 16)
+  enc::e4(r_out, r_globals, codesig)
+  enc::e4(r_out, r_globals, blob)
+  enc::zero_to(r_out, r_globals, "defs::MACHO_CODE_START")
+  r_globals[defs::G_POS] = save
+  cg::sign_pages(codesig, nslots, text)
+  return 0
+}
+# ---------------------------------------------------------------- entry and ELF
+
+# finish(code_end, rodata): ELF header, program headers (e_machine 183), entry and call patches
+fn cg::finish(code_end: i64, rodata: i64) -> i64 effects(slots 0,1,2,3,4,8 owned->owned) {
+  var cl
+  var k
+  var n
+  var ph
+  var fm
+  cl = r_globals[G_CDLEN]
+  enc::w8at(r_out, 0, "0x00010102464C457F")
+  enc::w8at(r_out, 8, 0)
+  enc::w8at(r_out, 16, "0x0000000100B70002")
+  enc::w8at(r_out, 24, "ELF_BASE" + "defs::CODE_START")
+  enc::w8at(r_out, 32, 64)
+  enc::w8at(r_out, 40, 0)
+  enc::w8at(r_out, 48, "0x0038004000000000")
+  ph = 1
+  let two = 0 < cl
+  if two {
+    ph = 2
+  }
+  enc::w8at(r_out, 56, ph)
+  enc::w8at(r_out, 64, "0x0000000500000001")
+  enc::w8at(r_out, 72, 0)
+  enc::w8at(r_out, 80, "ELF_BASE")
+  enc::w8at(r_out, 88, "ELF_BASE")
+  enc::w8at(r_out, 96, code_end)
+  enc::w8at(r_out, 104, code_end)
+  enc::w8at(r_out, 112, "0x1000")
+  if two {
+    enc::w8at(r_out, 120, "0x0000000400000001")
+    enc::w8at(r_out, 128, rodata)
+    let rv = "ELF_BASE" + rodata
+    enc::w8at(r_out, 136, rv)
+    enc::w8at(r_out, 144, rv)
+    enc::w8at(r_out, 152, cl)
+    enc::w8at(r_out, 160, cl)
+    enc::w8at(r_out, 168, "0x1000")
+  }
+  let ep = r_globals[defs::G_ENTRY]
+  fm = r_globals[G_FUNCMODE]
+  if fm == 1 {
+    let out = r_globals[G_OUT]
+    if img::nop(r_image, r_globals, out) == "opcode::FUNC" {
+      enc::patch(r_out, ep, img::ft(r_funcs, img::na(r_image, r_globals, out), 2))
+    } else {
+      cg::bad_shape(2)
+    }
+  } else {
+    enc::patch(r_out, ep, r_globals[G_MAINPOS])
+  }
+  n = r_globals[defs::G_NCALL]
+  k = 0
+  loop {
+    break if k == n
+    let b = k * 2
+    let at = r_patches[b]
+    enc::patch(r_out, at, img::ft(r_funcs, r_patches[b + 1], 2))
+    k = k + 1
+  }
+  return 0
+}
+
+# main: .rl image on stdin, ELF executable on stdout
+fn cg::refuse_f32() -> i64 effects(slots 0,2,8 owned->owned) {
+  var i
+  i = 0
+  loop {
+    break if i == r_globals[G_NN]
+    if img::nop(r_image, r_globals, i) == 0x3A {
+      cg::mstr("K_ERR_F32.off", "K_ERR_F32.len")
+      enc::die(r_globals, r_err)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+entry fn cg::main() -> i64 {
+  var nn_v = 0
+  var i_v = 1
+  var np_v = 2
+  var cl_v = 3
+  var code_end_v = 4
+  var ro_v = 5
+  var fm_v = 6
+  var w_v = 7
+  r_globals[defs::G_DARWIN] = TARGET_DARWIN
+  let len_v = len(r_image)
+  let short = (len_v < 64)
+  if short {
+    cg::mstr("K_ERR_RL.off", "K_ERR_RL.len")
+    enc::die(r_globals, r_err)
+  }
+  let magic = img::in32(r_image, 0)
+  let bad = (magic == 0x004C5552)
+  let badm = !bad
+  if badm {
+    cg::mstr("K_ERR_RL.off", "K_ERR_RL.len")
+    enc::die(r_globals, r_err)
+  }
+  let na = img::in32(r_image, 24)
+  np_v = img::in32(r_image, 28)
+  nn_v = img::in32(r_image, 32)
+  let out = img::in32(r_image, 36)
+  cl_v = img::in32(r_image, 40)
+  let a16 = (na << 4)
+  let proofs = (64 + a16)
+  let p16 = (np_v << 4)
+  let nodes = (proofs + p16)
+  let n16 = (nn_v << 4)
+  let cdoff = (nodes + n16)
+  r_globals[defs::G_PROOFS] = proofs
+  r_globals[defs::G_NP] = np_v
+  r_globals[defs::G_NODES] = nodes
+  r_globals[G_NN] = nn_v
+  r_globals[G_CDOFF] = cdoff
+  r_globals[G_CDLEN] = cl_v
+  r_globals[G_OUT] = out
+  r_globals[defs::G_PCA] = -1
+  cg::refuse_f32()
+  cg::scan_regions()
+  cg::scan_funcs()
+  fm_v = r_globals[G_FUNCMODE]
+  let is_fm = (fm_v == 1)
+  if is_fm {
+    img::scan_windows(r_image, r_globals, r_funcs)
+  }
+  i_v = 0
+    loop {
+      let cs = gen::cstart(r_globals)
+      let hdone = (i_v == cs)
+      if hdone { break }
+      enc::e1(r_out, r_globals, 0)
+      i_v = (i_v + 1)
+      continue
+    }
+  let sp0 = enc::pos(r_globals)
+  r_globals[G_STARTPOS] = sp0
+  gen::start(r_out, r_globals, r_got, 8)
+  let col = img::is_col(r_image, r_globals, nn_v)
+  let colm = (col == 1)
+  let notcol = !colm
+  let plain = !is_fm
+  if plain {
+    let mp = enc::pos(r_globals)
+    r_globals[G_MAINPOS] = mp
+    r_globals[defs::G_FSTART] = 0
+    r_globals[defs::G_PBASE] = 0
+    w_v = np_v
+    let wbig = (255 < w_v)
+    if wbig {
+      w_v = 255
+    }
+    r_globals[defs::G_PLEN] = w_v
+    if notcol {
+      enc::prologue(r_out, r_globals, nn_v)
+    }
+    if colm {
+      cg::col_body(nn_v)
+    }
+  }
+  i_v = 0
+    loop {
+      let done = (i_v == nn_v)
+      let done2 = (done || colm)
+      if done2 { break }
+      cg::node(i_v)
+      i_v = (i_v + 1)
+      continue
+    }
+  let plainn = (plain && notcol)
+  if plainn {
+    enc::ldn(r_out, r_globals, defs::X0, out)
+    enc::epilogue(r_out, r_globals)
+  }
+  code_end_v = enc::pos(r_globals)
+  let has_cd = (0 < cl_v)
+  if has_cd {
+    enc::pad(r_out, r_globals, 4096)
+  }
+  ro_v = enc::pos(r_globals)
+  i_v = 0
+    loop {
+      let cdone = (i_v == cl_v)
+      if cdone { break }
+      let src = (cdoff + i_v)
+      let c = img::in8(r_image, src)
+      enc::e1(r_out, r_globals, c)
+      i_v = (i_v + 1)
+      continue
+    }
+  let dw = r_globals[defs::G_DARWIN]
+  let dwm = (dw == 1)
+  if dwm {
+    cg::macho_finish(code_end_v, ro_v)
+  } else {
+    cg::finish(code_end_v, ro_v)
+  }
+  let total = enc::pos(r_globals)
+  sys_write(1, r_out, 0, total)
+  sys_exit(0)
+  return 0
+}

@@ -1,0 +1,2000 @@
+# rux/rx/obc.rux: the recursive core of the proof obligations of the Rux compiler: ob_expr, ob_call and the ob_* functions
+# they call, which call them back (its part obc_b.rux, D-N42).
+# Each function takes the regions of the program that it reads or writes as region parameters
+# (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
+
+use rx.defs
+use rx.base
+use rx.gen1
+use rx.gen2
+use rx.gen3
+use rx.hv
+use rx.ob1
+use rx.ob2
+use rx.ob3
+use rx.ob4
+use rx.ob5
+use rx.ob6
+use rx.rng
+use rx.parse2
+use rx.rec
+use rx.size
+part rx.obc_b
+part rx.obc_c
+
+const OB_CSK = 9297688
+const G_HK = 10526776
+const G_PTM = 10526782
+const G_PTF = 10526783
+const OB_PTS = 10526785
+const CS_ROWS = 16384
+# H3 (D-P66): the arguments of the calls being walked, 3 words each (value, FFI length, argument node), for the ranges of
+# the syscalls and FFI buffers; OB_ARGS_MAX words, the stack pointer is G_OBASP
+const OB_ARGS = 4353448
+const OB_ARGS_MAX = 512
+const G_OBASP = 3647
+# H3: the offset and length rows of the last ro / mut / nul (read by the extern call that holds it)
+const G_OBFO = 3648
+const G_OBFL = 3649
+const G_OBCOLN = 3651
+const G_OBUNM = 3661
+# G_RESTK: the kind of the obligations that ob_req_rest writes (0: a requires at a call, kind 2; 3, 4: an invariant; 8: an ensures)
+const G_RESTK = 3659
+const G_OBOPF = 3662
+const G_R12B = 3624
+const LEM_FB_HI = 37
+const LEM_FB_M = 16777216
+const G_OBMD = 2109
+
+data d0 {
+K_LA_SPAWN = "spawn"
+K_LA_RSPAWN = "res_spawn"
+K_LA_ASYNC = "io_async"
+K_LA_CONC = "io_concurrent"
+K_LA_CORO = "io_coroutine"
+K_LA_GROUP = "group_async"
+K_LA_READ = "a function that is started (spawn, io_async, ..) cannot require what is in a region:"
+K_SR_OPEN = "res_open_at"
+K_SR_ARGV = "res_argv"
+K_S271 = "sys_open_at"
+K_S272 = "sys_stat"
+K_S273 = "sys_fstat"
+K_S370 = "col"
+K_S371 = "store_col"
+K_CS_TABLE = "a call through a function table has no cost"
+K_CS_OPEN = "the cost of this call has no bound over the parameters of the caller:"
+K_OB_E2 = "the proof slice does not support this expression"
+K_OB_E7 = "the proof slice ran out of space"
+K_OB_E15 = "internal: a call does not have the obligation of each of its requires (self-check, D-M26)"
+K_OB_E17 = "the proof slice cannot show this requires (a disjunction, a comparison of f64 or a bool value)"
+K_OB_E19 = "the proof slice cannot show this contract (a disjunction, a comparison of f64 or a bool value)"
+  K_OB_E16 = "proof_index: no certificate shows this index is in bounds"
+K_OB_E5 = "a call with more than 4 arguments is not supported by the proof slice"
+K_OB_LE32 = "load_le32"
+K_OB_LE64 = "load_le64"
+K_OB_BE32 = "load_be32"
+K_OB_FIND = "find_byte"
+K_OB_COUNT = "count_byte"
+K_OB_FIND3 = "find_byte3"
+K_OB_DIVU = "div_u"
+K_OB_REMU = "rem_u"
+K_OB_SRD = "sys_read"
+K_OB_SWR = "sys_write"
+K_SR_READ = "res_read"
+K_SR_WRITE = "res_write"
+K_SR_STAT = "res_stat"
+K_SR_FSTAT = "res_fstat"
+K_OB_SAV = "sys_argv"
+K_OB_E9 = "the arena of this index is not declared"
+K_OB_OBL = "obligation "
+K_OB_AT = "at "
+K_OB_WHAT = "what "
+K_OB_NOTE = "note "
+K_OB_HELP = "help "
+K_OB_HYP = "hyp "
+K_OB_GOAL = "goal "
+K_OB_RULE = "rule R1"
+K_SPEC_SHAPE = "a spec fn has the form: if n == 0 { return a }, if n == 1 { return b }, then return an integer combination of f(n - 1) and f(n - 2)"
+K_RULE4 = "rule R4 "
+K_OB_R12R = "rule R12 "
+K_OB_R13R = "rule R13 "
+K_OB_R16R = "rule R16 "
+K_FA_E3 = "the body of a forall must be one comparison in the proof slice"
+K_S561 = "col4"
+K_S562 = "col1"
+}
+
+fn ra_ob_addr(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, n: i64, mode: i64, emit: i64) -> i64 {
+  let g = r_ast[(n << 3) + defs::A_E] - 1
+  let ft = r_ast[(n << 3) + defs::A_TOK]
+  let nt = r_ast[(n << 3) + defs::A_D]
+  let code = r_ast[(n << 3) + defs::A_C]
+  let c = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(n << 3) + defs::A_A], mode, emit)
+  ob_pidx(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(n << 3) + defs::A_B], mode, emit)
+  if emit == 1 {
+    var w = parse2::ra_cells(code)
+    if (code & 7) == defs::Y_F64 {
+      w = size::ra_len(code)
+    }
+    var len = base::tkint(r_src, r_toks, r_regs[(g << 3) + defs::R_HI])
+    var end = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, len)
+    if (r_regs[(g << 3) + defs::R_FLAGS] & defs::RG_GEN) == 0 {
+      len = ob5::ob_fixed(r_src, r_globals, r_toks, r_ast, r_regs, r_consts, r_ob, g)
+      if len < 0 {
+        end = ob5::ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, g)
+      }
+    }
+    ob4::ob_setp(r_ob, nt, len)
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 1, ft, c, 0)
+    ob4::ob_setp(r_ob, nt, len)
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 1, ft, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, end, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, w), -1), c, -1), 0)
+  }
+  return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+}
+
+fn gh_emit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
+  let nf0 = r_globals[defs::G_OBNF]
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal) == 0 {
+    ob2::gh_enter(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal, -1)
+    let j = r_ob[defs::G_GHO]
+    r_globals[defs::G_OBNF] = nf0
+    if 0 <= j && ob2::gh_can(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal, 0) == 1 {
+      let lin = ob1::gh_case(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, 0)
+      ob2::gh_guard(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lin)
+      gh_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, at, goal, p1)
+      let b1 = r_globals[defs::G_OBN]
+      r_globals[defs::G_OBNF] = nf0
+      ob2::gh_guard(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::gh_case(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, j, 1))
+      gh_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, at, goal, p1)
+      r_globals[defs::G_OBNF] = nf0
+      hv::ob_emit_r5(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, at, goal, lin, b1 * 1048576 + r_globals[defs::G_OBN])
+      return 0
+    }
+  }
+  ob2::gh_enter(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal, at)
+  r_ob[defs::G_GHR] = 1
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, at, goal, p1)
+  r_globals[defs::G_OBNF] = nf0
+  return 0
+}
+
+fn hv_try(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, kind: i64, at: i64, goal: i64, p1: i64) -> i64 {
+  let nf = r_globals[defs::G_OBNF]
+  if r_ob[defs::G_GHN] + r_ob[defs::G_GHP] == 0 || ob2::ob_has_ph(r_ob, goal) == 1 {
+    return 0
+  }
+  var plan = -1
+  if 0 < r_ob[defs::G_GHP] {
+    plan = ob3::hv_plan(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal)
+  }
+  if plan < 0 {
+    if hv::hv_deep(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal, -1) == 1 {
+      plan = ob3::hv_plan(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal)
+    }
+    r_globals[defs::G_OBNF] = nf
+    if plan < 0 {
+      return 0
+    }
+    hv::hv_deep(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal, at)
+  }
+  let c = plan >> 2
+  if (plan & 3) == 1 {
+    ob3::hv_step(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, c / 131072, c % 131072 - 1, goal, at)
+  }
+  if (plan & 3) == 2 {
+    ob3::hv_log(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, c / 131072, c % 131072, at)
+  }
+  hv::cs_decl(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, goal)
+  r_ob[G_HK] = 1
+  r_ob[defs::G_GHR] = 1
+  let sel = r_globals[defs::G_OBSELP]
+  r_globals[defs::G_OBSELP] = 1
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, at, goal, p1)
+  r_globals[defs::G_OBSELP] = sel
+  r_ob[G_HK] = 0
+  r_globals[defs::G_OBNF] = nf
+  return 1
+}
+
+fn cs_ob(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, kind: i64, goal: i64, at: i64, t: i64) -> i64 {
+  if goal < 0 {
+    ob5::cs_big(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod)
+  }
+  let zero = hv::cs_zero(r_ob, goal)
+  if zero == 1 && 0 < r_ob[defs::G_CSZ] {
+    return r_ob[defs::G_CSZ]
+  }
+  let nf = r_globals[defs::G_OBNF]
+  hv::cs_decl(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, goal)
+  ob5::cs_signs(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, goal, at)
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, at, goal, t)
+  r_globals[defs::G_OBNF] = nf
+  if zero == 1 {
+    r_ob[defs::G_CSZ] = r_globals[defs::G_OBN]
+  }
+  return r_globals[defs::G_OBN]
+}
+
+fn cs_call(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, f: i64, ab: i64) -> i64 {
+  let g = r_globals[defs::G_OBCF]
+  if 0 < r_ob[defs::OB_CSC + g] {
+    cs_taken(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, f, ab, r_ob[defs::OB_CSC + f])
+  }
+  if 0 < r_ob[defs::OB_CMC + g] {
+    r_ob[defs::G_CML] = 1
+    cs_taken(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, f, ab, r_ob[defs::OB_CMC + f])
+    r_ob[defs::G_CML] = 0
+  }
+  return 0
+}
+
+fn cs_taken(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, f: i64, ab: i64, c: i64) -> i64 {
+  let key = e * (1 - 2 * r_ob[defs::G_CML])
+  let ct = r_ast[(e << 3) + defs::A_TOK]
+  if c == 0 || f == r_globals[defs::G_OBCF] || 0 <= ob5::cs_find(r_ob, key) {
+    return 0
+  }
+  let ce = r_ast[(c << 3) + defs::A_A]
+  let at = r_ob[defs::G_CSR]
+  if CS_ROWS < at + 2 * defs::CS_PARAMS {
+    ob5::cs_big(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod)
+  }
+  var n = 0
+  var x = r_ast[(e << 3) + defs::A_A]
+  loop {
+    break if x == 0 || n == defs::CS_PARAMS
+    var a = r_ob[OB_ARGS + ab + 3 * n]
+    if hv::ob_wide(r_ob, a) == 1 {
+      a = ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+    }
+    r_ob[defs::OB_CSR + at + n] = a
+    n = n + 1
+    x = r_ast[(x << 3) + defs::A_NEXT]
+  }
+  var i = 0
+  loop {
+    break if i == n
+    var a = ob2::ob_expand(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_CSR + at + i], 6)
+    if hv::ob_wide(r_ob, a) == 1 {
+      a = r_ob[defs::OB_CSR + at + i]
+    }
+    r_ob[OB_CSK + i] = a
+    i = i + 1
+  }
+  var have = ob5::cs_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ce, f, defs::OB_CSR + at)
+  let wide = ob5::cs_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ce, f, OB_CSK)
+  let most = ob5::cs_closed(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, wide)
+  if most < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ct, "K_CS_OPEN.off", "K_CS_OPEN.len")
+  }
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ob5::cs_gap(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, most, have)) == 0 {
+    have = wide
+    i = 0
+    loop {
+      break if i == n
+      r_ob[defs::OB_CSR + at + i] = r_ob[OB_CSK + i]
+      i = i + 1
+    }
+  }
+  let r = ob5::cs_note(r_src, r_hdr, r_body, r_globals, r_toks, r_funs, r_text, r_ob, r_path, r_mod, key)
+  r_ob[defs::G_CSR] = at + n
+  r_ob[r + 2] = most
+  r_ob[r + 3] = at
+  r_ob[r + 4] = n
+  r_ob[r + 1] = cs_ob(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 41, ob5::cs_gap(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, most, have), ct, ct)
+  return 0
+}
+
+# ob_bound_emit(row, at): the two bounds of a form as obligations (kind 5); a constant has none (ob_fits)
+fn ob_bound_emit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, row: i64, at: i64) -> i64 {
+  if r_ob[defs::OB_LIN + row * 32] == 0 {
+    return 0
+  }
+  # D-P58 (run 27): the two bounds select their facts by one pass (as ob_fits did, so the kernel sees the same certificate)
+  r_globals[defs::G_OBSELP] = 1
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 5, at, ob4::ob_clamp(r_ob, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 16777216), row, -1)), 0)
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 5, at, ob4::ob_clamp(r_ob, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 16777216), 1)), 0)
+  r_globals[defs::G_OBSELP] = 0
+  return 0
+}
+
+# ob_arith(a, b, f, site): a + f * b (D-M6). Both operands must be within 2^24, so the i64 result cannot wrap
+# and the fact is the integer fact. When they are not shown to be, the result is an opaque value: no fact, which
+# is always sound. site = 2 * TOKEN + EMIT: with EMIT = 1 the bounds are written as obligations the kernel checks
+# at TOKEN (a function takes at most 4 parameters, hence the packing). Contracts (G_OBMATH = 1) keep the integer
+# meaning (section 10 of the design).
+fn ob_arith(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, f: i64, site: i64) -> i64 {
+  if r_globals[defs::G_OBMATH] == 1 {
+    return ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, f)
+  }
+  let fa = dj_fits(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a)
+  let fb = dj_fits(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b)
+  if fa == 1 && fb == 1 {
+    let r0 = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, f)
+    if r0 < 0 || hv::ob_wide(r_ob, r0) == 1 {
+      return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+    }
+    if (site & 1) == 1 {
+      ob_bound_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site >> 1)
+      ob_bound_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, site >> 1)
+    }
+    r_ob[defs::OB_RMAG + r0] = 25
+    return r0
+  }
+  if (site & 1) == 1 && 0 < r_globals[defs::G_USEN] {
+    let sr = ob_lemma_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, f, site >> 1)
+    if 0 <= sr {
+      return sr
+    }
+  }
+  let r = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, f)
+  if r < 0 || hv::ob_wide(r_ob, r) == 1 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  let m = ob4::ob_mag2(r_ob, a, b, 2 * fa + fb)
+  if 0 < m && m <= 61 {
+    ob_mag_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, 2 * fa + fb, site)
+    r_ob[defs::OB_RMAG + r] = m + 1
+    return r
+  }
+  if f == -1 {
+    if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a) == 1 {
+      if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b) == 1 {
+        ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site, 19)
+        ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, site, 19)
+        return r
+      }
+    }
+  }
+  if ob_nowrap(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r, site) == 1 {
+    return r
+  }
+  return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+}
+
+fn ob_prem_emit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, row: i64, site: i64, kind: i64) -> i64 {
+  if (site & 1) == 0 || r_ob[defs::OB_LIN + row * 32] == 0 {
+    return 0
+  }
+  let sv = r_globals[defs::G_OBSELP]
+  r_globals[defs::G_OBSELP] = 1
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, site >> 1, ob4::ob_clamp(r_ob, row), 0)
+  r_globals[defs::G_OBSELP] = sv
+  return 0
+}
+
+fn ob_prem(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, row: i64, site: i64, kind: i64) -> i64 {
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, row) == 0 {
+    return 0
+  }
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, row, site, kind)
+  return 1
+}
+
+fn ob_mag_emit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, fits: i64, site: i64) -> i64 {
+  if (site & 1) == 0 {
+    return 0
+  }
+  if (fits >> 1) == 1 {
+    ob_bound_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site >> 1)
+  }
+  if (fits & 1) == 1 {
+    ob_bound_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, site >> 1)
+  }
+  return 0
+}
+
+fn ob_nowrap(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, res: i64, site: i64) -> i64 {
+  let hi = ob4::ob_cand(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, res, 1)
+  if hi < 0 {
+    return 0
+  }
+  let lo = ob4::ob_cand(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, res, -1)
+  if lo < 0 {
+    return 0
+  }
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, hi, site, 20)
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, lo, site, 20)
+  return 1
+}
+
+# ob_lemma_sum(a, b, f, at) (D-P42, run 18): the sum a + b of the windows F(L) = a and F(L + 1) = b of a Fibonacci spec
+# (C1 = C2 = 1, C0 = 0, V0 = 0, V1 = 1) is F(L + 2) by the recurrence (rule R9, kind 11). With the header uses (G_USEN),
+# each lemma instance at W = L + 2 is written: its bounds of the argument first (kinds 12, 13), then rule R11 on the
+# library claim, whose goal becomes a fact of the window; then the bounds of the sum are obligations (kind 5). The
+# obligations are written when the header names the lemma, so a wrong bound is refused at its obligation (no silent
+# opaque value). Returns the sum row, or -1 when the operands have no such shape (the caller keeps the opaque value).
+fn ob_lemma_sum(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, f: i64, at: i64) -> i64 {
+  if !(f == 1) {
+    return -1
+  }
+  let ja = ob4::ob_app_eq(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a)
+  if ja < 0 {
+    return -1
+  }
+  let jb = ob4::ob_app_eq(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, b)
+  if jb < 0 {
+    return -1
+  }
+  let s = r_ob[defs::OB_SPA + 4 * ja]
+  if !(r_ob[defs::OB_SPA + 4 * jb] == s) {
+    return -1
+  }
+  if !(r_ob[defs::OB_SPREC + 8 * s] == 1 && r_ob[defs::OB_SPREC + 8 * s + 1] == 1 && r_ob[defs::OB_SPREC + 8 * s + 2] == 0) {
+    return -1
+  }
+  if !(r_ob[defs::OB_SPREC + 8 * s + 3] == 0 && r_ob[defs::OB_SPREC + 8 * s + 4] == 1) {
+    return -1
+  }
+  let la = r_ob[defs::OB_SPA + 4 * ja + 1]
+  let lb = r_ob[defs::OB_SPA + 4 * jb + 1]
+  if !(ob2::ob_lin_eqv(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lb, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, la, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), 1)) == 1) {
+    return -1
+  }
+  let w = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, la, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 2), 1)
+  let jw = ob2::spec_atom_idx(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, s, w, at)
+  if jw < 0 {
+    return -1
+  }
+  let fw = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_SPA + 4 * jw + 2])
+  let uw = r_globals[defs::G_USEN]
+  if (uw & 1) == 1 {
+    ob_lemma_fb(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, w, fw, at)
+  }
+  if (uw & 2) == 2 {
+    ob_lemma_fn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, w, fw, at)
+  }
+  let sum = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, 1)
+  ob_bound_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, sum, at)
+  return sum
+}
+
+# ob_lemma_fb(w, fw, at): the instance of fib_bound at W (D-P40): the claim 2^24 - F(W) >= 0 by rule R11 with the body
+# of the library (its bounded forall, R4). The hyps W >= 0 and HI - 1 - W >= 0 are obligations of their own (kinds 12
+# and 13), so the instance rests on proved bounds. Its goal becomes a fact of the window, with the two bounds.
+fn ob_lemma_fb(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, w: i64, fw: i64, at: i64) -> i64 {
+  let hi = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, LEM_FB_HI - 1), w, -1)
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 12, at, w, 0)
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 13, at, hi, 0)
+  let goal = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, LEM_FB_M), fw, -1)
+  r_globals[defs::G_R11LEM] = 1
+  ob4::ob_emit_r11(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, at, goal, w, hi)
+  let tg = r_globals[defs::G_OBTAG]
+  r_globals[defs::G_OBTAG] = 4
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, w)
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi)
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, goal)
+  r_globals[defs::G_OBTAG] = tg
+  return 0
+}
+
+# ob_lemma_fn(w, fw, at): the instance of fib_nonneg at W (the pair induction of the library): F(W) >= 0 by rule R11,
+# with the bound W >= 0 (kind 12) as its only hyp
+fn ob_lemma_fn(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, w: i64, fw: i64, at: i64) -> i64 {
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 12, at, w, 0)
+  r_globals[defs::G_R11LEM] = 2
+  ob4::ob_emit_r11(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, at, fw, w, -1)
+  let tg = r_globals[defs::G_OBTAG]
+  r_globals[defs::G_OBTAG] = 4
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, w)
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, fw)
+  r_globals[defs::G_OBTAG] = tg
+  return 0
+}
+
+# ob_arith_mul(a, b, at, emit): a * b, as ob_arith, for a product with a constant (two forms: opaque, as before)
+fn ob_arith_mul(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a0: i64, b0: i64, site: i64) -> i64 {
+  var a = a0
+  var b = b0
+  if r_globals[G_OBMD] == 1 {
+    a = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a0)
+    b = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b0)
+  }
+  var p = -1
+  if r_ob[defs::OB_LIN + a * 32] != 0 && r_ob[defs::OB_LIN + b * 32] != 0 {
+    p = ob3::ob_poly_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, b)
+  } else {
+    p = ob4::ob_lin_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, b)
+  }
+  if p < 0 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if r_globals[defs::G_OBMATH] == 1 {
+    return p
+  }
+  if hv::ob_wide(r_ob, p) == 1 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  let fa = ob2::ob_fits(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a)
+  let fb = ob2::ob_fits(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b)
+  let ma = ob4::ob_mag1(r_ob, a, fa)
+  let mb = ob4::ob_mag1(r_ob, b, fb)
+  if 0 < ma && 0 < mb && ma + mb <= 62 {
+    ob_mag_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, 2 * fa + fb, site)
+    r_ob[defs::OB_RMAG + p] = ma + mb
+    ob_mul_sign(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, p, site)
+    return p
+  }
+  if ob_nowrap(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, p, site) == 1 {
+    return p
+  }
+  return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+}
+
+fn ob_mul_sign(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, p: i64, site: i64) -> i64 {
+  if (site & 1) == 0 || r_ob[defs::OB_LIN + a * 32] == 0 || r_ob[defs::OB_LIN + b * 32] == 0 {
+    return 0
+  }
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a) == 0 || ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b) == 0 {
+    return 0
+  }
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site, 19)
+  if ob4::ob_same_row(r_ob, a, b) == 0 {
+    ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, site, 19)
+  }
+  ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p)
+  return 0
+}
+
+fn ob_binop(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, op: i64, a0: i64, b0: i64, site: i64) -> i64 {
+  if op == defs::T_PLUS {
+    return ob_arith(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a0, b0, 1, site)
+  }
+  if op == defs::T_MINUS {
+    return ob_arith(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a0, b0, -1, site)
+  }
+  if op == defs::T_STAR {
+    return ob_arith_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a0, b0, site)
+  }
+  var a = a0
+  var b = b0
+  if r_globals[G_OBMD] == 1 {
+    a = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a0)
+    b = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b0)
+  }
+  let k = ob4::ob_const_of(r_ob, b)
+  if op == defs::T_SHL && 0 < k && k < 24 {
+    return ob_arith_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1 << k), site)
+  }
+  if (op == defs::T_SHL || op == defs::T_SHR || op == defs::T_SHRS) && r_ob[defs::OB_LIN + b * 32] == 0 && k == 0 {
+    return a
+  }
+  if r_ob[defs::OB_LIN + a * 32] == 0 && r_ob[defs::OB_LIN + b * 32] == 0 {
+    let cf = ob4::ob_fold(op, r_ob[defs::OB_LIN + a * 32 + 1], k)
+    if cf != defs::OB_NOFOLD {
+      return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, cf)
+    }
+  }
+  let facts = (site & 1) == 1 && (r_globals[defs::G_OBMATH] == 0 || r_globals[G_OBOPF] == 1)
+  if op == defs::T_SLASH || op == defs::T_PERCENT {
+    let ex = ob4::ob_div_exact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, k)
+    if 0 <= ex {
+      if op == defs::T_SLASH {
+        return ex
+      }
+      return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0)
+    }
+    if facts {
+      ob_div_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, site, op)
+    }
+    return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, op, a, b))
+  }
+  if op == defs::T_AMP || op == defs::T_PIPE || op == defs::T_CARET {
+    if facts {
+      ob_bit_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, site, op)
+    }
+    return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, op, a, b))
+  }
+  if op == defs::T_SHL {
+    if facts {
+      ob_shl_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, site)
+    }
+    return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, op, a, b))
+  }
+  if op == defs::T_SHR || op == defs::T_SHRS {
+    if facts {
+      ob_shr_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, site, op)
+    }
+    return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, op, a, b))
+  }
+  return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+}
+
+# ob_ne_mark(x): the row x * x - 1 (x * x >= 1 holds when x != 0), or -1 when the product does not fit in a row
+fn ob_ne_mark(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, x: i64) -> i64 {
+  if x < 0 {
+    return -1
+  }
+  let sq = ob3::ob_poly_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, x, x)
+  if sq < 0 {
+    return -1
+  }
+  return ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sq, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), 1)
+}
+
+# ob_ne_split(x): 1 when a fact x * x >= 1 holds here (a guard or a requires `!=` whose sign is not known, ob7::ob_sharpen).
+# The caller then proves its goal on each side, x >= 1 and x <= -1, each pushed as a fact (tag 3) while it is written: the
+# generator makes the case split, the kernel checks each side. Not under ghost code (gh_first), which has its own facts.
+fn ob_ne_split(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, x: i64) -> i64 {
+  if ob2::gh_first(r_ob) == 1 {
+    return 0
+  }
+  let m = ob_ne_mark(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, x)
+  if m < 0 {
+    return 0
+  }
+  let nf = r_globals[defs::G_OBNF]
+  var f = 0
+  loop {
+    break if !(f < nf)
+    if ob1::ob_lin_same(r_ob, r_ob[defs::OB_FACT + f], m) == 1 {
+      return 1
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+# ob_side(x, s): push the fact of one side of x != 0 (s = 1: x - 1 >= 0; s = -1: -x - 1 >= 0) and return its row
+fn ob_side(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, x: i64, s: i64) -> i64 {
+  let row = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), x, s)
+  r_globals[defs::G_OBTAG] = 3
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, row)
+  return row
+}
+
+# ob_dz_emit(row, site, kind): the obligation row >= 0 of kind 24 or 25 at the operator (a constant row that holds has none)
+fn ob_dz_emit(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, row: i64, site: i64, kind: i64) -> i64 {
+  var g = row
+  if g < 0 {
+    g = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1)
+  }
+  if r_ob[defs::OB_LIN + g * 32] == 0 && 0 <= r_ob[defs::OB_LIN + g * 32 + 1] {
+    return 0
+  }
+  let sv = r_globals[defs::G_OBSELP]
+  r_globals[defs::G_OBSELP] = 1
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, site >> 1, ob4::ob_clamp(r_ob, g), 0)
+  r_globals[defs::G_OBSELP] = sv
+  return 0
+}
+
+# ob_len_lim(ri, n, ct) (crash-proof plan P1, trap 74): `new(r, n)` needs min <= n <= max of the region (kind 26), and
+# `grow(r, n)` needs 0 <= n and len(r) + n <= max (kind 27), as the code of RegionNew and RegionGrow checks them
+fn ob_len_lim(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, ri: i64, n: i64, ct: i64) -> i64 {
+  let k = ob5::ob_len_kind(r_src, r_toks, ct)
+  let hi = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, r_regs[(ri << 3) + defs::R_HI])
+  if k == 0 || hi < 0 {
+    return 0
+  }
+  let site = ob6::ob_site(ct, 1)
+  if k == 1 {
+    let lo = size::ob_cval(r_src, r_globals, r_toks, r_ast, r_consts, r_regs[(ri << 3) + defs::R_LO])
+    ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lo), -1), site, 26)
+    return ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi), n, -1), site, 26)
+  }
+  ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, n, site, 27)
+  let old = ob5::ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri)
+  let room = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi), old, -1)
+  return ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, room, n, -1), site, 27)
+}
+
+# div_ty(op, ty): ty for a `/` or a `%`, else -1 (the first argument of ob_div_chk)
+fn div_ty(op: i64, ty: i64) -> i64 {
+  if op == defs::T_SLASH || op == defs::T_PERCENT {
+    return ty
+  }
+  return -1
+}
+
+# ob_div_chk(ty, a, b, site): the divisor obligations of an integer `/` or `%` (ty: div_ty of the operation; a float or a
+# vector of the pipeline does not trap). a < 0: the dividend has no row (a compound store to a cell).
+fn ob_div_chk(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, ty: i64, a: i64, b: i64, site: i64) -> i64 {
+  if ty < 0 || (site & 1) == 0 || r_globals[defs::G_OBMATH] == 1 {
+    return 0
+  }
+  if base::is_fp(ty) == 1 || ty == defs::Y_VEC || ty == defs::Y_VMASK || b < 0 {
+    return 0
+  }
+  var x = a
+  if x < 0 {
+    x = ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  return ob_div_zero(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, x, b, site)
+}
+
+# ob_div_zero(a, b, site) (crash-proof plan P1, trap 72): a / b and a % b need b != 0, proved on one side as a `requires b != 0`
+# (D-P81): b >= 1, else b <= -1. On the side b <= -1 the quotient of the least i64 by -1 does not fit (trap 72 too), so it
+# also needs b <= -2 or a >= -16777216 (the proof slice). An unproved goal is still written: the kernel refuses it.
+fn ob_div_zero(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, site: i64) -> i64 {
+  let pos = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, b, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), 1)
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, pos) == 1 {
+    return ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, pos, site, 24)
+  }
+  let neg = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), b, -1)
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, neg) == 0 {
+    if ob_ne_split(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b) == 1 {
+      let nf = r_globals[defs::G_OBNF]
+      let sg = r_globals[defs::G_OBTAG]
+      ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob_side(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b, 1), site, 24)
+      r_globals[defs::G_OBNF] = nf
+      ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob_side(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b, -1), site, 24)
+      ob_dz_min(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, site)
+      r_globals[defs::G_OBNF] = nf
+      r_globals[defs::G_OBTAG] = sg
+      return 0
+    }
+    return ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, pos, site, 24)
+  }
+  ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, neg, site, 24)
+  return ob_dz_min(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, site)
+}
+
+# ob_dz_min(a, b, site): with b <= -1 known, the quotient of the least i64 by -1 must not occur: b <= -2, else a >= -16777216
+fn ob_dz_min(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, site: i64) -> i64 {
+  let n2 = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -2), b, -1)
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, n2) == 1 {
+    return ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, n2, site, 25)
+  }
+  let lo = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 16777216), 1)
+  return ob_dz_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, lo, site, 25)
+}
+
+fn ob_div_facts(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, site: i64, op: i64) -> i64 {
+  let d = ob4::ob_const_of(r_ob, b)
+  let q = ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, defs::T_SLASH, a, b)
+  let r = ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, defs::T_PERCENT, a, b)
+  let rr = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r)
+  let qr = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, q)
+  let an = ob_prem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site, 10)
+  if 1 <= d && d <= 16777216 {
+    let dqr = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r)
+    ob1::ob_lin_addt(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, dqr, q, d)
+    ob4::ob_ssa_eq(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, dqr)
+    if an == 1 {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr)
+    } else {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, d - 1), 1))
+    }
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, d - 1, rr))
+    if an == 1 && op == defs::T_SLASH {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, qr)
+    }
+    return 0
+  }
+  let b1 = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, b, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), 1)
+  let bp = ob_prem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b1, site, 19)
+  var fit = 0
+  if an == 0 {
+    fit = ob2::ob_fits(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a)
+    if fit == 1 {
+      ob_bound_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site >> 1)
+    }
+  }
+  let p = ob3::ob_poly_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b, qr)
+  if 0 <= p {
+    ob4::ob_ssa_eq(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, p, rr, 1))
+  }
+  if an == 1 {
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr)
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, rr, -1))
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, qr, -1))
+    if bp == 1 {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, qr)
+    } else {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, qr, 1))
+    }
+  }
+  if bp == 1 {
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, b1, rr, -1))
+    if an == 0 {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, b1, rr, 1))
+    }
+  }
+  if fit == 1 {
+    ob4::ob_range24(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, q)
+    ob4::ob_range24(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r)
+  }
+  return 0
+}
+
+fn ob_bit_facts(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, site: i64, op: i64) -> i64 {
+  let r = ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, op, a, b)
+  let rr = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r)
+  if op == defs::T_AMP {
+    var pa = 0
+    var pb = 0
+    if 0 <= ob4::ob_const_of(r_ob, b) {
+      pb = 1
+    } else {
+      pa = ob_prem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site, 19)
+      if ob4::ob_const_of(r_ob, a) < 0 {
+        pb = ob_prem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, site, 19)
+      }
+    }
+    if pa + pb == 0 {
+      return 0
+    }
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr)
+    if pb == 1 {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, b, rr, -1))
+    }
+    if pa == 1 {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, rr, -1))
+    }
+    return 0
+  }
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a) == 0 || ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b) == 0 {
+    return 0
+  }
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site, 19)
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, site, 19)
+  let ka = ob4::ob_pow_of(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a)
+  let kb = ob4::ob_pow_of(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b)
+  var k = ka
+  if k < kb {
+    k = kb
+  }
+  if 0 <= ka && 0 <= kb {
+    ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, (1 << k) - 1, a), site, 19)
+    ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, (1 << k) - 1, b), site, 19)
+  }
+  if op == defs::T_PIPE {
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr, a, -1))
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr, b, -1))
+  }
+  ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr)
+  ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, 1), rr, -1))
+  if 0 <= ka && 0 <= kb {
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, (1 << k) - 1, rr))
+  }
+  return 0
+}
+
+fn ob_shl_facts(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, site: i64) -> i64 {
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a) == 0 || ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, b) == 0 {
+    return 0
+  }
+  let top = ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 16777216, a)
+  if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, top) == 0 || ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 24, b)) == 0 {
+    return 0
+  }
+  var lo = -1
+  var hi = 24
+  loop {
+    break if hi - lo <= 1
+    let m = (lo + hi) >> 1
+    if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, m, b)) == 1 {
+      hi = m
+    } else {
+      lo = m
+    }
+  }
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site, 19)
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, site, 19)
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, top, site, 19)
+  ob_prem_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hi, b), site, 19)
+  let rr = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, defs::T_SHL, a, b))
+  ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr, a, -1))
+  ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_lin_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1 << hi)), rr, -1))
+  if ob4::ob_const_of(r_ob, a) == 1 {
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, rr, b, -1), ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), -1))
+  }
+  return 0
+}
+
+fn ob_shr_facts(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, a: i64, b: i64, site: i64, op: i64) -> i64 {
+  let k = ob4::ob_const_of(r_ob, b)
+  let q = ob4::ob_opsym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, op, a, b)
+  let qr = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, q)
+  let an = ob_prem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site, 10)
+  let lit = 0 < k && k < 64
+  if an == 1 && ob4::ob_const_of(r_ob, a) < 0 {
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, qr, -1))
+  }
+  if an == 1 {
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, qr)
+  }
+  if lit && k <= 24 && (an == 1 || op == defs::T_SHRS) {
+    let fit = ob2::ob_fits(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a)
+    if fit == 1 {
+      ob_bound_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site >> 1)
+    }
+    let r = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 2, 0, hv::ob_nextver(r_globals)))
+    let d = 1 << k
+    let dqr = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r, qr, d)
+    ob4::ob_ssa_eq(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, dqr)
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r)
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, d - 1, r))
+    if fit == 1 {
+      let qb = 16777216 >> k
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, qb, qr))
+      if an == 0 {
+        ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, qr, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, qb), 1))
+      }
+    }
+    return 0
+  }
+  if lit && op == defs::T_SHR {
+    if an == 0 {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, qr)
+    }
+    if 40 <= k {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::ob_below(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, (1 << (64 - k)) - 1, qr))
+    }
+    return 0
+  }
+  if an == 0 && op == defs::T_SHRS {
+    if ob2::ob_fits(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a) == 1 {
+      ob_bound_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, site >> 1)
+      ob4::ob_range24(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, q)
+    }
+  }
+  return 0
+}
+
+fn ob_cond_math(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, c: i64) -> i64 {
+  let sv = r_globals[defs::G_OBMATH]
+  r_globals[defs::G_OBMATH] = 1
+  ob_cond(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, 0, 0, 1)
+  r_globals[defs::G_OBMATH] = sv
+  return 0
+}
+
+fn sz_row(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, op: i64, a: i64, b: i64, site: i64) -> i64 {
+  var r = -1
+  if op == defs::T_PLUS {
+    r = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, 1)
+  } else if op == defs::T_MINUS {
+    r = ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, b, -1)
+  } else if op == defs::T_STAR {
+    if r_ob[defs::OB_LIN + a * 32] != 0 && r_ob[defs::OB_LIN + b * 32] != 0 {
+      r = ob3::ob_poly_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, b)
+    } else {
+      r = ob4::ob_lin_mul(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, b)
+    }
+  } else {
+    return ob_binop(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, op, a, b, site)
+  }
+  if r < 0 || hv::ob_wide(r_ob, r) == 1 {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  return r
+}
+
+fn sz_ob(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, n: i64, a: i64, b: i64, emit: i64) -> i64 {
+  let t = ob6::sz_of(r_ast, n)
+  let tok = r_ast[(n << 3) + defs::A_TOK]
+  var op = r_toks[(tok << 2) + defs::TK_KIND]
+  if 0 < gen2::assign_op(op) {
+    op = gen2::assign_op(op)
+  }
+  let live = emit == 1 && r_globals[defs::G_OBMATH] == 0
+  if live {
+    ob4::sz_range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t, a)
+    ob4::sz_range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t, b)
+    ob4::sz_scope(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a, b)
+  }
+  let row = sz_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, op, a, b, ob6::ob_site(tok, emit))
+  if live {
+    if op == defs::T_PLUS || op == defs::T_MINUS || op == defs::T_STAR {
+      let lo = ob4::sz_low(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t, row)
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 30, tok, lo, t)
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 30, tok, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::sz_hi(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t), row, -1), t)
+    }
+    if op == defs::T_SLASH && size::sz_signed(t) == 1 {
+      if !(r_ob[defs::OB_LIN + b * 32] == 0 && r_ob[defs::OB_LIN + b * 32 + 1] != -1) {
+        ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 32, tok, b, t)
+      }
+    }
+    r_ast[(n << 3) + defs::A_E] = r_ast[(n << 3) + defs::A_E] | defs::SZ_MARK
+    ob4::sz_range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t, row)
+  }
+  return row
+}
+
+fn sz_ob_call(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, mode: i64, emit: i64) -> i64 {
+  let c = r_ast[(e << 3) + defs::A_E]
+  var row = -1
+  var x = r_ast[(e << 3) + defs::A_A]
+  loop {
+    break if x == 0
+    row = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, x, mode, emit)
+    x = r_ast[(x << 3) + defs::A_NEXT]
+  }
+  let live = emit == 1 && r_globals[defs::G_OBMATH] == 0
+  let t = c & 31
+  if defs::SZ_WRAP <= c {
+    let res = ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+    if live {
+      ob4::sz_range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t, res)
+    }
+    return res
+  }
+  let s = (c >> 10) & 31
+  if live {
+    ob4::sz_range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, s, row)
+    ob4::sz_scope(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, row, row)
+    let tok = r_ast[(e << 3) + defs::A_TOK]
+    if size::sz_fits(s, t) == 0 && (c & defs::SZ_LIT) == 0 {
+      sz_need(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s, t, tok, row)
+    }
+    r_ast[(e << 3) + defs::A_E] = c | defs::SZ_MARK
+    ob4::sz_range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t, row)
+  }
+  return row
+}
+
+fn sz_need(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, s: i64, t: i64, tok: i64, row: i64) -> i64 {
+  if r_ob[defs::OB_LIN + row * 32] == 0 {
+    if ob4::sz_const_out(t, r_ob[defs::OB_LIN + row * 32 + 1]) == 1 {
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 31, tok, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), t)
+    }
+    return 0
+  }
+  if size::sz_signed(s) == 1 {
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 31, tok, ob4::sz_low(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t, row), t)
+  }
+  if size::sz_bits(t) - size::sz_signed(t) < size::sz_bits(s) - size::sz_signed(s) {
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 31, tok, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob4::sz_hi(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, t), row, -1), t)
+  }
+  return 0
+}
+
+fn nar_ob(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, tok: i64, row: i64) -> i64 {
+  if row < 0 {
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 31, tok, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), defs::Y_U8)
+    return 0
+  }
+  ob4::sz_scope(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, row, row)
+  sz_need(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, defs::Y_I64, defs::Y_U8, tok, row)
+  ob4::sz_range(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, defs::Y_U8, row)
+  return 0
+}
+
+# ob_expr(e, mode, emit): the linear form of the integer expression e. emit = 1 writes the obligations of the
+# index accesses and calls inside e; with emit = 0 they are not written (used for facts walked a second time).
+fn ob_expr(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, mode: i64, emit: i64) -> i64 {
+  let row = ob_expr_at(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  if 0 < r_ob[defs::G_NNAR] && emit == 1 && r_globals[defs::G_OBMATH] == 0 {
+    let k = size::nar_find(r_ob, defs::NAR_VAL, e)
+    if 0 <= k {
+      r_ob[defs::OB_NAR + k] = r_ob[defs::OB_NAR + k] | defs::NAR_SEEN
+      nar_ob(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_TOK], row)
+    }
+  }
+  return row
+}
+
+fn ob_expr_at(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, mode: i64, emit: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  let t = r_ast[(e << 3) + defs::A_TOK]
+  if k == defs::E_INT {
+    let v = base::tkint(r_src, r_toks, t)
+    # the kernel takes a constant up to 2^24 itself
+    if v <= 16777216 {
+      if -16777216 <= v {
+        return ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v)
+      }
+    } else if emit == 1 && r_globals[defs::G_OBMATH] == 0 {
+      let big = ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_sum_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, big, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 16777216), -1))
+      return big
+    }
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if k == defs::E_VERB || 0 <= size::key_val(r_ast, e) {
+    return ob5::ob_key(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_nm, r_path, r_mod, e)
+  }
+  if k == defs::E_IDENT {
+    return ob5::ob_name(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, t, mode)
+  }
+  if k == defs::E_RFLD {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if k == defs::E_CCALL && 0 < r_ob[defs::OB_CSC + r_globals[defs::G_OBCF]] + r_ob[defs::OB_CMC + r_globals[defs::G_OBCF]] {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_CS_TABLE.off", "K_CS_TABLE.len")
+  }
+  if k == defs::E_ALIT {
+    var c = r_ast[(e << 3) + defs::A_A]
+    loop {
+      break if c == 0
+      ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, mode, emit)
+      c = r_ast[(c << 3) + defs::A_NEXT]
+    }
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if k == defs::E_REC {
+    var c = r_ast[(e << 3) + defs::A_A]
+    loop {
+      break if c == 0
+      ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(c << 3) + defs::A_A], mode, emit)
+      c = r_ast[(c << 3) + defs::A_NEXT]
+    }
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if k == defs::E_FLOAT {
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if k == defs::E_UN {
+    let op = r_toks[(t << 2) + defs::TK_KIND]
+    let a = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_A], mode, emit)
+    if 0 < ob6::sz_of(r_ast, e) {
+      return sz_ob(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), a, emit)
+    }
+    if op == defs::T_MINUS && base::is_fp(r_ast[(e << 3) + defs::A_E]) == 0 {
+      return ob_arith(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), a, -1, ob6::ob_site(t, emit))
+    }
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  if k == defs::E_BIN {
+    let op = r_toks[(t << 2) + defs::TK_KIND]
+    let a = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_A], mode, emit)
+    let b = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_B], mode, emit)
+    if base::is_fp(r_ast[(e << 3) + defs::A_E]) == 1 {
+      return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+    }
+    ob_div_chk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, div_ty(op, r_ast[(e << 3) + defs::A_E]), a, b, ob6::ob_site(t, emit))
+    if 0 < ob6::sz_of(r_ast, e) && ob6::sz_cmp_op(op) == 0 {
+      return sz_ob(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, a, b, emit)
+    }
+    return ob_binop(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, op, a, b, ob6::ob_site(t, emit))
+  }
+  if k == defs::E_TYPE {
+    return ob6::ob_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode)
+  }
+  if k == defs::E_PIDX {
+    return ob_pidx(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  }
+  if k == defs::E_PLOAD {
+    return ob_pload(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  }
+  if k == defs::E_PLACE {
+    return ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_A], mode, emit)
+  }
+  if k == defs::E_RARR {
+    return ra_ob_addr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  }
+  if k == defs::E_INDEX {
+    return ob_index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  }
+  if k == defs::E_CALL {
+    if r_ast[(e << 3) + defs::A_E] == defs::CV_F2I {
+      return ob_f2i(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+    }
+    if defs::SZ_CONV <= r_ast[(e << 3) + defs::A_E] {
+      return sz_ob_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+    }
+    return ob_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  }
+  if k == defs::E_CCALL {
+    return ob_ccall(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  }
+  base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_OB_E2.off", "K_OB_E2.len")
+  return 0
+}
+
+# ob_index(e, mode, emit): the value of R[i] (D-M12): the latest value stored at the same index, else (D-P47, with emit) the
+# value by the frame links of rf_read, else an opaque value. The bounds are written by ob_bounds.
+fn ob_index_row(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, mode: i64, emit: i64) -> i64 {
+  let rn = r_ast[(e << 3) + defs::A_A]
+  if r_ob[defs::G_OBDATA] == 1 && base::region_named(r_src, r_globals, r_toks, r_ast, r_regs, r_ob, r_ast[(rn << 3) + defs::A_TOK]) < 0 && 0 <= gen1::data_find(r_src, r_globals, r_toks, r_ob, r_mod, r_ast[(rn << 3) + defs::A_TOK]) {
+    ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_B], mode, emit)
+    return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  }
+  var idx = ob_bounds(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  let ri = gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(rn << 3) + defs::A_TOK])
+  # D-P54 (run 26): a requires of a callee, read at a call (G_OBMD = 1), has the callee's placeholders in its index: the
+  # index is substituted by the arguments first, so the cell is the caller's cell at its current version
+  if r_globals[G_OBMD] == 1 {
+    idx = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, idx)
+  }
+  let v = ob6::ob_cell_get(r_globals, r_ob, ri, idx)
+  if 0 <= v {
+    return v
+  }
+  # D-P54 (run 26): without emit, rf_read may still give a base cell (no store leads to the version: no obligation is written);
+  # an ensures at a return (G_OBRES = 1) reads its regions as the body does: the frame links are written there
+  if emit == 1 || r_globals[defs::G_OBRES] == 1 || ob5::rf_store_at(r_globals, r_ob, ri, r_ob[defs::OB_RV + ri]) < 0 {
+    let f = ob6::rf_read(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, ri, idx, r_ast[(rn << 3) + defs::A_TOK])
+    if 0 <= f {
+      return f
+    }
+  }
+  return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+}
+
+# ob_index: ob_index_row, then the range facts of a read in the body (rux-ranges.md), never in a contract or a callee requires
+fn ob_index(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, mode: i64, emit: i64) -> i64 {
+  let v = ob_index_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, mode, emit)
+  if emit == 1 && r_globals[defs::G_OBMATH] == 0 && r_globals[G_OBMD] == 0 && 0 <= v {
+    let ri = base::region_named(r_src, r_globals, r_toks, r_ast, r_regs, r_ob, r_ast[(r_ast[(e << 3) + defs::A_A] << 3) + defs::A_TOK])
+    rng::read_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ri, v)
+  }
+  return v
+}
+
+# ob_bounds(e, mode, emit): the index row of R[i]. With emit = 1 and no @bound on the access (D-M8), the
+# obligations 0 <= i and i < N, N the fixed length of R (D-P9).
+fn ob_bounds(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, mode: i64, emit: i64) -> i64 {
+  let rn = r_ast[(e << 3) + defs::A_A]
+  let rtok = r_ast[(rn << 3) + defs::A_TOK]
+  let it = r_ast[(e << 3) + defs::A_B]
+  let ri = gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, rtok)
+  if ri < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, rtok, "K_OB_E9.off", "K_OB_E9.len")
+  }
+  if emit == 1 && ri == r_globals[defs::G_ARN] - 1 && 48 < r_globals[defs::G_OBNF] {
+    ob6::ob_gen_again(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_text, r_ob, r_path, r_mod, r_globals[defs::G_OBCF])
+  }
+  let idx = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, it, mode, emit)
+  if emit == 1 {
+    if rng::ranged(r_ob, ri) == 1 {
+      rng::visit(r_ob, rtok, r_ast[(e << 3) + defs::A_C])
+    }
+    if r_ast[(e << 3) + defs::A_C] == 0 {
+      ob5::ob_len_ok(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod, ri, rtok)
+      let lo = ob5::ob_fixed(r_src, r_globals, r_toks, r_ast, r_regs, r_consts, r_ob, ri)
+      var lr = -1
+      if lo < 0 {
+        lr = ob5::ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri)
+      }
+      var nm = 0
+      if r_ast[(it << 3) + defs::A_KIND] == defs::E_IDENT {
+        nm = r_ast[(it << 3) + defs::A_TOK]
+      }
+      ob4::ob_setp(r_ob, rtok, lo)
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 1, r_ast[(it << 3) + defs::A_TOK], idx, nm)
+      var up = 0
+      if lo < 0 {
+        up = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lr, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), -1), idx, -1)
+      } else {
+        up = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lo - 1), idx, -1)
+      }
+      ob4::ob_setp(r_ob, rtok, lo)
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 1, r_ast[(it << 3) + defs::A_TOK], up, nm)
+    }
+  }
+  return idx
+}
+
+# ob_call(e, mode, emit): the arguments, then (emit = 1) the requires of a function of the program as obligations
+# at the call; the value of the call is opaque. A function of the program takes at most 4 parameters (the parser), so only
+# the first 4 values are kept; a builtin or an extern fn may take more (L2.4): every argument is still evaluated, with
+# the obligations of its index accesses and calls.
+fn ob_call(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, mode: i64, emit: i64) -> i64 {
+  let ct = r_ast[(e << 3) + defs::A_TOK]
+  var a0 = -1
+  var a1 = -1
+  var a2 = -1
+  var a3 = -1
+  var na = 0
+  var x = r_ast[(e << 3) + defs::A_A]
+  # H3 (D-P66): the arguments are kept in OB_ARGS; an inner call writes above this one's entries and takes them away
+  let ab = r_globals[G_OBASP]
+  # D-N26: an argument of a region parameter is not a value of the call (the copy reads that region itself)
+  let rpf = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, ct)
+  var rpos = 0
+  loop {
+    break if x == 0
+    if 0 < gen2::rp_n(r_ob, rpf) && 0 < gen3::rp_at(r_ast, r_ob, rpf, rpos) {
+      rpos = rpos + 1
+      x = r_ast[(x << 3) + defs::A_NEXT]
+      continue
+    }
+    rpos = rpos + 1
+    r_globals[G_OBASP] = ab + 3 * na
+    let v = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, x, mode, emit)
+    if !(ab + 3 * na + 3 <= OB_ARGS_MAX) {
+      base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ct, "K_OB_E7.off", "K_OB_E7.len")
+    }
+    r_ob[OB_ARGS + ab + 3 * na] = v
+    r_ob[OB_ARGS + ab + 3 * na + 1] = -1
+    r_ob[OB_ARGS + ab + 3 * na + 2] = x
+    if ob5::ob_ffi_ptr_call(r_src, r_globals, r_toks, r_ast, r_funs, x) == 1 {
+      r_ob[OB_ARGS + ab + 3 * na] = r_globals[G_OBFO]
+      r_ob[OB_ARGS + ab + 3 * na + 1] = r_globals[G_OBFL]
+    }
+    if na == 0 {
+      a0 = v
+    }
+    if na == 1 {
+      a1 = v
+    }
+    if na == 2 {
+      a2 = v
+    }
+    if na == 3 {
+      a3 = v
+    }
+    na = na + 1
+    x = r_ast[(x << 3) + defs::A_NEXT]
+  }
+  r_globals[G_OBASP] = ab
+  if emit == 1 {
+    ob_call_ranges(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab, na)
+  }
+  if ob5::ob_ffi_ptr_call(r_src, r_globals, r_toks, r_ast, r_funs, e) == 1 {
+    r_globals[G_OBFO] = a1
+    r_globals[G_OBFL] = a2
+  }
+  # D-M28: a call of a spec fn is an atom of the spec (its value, no effect on the cells)
+  let sf = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, ct)
+  if 0 <= sf {
+    if r_ob[defs::OB_SPEC + sf] == 1 {
+      if !(na == 1) {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ct, "K_SPEC_SHAPE.off", "K_SPEC_SHAPE.len")
+      }
+      # D-P52: a region spec (the record's field 7) is an atom of the region sum at its version (rapp_atom)
+      if r_ob[defs::OB_SPREC + 8 * ob5::spec_idx(r_ob, sf) + 7] != 0 {
+        return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob6::rapp_atom(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_nm, r_path, r_mod, sf, a0, ct))
+      }
+      # O1: in a contract of a callee (G_OBMD = 1) the placeholders of the argument are replaced first, as in ob_index
+      if r_globals[G_OBMD] == 1 && ob2::ob_has_ph(r_ob, a0) == 1 {
+        a0 = ob4::ob_subst_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, a0)
+        if a0 < 0 || hv::ob_wide(r_ob, a0) == 1 {
+          return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+        }
+      }
+      let aj = ob2::spec_atom_idx(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ob5::spec_idx(r_ob, sf), a0, ct)
+      # D-M34 (fix): an argument with the callee's placeholders (a call site of a requires) has no atom: opaque (no fact)
+      if aj < 0 {
+        return ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+      }
+      return ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_SPA + 4 * aj + 2])
+    }
+  }
+  let gk = ob5::gh_kind(r_src, r_globals, r_toks, r_funs, ct)
+  if 0 < gk {
+    return ob5::gh_value(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, gk, a0, a1, ct)
+  }
+  # D-P63: len, new, grow, free and drop of a region
+  if sf < 0 && ob5::ob_len_builtin(r_src, r_toks, ct) == 1 {
+    let ri = ob5::ob_reg_arg(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A])
+    if 0 <= ri {
+      ob5::ob_len_ok(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod, ri, ct)
+      if emit == 1 && r_globals[defs::G_OBMATH] == 0 && 0 <= a1 {
+        ob_len_lim(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri, a1, ct)
+      }
+      return ob5::ob_len_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, ri, a1)
+    }
+  }
+  # D-P54 (run 26): the requires of the callee are checked in the state before the call (its region reads are the
+  # cells of this state), so they come before the forgetting of the cells below
+  if emit == 1 {
+    let f = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, ct)
+    if 0 <= f {
+      r_ob[defs::OB_TMP + 200] = a0
+      r_ob[defs::OB_TMP + 201] = a1
+      r_ob[defs::OB_TMP + 202] = a2
+      r_ob[defs::OB_TMP + 203] = a3
+      if ob4::av_sig(r_ast, r_funs, f) == 1 {
+        ob4::av_touch(r_globals, r_ob)
+      }
+      ob_gen_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, ct)
+      ob_call_reqs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, ct)
+      dp_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, ct)
+      if r_globals[defs::G_OBMATH] == 0 {
+        cs_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, f, ab)
+      }
+    }
+  }
+  # a worker or coroutine started by name runs with its arguments: they prove its requires here, as at a call
+  if emit == 1 {
+    let at = launch_pos(r_src, r_toks, ct)
+    if 0 <= at && base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, ct) < 0 {
+      launch_reqs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, at, ab)
+    }
+  }
+  # the callee may write any region (no effect summary): every cell is forgotten (D-M12)
+  ob4::ob_cell_clear(r_globals, r_ob)
+  if ob5::ob_call_resizes(r_src, r_globals, r_toks, r_funs, r_ob, ct) == 1 {
+    ob5::ob_lv_reset(r_globals, r_ob)
+  }
+  if emit == 1 {
+    let f = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, ct)
+    if 0 <= f {
+      ob_call_fin(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, ct)
+    }
+  }
+  let res = ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+  if emit == 1 && r_globals[defs::G_OBMATH] == 0 {
+    let g = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, ct)
+    if 0 <= g {
+      r_ob[defs::OB_TMP + 200] = a0
+      r_ob[defs::OB_TMP + 201] = a1
+      r_ob[defs::OB_TMP + 202] = a2
+      r_ob[defs::OB_TMP + 203] = a3
+      ob_call_ens(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, g, res)
+      ob6::sz_result(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r_funs[(g << 4) + defs::FN_RET], res)
+    }
+    if g < 0 {
+      ob_scan_facts(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab, na, res)
+    }
+  }
+  return res
+}
+
+# ob_call_ranges(ct, ab, na): H3 (D-P66): the ranges of a call, from its arguments in OB_ARGS (entry j at ab + 3 j):
+# the ro / mut / nul buffers of an extern fn, and the (region, offset, length) of the syscall builtins (the run-time checks
+# of rt/sys.S and x64.rux: offset >= 0, length >= 0, offset + length <= len(R)). Written after every argument, since a later
+# argument can change a length.
+fn ob_call_ranges(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, ct: i64, ab: i64, na: i64) -> i64 {
+  let f = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, ct)
+  if 0 <= f {
+    if !(r_funs[(f << 4) + defs::FN_FLAGS] == 4) {
+      return 0
+    }
+    var j = 0
+    loop {
+      break if !(j < na)
+      let x = r_ob[OB_ARGS + ab + 3 * j + 2]
+      if ob5::ob_ffi_ptr_call(r_src, r_globals, r_toks, r_ast, r_funs, x) == 1 {
+        ob_ffi_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, x, r_ob[OB_ARGS + ab + 3 * j], r_ob[OB_ARGS + ab + 3 * j + 1])
+      }
+      j = j + 1
+    }
+    return 0
+  }
+  if ob_v12_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab, na) == 1 {
+    return 0
+  }
+  if r_funs[(r_globals[defs::G_OBCF] << 4) + defs::FN_WORK] == 2 {
+    ob_col_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab, na)
+  }
+  if base::tkeq(r_src, r_toks, ct, "K_OB_SRD.off", "K_OB_SRD.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_OB_SWR.off", "K_OB_SWR.len") == 1
+     || base::tkeq(r_src, r_toks, ct, "K_SR_READ.off", "K_SR_READ.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_SR_WRITE.off", "K_SR_WRITE.len") == 1 {
+    ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 3, na - 1, 0)
+    return 0
+  }
+  if base::tkeq(r_src, r_toks, ct, "K_OB_SAV.off", "K_OB_SAV.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_S271.off", "K_S271.len") == 1
+     || base::tkeq(r_src, r_toks, ct, "K_SR_OPEN.off", "K_SR_OPEN.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_SR_ARGV.off", "K_SR_ARGV.len") == 1 {
+    ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 3, na - 1, 0)
+    return 0
+  }
+  # bind, getsockname, connect
+  let nw = gen3::net_which(r_src, r_toks, ct)
+  if nw == 3 || nw == 6 || nw == 7 {
+    ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 3, na - 1, 0)
+    return 0
+  }
+  # sendto, recvfrom: the payload, and with 7 arguments the address
+  if nw == 8 || nw == 9 {
+    ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 3, na - 1, 0)
+    if na == 7 {
+      ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 12, na - 4, 0)
+    }
+    return 0
+  }
+  # stat: the path, and the 8 words of the result
+  if base::tkeq(r_src, r_toks, ct, "K_S272.off", "K_S272.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_SR_STAT.off", "K_SR_STAT.len") == 1 {
+    ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 3, na - 1, 0)
+    ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 15, na - 5, 8)
+    return 0
+  }
+  if base::tkeq(r_src, r_toks, ct, "K_S273.off", "K_S273.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_SR_FSTAT.off", "K_SR_FSTAT.len") == 1 {
+    ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 3, na - 1, 8)
+    return 0
+  }
+  # accept with a buffer: 28 bytes of address
+  if nw == 5 {
+    if na == 4 {
+      ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 3, na - 1, 28)
+    }
+    return 0
+  }
+  # epoll_wait: 2 words per event
+  if nw == 12 {
+    ob_sys_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, ab + 3, na - 1, -2)
+  }
+  return 0
+}
+
+# ob_col_range(ct, ab, na): H3 (D-P68): col / col4 / col1(R [, n]) and store_col(R [, n], v) inside a kernel fn. All the
+# columns of the function run with the length of the first one (cg::col_bchk): 0 <= n <= len(R) for every column region,
+# with n the FIRST length (the own length of a later column is not used). When the first column has no length it is
+# len(its region), and every later region needs exactly that length.
+fn ob_col_range(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, ct: i64, ab: i64, na: i64) -> i64 {
+  var lenat = 2
+  if base::tkeq(r_src, r_toks, ct, "K_S371.off", "K_S371.len") == 1 {
+    lenat = 3
+  } else {
+    if !(base::tkeq(r_src, r_toks, ct, "K_S370.off", "K_S370.len") == 1 || base::tkeq(r_src, r_toks, ct, "K_S561.off", "K_S561.len") == 1
+         || base::tkeq(r_src, r_toks, ct, "K_S562.off", "K_S562.len") == 1) {
+      return 0
+    }
+  }
+  if na < 1 {
+    return 0
+  }
+  let x = r_ob[OB_ARGS + ab + 2]
+  if !(r_ast[(x << 3) + defs::A_KIND] == defs::E_IDENT) {
+    return 0
+  }
+  let rtok = r_ast[(x << 3) + defs::A_TOK]
+  let ri = gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, rtok)
+  if ri < 0 {
+    return 0
+  }
+  ob5::ob_len_ok(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod, ri, rtok)
+  let mode = r_globals[defs::G_OBCOLM]
+  if mode == 0 {
+    if na == lenat {
+      r_globals[defs::G_OBCOLM] = 1
+      r_globals[G_OBCOLN] = r_ob[OB_ARGS + ab + 3]
+      ob_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, rtok, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), r_globals[G_OBCOLN])
+    } else {
+      r_globals[defs::G_OBCOLM] = 2
+      r_globals[G_OBCOLN] = ri
+    }
+    return 0
+  }
+  if mode == 1 {
+    ob_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, rtok, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), r_globals[G_OBCOLN])
+    return 0
+  }
+  let first = ob5::ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_globals[G_OBCOLN])
+  ob_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, rtok, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), first)
+  let lo = ob5::ob_fixed(r_src, r_globals, r_toks, r_ast, r_regs, r_consts, r_ob, ri)
+  var len = 0
+  if lo < 0 {
+    len = ob5::ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri)
+  } else {
+    len = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lo)
+  }
+  let diff = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, first, len, -1)
+  ob4::ob_setp(r_ob, rtok, lo)
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 17, ct, diff, ct)
+  return 0
+}
+
+# ob_sys_range(ct, rb, left, kn): the range of the region argument whose OB_ARGS entry is at rb (left arguments from it
+# on): the offset is the next argument; the length is the constant kn when kn > 0, else the argument after the offset
+# (times 2 when kn = -2). A call with too few arguments has been refused already.
+fn ob_sys_range(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, ct: i64, rb: i64, left: i64, kn: i64) -> i64 {
+  var need = 3
+  if 0 < kn {
+    need = 2
+  }
+  if left < need {
+    return 0
+  }
+  let x = r_ob[OB_ARGS + rb + 2]
+  if !(r_ast[(x << 3) + defs::A_KIND] == defs::E_IDENT) {
+    return 0
+  }
+  var n = 0
+  if 0 < kn {
+    n = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kn)
+  } else {
+    n = r_ob[OB_ARGS + rb + 6]
+    if kn == -2 {
+      n = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, n, 1)
+    }
+  }
+  ob_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ct, r_ast[(x << 3) + defs::A_TOK], r_ob[OB_ARGS + rb + 3], n)
+  return 0
+}
+
+# ob_ffi_range(x, off, n): the range of ro / mut / nul (x). nul needs at least one byte (its NUL). ro and mut with the
+# literal offset -1 and length 0 pass C NULL: no access (x64 cg::ffi_bptr).
+fn ob_ffi_range(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, x: i64, off: i64, n: i64) -> i64 {
+  let t = r_ast[(x << 3) + defs::A_TOK]
+  let r = r_ast[(x << 3) + defs::A_A]
+  if r == 0 || !(r_ast[(r << 3) + defs::A_KIND] == defs::E_IDENT) {
+    return 0
+  }
+  if !(gen2::ffi_kind(r_src, r_toks, t) == 3) && ob5::ob_is_const(r_ob, off, -1) == 1 && ob5::ob_is_const(r_ob, n, 0) == 1 {
+    return 0
+  }
+  ob_range(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, t, r_ast[(r << 3) + defs::A_TOK], off, n)
+  return 0
+}
+
+# ob_range(at, rtok, off, n): the obligations (kind 16) off >= 0, n >= 0 (n >= 1 for nul) and len(R) - off - n >= 0 of a
+# range given to the call at. A constant range inside a region of fixed length is decided here, without obligations (D-P66).
+fn ob_range(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, at: i64, rtok: i64, off: i64, n: i64) -> i64 {
+  var nmin = 0
+  if gen2::ffi_kind(r_src, r_toks, at) == 3 {
+    nmin = 1
+  }
+  let ri = gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, rtok)
+  if ri < 0 {
+    return 0
+  }
+  ob5::ob_len_ok(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_path, r_mod, ri, rtok)
+  let lo = ob5::ob_fixed(r_src, r_globals, r_toks, r_ast, r_regs, r_consts, r_ob, ri)
+  if 0 <= lo && r_ob[defs::OB_LIN + off * 32] == 0 && r_ob[defs::OB_LIN + n * 32] == 0 {
+    let a = r_ob[defs::OB_LIN + off * 32 + 1]
+    let b = r_ob[defs::OB_LIN + n * 32 + 1]
+    if 0 <= a && a <= lo && nmin <= b && b <= lo - a {
+      return 0
+    }
+  }
+  var len = 0
+  if lo < 0 {
+    len = ob5::ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ri)
+  } else {
+    len = ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, lo)
+  }
+  ob4::ob_setp(r_ob, rtok, lo)
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 16, at, off, at)
+  ob4::ob_setp(r_ob, rtok, lo)
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 16, at, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, n, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nmin), -1), at)
+  let end = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, len, off, -1), n, -1)
+  ob4::ob_setp(r_ob, rtok, lo)
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 16, at, end, at)
+  return 0
+}
+
+# ob_call_fin(f, ct): at a call of f (D-P11), the argument of each Fin parameter (N) has to satisfy a >= 0 and
+# N - 1 - a >= 0: two obligations of kind 9, the second one in p3 = 1 (the note names the side). The arguments are in
+# OB_TMP+200.. (ob_call; a missing one is opaque). The parser allows no fifth parameter (E5 is a guard).
+fn ob_call_fin(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, f: i64, ct: i64) -> i64 {
+  var p = r_funs[(f << 4) + defs::FN_PARAMS]
+  var j = 0
+  loop {
+    break if p == 0
+    let fb = r_ast[(p << 3) + defs::A_B]
+    if 0 < fb {
+      if 4 <= j {
+        base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ct, "K_OB_E5.off", "K_OB_E5.len")
+      }
+      var a = r_ob[defs::OB_TMP + 200 + j]
+      if a < 0 {
+        a = ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
+      }
+      let g0 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, a, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0), 1)
+      ob4::ob_setp(r_ob, fb, 0)
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 9, ct, g0, ct)
+      let g1 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, fb - 1), a, -1)
+      ob4::ob_setp(r_ob, fb, 1)
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 9, ct, g1, ct)
+    }
+    j = j + 1
+    p = r_ast[(p << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+# ob_forall_req(fe, ct): a requires `forall v in 0..HI: a op b` at a call (D-M15). A fresh symbol v; the body
+# obligation (kind 6) with the facts 0 <= v and HI - 1 - v >= 0 added; then the forall (kind 7), rule R4 VAR HI BODY,
+# with the facts of the call. The body is one comparison (op in < <= > >=) in the callee's placeholders.
+fn ob_forall_req(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, fe: i64, ct: i64) -> i64 {
+  let vt = r_ast[(fe << 3) + defs::A_C]
+  let body = r_ast[(fe << 3) + defs::A_A]
+  let hi = r_ast[(fe << 3) + defs::A_B]
+  ob5::ob_no_index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, hi)
+  ob5::ob_no_index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, body)
+  if !(r_ast[(body << 3) + defs::A_KIND] == defs::E_BIN) {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, vt, "K_FA_E3.off", "K_FA_E3.len")
+  }
+  let sm = r_globals[defs::G_OBMATH]
+  r_globals[defs::G_OBMATH] = 1
+  let hrow = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, hi, 1, 0))
+  let op = r_toks[(r_ast[(body << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+  if !(op == defs::T_LT) {
+    if !(op == defs::T_LE) {
+      if !(op == defs::T_GT) {
+        if !(op == defs::T_GE) {
+          base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, vt, "K_FA_E3.off", "K_FA_E3.len")
+        }
+      }
+    }
+  }
+  let vsym = ob2::ob_sym(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, 1, vt, hv::ob_nextver(r_globals))
+  let vrow = ob2::ob_lin_var(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, vsym)
+  let sbt = r_globals[defs::G_OBBT]
+  let sbr = r_globals[defs::G_OBBR]
+  r_globals[defs::G_OBBT] = vt + 1
+  r_globals[defs::G_OBBR] = vrow
+  let l0 = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(body << 3) + defs::A_A], 1, 0)
+  let r0 = ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(body << 3) + defs::A_B], 1, 0)
+  r_globals[defs::G_OBBT] = sbt
+  r_globals[defs::G_OBBR] = sbr
+  var g0 = 0
+  if (op == defs::T_LE) || (op == defs::T_LT) {
+    g0 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r0, l0, -1)
+  } else {
+    g0 = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, l0, r0, -1)
+  }
+  if (op == defs::T_LT) || (op == defs::T_GT) {
+    r_ob[defs::OB_LIN + g0 * 32 + 1] = r_ob[defs::OB_LIN + g0 * 32 + 1] - 1
+  }
+  let goal = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, g0)
+  let mark = r_globals[defs::G_OBNF]
+  r_globals[defs::G_OBTAG] = 3
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, vrow)
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hrow, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, -1), 1), vrow, -1))
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 6, ct, goal, 0)
+  let bodyno = r_globals[defs::G_OBN]
+  r_globals[defs::G_OBNF] = mark
+  r_ob[defs::OB_TMP + 230] = vsym
+  r_ob[defs::OB_TMP + 231] = hrow
+  r_ob[defs::OB_TMP + 232] = bodyno
+  r_globals[defs::G_OBR4] = 1
+  ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 7, ct, goal, 0)
+  r_globals[defs::G_OBR4] = 0
+  r_globals[defs::G_OBMATH] = sm
+  return 0
+}
+
+# ob_call_reqs(f, ct): for each clause of requires of f, one obligation per atom, with the arguments substituted.
+fn ob_call_reqs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, f: i64, ct: i64) -> i64 {
+  var c = r_ob[defs::OB_REQ + f]
+  let save = r_globals[defs::G_OBRQ]
+  r_globals[defs::G_OBRQ] = f
+  r_globals[G_OBMD] = 1
+  # D-M26 self-check: every fact of every requires of f gets its call-site obligation (want = facts, got = emitted)
+  var want = 0
+  var got = 0
+  loop {
+    break if c == 0
+    let fe = r_ast[(c << 3) + defs::A_A]
+    if r_ast[(fe << 3) + defs::A_KIND] == defs::E_FORALL {
+      ob_forall_req(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, fe, ct)
+    }
+    let mark0 = r_globals[defs::G_OBNF]
+    ob_opf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, fe)
+    let mark = r_globals[defs::G_OBNF]
+    var unm = 0
+    if !(r_ast[(fe << 3) + defs::A_KIND] == defs::E_FORALL) {
+      r_globals[defs::G_OBTAG] = 1
+      r_globals[G_OBUNM] = 0
+      ob_cond_math(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, fe)
+      unm = r_globals[G_OBUNM]
+    }
+    let nf1 = r_globals[defs::G_OBNF]
+    # D-P56 (run 27): the cell facts of the clause (tag 5: the R15 facts of a region app and the R14 links of its reads, both
+    # in the caller's terms: a call substitutes the index first, D-P54) stay in the window as hyps of the goals. Only the goal
+    # facts (the other tags) get a call-site obligation; the cell facts are backed by their own R14 and R15 obligations.
+    # The goal facts are copied past the window (nf1 + j) before the window is compacted.
+    var ng = 0
+    var nk = mark
+    var q = mark
+    loop {
+      break if !(q < nf1)
+      if r_ob[defs::OB_FTAG + q] == 5 {
+        r_ob[defs::OB_FACT + nk] = r_ob[defs::OB_FACT + q]
+        r_ob[defs::OB_FTAG + nk] = 5
+        nk = nk + 1
+      } else {
+        r_ob[defs::OB_FACT + nf1 + ng] = r_ob[defs::OB_FACT + q]
+        ng = ng + 1
+      }
+      q = q + 1
+    }
+    r_globals[defs::G_OBNF] = nk
+    want = want + ng
+    let held = ob5::ob_hold(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nf1, nf1 + ng)
+    var i = 0
+    loop {
+      break if !(i < ng)
+      let g = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::OB_HD + held + i])
+      ob4::ob_setp(r_ob, r_ast[(c << 3) + defs::A_B], r_ast[(c << 3) + defs::A_C])
+      ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 2, ct, g, ct)
+      got = got + 1
+      i = i + 1
+    }
+    r_ob[defs::G_HDN] = held
+    if 0 < unm {
+      ob_req_rest(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, fe, 0, ct, c)
+    }
+    r_globals[defs::G_OBNF] = mark0
+    c = r_ast[(c << 3) + defs::A_NEXT]
+  }
+  if !(got == want) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ct, "K_OB_E15.off", "K_OB_E15.len")
+  }
+  r_globals[defs::G_OBRQ] = save
+  r_globals[G_OBMD] = 0
+  return 0
+}
+
+fn ob_call_ens(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, f: i64, res: i64) -> i64 {
+  var c = r_ob[defs::OB_ENS + f]
+  if c == 0 || (r_funs[(f << 4) + defs::FN_BODY] == 0 && r_funs[(f << 4) + defs::FN_FLAGS] != 6) {
+    return 0
+  }
+  let sq = r_globals[defs::G_OBRQ]
+  let sd = r_globals[G_OBMD]
+  let ss = r_globals[defs::G_OBRES]
+  let sr = r_globals[defs::G_OBRR]
+  let sg = r_globals[defs::G_OBTAG]
+  let nf0 = r_globals[defs::G_OBNF]
+  r_globals[defs::G_OBRQ] = f
+  r_globals[G_OBMD] = 1
+  r_globals[defs::G_OBRES] = 1
+  r_globals[defs::G_OBRR] = res
+  loop {
+    break if c == 0
+    let ce = r_ast[(c << 3) + defs::A_A]
+    if ob5::ob_ens_names(r_src, r_globals, r_toks, r_ast, r_funs, r_ob, ce, f) == 1 {
+      ob_opf(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ce)
+      let mark = r_globals[defs::G_OBNF]
+      r_globals[defs::G_OBTAG] = 6
+      ob_cond_math(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ce)
+      let nf = r_globals[defs::G_OBNF]
+      var n = mark
+      var q = mark
+      loop {
+        break if !(q < nf)
+        let row = ob4::ob_subst_try(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::OB_FACT + q])
+        if hv::ob_wide(r_ob, row) == 0 {
+          r_ob[defs::OB_FACT + n] = row
+          r_ob[defs::OB_FTAG + n] = r_ob[defs::OB_FTAG + q]
+          n = n + 1
+        }
+        q = q + 1
+      }
+      r_globals[defs::G_OBNF] = n
+      ob_ens_ne(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ce, 0, r_ast[(c << 3) + defs::A_TOK])
+    }
+    c = r_ast[(c << 3) + defs::A_NEXT]
+  }
+  dj_call(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, f, res, nf0)
+  r_globals[defs::G_OBRQ] = sq
+  r_globals[G_OBMD] = sd
+  r_globals[defs::G_OBRES] = ss
+  r_globals[defs::G_OBRR] = sr
+  r_globals[defs::G_OBTAG] = sg
+  return 0
+}
+
+fn ob_opf(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64) -> i64 {
+  if ob5::ob_simple(r_ast, e) == 0 {
+    return 0
+  }
+  if ob5::ob_has_op(r_toks, r_ast, e) == 0 {
+    return 0
+  }
+  let sm = r_globals[defs::G_OBMATH]
+  let so = r_globals[G_OBOPF]
+  let sg = r_globals[defs::G_OBTAG]
+  r_globals[defs::G_OBMATH] = 1
+  r_globals[G_OBOPF] = 1
+  ob_cond(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e, 0, 1, 0)
+  r_globals[defs::G_OBMATH] = sm
+  r_globals[G_OBOPF] = so
+  r_globals[defs::G_OBTAG] = sg
+  return 0
+}
+
+fn ob_req_goal(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, row: i64, ct: i64, c: i64) -> i64 {
+  ob4::ob_setp(r_ob, r_ast[(c << 3) + defs::A_B], r_ast[(c << 3) + defs::A_C])
+  let kind = r_globals[G_RESTK]
+  if kind == 0 {
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 2, ct, row, ct)
+  } else if kind == 8 {
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 8, ct, row, 0)
+  } else {
+    ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, kind, ct, row, ct)
+  }
+  return 0
+}
+
+fn ob_req_rest(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, neg: i64, ct: i64, c: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  let op = r_toks[(r_ast[(e << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+  let a = r_ast[(e << 3) + defs::A_A]
+  let b = r_ast[(e << 3) + defs::A_B]
+  if k == defs::E_UN && op == defs::T_BANG {
+    return ob_req_rest(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, 1 - neg, ct, c)
+  }
+  if k != defs::E_BIN || r_ast[(e << 3) + defs::A_E] == defs::Y_F64 {
+    ob_rest_fail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ct, c)
+  }
+  if (op == defs::T_ANDAND && neg == 0) || (op == defs::T_OROR && neg == 1) {
+    ob_req_rest(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, neg, ct, c)
+    ob_req_rest(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, neg, ct, c)
+    return 0
+  }
+  if (op == defs::T_NE && neg == 0) || (op == defs::T_EQ && neg == 1) {
+    let sm = r_globals[defs::G_OBMATH]
+    r_globals[defs::G_OBMATH] = 1
+    let l = ob_rest_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a)
+    let r = ob_rest_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b)
+    r_globals[defs::G_OBMATH] = sm
+    let up = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, l, r, -1), ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), -1)
+    let dn = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r, l, -1), ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), -1)
+    if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, up) == 0 && ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, dn) == 1 {
+      return ob_req_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, dn, ct, c)
+    }
+    if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, up) == 0 {
+      let x = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, l, r, -1)
+      if ob_ne_split(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, x) == 1 {
+        let nf = r_globals[defs::G_OBNF]
+        let sg = r_globals[defs::G_OBTAG]
+        ob_req_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob_side(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, x, 1), ct, c)
+        r_globals[defs::G_OBNF] = nf
+        ob_req_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, ob_side(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, x, -1), ct, c)
+        r_globals[defs::G_OBNF] = nf
+        r_globals[defs::G_OBTAG] = sg
+        return 0
+      }
+    }
+    return ob_req_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, up, ct, c)
+  }
+  if op == defs::T_OROR && neg == 0 {
+    if ob_req_or(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, ct, c, 0) == 1 {
+      return 0
+    }
+    if ob_req_or(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, b, ct, c, 0) == 1 {
+      return 0
+    }
+    return ob_req_split(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, a, b, ct, c)
+  }
+  if op == defs::T_LT || op == defs::T_LE || op == defs::T_GT || op == defs::T_GE || op == defs::T_EQ || op == defs::T_NE {
+    return 0
+  }
+  return ob_rest_fail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, ct, c)
+}
+
+fn ob_req_rows(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64) -> i64 {
+  let mark = r_globals[defs::G_OBNF]
+  let u0 = r_globals[G_OBUNM]
+  r_globals[G_OBUNM] = 0
+  r_globals[defs::G_OBTAG] = 3
+  ob_cond_math(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e)
+  let bad = r_globals[G_OBUNM]
+  r_globals[G_OBUNM] = u0
+  let n = r_globals[defs::G_OBNF] - mark
+  var i = 0
+  var cell = 0
+  loop {
+    break if !(i < n)
+    if r_ob[defs::OB_FTAG + mark + i] == 5 {
+      cell = 1
+    }
+    i = i + 1
+  }
+  r_globals[defs::G_OBNF] = mark
+  if 0 < bad || cell == 1 || n < 1 || 8 < n {
+    return -1
+  }
+  i = 0
+  loop {
+    break if !(i < n)
+    if r_globals[G_RESTK] == 0 {
+      r_ob[defs::OB_FACT + mark + i] = ob4::ob_subst(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::OB_FACT + mark + i])
+    }
+    i = i + 1
+  }
+  return n
+}
+
+fn ob_req_or(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, e: i64, ct: i64, c: i64, dep: i64) -> i64 {
+  let op = r_toks[(r_ast[(e << 3) + defs::A_TOK] << 2) + defs::TK_KIND]
+  if r_ast[(e << 3) + defs::A_KIND] == defs::E_BIN && op == defs::T_OROR && dep < 8 {
+    if ob_req_or(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_A], ct, c, dep + 1) == 1 {
+      return 1
+    }
+    return ob_req_or(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(e << 3) + defs::A_B], ct, c, dep + 1)
+  }
+  let mark = r_globals[defs::G_OBNF]
+  let n = ob_req_rows(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, e)
+  if n < 0 {
+    return 0
+  }
+  var i = 0
+  loop {
+    break if !(i < n)
+    r_ob[defs::OB_TMP + 240 + i] = r_ob[defs::OB_FACT + mark + i]
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < n)
+    if ob2::ob_nn3(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::OB_TMP + 240 + i]) == 0 {
+      return 0
+    }
+    i = i + 1
+  }
+  i = 0
+  loop {
+    break if !(i < n)
+    ob_req_goal(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ob[defs::OB_TMP + 240 + i], ct, c)
+    i = i + 1
+  }
+  return 1
+}

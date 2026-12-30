@@ -1,0 +1,129 @@
+# rux/rx/refine.rux: refined types `type NAME = T where E` (doc/design/learn-from-blood.md, A).
+# No new proof rule: a refined type is rewritten into forms that the generator proves already.
+#   parameter `x: NAME`    the clause E with self := x is a `requires`
+#   result `-> NAME`       the clause E with self := result is an `ensures`
+#   `let x: NAME = e`      a loop that never runs follows the let, with the invariant E with self := x
+# E holds `self`, integer literals, constants declared above and the operators; no calls (ghost functions included).
+#   `NAME::check(x)`        is E with self := x, a bool, for data from outside (rx/base.rux, td_check_call)
+
+use rx.defs
+use rx.base
+use rx.parse1
+use rx.size
+
+data d0 {
+K_WHERE = "where"
+K_SELF = "self"
+K_RESULT = "result"
+K_TD_EQ = "a refined type is written `type NAME = T where E`"
+K_TD_WHERE = "expected `where` and the condition of the refined type"
+K_TD_DUP = "this refined type is declared twice"
+K_TD_FULL = "too many refined types (128)"
+K_TD_NAME = "the condition of a refined type may name only `self` and constants declared above"
+K_TD_FORM = "the condition of a refined type has literals, `self`, constants and operators only (no calls, no indexes)"
+}
+
+# td_check(e): refuses a condition that could capture a name of the place it is copied to
+fn td_check(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  let t = r_ast[(e << 3) + defs::A_TOK]
+  if k == defs::E_INT {
+    return 0
+  }
+  if k == defs::E_IDENT {
+    if base::tkeq(r_src, r_toks, t, "K_SELF.off", "K_SELF.len") == 1 || size::find_const(r_src, r_globals, r_toks, r_consts, t) >= 0 {
+      return 0
+    }
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_TD_NAME.off", "K_TD_NAME.len")
+  }
+  if k == defs::E_UN {
+    return td_check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_consts, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A])
+  }
+  if k == defs::E_BIN {
+    td_check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_consts, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_A])
+    return td_check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_consts, r_text, r_ob, r_path, r_mod, r_ast[(e << 3) + defs::A_B])
+  }
+  base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, t, "K_TD_FORM.off", "K_TD_FORM.len")
+  return 0
+}
+
+# td_item(): the item `type NAME = T where E`; the current token is `type`
+fn td_item(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  base::adv(r_globals, r_toks)
+  let nt = parse1::name_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  if base::td_find(r_src, r_toks, r_ob, r_mod, nt) >= 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nt, "K_TD_DUP.off", "K_TD_DUP.len")
+  }
+  base::expect(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_ASSIGN, "K_TD_EQ.off", "K_TD_EQ.len")
+  let ty = base::parse_type(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  if base::kw(r_src, r_globals, r_toks, "K_WHERE.off", "K_WHERE.len") == 0 {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_globals[defs::G_P], "K_TD_WHERE.off", "K_TD_WHERE.len")
+  }
+  base::adv(r_globals, r_toks)
+  let ctr = parse1::parse_contract(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  td_check(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_consts, r_text, r_ob, r_path, r_mod, r_ast[(ctr << 3) + defs::A_A])
+  let n = r_ob[defs::OB_TDN]
+  if !(n < defs::TD_MAX) {
+    base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nt, "K_TD_FULL.off", "K_TD_FULL.len")
+  }
+  let at = defs::OB_TD + 4 * n
+  r_ob[at] = nt
+  r_ob[at + 1] = ty
+  r_ob[at + 2] = ctr
+  r_ob[at + 3] = r_mod[defs::M_CUR]
+  r_ob[defs::OB_TDN] = n + 1
+  return base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::D_DECL, nt)
+}
+
+# td_clause(i, to): the contract clause of the refined type i about the name token `to`
+fn td_clause(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, i: i64, to: i64) -> i64 {
+  let ctr = r_ob[defs::OB_TD + 4 * i + 2]
+  let e = base::td_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, r_ast[(ctr << 3) + defs::A_A], to)
+  let n = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::X_CTR, r_ast[(ctr << 3) + defs::A_TOK])
+  r_ast[(n << 3) + defs::A_A] = e
+  r_ast[(n << 3) + defs::A_B] = r_ast[(ctr << 3) + defs::A_B]
+  r_ast[(n << 3) + defs::A_C] = r_ast[(ctr << 3) + defs::A_C]
+  return n
+}
+
+# td_result(at): a name token `result` at the position of the token `at`, for the clause of a refined result
+fn td_result(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, at: i64) -> i64 {
+  let s = r_mod[defs::M_END]
+  var i = 0
+  loop {
+    break if !(i < "K_RESULT.len")
+    parse1::mod_byte(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i64(d0["K_RESULT.off" + i]))
+    i = i + 1
+  }
+  return td_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_IDENT, s, r_mod[defs::M_END], at)
+}
+
+# td_tok(kind, start, end, at): a new token with the source position of the token `at`
+fn td_tok(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, kind: i64, start: i64, end: i64, at: i64) -> i64 {
+  let n = r_globals[defs::G_NT]
+  base::tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, kind, start, end)
+  r_toks[(n << 2) + defs::TK_POS] = r_toks[(at << 2) + defs::TK_POS]
+  return n
+}
+
+# td_let(i, x): the check after `let x: NAME = e`, `var x: NAME = e` and every assignment to such a var, for the
+# refined type i and the name token x: `while 1 == 0 @bound(1) invariant E[x] {}`.
+# Its own token has the text of NAME (it names the type in the message of the entry obligation).
+fn td_let(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, i: i64, x: i64) -> i64 {
+  let nt = r_ob[defs::OB_TD + 4 * i]
+  let lt = td_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_IDENT, r_toks[(nt << 2) + defs::TK_START], r_toks[(nt << 2) + defs::TK_END], x)
+  let eq = td_tok(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, defs::T_EQ, r_toks[(nt << 2) + defs::TK_START], r_toks[(nt << 2) + defs::TK_START], x)
+  let one = size::synth_int(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1, x)
+  let zero = size::synth_int(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 0, x)
+  let bound = size::synth_int(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1, x)
+  let l = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::E_INT, one)
+  let r = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::E_INT, zero)
+  let c = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::E_BIN, eq)
+  r_ast[(c << 3) + defs::A_A] = l
+  r_ast[(c << 3) + defs::A_B] = r
+  let w = base::nnew(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, defs::S_WHILE, lt)
+  r_ast[(w << 3) + defs::A_A] = c
+  r_ast[(w << 3) + defs::A_C] = bound + 1
+  r_ast[(w << 3) + defs::A_E] = td_clause(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_text, r_ob, r_path, r_mod, i, x)
+  return w
+}
