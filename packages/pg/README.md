@@ -7,8 +7,8 @@ Read: authentication requests, row descriptions, data rows, errors and notices, 
 other message. A malformed message gives -1. Built: any message, byte by byte (startup, query, terminate, password,
 extended protocol).
 
-`sh rux/check_libs.sh pg` builds `tests/drive.rux` with the proof and tests it on 4000 random messages and the
-malformed ones.
+`sh rux/check_libs.sh pg` runs the tests of `tests/` with `rul test`: 4000 random messages that the test encodes
+itself, the malformed ones, the client's messages, and one `@proved` test that has the proof kernel accept the package.
 
 ## Not done
 
