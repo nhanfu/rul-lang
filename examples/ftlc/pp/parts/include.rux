@@ -1,0 +1,468 @@
+# examples/ftlc/pp/parts/include.rux: a part of pp.rux, #include and the other directives.
+
+# ---- includes
+
+# the length of the directory part of the current file name, its `/` included
+fn dir_len(off: i64, n: i64) -> i64 {
+  var i = n
+  while 0 < i {
+    if tch(off + i - 1) == 47 {
+      return i
+    }
+    i -= 1
+  }
+  return 0
+}
+
+fn dir_at(i: i64) -> i64 {
+  if 0 <= i && i < 128 {
+    return dirs[i]
+  }
+  return 0
+}
+
+fn set_dir(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 128 {
+    dirs[i] = v
+    return 0
+  }
+  die("E_DEEP.off", "E_DEEP.len")
+  return 0
+}
+
+# find_include(name, n, quoted): an open descriptor of the header, or -1; its path is left in g[G_MAINOFF..]
+fn find_include(name: i64, n: i64, quoted_form: i64) -> i64 {
+  if tch(name) == 47 {
+    g[G_MAINOFF] = name
+    g[G_MAINLEN] = n
+    return open_path(name, n)
+  }
+  let d = g[G_NINC] - 1
+  if quoted_form == 1 && 0 <= d && d < 201 {
+    let s = g[G_NTEXT]
+    copy_text(inc[d].poff, dir_len(inc[d].poff, inc[d].plen))
+    copy_text(name, n)
+    let fd = open_path(s, g[G_NTEXT] - s)
+    if 0 <= fd {
+      g[G_MAINOFF] = s
+      g[G_MAINLEN] = g[G_NTEXT] - s
+      return fd
+    }
+  }
+  var i = 0
+  while i < g[G_NDIR] {
+    let s = g[G_NTEXT]
+    copy_text(dir_at(2 * i), dir_at(2 * i + 1))
+    put_text(47)
+    copy_text(name, n)
+    let fd = open_path(s, g[G_NTEXT] - s)
+    if 0 <= fd {
+      g[G_MAINOFF] = s
+      g[G_MAINLEN] = g[G_NTEXT] - s
+      return fd
+    }
+    i += 1
+  }
+  return 0 - 1
+}
+
+fn inc_byte(c: i64) -> i64 {
+  let n = g[G_NINCB]
+  if 0 <= n && n < 1048576 {
+    incb[n] = truncate_u8(c)
+    g[G_NINCB] = n + 1
+  }
+  return 0
+}
+
+fn list_header(name: i64, n: i64) -> i64 {
+  mk_key(name, n)
+  if smap::get(listed, key) == 1 {
+    return 0
+  }
+  smap::put(listed, key, 1)
+  var i = 0
+  while i < "W_INCOUT.len" {
+    inc_byte(dch("W_INCOUT.off" + i))
+    i += 1
+  }
+  i = 0
+  while i < n {
+    inc_byte(tch(name + i))
+    i += 1
+  }
+  inc_byte(62)
+  inc_byte(10)
+  return 0
+}
+
+fn include_file(name: i64, n: i64, quoted_form: i64) -> i64 {
+  let fd = find_include(name, n, quoted_form)
+  if 0 <= fd {
+    let po = g[G_MAINOFF]
+    let pl = g[G_MAINLEN]
+    let id = file_id(po, pl)
+    add_item(id, 0, 0)
+    path_key(po, pl)
+    if smap::get(once, key) == 1 {
+      sys_close(fd)
+      return 0
+    }
+    g[G_NEWFILE] = id
+    return enter(fd, po, pl)
+  }
+  if quoted_form == 1 {
+    die("E_INCL.off", "E_INCL.len")
+  }
+  return add_item(0 - 1, name, n)
+}
+
+fn do_include() -> i64 {
+  var t = line_next()
+  if t < 0 {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  if kind(t) == K_STR {
+    skip_line()
+    return include_file(toff(t) + 1, tlen(t) - 2, 1)
+  }
+  if is_punc(t, "W_LT.off", "W_LT.len") == 1 || (tlen(t) == 2 && tch(toff(t)) == 60) {
+    var e = line_next()
+    while 0 <= e && is_punc(e, "W_GT.off", "W_GT.len") == 0 {
+      e = line_next()
+    }
+    if e < 0 {
+      die("E_DIR.off", "E_DIR.len")
+    }
+    skip_line()
+    return include_file(toff(t) + 1, toff(e) - toff(t) - 1, 0)
+  }
+  die("E_DIR.off", "E_DIR.len")
+  return 0
+}
+
+# the key of a path: the leading `./` parts are not part of it
+fn path_key(off: i64, n: i64) -> i64 {
+  var p = off
+  var left = n
+  while 2 <= left {
+    if !(tch(p) == 46 && tch(p + 1) == 47) {
+      return mk_key(p, left)
+    }
+    p += 2
+    left -= 2
+  }
+  return mk_key(p, left)
+}
+
+# 1 when the name at the text span is one of the words of W_CHDRS
+fn c_header(name: i64, n: i64) -> i64 {
+  var i = 0
+  var j = 0
+  var ok = 1
+  while i < "W_CHDRS.len" {
+    let c = dch("W_CHDRS.off" + i)
+    if c == 32 {
+      if j == n && ok == 1 {
+        return 1
+      }
+      j = 0
+      ok = 1
+    } else {
+      if j < n {
+        ok = ok * i64(tch(name + j) == c)
+      }
+      j += 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+# 1 when the header name looks like one of the standard: a C++ name (no `.` and no `/`) or a known C header
+fn standard_header(name: i64, n: i64) -> i64 {
+  var i = 0
+  var plain = 1
+  while i < n {
+    let c = tch(name + i)
+    if c == 46 || c == 47 {
+      plain = 0
+    }
+    i += 1
+  }
+  if plain == 1 {
+    return 1
+  }
+  return c_header(name, n)
+}
+
+# FTLC lists the standard headers that a skipped group includes too (a group under `#if 0` is left out)
+fn dead_include() -> i64 {
+  let t = line_next()
+  if t < 0 {
+    return 0
+  }
+  if !(kind(t) != K_STR && tch(toff(t)) == 60) {
+    return 0
+  }
+  var e = line_next()
+  while 0 <= e && is_punc(e, "W_GT.off", "W_GT.len") == 0 {
+    e = line_next()
+  }
+  if e < 0 {
+    return 0
+  }
+  let name = toff(t) + 1
+  let n = toff(e) - toff(t) - 1
+  let fd = find_include(name, n, 0)
+  if 0 <= fd {
+    sys_close(fd)
+    return 0
+  }
+  if standard_header(name, n) == 1 {
+    return add_item(0 - 1, name, n)
+  }
+  return 0
+}
+
+# the number of the file with this path
+fn file_id(off: i64, n: i64) -> i64 {
+  path_key(off, n)
+  if smap::get(fileids, key) == 1 {
+    return fileids.value
+  }
+  let id = g[G_NFILE]
+  if 0 <= id && id < 4096 {
+    files[id].head = 0 - 1
+    files[id].tail = 0 - 1
+    files[id].seen = 0
+    g[G_NFILE] = id + 1
+    smap::put(fileids, key, id)
+    return id
+  }
+  die("E_DEEP.off", "E_DEEP.len")
+  return 0
+}
+
+fn current_file() -> i64 {
+  let d = g[G_NINC] - 1
+  if 0 <= d && d < 201 {
+    return inc[d].file
+  }
+  return 0
+}
+
+fn link_item(owner: i64, it: i64) -> i64 {
+  if 0 <= owner && owner < 4096 {
+    let t = files[owner].tail
+    if t < 0 {
+      files[owner].head = it
+    } else if t < 65536 {
+      items[t].next = it
+    }
+    files[owner].tail = it
+  }
+  return 0
+}
+
+# the current file includes the file `child`, or the listed header at the text span when child is -1
+fn add_item(child: i64, name: i64, n: i64) -> i64 {
+  let it = g[G_NITEM]
+  if 0 <= it && it < 65536 {
+    items[it].file = child
+    items[it].name = name
+    items[it].len = n
+    items[it].next = 0 - 1
+    g[G_NITEM] = it + 1
+    return link_item(current_file(), it)
+  }
+  die("E_DEEP.off", "E_DEEP.len")
+  return 0
+}
+
+fn q_get(i: i64) -> i64 {
+  if 0 <= i && i < 4096 {
+    return queue[i]
+  }
+  return 0
+}
+
+# mark file f as queued at place n of the queue; the new length of the queue
+fn q_add(f: i64, n: i64) -> i64 {
+  if 0 <= f && f < 4096 {
+    if files[f].seen == 0 {
+      if 0 <= n && n < 4096 {
+        files[f].seen = 1
+        queue[n] = f
+        return n + 1
+      }
+    }
+  }
+  return n
+}
+
+fn item_file(i: i64) -> i64 {
+  if 0 <= i && i < 65536 {
+    return items[i].file
+  }
+  return 0 - 1
+}
+
+fn item_next(i: i64) -> i64 {
+  if 0 <= i && i < 65536 {
+    return items[i].next
+  }
+  return 0 - 1
+}
+
+fn item_list(i: i64) -> i64 {
+  if 0 <= i && i < 65536 {
+    return list_header(items[i].name, items[i].len)
+  }
+  return 0
+}
+
+fn file_head(f: i64) -> i64 {
+  if 0 <= f && f < 4096 {
+    return files[f].head
+  }
+  return 0 - 1
+}
+
+# the #include <> lines are listed as ftlc lays the files out: breadth first from the main file
+fn list_all(root: i64) -> i64 {
+  var n = q_add(root, 0)
+  var h = 0
+  while h < n {
+    var it = file_head(q_get(h))
+    while 0 <= it {
+      let child = item_file(it)
+      if 0 <= child {
+        n = q_add(child, n)
+      } else {
+        item_list(it)
+      }
+      it = item_next(it)
+    }
+    h += 1
+  }
+  return 0
+}
+
+# ---- other directives
+
+fn do_line(d: i64) -> i64 {
+  let t = line_next()
+  if t < 0 {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  number(t)
+  let delta = g[G_EV] - (line_of(d) + 1)
+  let f = line_next()
+  skip_line()
+  let s = g[G_NINC] - 1
+  if 0 <= s && s < 201 {
+    var i = inc[s].cur
+    while i < inc[s].end {
+      if 0 <= i && i < 1048576 {
+        tk[i].line = tk[i].line + delta
+        if 0 <= f && f < 1048576 {
+          tk[i].foff = tk[f].off + 1
+          tk[i].flen = tk[f].len - 2
+        }
+      }
+      i += 1
+    }
+  }
+  return 0
+}
+
+fn do_pragma(hash: i64) -> i64 {
+  var t = line_next()
+  if t < 0 {
+    return 0 - 1
+  }
+  if tok_is(t, "W_ONCE.off", "W_ONCE.len") == 1 {
+    let d = g[G_NINC] - 1
+    if 0 <= d && d < 201 {
+      path_key(inc[d].poff, inc[d].plen)
+      smap::put(once, key, 1)
+    }
+    skip_line()
+    return 0 - 1
+  }
+  let s = g[G_NTEXT]
+  const_text("W_PRAGMAOUT.off", "W_PRAGMAOUT.len")
+  var first = 1
+  while 0 <= t {
+    if first == 0 && (flags(t) & F_SP) != 0 {
+      put_text(32)
+    }
+    copy_text(toff(t), tlen(t))
+    first = 0
+    t = line_next()
+  }
+  let r = copy_tok(hash)
+  set_text(r, K_PRAGMA, s, g[G_NTEXT] - s)
+  return r
+}
+
+# directive(): the `#` has been read. The result is a token for the output, -1 when the line gives none.
+fn directive() -> i64 {
+  let hash = src_cur() - 1
+  let d = line_next()
+  if d < 0 {
+    return 0 - 1
+  }
+  if kind(d) != K_ID {
+    skip_line()
+    return 0 - 1
+  }
+  let w = cond_word(d)
+  if 0 < w {
+    if w <= 3 {
+      top_cond(1)
+      var take = 0
+      var zero = 0
+      if w == 1 {
+        zero = if_zero()
+        take = eval_line()
+      } else if w == 2 {
+        take = defined_line(1)
+      } else {
+        take = defined_line(0)
+      }
+      if take == 0 {
+        skip_group(0, zero)
+      }
+    } else if w == 8 {
+      skip_line()
+      top_cond(0 - 1)
+    } else {
+      skip_line()
+      skip_group(1, 0)
+    }
+  } else if tok_is(d, "W_DEFINE.off", "W_DEFINE.len") == 1 {
+    do_define()
+    g[G_PERSIST] = g[G_NTOK]
+  } else if tok_is(d, "W_UNDEF.off", "W_UNDEF.len") == 1 {
+    let n = line_next()
+    if 0 <= n {
+      undef(toff(n), tlen(n))
+    }
+    skip_line()
+  } else if tok_is(d, "W_INCLUDE.off", "W_INCLUDE.len") == 1 {
+    do_include()
+  } else if tok_is(d, "W_PRAGMA.off", "W_PRAGMA.len") == 1 {
+    return do_pragma(hash)
+  } else if tok_is(d, "W_LINE.off", "W_LINE.len") == 1 {
+    do_line(d)
+  } else if tok_is(d, "W_ERROR.off", "W_ERROR.len") == 1 {
+    die("E_ERROR.off", "E_ERROR.len")
+  } else if tok_is(d, "W_WARNING.off", "W_WARNING.len") == 1 {
+    skip_line()
+  } else {
+    die("E_DIR.off", "E_DIR.len")
+  }
+  return 0 - 1
+}

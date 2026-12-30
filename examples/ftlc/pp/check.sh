@@ -1,6 +1,7 @@
 #!/bin/sh
 # check.sh FTLC PP [FILE...]: compare `PP FILE` with `FTLC -E FILE` byte for byte. FTLC is the C++ compiler, PP the built
-# pp.rux. Without files, every .c and .cpp of tests/ is compared.
+# pp.rux. Without files, every .c and .cpp of tests/ is compared. INC is the include directory (default inc). As FTLC does,
+# a .c or .h file is read as C and everything else as C++.
 D=$(cd "$(dirname "$0")" && pwd)
 F=$(realpath "$1") && P=$(realpath "$2") || exit 2
 shift 2
@@ -16,9 +17,9 @@ same=0
 differ=0
 for f in "$@"; do
   [ -f "$f" ] || continue
-  case $f in *.c) pre=$W/predef.c ;; *) pre=$W/predef.cpp ;; esac
-  if ! timeout 20 "$F" -E -Iinc "$f" > "$W/want" 2> /dev/null; then echo "SKIP $f (ftlc fails)"; continue; fi
-  timeout 20 "$P" --predef "$pre" -I inc "$f" > "$W/got" 2> "$W/err"
+  case $f in *.c | *.h) pre=$W/predef.c ;; *) pre=$W/predef.cpp ;; esac
+  if ! timeout 20 "$F" -E -I"${INC:-inc}" "$f" > "$W/want" 2> /dev/null; then echo "SKIP $f (ftlc fails)"; continue; fi
+  timeout 20 "$P" --predef "$pre" -I "${INC:-inc}" "$f" > "$W/got" 2> "$W/err"
   rc=$?
   if [ $rc = 0 ] && cmp -s "$W/want" "$W/got"; then
     same=$((same + 1))

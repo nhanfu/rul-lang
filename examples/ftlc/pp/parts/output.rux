@@ -1,0 +1,228 @@
+# examples/ftlc/pp/parts/output.rux: a part of pp.rux, the text that ftlc -E prints.
+
+# ---- output
+
+fn emit(c: i64) -> i64 {
+  let n = g[G_NOUT]
+  if 0 <= n && n < 16777216 {
+    out[n] = truncate_u8(c)
+    g[G_NOUT] = n + 1
+    return 0
+  }
+  die("E_OUT.off", "E_OUT.len")
+  return 0
+}
+
+fn emit_dec(v: i64) -> i64 {
+  if 10 <= v {
+    emit_dec(v / 10)
+  }
+  var d = v % 10
+  if d < 0 {
+    d = 0
+  }
+  emit(48 + d)
+  return 0
+}
+
+fn newline() -> i64 {
+  emit(10)
+  g[G_LSTART] = 1
+  return 0
+}
+
+# `# line "file"`
+fn line_marker(line: i64, off: i64, n: i64) -> i64 {
+  emit(35)
+  emit(32)
+  emit_dec(line)
+  emit(32)
+  emit(34)
+  var i = 0
+  while i < n {
+    let c = tch(off + i)
+    if c == 34 || c == 92 {
+      emit(92)
+    }
+    emit(c)
+    i += 1
+  }
+  emit(34)
+  newline()
+  return 0
+}
+
+fn word_char(c: i64) -> bool {
+  return is_idc(c)
+}
+
+# would the text of t run into the last token written
+fn would_join(t: i64) -> i64 {
+  let x = g[G_PLAST]
+  let y = tch(toff(t))
+  let pk = g[G_PKIND]
+  if word_char(x) && word_char(y) {
+    return 1
+  }
+  if pk == K_NUM {
+    if y == 46 || ((y == 43 || y == 45) && (x == 101 || x == 69 || x == 112 || x == 80)) {
+      return 1
+    }
+  }
+  if x == 46 && is_digit(y) {
+    return 1
+  }
+  if (x == 34 || x == 39) && word_char(y) {
+    return 1
+  }
+  if pk == K_ID && (y == 34 || y == 39) {
+    return 1
+  }
+  var p = 0
+  while p < "JOIN.len" {
+    if dch("JOIN.off" + p) == x && dch("JOIN.off" + p + 1) == y {
+      return 1
+    }
+    p += 2
+  }
+  return 0
+}
+
+fn put_tok_text(off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n {
+    let c = tch(off + i)
+    emit(c)
+    if c == 10 {
+      g[G_CURLINE] = g[G_CURLINE] + 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+fn write_tok(t: i64) -> i64 {
+  if t < 0 || 1048576 <= t {
+    return 0
+  }
+  if tk[t].k == K_PRAGMA {
+    if g[G_LSTART] == 0 {
+      newline()
+    }
+    let save = g[G_CURLINE]
+    put_tok_text(tk[t].off, tk[t].len)
+    g[G_CURLINE] = save
+    newline()
+    g[G_RESYNC] = 1
+    g[G_HASPREV] = 0
+    return 0
+  }
+  let foff = tk[t].foff
+  let flen = tk[t].flen
+  let line = tk[t].line
+  let col = tk[t].col
+  let f = tk[t].fl
+  let same_file = text_eq(foff, flen, g[G_CUROFF], g[G_CURLEN])
+  if g[G_RESYNC] == 1 || same_file == 0 || line < g[G_CURLINE] || g[G_CURLINE] + 8 < line {
+    if g[G_LSTART] == 0 {
+      newline()
+    }
+    line_marker(line, foff, flen)
+    g[G_CUROFF] = foff
+    g[G_CURLEN] = flen
+    g[G_CURLINE] = line
+    g[G_RESYNC] = 0
+  }
+  while g[G_CURLINE] < line {
+    newline()
+    g[G_CURLINE] = g[G_CURLINE] + 1
+  }
+  if g[G_HAVEFIRST] == 0 {
+    g[G_HAVEFIRST] = 1
+    g[G_FIRSTLINE] = line
+    g[G_FIRSTOFF] = foff
+    g[G_FIRSTLEN] = flen
+    g[G_PREV_PFLEN] = g[G_NOUT]
+  }
+  if g[G_LSTART] == 1 {
+    var indent = col - 1
+    if indent < 0 {
+      indent = 0
+    }
+    if 120 < indent {
+      indent = 120
+    }
+    if indent == 0 && is_hash(t) == 1 {
+      indent = 1
+    }
+    var i = 0
+    while i < indent {
+      emit(32)
+      i += 1
+    }
+  } else if g[G_HASPREV] == 1 {
+    let moved = i64(line != g[G_PLINE]) | i64(col != g[G_PCOL]) | i64(foff != g[G_PFOFF])
+    let gap = i64((f & F_SP) != 0) | (moved & i64((f & F_BL) != 0))
+    if gap == 1 || would_join(t) == 1 {
+      emit(32)
+    }
+  }
+  put_tok_text(tk[t].off, tk[t].len)
+  g[G_LSTART] = 0
+  g[G_HASPREV] = 1
+  g[G_PKIND] = tk[t].k
+  g[G_PFOFF] = foff
+  g[G_PLINE] = line
+  g[G_PCOL] = col
+  g[G_PLAST] = tch(tk[t].off + tk[t].len - 1)
+  return 0
+}
+
+fn write_all(from: i64, to: i64) -> i64 {
+  var i = from
+  while i < to {
+    var n = to - i
+    if 65536 < n {
+      n = 65536
+    }
+    var w = 0
+    if 0 <= i {
+      if i <= 16777216 {
+        if 0 <= n {
+          if n <= 16777216 - i {
+            w = sys_write(1, out, i, n)
+          }
+        }
+      }
+    }
+    if w <= 0 {
+      sys_exit(1)
+    }
+    i += w
+  }
+  return 0
+}
+
+# the header is made after the body: the #include lines are known only then
+fn flush(name: i64, n: i64) -> i64 {
+  if g[G_LSTART] == 0 {
+    newline()
+  }
+  let body = g[G_NOUT]
+  line_marker(1, name, n)
+  var from = 0
+  if 0 < g[G_NINCB] {
+    var i = 0
+    while i < g[G_NINCB] && i < 1048576 {
+      emit(i64(incb[i]))
+      i += 1
+    }
+    if g[G_HAVEFIRST] == 1 {
+      line_marker(g[G_FIRSTLINE], g[G_FIRSTOFF], g[G_FIRSTLEN])
+      from = g[G_PREV_PFLEN]
+    }
+  }
+  write_all(body, g[G_NOUT])
+  write_all(from, body)
+  return 0
+}

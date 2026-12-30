@@ -1,6 +1,8 @@
 # A C/C++ preprocessor in Rux: what exists and what is missing
 
-This note comes from reading the source. Nothing in it was built or run.
+The preprocessor is written: `examples/ftlc/pp/pp.rux`, with the module `parts/core.rux` and its parts. `ruxc` proves it,
+so its indexes are checked at build time. It is a module because only a module has parts, and parts share arenas without
+passing them as parameters; one file would be over the limit of 2000 lines.
 
 ## Goal
 
@@ -50,10 +52,45 @@ reported as an error, not cut: `bytes::push` returns 0 and drops the byte when t
 - Loops need bounds, and every index is proved.
 - A module's arenas are private; it takes the program's regions as parameters.
 
-## Order of work
+## The preprocessor
 
-1. Preprocessor: read a file, split it into preprocessing tokens, print them as FTLC does.
-2. Object-like and function-like macros, `#` and `##`.
-3. Conditionals and `#if` expressions.
-4. `#include` with search paths and include guards.
-5. System headers and predefined macros.
+```sh
+rux/build/ruxc examples/ftlc/pp/pp.rux pp
+pp [--predef FILE] [-I DIR] [-D NAME[=VALUE]] FILE
+sh examples/ftlc/pp/check.sh FTLC pp [FILE...]     # compare with FTLC -E, byte for byte
+```
+
+`--predef` takes the output of `FTLC -E -dM` for an empty file of the same language; `check.sh` makes it at each run, so
+no copy of it is kept here. It handles object-like and function-like macros with `#`, `##`, variadic arguments and
+`__VA_OPT__`, the conditionals and `#if` expressions, `#include` with `-I` and `#pragma once`, the built-in macros, and
+the layout of FTLC's output (line markers, spacing, the list of standard headers).
+
+Measured on 2026-12-30 against an FTLC built from its own sources:
+
+| Inputs | Identical | Different |
+|---|---|---|
+| `tests/` of the port | 12 | 0 |
+| the example programs of `examples/ftlc` | 9 | 2 |
+| FTLC's sources (`.cpp` and `.h`, `-I` their root) | 149 | 6 |
+
+Files that FTLC itself refuses are not counted. All 8 differences are one line each: `_mm_extract_epi16` is a macro
+that FTLC defines inside its built-in `immintrin.h`. There is no file for the port to read, and `-E -dM` of an empty file
+does not list it.
+
+Not compared or not done:
+
+- Error messages and warnings. The port stops at the first error with a short message.
+- Options of FTLC other than `-I` and `-D`, such as `-U`, `-include` and `-std=`.
+- `#embed`, `#include_next`, modules, and trigraphs.
+- A standard header that FTLC does not know is not refused. In a skipped group, only the C headers named in `W_CHDRS`
+  and names without `.` and `/` are listed.
+- Sizes are fixed arenas: 16 MiB of text and of output, 1048576 tokens, 201 nested files.
+- Speed: on 60 FTLC source files it took about twice the time of `FTLC -E` (1.7 s against 0.9 s, one run).
+
+Found on the way, fixed or worth knowing:
+
+- `ruxc` checked each part file alone, where it has no arenas, so a part that used a record arena of its module was
+  refused. Fixed in `rux/bootstrap.sh`; `check_modules.sh` tests it.
+- The reader of proof obligations refuses numbers above 16777216, so an arena of the port cannot be larger than that.
+- Record arenas of the port have a fixed `len`: no guard form on `len` of a growing record arena was found that the proof
+  accepts.

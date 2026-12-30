@@ -1,0 +1,636 @@
+# examples/ftlc/pp/parts/cond.rux: a part of pp.rux, conditional directives and #if expressions.
+
+# ---- conditionals and #if expressions
+
+fn top_cond(by: i64) -> i64 {
+  let d = g[G_NINC] - 1
+  if 0 <= d && d < 201 {
+    inc[d].cond = inc[d].cond + by
+    return inc[d].cond
+  }
+  return 0
+}
+
+fn cond_word(t: i64) -> i64 {
+  if tok_is(t, "W_IF.off", "W_IF.len") == 1 {
+    return 1
+  }
+  if tok_is(t, "W_IFDEF.off", "W_IFDEF.len") == 1 {
+    return 2
+  }
+  if tok_is(t, "W_IFNDEF.off", "W_IFNDEF.len") == 1 {
+    return 3
+  }
+  if tok_is(t, "W_ELIF.off", "W_ELIF.len") == 1 {
+    return 4
+  }
+  if tok_is(t, "W_ELIFDEF.off", "W_ELIFDEF.len") == 1 {
+    return 5
+  }
+  if tok_is(t, "W_ELIFNDEF.off", "W_ELIFNDEF.len") == 1 {
+    return 6
+  }
+  if tok_is(t, "W_ELSE.off", "W_ELSE.len") == 1 {
+    return 7
+  }
+  if tok_is(t, "W_ENDIF.off", "W_ENDIF.len") == 1 {
+    return 8
+  }
+  return 0
+}
+
+fn defined_line(want: i64) -> i64 {
+  let n = line_next()
+  var v = 0
+  if 0 <= n {
+    v = i64(0 <= lookup(toff(n), tlen(n)))
+  }
+  skip_line()
+  return i64(v == want)
+}
+
+# 1 when the rest of the #if line is the single token 0
+fn if_zero() -> i64 {
+  let t = line_peek()
+  if t < 0 {
+    return 0
+  }
+  if !(tlen(t) == 1 && tch(toff(t)) == 48) {
+    return 0
+  }
+  src_advance()
+  let u = line_peek()
+  src_back()
+  return i64(u < 0)
+}
+
+# skip_group(all, zero): pass the lines of a group that is not taken; with all = 1 pass every branch up to the #endif
+fn skip_group(all: i64, zero: i64) -> i64 {
+  var depth = 0
+  # the depth of a nested `#if 0` group being passed, 0 for none; top: the group itself is under `#if 0`
+  var zat = 0
+  var top = zero
+  var done = 0
+  while done == 0 {
+    let t = src_cur()
+    if t < 0 {
+      die("E_UNTERM.off", "E_UNTERM.len")
+    }
+    src_advance()
+    if (flags(t) & F_LS) != 0 && is_hash(t) == 1 {
+      let d = line_next()
+      var w = 0
+      if 0 <= d {
+        w = cond_word(d)
+      }
+      if 4 <= w && w <= 7 {
+        if depth == 0 {
+          top = 0
+        }
+        if depth == zat {
+          zat = 0
+        }
+      }
+      if 1 <= w && w <= 3 {
+        depth += 1
+        if w == 1 && zat == 0 {
+          if if_zero() == 1 {
+            zat = depth
+          }
+        }
+      } else if w == 8 {
+        if depth == zat {
+          zat = 0
+        }
+        if depth == 0 {
+          skip_line()
+          top_cond(0 - 1)
+          done = 1
+        } else {
+          depth -= 1
+        }
+      } else if depth == 0 && all == 0 {
+        if w == 4 {
+          done = eval_line()
+        } else if w == 5 {
+          done = defined_line(1)
+        } else if w == 6 {
+          done = defined_line(0)
+        } else if w == 7 {
+          skip_line()
+          done = 1
+        }
+      }
+      if done == 0 && top == 0 && zat == 0 && 0 <= d {
+        if tok_is(d, "W_INCLUDE.off", "W_INCLUDE.len") == 1 {
+          dead_include()
+        }
+      }
+    }
+  }
+  return 0
+}
+
+# the #if line: `defined` and __has_include are answered first, then macros are expanded
+fn eval_line() -> i64 {
+  let h = g[G_NSEQ]
+  seq_push(0 - 1)
+  seq_push(0 - 1)
+  var t = line_next()
+  while 0 <= t {
+    if kind(t) == K_ID && tok_is(t, "W_DEFINED.off", "W_DEFINED.len") == 1 {
+      var n = line_next()
+      var paren = 0
+      if 0 <= n {
+        if is_punc(n, "W_LP.off", "W_LP.len") == 1 {
+          paren = 1
+          n = line_next()
+        }
+      }
+      if n < 0 {
+        die("E_EXPR.off", "E_EXPR.len")
+      }
+      let v = number_tok(i64(0 <= lookup(toff(n), tlen(n))), t)
+      chain_add(h, v)
+      if paren == 1 {
+        line_next()
+      }
+    } else if kind(t) == K_ID && tok_is(t, "W_HASINC.off", "W_HASINC.len") == 1 {
+      line_next()
+      let v = number_tok(has_include(), t)
+      chain_add(h, v)
+    } else {
+      chain_add(h, copy_tok(t))
+    }
+    t = line_next()
+  }
+  let bar = marker(K_BAR, 0)
+  set_next(bar, g[G_PEND])
+  g[G_PEND] = bar
+  if 0 <= seq_at(h) {
+    push_pending(seq_at(h), seq_at(h + 1))
+  }
+  g[G_NSEQ] = h
+  let saved = g[G_CARRY]
+  var x = next_token()
+  while 0 <= x {
+    seq_push(x)
+    x = next_token()
+  }
+  g[G_CARRY] = saved
+  g[G_EP] = h
+  g[G_QUIET] = 0
+  ternary()
+  let v = i64(g[G_EV] != 0)
+  g[G_NSEQ] = h
+  return v
+}
+
+# __has_include(<x>) or ("x"): the `(` has been read
+fn has_include() -> i64 {
+  let t = line_next()
+  if t < 0 {
+    die("E_EXPR.off", "E_EXPR.len")
+  }
+  var found = 0
+  if kind(t) == K_STR {
+    found = find_include(toff(t) + 1, tlen(t) - 2, 1)
+    line_next()
+  } else {
+    var e = line_next()
+    while 0 <= e && is_punc(e, "W_GT.off", "W_GT.len") == 0 {
+      e = line_next()
+    }
+    if e < 0 {
+      die("E_EXPR.off", "E_EXPR.len")
+    }
+    found = find_include(toff(t) + 1, toff(e) - toff(t) - 1, 0)
+    # a standard header is not a file here
+    if found < 0 {
+      found = 0
+    }
+    line_next()
+  }
+  if 0 <= found {
+    if 0 < found || kind(t) == K_STR {
+      sys_close(found)
+    }
+    return 1
+  }
+  return 0
+}
+
+fn cur_tok() -> i64 {
+  let p = g[G_EP]
+  if p < g[G_NSEQ] {
+    return seq_at(p)
+  }
+  return 0 - 1
+}
+
+fn step() -> i64 {
+  g[G_EP] = g[G_EP] + 1
+  return 0
+}
+
+fn set_val(v: i64, u: i64) -> i64 {
+  g[G_EV] = v
+  g[G_EU] = u
+  return 0
+}
+
+fn ternary() -> i64 {
+  binary(1)
+  let t = cur_tok()
+  if t < 0 {
+    return 0
+  }
+  if is_punc(t, "W_QUEST.off", "W_QUEST.len") == 0 {
+    return 0
+  }
+  step()
+  let c = i64(g[G_EV] != 0)
+  let q = g[G_QUIET]
+  g[G_QUIET] = q | (1 - c)
+  ternary()
+  let av = g[G_EV]
+  let au = g[G_EU]
+  step()
+  g[G_QUIET] = q | c
+  ternary()
+  let bv = g[G_EV]
+  let bu = g[G_EU]
+  g[G_QUIET] = q
+  if c == 1 {
+    set_val(av, au | bu)
+  } else {
+    set_val(bv, au | bu)
+  }
+  return 0
+}
+
+# the operator at t as (precedence * 100 + code), 0 when t is no binary operator
+fn binop(t: i64) -> i64 {
+  if t < 0 {
+    return 0
+  }
+  if kind(t) != K_PUNC {
+    return 0
+  }
+  let a = tch(toff(t))
+  var b = 0
+  if tlen(t) == 2 {
+    b = tch(toff(t) + 1)
+  }
+  if 2 < tlen(t) {
+    return 0
+  }
+  if a == 124 && b == 124 {
+    return 101
+  }
+  if a == 38 && b == 38 {
+    return 202
+  }
+  if a == 124 && b == 0 {
+    return 303
+  }
+  if a == 94 && b == 0 {
+    return 404
+  }
+  if a == 38 && b == 0 {
+    return 505
+  }
+  if a == 61 && b == 61 {
+    return 606
+  }
+  if a == 33 && b == 61 {
+    return 607
+  }
+  if a == 60 && b == 0 {
+    return 708
+  }
+  if a == 62 && b == 0 {
+    return 709
+  }
+  if a == 60 && b == 61 {
+    return 710
+  }
+  if a == 62 && b == 61 {
+    return 711
+  }
+  if a == 60 && b == 60 {
+    return 812
+  }
+  if a == 62 && b == 62 {
+    return 813
+  }
+  if a == 43 && b == 0 {
+    return 914
+  }
+  if a == 45 && b == 0 {
+    return 915
+  }
+  if a == 42 && b == 0 {
+    return 1016
+  }
+  if a == 47 && b == 0 {
+    return 1017
+  }
+  if a == 37 && b == 0 {
+    return 1018
+  }
+  return 0
+}
+
+fn less(a: i64, b: i64, u: i64) -> i64 {
+  if u == 1 {
+    return u64m::less(a, b)
+  }
+  return i64(a < b)
+}
+
+fn divide(a: i64, b: i64, how: i64) -> i64 {
+  # how: 1 unsigned, 2 remainder
+  if b == 0 {
+    if g[G_QUIET] == 0 {
+      die("E_EXPR.off", "E_EXPR.len")
+    }
+    return 0
+  }
+  if how == 1 {
+    return u64m::div(a, b)
+  }
+  if how == 3 {
+    return u64m::rem(a, b)
+  }
+  if b == 0 - 1 {
+    if how == 2 {
+      return 0
+    }
+    return 0 - a
+  }
+  if how == 2 {
+    return signed_div(a, b, 1)
+  }
+  return signed_div(a, b, 0)
+}
+
+fn signed_div(a: i64, b: i64, rem: i64) -> i64 {
+  if 0 < b {
+    if rem == 1 {
+      return a % b
+    }
+    return a / b
+  }
+  if b < -1 {
+    if rem == 1 {
+      return a % b
+    }
+    return a / b
+  }
+  return 0
+}
+
+fn shift_right(a: i64, n: i64, u: i64) -> i64 {
+  if u == 1 {
+    return a >> n
+  }
+  return a >>s n
+}
+
+fn apply(op: i64, a: i64, au: i64, b: i64) -> i64 {
+  let u = au
+  if op == 3 {
+    return set_val(a | b, u)
+  }
+  if op == 4 {
+    return set_val(a ^ b, u)
+  }
+  if op == 5 {
+    return set_val(a & b, u)
+  }
+  if op == 6 {
+    return set_val(i64(a == b), 0)
+  }
+  if op == 7 {
+    return set_val(i64(a != b), 0)
+  }
+  if op == 8 {
+    return set_val(less(a, b, u), 0)
+  }
+  if op == 9 {
+    return set_val(less(b, a, u), 0)
+  }
+  if op == 10 {
+    return set_val(1 - less(b, a, u), 0)
+  }
+  if op == 11 {
+    return set_val(1 - less(a, b, u), 0)
+  }
+  if op == 14 {
+    return set_val(a + b, u)
+  }
+  if op == 15 {
+    return set_val(a - b, u)
+  }
+  if op == 16 {
+    return set_val(a * b, u)
+  }
+  if op == 17 {
+    return set_val(divide(a, b, u), u)
+  }
+  return set_val(divide(a, b, 2 + u), u)
+}
+
+fn binary(min: i64) -> i64 {
+  unary()
+  var code = binop(cur_tok())
+  while min * 100 <= code {
+    let prec = code / 100
+    let op = code % 100
+    step()
+    let a = g[G_EV]
+    let au = g[G_EU]
+    let q = g[G_QUIET]
+    if op == 1 && a != 0 {
+      g[G_QUIET] = 1
+    }
+    if op == 2 && a == 0 {
+      g[G_QUIET] = 1
+    }
+    binary(prec + 1)
+    g[G_QUIET] = q
+    let b = g[G_EV]
+    let bu = g[G_EU]
+    if op == 1 {
+      set_val(i64(a != 0) | i64(b != 0), 0)
+    } else if op == 2 {
+      set_val(i64(a != 0) & i64(b != 0), 0)
+    } else if op == 12 {
+      set_val(a << (b & 63), au)
+    } else if op == 13 {
+      set_val(shift_right(a, b & 63, au), au)
+    } else {
+      apply(op, a, au | bu, b)
+    }
+    code = binop(cur_tok())
+  }
+  return 0
+}
+
+fn unary() -> i64 {
+  let t = cur_tok()
+  if t < 0 {
+    die("E_EXPR.off", "E_EXPR.len")
+  }
+  step()
+  let k = kind(t)
+  if k == K_NUM {
+    return number(t)
+  }
+  if k == K_CHR {
+    return character(t)
+  }
+  if k == K_ID {
+    var v = 0
+    if tok_is(t, "W_TRUE.off", "W_TRUE.len") == 1 {
+      v = 1
+    }
+    if tok_is(t, "W_DEFINED.off", "W_DEFINED.len") == 1 {
+      var n = cur_tok()
+      step()
+      var paren = 0
+      if 0 <= n {
+        if is_punc(n, "W_LP.off", "W_LP.len") == 1 {
+          paren = 1
+          n = cur_tok()
+          step()
+        }
+      }
+      if 0 <= n {
+        v = i64(0 <= lookup(toff(n), tlen(n)))
+      }
+      if paren == 1 {
+        step()
+      }
+    }
+    return set_val(v, 0)
+  }
+  let c = tch(toff(t))
+  if tlen(t) == 1 {
+    if c == 40 {
+      ternary()
+      step()
+      return 0
+    }
+    if c == 33 {
+      unary()
+      return set_val(i64(g[G_EV] == 0), 0)
+    }
+    if c == 126 {
+      unary()
+      return set_val(g[G_EV] ^ (0 - 1), g[G_EU])
+    }
+    if c == 45 {
+      unary()
+      return set_val(0 - g[G_EV], g[G_EU])
+    }
+    if c == 43 {
+      unary()
+      return 0
+    }
+  }
+  die("E_EXPR.off", "E_EXPR.len")
+  return 0
+}
+
+fn digit_value(c: i64) -> i64 {
+  if is_digit(c) {
+    return c - 48
+  }
+  if 97 <= c && c <= 102 {
+    return c - 87
+  }
+  if 65 <= c && c <= 70 {
+    return c - 55
+  }
+  return 99
+}
+
+fn number(t: i64) -> i64 {
+  var i = toff(t)
+  let e = i + tlen(t)
+  var base = 10
+  if tch(i) == 48 && i + 1 < e {
+    let x = tch(i + 1)
+    if x == 120 || x == 88 {
+      base = 16
+      i += 2
+    } else if x == 98 || x == 66 {
+      base = 2
+      i += 2
+    } else {
+      base = 8
+    }
+  }
+  var v = 0
+  var u = 0
+  while i < e {
+    let c = tch(i)
+    if c != 39 {
+      let d = digit_value(c)
+      if d < base {
+        v = v * base + d
+      } else if c == 117 || c == 85 {
+        u = 1
+      } else if c != 108 && c != 76 && c != 122 && c != 90 {
+        die("E_EXPR.off", "E_EXPR.len")
+      }
+    }
+    i += 1
+  }
+  if v < 0 {
+    u = 1
+  }
+  return set_val(v, u)
+}
+
+fn character(t: i64) -> i64 {
+  var i = toff(t)
+  var wide = 0
+  while i < toff(t) + tlen(t) && tch(i) != 39 {
+    wide = 1
+    i += 1
+  }
+  i += 1
+  var v = tch(i)
+  if v == 92 {
+    let c = tch(i + 1)
+    v = c
+    if c == 110 {
+      v = 10
+    } else if c == 116 {
+      v = 9
+    } else if c == 114 {
+      v = 13
+    } else if 48 <= c && c <= 55 {
+      v = 0
+      var j = i + 1
+      while 48 <= tch(j) && tch(j) <= 55 && j < i + 4 {
+        v = v * 8 + tch(j) - 48
+        j += 1
+      }
+    } else if c == 120 {
+      v = 0
+      var j = i + 2
+      while digit_value(tch(j)) < 16 && j < i + 18 {
+        v = v * 16 + digit_value(tch(j))
+        j += 1
+      }
+    }
+  }
+  if wide == 0 && 128 <= v && v < 256 {
+    v -= 256
+  }
+  return set_val(v, 0)
+}
