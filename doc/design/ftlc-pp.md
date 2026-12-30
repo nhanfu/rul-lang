@@ -65,22 +65,23 @@ no copy of it is kept here. It handles object-like and function-like macros with
 `__VA_OPT__`, the conditionals and `#if` expressions, `#include` with `-I` and `#pragma once`, the built-in macros, and
 the layout of FTLC's output (line markers, spacing, the list of standard headers).
 
-Measured on 2026-12-30 against an FTLC built from its own sources:
+Measured against an FTLC built from its own sources:
 
 | Inputs | Identical | Different |
 |---|---|---|
-| `tests/` of the port | 12 | 0 |
-| the example programs of `examples/ftlc` | 9 | 2 |
-| FTLC's sources (`.cpp` and `.h`, `-I` their root) | 149 | 6 |
+| `tests/` of the port | 16 | 0 |
+| the example programs of `examples/ftlc` (those FTLC accepts) | 14 | 0 |
+| FTLC's sources (`.cpp` and `.h`, `-I` their root; those FTLC accepts) | 155 | 0 |
 
-Files that FTLC itself refuses are not counted. All 8 differences are one line each: `_mm_extract_epi16` is a macro
-that FTLC defines inside its built-in `immintrin.h`. There is no file for the port to read, and `-E -dM` of an empty file
-does not list it.
+Files that FTLC itself refuses are not counted. The 8 one-line differences of the first port are fixed: FTLC defines
+its x86 intrinsic macros (`_mm_extract_epi16` and the rest) for a unit that includes an x86 header, and an invalid
+universal character name ends an identifier. The macros are read from the file given by `--intrinsics`, which
+`check.sh` makes with `ftlc -E -dM`, because `-dM` of an empty file does not list them.
 
 Not compared or not done:
 
 - Error messages and warnings. The port stops at the first error with a short message.
-- Options of FTLC other than `-I` and `-D`, such as `-U`, `-include` and `-std=`.
+- Options of FTLC other than `-I`, `-D` and `--predef`, such as `-U`, `-include` and `-std=`.
 - `#embed`, `#include_next`, modules, and trigraphs.
 - A standard header that FTLC does not know is not refused. In a skipped group, only the C headers named in `W_CHDRS`
   and names without `.` and `/` are listed.

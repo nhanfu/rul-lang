@@ -1,0 +1,206 @@
+# examples/ftlc/pp/parts/intrinsic.rux: a part of pp.rux, the intrinsic macros of FTLC's x86 headers.
+#
+# FTLC defines its intrinsic macros (`_mm_extract_epi16` and the rest) before the first token of a unit when the unit
+# includes one of the x86 headers, skipped groups included and nested files too. The text of those macros is not in
+# this program: --intrinsics FILE names it (check.sh makes it with `ftlc -E -dM`). intrinsic_unit decides whether the
+# macros are wanted, by reading the files of the include graph once before the output starts.
+
+# ---- intrinsic headers
+
+# the queue of files to read: a packed span of a path in text, pq[g[G_PQH]..g[G_PQT]) not yet read
+fn pq_push(s: i64) -> i64 {
+  let n = s % 65536
+  let o = s / 65536
+  mk_key(o, n)
+  if smap::get(scanned, key) == 1 {
+    return 0
+  }
+  smap::put(scanned, key, 1)
+  let t = g[G_PQT]
+  if 0 <= t && t < 4096 {
+    pq[t] = s
+    g[G_PQT] = t + 1
+  } else {
+    die("E_DEEP.off", "E_DEEP.len")
+  }
+  return 0
+}
+
+# the byte of raw at i, 0 past the n bytes that were read
+fn rbyte(i: i64, n: i64) -> i64 {
+  if 0 <= i && i < n && i < 16777216 {
+    return i64(raw[i])
+  }
+  return 0
+}
+
+# is the raw text at [p, p+cn) the constant at c
+fn raw_is(p: i64, n: i64, c: i64, cn: i64) -> i64 {
+  var i = 0
+  while i < cn {
+    if rbyte(p + i, n) != dch(c + i) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+# copy raw bytes [p, p+n) to the end of the text
+fn raw_to_text(p: i64, n: i64) -> i64 {
+  var i = 0
+  while i < n && i < 4096 {
+    put_text(rbyte(p + i, p + n))
+    i += 1
+  }
+  return 0
+}
+
+# 1 when the name at the text span is one of the words of the list at the constant span c, cn
+fn word_of(name: i64, n: i64, c: i64, cn: i64) -> i64 {
+  var i = 0
+  var j = 0
+  var ok = 1
+  while i < cn {
+    let ch = dch(c + i)
+    if ch == 32 {
+      if j == n && ok == 1 {
+        return 1
+      }
+      j = 0
+      ok = 1
+    } else {
+      if j < n {
+        ok = ok * i64(tch(name + j) == ch)
+      }
+      j += 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+# the length of the file at the text span when it can be opened, else -1; its path is the last text
+fn scan_path(s: i64) -> i64 {
+  let n = g[G_NTEXT] - s
+  let fd = open_path(s, n)
+  if 0 <= fd {
+    sys_close(fd)
+    return n
+  }
+  return 0 - 1
+}
+
+# the file that the name at the text span refers to, as a packed span of its path in text, -1 when there is none.
+# dirp is the packed directory of the including file (for a quoted name), -1 for none.
+fn locate(dirp: i64, name: i64, n: i64, quoted_form: i64) -> i64 {
+  if quoted_form == 1 && 0 <= dirp {
+    let s = g[G_NTEXT]
+    copy_text(dirp / 65536, dirp % 65536)
+    copy_text(name, n)
+    let k = scan_path(s)
+    if 0 <= k {
+      return s * 65536 + k
+    }
+  }
+  var i = 0
+  while i < g[G_NDIR] && i < 128 {
+    let s = g[G_NTEXT]
+    copy_text(dir_at(2 * i), dir_at(2 * i + 1))
+    put_text(47)
+    copy_text(name, n)
+    let k = scan_path(s)
+    if 0 <= k {
+      return s * 65536 + k
+    }
+    i += 1
+  }
+  return 0 - 1
+}
+
+# one line of a file read in raw, starting at i: an #include of an x86 header sets G_INTR, another file is queued
+fn scan_line(i: i64, rn: i64, dirp: i64) -> i64 {
+  var j = i
+  while j < rn && j < i + 4096 && (rbyte(j, rn) == 32 || rbyte(j, rn) == 9) {
+    j += 1
+  }
+  if rbyte(j, rn) != 35 || rn <= j {
+    return 0
+  }
+  j += 1
+  while j < rn && j < i + 4096 && (rbyte(j, rn) == 32 || rbyte(j, rn) == 9) {
+    j += 1
+  }
+  if raw_is(j, rn, "W_INCLUDE.off", "W_INCLUDE.len") == 0 {
+    return 0
+  }
+  j += "W_INCLUDE.len"
+  while j < rn && j < i + 4096 && (rbyte(j, rn) == 32 || rbyte(j, rn) == 9) {
+    j += 1
+  }
+  var quoted_form = 0
+  var close = 62
+  if rbyte(j, rn) == 34 {
+    quoted_form = 1
+    close = 34
+  } else if rbyte(j, rn) != 60 {
+    return 0
+  }
+  let start = j + 1
+  var k = start
+  while k < rn && k < start + 4096 && rbyte(k, rn) != close && rbyte(k, rn) != 10 {
+    k += 1
+  }
+  if rbyte(k, rn) != close || k >= rn {
+    return 0
+  }
+  let n = k - start
+  let s0 = g[G_NTEXT]
+  raw_to_text(start, n)
+  if word_of(s0, n, "W_INTR.off", "W_INTR.len") == 1 {
+    g[G_INTR] = 1
+    return 0
+  }
+  let f = locate(dirp, s0, n, quoted_form)
+  if 0 <= f {
+    pq_push(f)
+  }
+  return 0
+}
+
+# the files of the unit that the file at the packed span s reads, its includes queued in turn
+fn scan_file(s: i64) -> i64 {
+  let o = s / 65536
+  let n = s % 65536
+  let fd = open_path(o, n)
+  if fd < 0 {
+    return 0
+  }
+  let rn = read_raw(fd)
+  let dirp = o * 65536 + dir_len(o, n)
+  var i = 0
+  while i < rn && i < 16777216 {
+    if i == 0 || rbyte(i - 1, rn) == 10 {
+      scan_line(i, rn, dirp)
+    }
+    i += 1
+  }
+  return 0
+}
+
+# 1 when the unit that starts at the file (packed span s) includes an x86 intrinsic header, directly or through the
+# files it includes; the queue holds the files still to read
+fn intrinsic_unit(s: i64) -> i64 {
+  g[G_PQH] = 0
+  g[G_PQT] = 0
+  g[G_INTR] = 0
+  pq_push(s)
+  while g[G_PQH] < g[G_PQT] && g[G_PQH] < 4096 {
+    let h = g[G_PQH]
+    g[G_PQH] = h + 1
+    if 0 <= h && h < 4096 {
+      scan_file(pq[h])
+    }
+  }
+  return g[G_INTR]
+}
