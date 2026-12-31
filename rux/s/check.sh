@@ -27,6 +27,12 @@
 #                       invariant.sp: invariants that hold, checked after a let and at an action's
 #                       write-back (a count of a list field too); invariant_let_fail.sp and
 #                       invariant_write_fail.sp: an invariant that fails stops with its line, exit 63;
+#                       map.sp: maps of int keys (add ... at, m[k], set, increase, decrease, k in m,
+#                       count, a map of bools), built with the proof on and run; map_missing.sp: a key
+#                       not in the map stops with its line, exit 61; map_full.sp: the 1025th key stops
+#                       with its line, exit 60; the map refusals are tests/emit/refuse_map_*.sp (a text
+#                       key, a money value, a parameter, a copy, a field, a for each, a read in a while
+#                       or in and/or, a text key read);
 #                       text.sp: io.print of text literals with the escapes \" \\ \{, a bare }, #, {expr}
 #                       parts (int, money, a call) and a text literal inside { } written in place, and
 #                       an empty text; refuse_text_escape.sp (an escape other than the three),

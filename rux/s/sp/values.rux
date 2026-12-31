@@ -23,6 +23,10 @@ fn wants_hoist(n: i64) -> i64 {
   if k == store::K_SUM {
     return 1
   }
+  # a map read stops the program and a key test is a temporary: neither can be held in a while condition
+  if k == store::K_INDEX || (k == store::K_BIN && store::tk_id_of(store::nd_tok(n)) == tables::W_IN) {
+    return 1
+  }
   if k == store::K_BIN {
     return wants_hoist(store::nd_a_of(n)) + wants_hoist(store::nd_b_of(n))
   }
@@ -36,6 +40,10 @@ fn wants_hoist(n: i64) -> i64 {
     return wants_hoist(store::nd_a_of(n))
   }
   if k == store::K_CALL {
+    # count of a map is its count field: no temporary
+    if types::is_map_name(store::nd_b_of(n)) == 1 {
+      return 0
+    }
     var a = store::nd_b_of(n)
     while a >= 0 {
       if types::kind_of(a) >= 0 || wants_hoist(a) == 1 {
@@ -52,6 +60,10 @@ fn needs_temp(a: i64, ctor: i64) -> i64 {
   if types::kind_of(a) < 0 {
     return 0
   }
+  # a map is never copied into a temporary (only count reads it, see expr::emit_call)
+  if types::is_map(types::kind_of(a)) == 1 {
+    return 0
+  }
   if ctor == 1 {
     let k = store::nd_kind(a)
     if k == store::K_NAME || k == store::K_DOT || k == store::K_NEWLIST {
@@ -64,13 +76,204 @@ fn needs_temp(a: i64, ctor: i64) -> i64 {
   return 1
 }
 
+# 1 when the expression n reads a map (a read stops the program on a missing key)
+fn has_read(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_INDEX {
+    return 1
+  }
+  if k == store::K_BIN {
+    return has_read(store::nd_a_of(n)) + has_read(store::nd_b_of(n))
+  }
+  if k == store::K_NOT {
+    return has_read(store::nd_a_of(n))
+  }
+  if k == store::K_CALL {
+    var r = 0
+    var a = store::nd_b_of(n)
+    while a >= 0 {
+      r += has_read(a)
+      a = store::nd_next(a)
+    }
+    return r
+  }
+  return 0
+}
+
+# a map key or value: an int (or bool) expression that is not money
+fn map_key_ok(key: i64) -> i64 {
+  if key < 0 || types::kind_of(key) != types::KS || expr::is_money(key) == 1 {
+    return 0
+  }
+  return 1
+}
+
+# the lookup of key in the map m (a local, see maps.rux) for node n: "var mk<n> = key", then the
+# index of the entry with that key in mf<n> (-1 when there is none), found by a loop over the
+# entries in use. Every index is guarded, as in the list items, so the proof sees both bounds
+fn map_find(n: i64, m: i64, key: i64) -> i64 {
+  let line = store::nd_line(n)
+  hoist(key)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NMK)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(key)
+  store::o_nl()
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NMF)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_put(48)
+  store::o_piece(tables::P_MINUS)
+  store::o_put(49)
+  store::o_nl()
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NMI)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ0)
+  store::o_nl()
+  store::o_piece(tables::P_WHILE)
+  store::o_piece(tables::P_NMI)
+  store::o_num(n)
+  store::o_piece(tables::P_LT)
+  store::o_tok(store::nd_tok(m))
+  store::o_put(46)
+  store::o_put(110)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  open_guard(tables::P_NMI, n, types::MAP_CAP)
+  store::o_piece(tables::P_IF)
+  store::o_tok(store::nd_tok(m))
+  store::o_put(46)
+  store::o_put(107)
+  store::o_put(91)
+  store::o_piece(tables::P_NMI)
+  store::o_num(n)
+  store::o_put(93)
+  store::o_piece(tables::P_EQEQ)
+  store::o_piece(tables::P_NMK)
+  store::o_num(n)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_NMF)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NMI)
+  store::o_num(n)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  close_guard(line, types::MAP_CAP, 0)
+  store::o_piece(tables::P_NMI)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NMI)
+  store::o_num(n)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# m[key] (node n, a read of a map): "var s<n> = 0", the entry's value when the key is there; a key that
+# is not there stops the program with its line (exit 61). The read is a temporary (see expr::emit_expr)
+fn map_read(n: i64) -> i64 {
+  let m = store::nd_a_of(n)
+  let key = store::nd_b_of(n)
+  let line = store::nd_line(n)
+  if types::is_map_name(m) == 0 || map_key_ok(key) == 0 {
+    expr::refuse_node(n)
+  }
+  map_find(n, m, key)
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_NMF)
+  store::o_num(n)
+  store::o_piece(tables::P_LT)
+  store::o_put(48)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_STOPMISS)
+  store::o_num(line)
+  store::o_piece(tables::P_CLOSE)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ0)
+  store::o_nl()
+  open_guard(tables::P_NMF, n, types::MAP_CAP)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_tok(store::nd_tok(m))
+  store::o_put(46)
+  store::o_put(118)
+  store::o_put(91)
+  store::o_piece(tables::P_NMF)
+  store::o_num(n)
+  store::o_put(93)
+  store::o_nl()
+  close_guard(line, types::MAP_CAP, 0)
+  expr::mark(n)
+  return 0
+}
+
+# k in m (node n): "var s<n> = 0", then 1 when the key is in the map. No stop: a key that is not there is 0
+fn map_in(n: i64) -> i64 {
+  # k in m: the key is the left operand, the map the right one
+  let key = store::nd_a_of(n)
+  let m = store::nd_b_of(n)
+  if types::is_map_name(m) == 0 || map_key_ok(key) == 0 {
+    expr::refuse_node(n)
+  }
+  map_find(n, m, key)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ0)
+  store::o_nl()
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_NMF)
+  store::o_num(n)
+  store::o_piece(tables::P_GE)
+  store::o_put(48)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_put(49)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  expr::mark(n)
+  return 0
+}
+
 # the statements that compute the temporaries and sums of n, in order
 fn hoist(n: i64) -> i64 {
   if n < 0 || expr::marked(n) == 1 {
     return 0
   }
   let k = store::nd_kind(n)
-  if k == store::K_BIN {
+  if k == store::K_BIN && store::tk_id_of(store::nd_tok(n)) == tables::W_IN {
+    map_in(n)
+  } else if k == store::K_INDEX {
+    map_read(n)
+  } else if k == store::K_BIN {
+    let id = store::tk_id_of(store::nd_tok(n))
+    if (id == tables::W_AND || id == tables::W_OR) && (has_read(store::nd_a_of(n)) == 1 || has_read(store::nd_b_of(n)) == 1) {
+      # the right side of and or or is not always run, but its map read would be: refused with the line
+      expr::refuse_node(n)
+    }
     hoist(store::nd_a_of(n))
     hoist(store::nd_b_of(n))
   } else if k == store::K_NOT {

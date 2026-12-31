@@ -61,14 +61,15 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
    `ensure` without `else`, nested in a block, or in a function (rux/s/README.md says why).
 
 10. **Index and key out of range.** Rule: stop with a message naming the line, as for overflow. Status:
-    **fixed (spec); compiler open**: not verified in the emitter (list reads in the forms I could try are
-    refused in emit; `map` is not emitted at all).
+    **fixed (spec); compiler: maps**: a read or a write of a map key that is not there stops with its line
+    (exit 61, `tests/run/map_missing.sp`; rux/s/README.md, "Maps"). Lists: not verified in the emitter (list
+    reads are refused in emit).
 
 11. **Standard library.** Signatures are in LANGUAGE (`strings.*`, `io.*`, `count`, `keys`, `values`,
     `int(t) -> int?`, `io.read_line() -> text?`). Status: **fixed (spec, names: the modules are
     builtins, compiler: emit)** for `strings.length`, `strings.split`, `strings.join`, `io.read_all`, `count`
     of a split, and `int(t)` and `io.read_line()` as the value of a `let ... else`: the text pool of the
-    program (rux/s/README.md, "Text values"). Open: `keys`, `values`, `map`, `strings.char_at` and
+    program (rux/s/README.md, "Text values"). Open: `keys`, `values`, maps with text keys (refused with their line; rux/s/README.md, "Maps"), `strings.char_at` and
     `strings.slice` (refused with their line), and an optional with no `else` (refused).
 
 12. **String interpolation and escapes.** `{expr}` in a text; `\"`, `\\`, `\{`; a quote inside `{ }` starts

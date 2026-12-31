@@ -63,6 +63,9 @@ PIECES = [
  ("TXINT", "tx_int("), ("TXSPLIT", "tx_split("), ("TXJOIN", "tx_join("), ("TXLCNT", "tx_lcount("),
  ("TXPR", "tx_pr("), ("TXOK", "tx_ok()"), ("TXDLEN", "const TXDLEN = "), ("TXDATA", "data txdata {"),
  ("TXDT", "  T = "), ("TXLEQ0", " == 0"),
+ ("STOPMISS", "stop_missing("), ("MAPDECL", "struct Map1024 { n: i64, k: [i64; 1024], v: [i64; 1024] }"),
+ ("MAPLIT", "Map1024 { n: 0, k: [0; 1024], v: [0; 1024] }"), ("NMK", "mk"), ("NMF", "mf"), ("NMI", "mi"),
+ ("NMX", "mx"), ("NMN", "mn"),
 ]
 
 def esc(s):
