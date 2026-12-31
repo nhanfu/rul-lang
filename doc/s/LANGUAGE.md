@@ -103,8 +103,8 @@ block must end with `return` or `stop`; a text made past the pool's limits stops
 - `max` is a rule: going past it rejects with `Full`. A field may have it beside the field or in
   `limits`, never both.
 - A function that raises lists the names in `raises`; its `require expr else Name` gives one of them, and
-  callers handle it with `try` (the same `else Name` blocks as an action). Not checked yet: that the
-  names of `require` are in `raises`.
+  callers handle it with `try` (the same `else Name` blocks as an action). The names of `require` must be
+  in `raises`, and each `else Name` of a `try` must be an error of its callee (rux/s/README.md, "Error names").
 - `ensure expr else Name` (in an action) is tested on the new values, before they are kept: if it is false
   the action rejects with Name and writes nothing. `old x` is the value before the action. An extern's
   `ensure` that fails rejects with `Unavailable`.

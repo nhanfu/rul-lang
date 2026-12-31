@@ -242,5 +242,5 @@ with int parameters (`tests/run/extern_c.sp`) and refuses `from rux`, `from proc
 `int(t)` and `io.read_line()` with `else`, `io.read_all` are emitted (d10). Open: `keys`, `values`, maps with text keys (d11),
 `strings.char_at` and `strings.slice`, and the text forms refused in d10.
 `use strings` replaces the `text` module; unions are declared at top level only. `ensure ... else` and
-`old` are emitted (d5); `ensure` without `else`, nested, or in a function is refused with its line. Open:
-the names of the new forms (listed in rux/s/README.md), and emit for the rest.
+`old` are emitted (d5); `ensure` without `else`, nested, or in a function is refused with its line. The names of `require ... else` and of `try ... else` are checked against `raises` and the callee's errors
+(rux/s/README.md, "Error names"). Open: emit for the rest.

@@ -28,13 +28,16 @@ MSGS = [
  "wrong number of fields in ", "note: list reserves ", " items", "list of records is not supported yet",
  "an extern function needs one from line", "from needs c, process or rux", "expected a quoted name",
  "an extern function takes only from, reject, timeout and ensure",
+ "not in raises: ", "not an error of the callee: ", "not checked with an extern in the file: ",
+ "too many error names or actions",
 ]
 MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA", "UNEXPECTED",
  "NAME", "BADLIMIT", "BADENDPOINT", "MORE", "NONE", "SRCBIG", "TOKBIG", "LINEBIG", "NODEBIG",
  "UNSUP", "UNKNOWN_NAME", "WRITE_TO", "NOT_IN_CHANGES", "WRITE_FN", "AFTER_WRITE", "STOPPED",
  "OK", "OK_COMMA", "TOP_ITEMS", "UNKNOWN_TYPE", "USE_OF", "BEFORE_DEF",
  "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC",
- "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY"]
+ "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY",
+ "NOT_RAISED", "NOT_CALLEE", "EXT_ELSE", "ERRLIM"]
 assert len(MSG_NAMES) == len(MSGS)
 # the words after the keywords are builtin names; names are checked against them
 

@@ -3,6 +3,9 @@
 #   write to X which is not in changes   an action writes a place whose root is not in its changes
 #   write in a function                  a function or main writes a place
 #   reject or require after a write      a guard after a write in the same action
+#   not in raises: X                     require ... else X in a function whose raises do not list X
+#   not an error of the callee: X        try f() with else X, and f cannot give X
+#   not checked with an extern in the file: X   try f() with else X in a file with an extern (refused)
 # Locals are collected over the whole body (no flow order), as the v0 checks did. When the file
 # uses a library (`use NAME from ...`), unknown names and types are not reported.
 use sp.store
@@ -18,9 +21,12 @@ arena ch_s: i64 len 256
 arena ch_e: i64 len 256
 arena pm_s: i64 len 256
 arena pm_e: i64 len 256
-arena cs: i64 len 16
+arena cs: i64 len 8192
 
-# cs: 0 globals, 1 locals, 2 changes, 3 library flag, 4 wrote flag, 5 function (1) or action (2)
+# cs: 0 globals, 1 locals, 2 changes, 3 library flag, 4 wrote flag, 5 function (1) or action (2),
+# 7 error names in the universe, 10 the function being checked (-1 for none), 11 the first item,
+# 13 1 when the file has an extern function; 16..79 the tokens of the error names (universe index k
+# at 16 + k: 0 is Full, which has no token); 128 + c * 64 + k is 1 when action or function c gives error k
 
 # a global (item name), tokens are kept by their span
 fn global_add(t: i64) -> i64 {
@@ -392,6 +398,9 @@ fn check_body(head: i64) -> i64 {
     let line = store::nd_line(s)
     if k == store::K_LET {
       check_expr(store::nd_a_of(s))
+      if store::nd_a_of(s) >= 0 && store::nd_kind(store::nd_a_of(s)) == store::K_TRY {
+        check_try_else(store::nd_a_of(s), store::nd_b_of(s))
+      }
       check_body(store::nd_b_of(s))
     } else if k == store::K_SET || k == store::K_INCR || k == store::K_DECR {
       check_write(store::nd_a_of(s), line)
@@ -422,11 +431,17 @@ fn check_body(head: i64) -> i64 {
         store::err_end()
       }
       check_expr(store::nd_a_of(s))
+      if k == store::K_REQUIRE && store::nd_b_of(s) >= 0 && cs[10] >= 0 && store::nd_d_of(cs[10]) >= 0 {
+        if is_raised(store::nd_tok(store::nd_b_of(s))) == 0 {
+          fail_name(tables::M_NOT_RAISED, store::nd_tok(store::nd_b_of(s)), line)
+        }
+      }
     } else if k == store::K_RETURN || k == store::K_CALLSTMT {
       check_expr(store::nd_a_of(s))
     } else if k == store::K_TRY {
       # a try may write the places it passes (the write back on success): a reject after it is late
       check_expr(store::nd_a_of(s))
+      check_try_else(s, store::nd_next(s))
       cs[4] = 1
     } else if k == store::K_CHANGES {
       check_expr(store::nd_a_of(s))
@@ -473,6 +488,7 @@ fn collect_globals(head: i64) -> i64 {
 # one item: its names, with the locals of its own body
 fn check_item(x: i64) -> i64 {
   cs[6] = 0
+  cs[10] = -1
   var it = x
   if store::nd_kind(it) == store::K_PUBLIC {
     it = store::nd_a_of(it)
@@ -499,6 +515,7 @@ fn check_item(x: i64) -> i64 {
     cs[4] = 0
     cs[5] = 1
     cs[2] = 0
+    cs[10] = it
     check_params(store::nd_a_of(it))
     var p = store::nd_a_of(it)
     while p >= 0 {
@@ -582,6 +599,234 @@ fn inv_names(n: i64, d: i64) -> i64 {
   return 0
 }
 
+# ---- error names -----------------------------------------------------------------------------
+# A require ... else Name in a function must name one of its raises. A try ... else Name must name an
+# error its callee can give: the reject, require and ensure names of the callee, Full (an add in it), the
+# raises of a function, and the errors of the callees of its tries (passed on, one round per item).
+
+fn is_full_span(t: i64) -> i64 {
+  if store::tk_end(t) - store::tk_start(t) != 4 {
+    return 0
+  }
+  let p = store::tk_start(t)
+  if store::src_at(p) == 70 && store::src_at(p + 1) == 117 && store::src_at(p + 2) == 108 && store::src_at(p + 3) == 108 {
+    return 1
+  }
+  return 0
+}
+
+# the universe index of error name t: 0 for Full, k for the k-th name seen, -1 when no action or function gives it
+fn err_index(t: i64) -> i64 {
+  if is_full_span(t) == 1 {
+    return 0
+  }
+  var k = 1
+  let n = cs[7]
+  while k < n {
+    if store::same_span(store::tk_start(cs[16 + (k & 63)]), store::tk_end(cs[16 + (k & 63)]), store::tk_start(t), store::tk_end(t)) == 1 {
+      return k
+    }
+    k += 1
+  }
+  return -1
+}
+
+fn err_name_add(t: i64, line: i64) -> i64 {
+  if err_index(t) >= 0 {
+    return 0
+  }
+  let n = cs[7]
+  if n >= 64 {
+    store::err_line(line, tables::M_ERRLIM)
+  }
+  cs[16 + (n & 63)] = t
+  cs[7] = n + 1
+  return 0
+}
+
+fn bit_set(c: i64, k: i64) -> i64 {
+  cs[(128 + (c & 63) * 64 + (k & 63)) & 8191] = 1
+  return 0
+}
+
+fn bit_get(c: i64, k: i64) -> i64 {
+  return cs[(128 + (c & 63) * 64 + (k & 63)) & 8191]
+}
+
+# the index (in file order) of the action or function named by t, or -1
+fn item_index(t: i64) -> i64 {
+  var it = cs[11]
+  var c = 0
+  while it >= 0 {
+    var x = it
+    if store::nd_kind(x) == store::K_PUBLIC {
+      x = store::nd_a_of(x)
+    }
+    let k = store::nd_kind(x)
+    if k == store::K_ACTION || k == store::K_FUNCTION {
+      if store::same_span(store::tk_start(store::nd_tok(x)), store::tk_end(store::nd_tok(x)), store::tk_start(t), store::tk_end(t)) == 1 {
+        return c
+      }
+      c += 1
+    }
+    it = store::nd_next(it)
+  }
+  return -1
+}
+
+# the callee index of a try node t (a call of an action or a function), or -1 for any other call
+fn try_callee(t: i64) -> i64 {
+  let c = store::nd_a_of(t)
+  if c < 0 || store::nd_kind(c) != store::K_CALL {
+    return -1
+  }
+  let f = store::nd_a_of(c)
+  if f < 0 || store::nd_kind(f) != store::K_NAME {
+    return -1
+  }
+  return item_index(store::nd_tok(f))
+}
+
+# the errors of a try t's callee: a named else (first and the lines after it) must be one of them
+fn check_try_else(t: i64, first: i64) -> i64 {
+  var e = first
+  while e >= 0 && store::nd_kind(e) == store::K_ELSE {
+    if store::nd_a_of(e) < 0 && store::tok_is(store::nd_tok(e), tables::W_ELSE) == 0 {
+      let j = try_callee(t)
+      if j >= 0 {
+        if cs[13] == 1 {
+          fail_name(tables::M_EXT_ELSE, store::nd_tok(e), store::nd_line(e))
+        }
+        let k = err_index(store::nd_tok(e))
+        var ok = 0
+        if k >= 0 && bit_get(j, k) == 1 {
+          ok = 1
+        }
+        if ok == 0 {
+          fail_name(tables::M_NOT_CALLEE, store::nd_tok(e), store::nd_line(e))
+        }
+      }
+    }
+    e = store::nd_next(e)
+  }
+  return 0
+}
+
+# 1 when t is one of the raises of the function being checked
+fn is_raised(t: i64) -> i64 {
+  var r = store::nd_d_of(cs[10])
+  while r >= 0 {
+    if store::same_span(store::tk_start(store::nd_tok(r)), store::tk_end(store::nd_tok(r)), store::tk_start(t), store::tk_end(t)) == 1 {
+      return 1
+    }
+    r = store::nd_next(r)
+  }
+  return 0
+}
+
+# the error names of an item's statements. mode 0: each name joins the universe; 1: its bit is set for
+# item c (reject, require else, ensure else, Full for an add); 2: the bits of the callees of its tries
+fn err_one(t: i64, line: i64, c: i64, mode: i64) -> i64 {
+  if mode == 0 {
+    err_name_add(t, line)
+  } else if mode == 1 {
+    let k = err_index(t)
+    if k >= 0 {
+      bit_set(c, k)
+    }
+  }
+  return 0
+}
+
+fn err_try(t: i64, c: i64) -> i64 {
+  let j = try_callee(t)
+  if j >= 0 {
+    var k = 0
+    while k < cs[7] {
+      if bit_get(j, k) == 1 {
+        bit_set(c, k)
+      }
+      k += 1
+    }
+  }
+  return 0
+}
+
+fn err_scan(head: i64, c: i64, mode: i64) -> i64 {
+  var s = head
+  while s >= 0 {
+    let k = store::nd_kind(s)
+    let line = store::nd_line(s)
+    if k == store::K_REJECT {
+      err_one(store::nd_tok(s), line, c, mode)
+    } else if k == store::K_REQUIRE && store::nd_b_of(s) >= 0 {
+      err_one(store::nd_tok(store::nd_b_of(s)), line, c, mode)
+    } else if k == store::K_OTHER && store::tok_is(store::nd_tok(s), tables::W_ENSURE) == 1 && store::nd_b_of(s) >= 0 {
+      err_one(store::nd_tok(store::nd_b_of(s)), line, c, mode)
+    } else if k == store::K_ADD && mode == 1 {
+      bit_set(c, 0)
+    }
+    if k == store::K_TRY && mode == 2 {
+      err_try(s, c)
+    } else if k == store::K_LET && store::nd_a_of(s) >= 0 && store::nd_kind(store::nd_a_of(s)) == store::K_TRY && mode == 2 {
+      err_try(store::nd_a_of(s), c)
+    }
+    if k == store::K_LET || k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE || k == store::K_MATCH || k == store::K_CASE {
+      err_scan(store::nd_b_of(s), c, mode)
+    } else if k == store::K_FOR || k == store::K_AIDO {
+      err_scan(store::nd_c_of(s), c, mode)
+    }
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
+# one pass over the actions and functions of the file (see err_scan); a function's raises are its errors
+fn err_items(head: i64, mode: i64) -> i64 {
+  var it = head
+  var c = 0
+  while it >= 0 {
+    var x = it
+    if store::nd_kind(x) == store::K_PUBLIC {
+      x = store::nd_a_of(x)
+    }
+    let k = store::nd_kind(x)
+    if k == store::K_ACTION || k == store::K_FUNCTION {
+      if c >= 64 {
+        store::err_line(store::nd_line(x), tables::M_ERRLIM)
+      }
+      if k == store::K_ACTION {
+        err_scan(store::nd_b_of(x), c, mode)
+      } else {
+        var r = store::nd_d_of(x)
+        while r >= 0 {
+          err_one(store::nd_tok(r), store::nd_line(r), c, mode)
+          r = store::nd_next(r)
+        }
+        err_scan(store::nd_c_of(x), c, mode)
+      }
+      c += 1
+    }
+    it = store::nd_next(it)
+  }
+  return 0
+}
+
+fn has_extern(head: i64) -> i64 {
+  var it = head
+  while it >= 0 {
+    var x = it
+    if store::nd_kind(x) == store::K_PUBLIC {
+      x = store::nd_a_of(x)
+    }
+    if store::nd_kind(x) == store::K_EXTERN {
+      return 1
+    }
+    it = store::nd_next(it)
+  }
+  return 0
+}
+
 # the names of the whole file (pass 1); the caller has passed the syntax
 fn run_checks(head: i64) -> i64 {
   cs[0] = 0
@@ -591,6 +836,17 @@ fn run_checks(head: i64) -> i64 {
   cs[4] = 0
   cs[5] = 0
   cs[6] = 0
+  cs[7] = 1
+  cs[10] = -1
+  cs[11] = head
+  cs[13] = has_extern(head)
+  err_items(head, 0)
+  err_items(head, 1)
+  var rnd = 0
+  while rnd < 64 {
+    err_items(head, 2)
+    rnd += 1
+  }
   collect_globals(head)
   var it = head
   while it >= 0 {

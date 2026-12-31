@@ -379,6 +379,25 @@ text equality; they are not written in this version.
 - An action with a money result (`-> money`) is refused with its line (`tests/emit/refuse_return_money.sp`).
   Its result is the field `ret` of `Out_name`, and that is not written yet. A function may return money.
 
+## Error names
+
+The names pass (`sp.check`, the error names part) checks each `else Name` against the errors it can give:
+
+- `require expr else Name` in a function: Name must be one of the function's `raises`. Otherwise the line is
+  refused: `not in raises: Name` (`tests/names/require_not_raised.sp`).
+- `try f(...)` with `else Name` lines, where f is an action or a raising function: Name must be one of f's
+  errors. Those are f's `reject`, `require ... else` and `ensure ... else` names, its `raises`, `Full` when f
+  has an `add`, and the errors of the actions and functions its own tries call (passed on, with the else
+  blocks of those tries not subtracted). Otherwise the line is refused: `not an error of the callee: Name`
+  (`tests/names/try_not_callee.sp`; an error passed through two actions is in `error_names.sp`, a run test).
+  The set is over-approximated, so a name the callee can give is never refused; a name an inner else block
+  catches may be accepted.
+- With an `extern` in the file, a `try` with a named `else` is refused with its line:
+  `not checked with an extern in the file: Name` (`tests/names/try_extern.sp`). Why: an extern can fail its
+  `ensure`, which rejects `Unavailable` into the action that calls it, and the names pass has no list of the
+  errors an extern gives (an extern is a C function, and the `from c` line does not name its errors). Without
+  that list the pass could only guess, so the line is refused instead.
+
 ## Not yet
 
 A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
@@ -390,7 +409,7 @@ else`, `for each ... in parallel`, `float`, `ai` forms, `endpoint`,
 their line: `extern` other than `from c` with int parameters (see Extern functions), `ensure` without `else` or in a
 nested block or a function (see above), `old` outside an `ensure` or of a record, a money constant,
 a money result of an action, a list or variant result of an action, and a text value (see Text). The names pass
-checks the `{ }` parts of a text as expressions, but not the `else` names of a try. A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
+checks the `{ }` parts of a text as expressions, and the `else Name` of a try and of a `require` (see "Error names"). A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
 are refused. The name checks are flow-insensitive (locals are
 collected per body, so a `reject` after a `try` that may write is refused) and skip unknown names
 when a `use ... from` line is present.
