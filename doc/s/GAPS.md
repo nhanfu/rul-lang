@@ -46,8 +46,9 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 
 9. **`ensure` after writes.** Rule: `ensure expr else Name` is tested on the new values, before they are
    kept; if false the action rejects with Name and writes nothing (all or nothing). An extern's failed
-   `ensure` rejects `Unavailable`. Status: **fixed (spec, reader, names); compiler open**: emit refuses
-   `ensure` with its line. shop.sp uses it.
+   `ensure` rejects `Unavailable`. Status: **fixed (spec, reader, names, emit for `ensure ... else Name` at
+   the top level of an action, and `old x` of an int or bool field path)**. Still refused with its line:
+   `ensure` without `else`, nested in a block, or in a function (rux/s/README.md says why).
 
 10. **Index and key out of range.** Rule: stop with a message naming the line, as for overflow. Status:
     **fixed (spec); compiler open**: not verified in the emitter (list reads in the forms I could try are

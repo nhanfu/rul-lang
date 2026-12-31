@@ -82,6 +82,8 @@ fn scan_block(head: i64) -> i64 {
       add_err(store::nd_tok(s))
     } else if k == store::K_ELSE && store::nd_a_of(s) < 0 && store::tok_is(store::nd_tok(s), tables::W_ELSE) == 0 {
       add_err(store::nd_tok(s))
+    } else if k == store::K_OTHER && store::tok_is(store::nd_tok(s), tables::W_ENSURE) == 1 && store::nd_b_of(s) >= 0 {
+      add_err(store::nd_tok(store::nd_b_of(s)))
     }
     if k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE || k == store::K_MATCH || k == store::K_CASE {
       scan_block(store::nd_b_of(s))
@@ -552,5 +554,154 @@ fn wb_item(dst: i64, arr: i64) -> i64 {
   store::o_num(s)
   store::o_put(93)
   store::o_nl()
+  return 0
+}
+
+# ---- ensure and old -------------------------------------------------------------------------
+# ensure expr else Name (a line of an action's top level): when expr is false on the new values, the
+# action returns Name and writes nothing (its caller discards the changes). Names in expr are
+# parameters, true or false; old x is a field path of a parameter with a scalar value, read at the start.
+
+# checks the ensure lines of the top level of action a (names, kinds, old values); the rest is refused
+fn ensure_scan(a: i64) -> i64 {
+  store::old_clear()
+  var s = store::nd_b_of(a)
+  while s >= 0 {
+    if is_ensure(s) == 1 {
+      if store::nd_b_of(s) < 0 {
+        expr::refuse_node(s)
+      }
+      ens_walk(store::nd_a_of(s), 0)
+      if types::kind_of(store::nd_a_of(s)) != types::KS {
+        expr::refuse_node(s)
+      }
+    }
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
+fn is_ensure(s: i64) -> i64 {
+  if store::nd_kind(s) == store::K_OTHER && store::tok_is(store::nd_tok(s), tables::W_ENSURE) == 1 {
+    return 1
+  }
+  return 0
+}
+
+# 1 when the ensure line s is a top-level line of the action being written
+fn ensure_listed(s: i64) -> i64 {
+  let a = ctx_get(0) - 1
+  if a < 0 {
+    return 0
+  }
+  var x = store::nd_b_of(a)
+  while x >= 0 {
+    if x == s {
+      return 1
+    }
+    x = store::nd_next(x)
+  }
+  return 0
+}
+
+# the names of an ensure expression (each a parameter, true or false) and its old values, which get
+# their snapshot indexes (mode 0), or whose snapshots are written (mode 1)
+fn ens_walk(n: i64, mode: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_NAME {
+    if store::tok_is(store::nd_tok(n), tables::W_TRUE) == 1 || store::tok_is(store::nd_tok(n), tables::W_FALSE) == 1 {
+      return 0
+    }
+    if types::lv_find(store::nd_tok(n)) < 0 {
+      expr::refuse_node(n)
+    }
+  } else if k == store::K_OLD {
+    if mode == 0 {
+      ens_old(n)
+    } else if store::old_index(n) >= 0 {
+      snapshot(n)
+    }
+  } else if k == store::K_BIN {
+    ens_walk(store::nd_a_of(n), mode)
+    ens_walk(store::nd_b_of(n), mode)
+  } else if k == store::K_NOT || k == store::K_DOT {
+    ens_walk(store::nd_a_of(n), mode)
+  } else if k == store::K_CALL {
+    var a = store::nd_b_of(n)
+    while a >= 0 {
+      ens_walk(a, mode)
+      a = store::nd_next(a)
+    }
+  }
+  return 0
+}
+
+# old x: x is a field path of a parameter with a scalar value (refused otherwise); it gets its index
+fn ens_old(n: i64) -> i64 {
+  let x = store::nd_a_of(n)
+  if x < 0 || (store::nd_kind(x) != store::K_NAME && store::nd_kind(x) != store::K_DOT) {
+    expr::refuse_node(n)
+  }
+  var r = x
+  while store::nd_kind(r) == store::K_DOT {
+    r = store::nd_a_of(r)
+  }
+  if store::nd_kind(r) != store::K_NAME || types::lv_find(store::nd_tok(r)) < 0 {
+    expr::refuse_node(n)
+  }
+  if types::kind_of(x) != types::KS || store::old_add(n) < 0 {
+    expr::refuse_node(n)
+  }
+  return 0
+}
+
+# var oe<k> = x, for the old node n
+fn snapshot(n: i64) -> i64 {
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NOE)
+  store::o_num(store::old_index(n))
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(store::nd_a_of(n))
+  store::o_nl()
+  return 0
+}
+
+# the snapshots of the old values of the ensure lines of action a, written before its body
+fn old_snapshots(a: i64) -> i64 {
+  var s = store::nd_b_of(a)
+  while s >= 0 {
+    if is_ensure(s) == 1 {
+      ens_walk(store::nd_a_of(s), 1)
+    }
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
+# before a return of action a (and at its end): each ensure line of its top level that fails returns
+# its error, with the changed parameters as they are (the caller writes nothing back)
+fn ensure_checks(a: i64) -> i64 {
+  var s = store::nd_b_of(a)
+  while s >= 0 {
+    if is_ensure(s) == 1 {
+      let c = store::nd_a_of(s)
+      values::hoist(c)
+      store::o_piece(tables::P_IF)
+      store::o_put(33)
+      store::o_put(40)
+      expr::emit_cond(c)
+      store::o_put(41)
+      store::o_piece(tables::P_OPEN)
+      store::o_nl()
+      ret_clear()
+      write_result(a, err_code(store::nd_tok(store::nd_b_of(s))), store::nd_line(s), -1)
+      store::o_piece(tables::P_RBRACE)
+      store::o_nl()
+    }
+    s = store::nd_next(s)
+  }
   return 0
 }

@@ -48,7 +48,8 @@ as `line N: note: list reserves 1024 items`.
 - `tests/emit/`: refusals with their line; `gcd_run.expect`.
 - `tests/run/`: programs that emit, build with the proof on and run; `.expect` is the output and
   `rc=`. `records.sp`, `lists.sp`, `lists_full.sp`, `recordlists.sp`, `recordlists_full.sp`,
-  `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`, `return_try.sp`.
+  `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`, `return_try.sp`,
+  `ensure_old.sp` (an `ensure ... else Name` that rejects after a write, and `old x`).
 - `check.sh`: builds and runs everything above.
 
 ## What the emitted Rux looks like
@@ -68,6 +69,11 @@ as `line N: note: list reserves 1024 items`.
   `err` = the code of its name (1..n, in the file's order). `try` tests `err`: the write back is
   inside `if err == 0`, the `else Name` blocks test the code, and an error with no block returns
   itself from the enclosing action (or stops with exit 62 in main or a function).
+- `ensure expr else Name` in an action (its top level only) is written as a test before every
+  return of the action and at its end: `if !(expr) { return Out_<a> { err: code of Name, ... } }`,
+  with the changed parameters as they are. The caller writes nothing back when `err` is not 0, so the
+  new values are discarded. `old x` is a snapshot `var oe<k> = x`, written before the body, so it is
+  the value before the action began, and `oe<k>` is what the expression reads.
 - An action with `-> type` also has `ret: T` (after `err`): `return expr` writes it with the changed
   parameters as they are then; a reject writes a zero value (0, or a record with every field zero).
   `let x = try a(...)` is the try, then `var x = rr<s>.ret` for an int, or a field-by-field copy
@@ -106,14 +112,30 @@ Each of these is refused with its line; nothing is written for the program then.
   parameter named `ret` is refused (`tests/emit/refuse_ret_changed.sp`).
 - A Rux function must return on every path. An int action that ends without `return` gets an unreached
   `return 0` (as an int function does); a record action that does is refused.
+- `ensure` without `else Name` is refused with its line. Its failure has no name, so there is no
+  error code to return. A made-up code would match no `else` block of a caller, and the error would
+  pass up with no name in the spec.
+- `ensure` inside a nested block (an `if`, a loop) is refused with its line. Each test is placed at
+  every return of the action, so a line that runs only on one path would be tested on the others too.
+  Only the top level of the action body is tested.
+- `ensure` in a function is refused with its line. A function has no error to return, and the spec
+  gives `ensure` only to actions.
+- `old x` is taken only where `x` is a field path of a parameter with an int or bool value (see
+  `tests/emit/refuse_old_record.sp`). The snapshot is one value written at the start; a record or list
+  would need a copy field by field, and a list copy needs a loop that is not written. `old` anywhere
+  else (a `reject`, a `set`, a function) is refused, since it has no snapshot to read.
+- An `ensure` expression may name only the parameters of its action, `true` and `false`. A local is
+  declared after the start of the body, so a test at an early return would name a variable that is not
+  there yet; a constant is not checked here, so it is refused too (the names are not looked up).
 
 ## Not yet
 
 A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
 or list, `check` and `max` on fields and types, `remove` of a record, `map`, `require`, `let ...
-else`, `ensure`, `for each ... in parallel`, `text`, `money` and `float`, `ai` forms, `endpoint`,
+else`, `for each ... in parallel`, `text`, `money` and `float`, `ai` forms, `endpoint`,
 `limits`, and `rewrite`/`role`/`allow`. The reader reads these forms and the emitter refuses them with
-their line: `extern` (any), `invariant`, `raises` (its `require` too), `ensure ... else`, a money literal
+their line: `extern` (any), `invariant`, `raises` (its `require` too), `ensure` without `else` or in a
+nested block or a function (see above), `old` outside an `ensure` or of a record, a money literal
 and a money result, a list or variant result of an action, and a text with `{ }` parts. The names pass does not check
 the names inside `invariant`, the `{ }` parts of a text, or the `else` names of a try. A `try` of a function (not an action), a `reject` in a
 function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`

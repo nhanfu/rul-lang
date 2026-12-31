@@ -5,10 +5,13 @@
 #                       made from doc/s/parse.py)
 #   tests/names/*.sp    the names and writes checks
 #   examples/*.sp       the v1 examples: syntax and names pass
-#   tests/emit/*.sp     emit refusals with the line, and gcd.sp built with the proof on and run (21)
+#   tests/emit/*.sp     emit refusals with the line (refuse_ensure_*.sp, refuse_old_record.sp: ensure
+#                       without else, nested or of the wrong kind), and gcd.sp built with the proof on
+#                       and run (21)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
 #                       (return_try.sp: return in an action with -> type, and let x = try with else
-#                       blocks: an int and a record result, a zero value on reject, a return in an else)
+#                       blocks: an int and a record result, a zero value on reject, a return in an else;
+#                       ensure_old.sp: ensure ... else Name tested before the writes are kept, and old x)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)

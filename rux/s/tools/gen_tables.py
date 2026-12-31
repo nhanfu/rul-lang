@@ -52,7 +52,7 @@ PIECES = [
  ("NFN", "fe_n"), ("NLC", "lc"), ("STOPFULL", "stop_full("), ("STOPLIM", "stop_limit("),
  ("EQ0", " = 0"), ("AND", " && "), ("NAD", "ad"),
  ("BREAK", "break"), ("CONTINUE", "continue"), ("MINUS", " - "), ("EQEQ", " == "), ("NEQ", " != "), ("TAGF", "tag: "), ("TAG", "tag"),
- ("NRR", "rr"), ("NCNT", "n"), ("NWI", "wi"), ("OUTP", "Out_"), ("ERRF", "err: "), ("ERRN", "err"),
+ ("NRR", "rr"), ("NCNT", "n"), ("NWI", "wi"), ("NOE", "oe"), ("OUTP", "Out_"), ("ERRF", "err: "), ("ERRN", "err"),
  ("STOPUNH", "stop_unhandled("), ("NRV", "rv"), ("NRF", "rf"),
  ("NRK", "rk"), ("NRQ", "rq"), ("NRP", "rp"),
  ("OF", "of"), ("RLOPEN", " { n: i64"), ("RLZOPEN", " { n: 0"), ("RLFLD", ": [i64; "),
