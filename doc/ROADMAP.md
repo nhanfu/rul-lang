@@ -244,4 +244,4 @@ with int parameters (`tests/run/extern_c.sp`) and refuses `from rux`, `from proc
 and the text forms refused in d10.
 `use strings` replaces the `text` module; unions are declared at top level only. `ensure ... else` and
 `old` are emitted (d5); `ensure` without `else`, nested, or in a function is refused with its line. The names of `require ... else` and of `try ... else` are checked against `raises` and the callee's errors
-(rux/s/README.md, "Error names"). Open: emit for the rest.
+(rux/s/README.md, "Error names"). Open: emit for the rest. `use io` and `use strings` are accepted (`tests/run/use_modules.sp`). `doc/s/examples/words.sp` is refused at its function line: a map of text keys and `io.lines` of a file are not expressible in Rux here (rux/s/README.md, "The words example").

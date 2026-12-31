@@ -92,6 +92,8 @@ as `line N: note: list reserves 1024 items`.
 - `tests/run/map.sp` (maps of int keys: add, reads, set, increase, decrease, `in`, `count`, a map of bools),
   `map_missing.sp` (a key that is not there: `line N: missing key`, exit 61), `map_full.sp` (the 1025th key:
   `line N: limit 1024 reached`, exit 60); `tests/emit/refuse_map_*.sp`: map refusals with their line.
+- `tests/run/use_modules.sp`: `use io` and `use strings` in one program (accepted, run). `tests/emit/refuse_words.sp`:
+  the words example, refused at its line (see "The words example").
 - `check.sh`: builds and runs everything above. A run example reads `NAME.stdin` as its input when that
   file exists, and `/dev/null` otherwise.
 
@@ -288,6 +290,21 @@ These are not written yet (the emitter refuses them; Rux itself would accept the
 - A text in a record field, and a list of text as a parameter, a field or a `let`: a text is a handle, which
   would fit an i64, but these forms are not written yet (see below). A text that is a `let`, a parameter, a
   result or an argument is written (see Text).
+
+### The words example (doc/s/examples/words.sp)
+
+`use io` and `use strings` are accepted: the module calls are written where they are used, and
+`tests/run/use_modules.sp` runs a program with both lines. `words.sp` is still refused, at its
+`function` line (`line 4: not supported yet: function`, `tests/emit/refuse_words.sp`). Rux cannot express
+what the function needs, so this is a refusal, not a gap to fill with a workaround:
+
+- a result of `map of text to int`, and `increase counts[word] by 1` on a text key: a map is a local only,
+  and a map with text keys is refused (see "Maps"; the lookup needs text equality, which is not written);
+- `io.lines(path)` with a file path: the runtime reads only stdin (`io.read_all`, `io.read_line`), into the
+  fixed 16384-byte text arena, so a file of several GB cannot be read here. There is no file open in the
+  emitted program.
+
+The emitter stops at the first of these, the function's line; the other two are refused in the same function.
 
 ## Text
 

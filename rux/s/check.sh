@@ -18,6 +18,8 @@
 #                       that changes a list; refuse_invariant_*.sp: an invariant that calls a function,
 #                       a record with one in a list or as a field, a constructor that is not a let)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
+#                       (use_modules.sp: use io and use strings are accepted and run; the words example
+#                       doc/s/examples/words.sp is refused at its line, tests/emit/refuse_words.sp)
 #                       (error_names.sp: a try of an action that passes an error on to its caller, and a try of
 #                       a raising function with require ... else; the else names are checked by tests/names/
 #                       require_not_raised.sp, try_not_callee.sp, error_names_ok.sp and try_extern.sp)
