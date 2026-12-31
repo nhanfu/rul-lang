@@ -1,8 +1,8 @@
 # S pre-compiler (`.sp`, v1 with the v2 additions)
 
-Reads one spec file in the v1 grammar (`spec-lang-example/v1/LANGUAGE.md`), plus the v2 forms
+Reads one spec file in the v1 grammar (`doc/s/LANGUAGE.md`), plus the v2 forms
 `tune`, `list of` expressions and the records, lists, `for each`, `sum` and `add` that the emitter
-writes (`spec-lang-example/v2/LANGUAGE.md`). It checks the file or writes Rux for the core.
+writes (`doc/s/LANGUAGE.md`). It checks the file or writes Rux for the core.
 Written in Rux; build with the proof on:
 
     RUL_LANG=<worktree root> rux/build/ruxc rux/s/main.rux <out>
@@ -24,7 +24,7 @@ as `line N: note: list reserves 1024 items`.
 - `sp/store.rux`: shared state. Source, tokens, lines, nodes, error and output buffers, the span and
   token helpers, and the accessor functions the other modules use.
 - `sp/read.rux`: lexer, line tree by indentation, and the parser. Same branches and first errors
-  as `v1/parse.py`; `tune` and `list of` are the v2 additions.
+  as `doc/s/parse.py`; `tune` and `list of` are the v2 additions.
 - `sp/check.rux`: names, writes and the placement of `tune` (pass 1).
 - `sp/types.rux`: the kind of each value (int or bool, a record, a list type, unknown), the record,
   function and local tables. Locals are flow-insensitive, as in `check`.

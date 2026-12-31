@@ -2,7 +2,7 @@
 # Checks the S pre-compiler (rux/s/main.rux with the modules in rux/s/sp/): builds it with
 # rux/build/ruxc (proof on), then runs the syntax, names, emit and run cases. Exit 0 when all pass.
 #   tests/syntax/NN.sp  first error of the reader, or ok (expected output: tests/syntax/NN.expect,
-#                       made from spec-lang-example/v1/parse.py)
+#                       made from doc/s/parse.py)
 #   tests/names/*.sp    the names and writes checks
 #   examples/*.sp       the v1 examples: syntax and names pass
 #   tests/emit/*.sp     emit refusals with the line, and gcd.sp built with the proof on and run (21)

@@ -193,8 +193,8 @@ All changes to the `.rl` container land by `v0.9`; `v1.0` only freezes it.
 
 **Purpose.** S is a spec language close to English that a reviewer can read. The compiler is
 written in Rux under `rux/s/` (entry `main.rux`, modules in `sp/`). It reads one `.sp` file in
-the v1 grammar (`spec-lang-example/v1/LANGUAGE.md`) plus the v2 additions (`tune`, `list of`
-forms; `spec-lang-example/v2/LANGUAGE.md`), and does three things: `sp tree` checks the
+the v1 grammar (`doc/s/LANGUAGE.md`) plus the v2 additions (`tune`, `list of`
+forms; `doc/s/LANGUAGE.md`), and does three things: `sp tree` checks the
 syntax, `sp` also checks names and writes, and `sp emit` writes Rux for the supported core.
 The AI is meant to fill only the `ai` holes; that part is not started.
 
@@ -202,7 +202,7 @@ The AI is meant to fill only the `ai` holes; that part is not started.
 
 | Stage | What it does | Status |
 | :--- | :--- | :--- |
-| a. Syntax (`sp tree`) | Full v1 grammar, same first error as `v1/parse.py` (`line N: ...`) | Implemented; 30 error and ok cases match `parse.py`; 1500 fuzzed mutants of the examples agree |
+| a. Syntax (`sp tree`) | Full v1 grammar, same first error as `doc/s/parse.py` (`line N: ...`) | Implemented; 30 error and ok cases match `parse.py`; 1500 fuzzed mutants of the examples agree |
 | b. Names and writes (`sp`) | Unknown names and types; writes outside `changes`; writes in a function; guard after a write. Locals are collected per body, not by flow. A `use ... from` line turns off the unknown-name checks | Implemented; `gcd.sp`, `library.sp`, `shop.sp` pass |
 | c. Emit (`sp emit`) | `const`, `function`/`main` with int, bool, record and list parameters and results, `let`, `set` of a scalar place, `while`, `if`/`else`, `return`, calls, int and bool operators, `io.print` with `{expr}`. Anything else is refused with its line and writes nothing | `gcd.sp` prints 21; `tests/run/*.sp` build with the proof on and print the expected output |
 | d. Records and lists | `record` as a Rux struct (field access, `Name(a, b)` construction, copies field by field); `list of int` as `Lst<cap>` (`add`, `for each ... where`, `sum`); a list without max reserves 1024 items and a note on stderr; a full list stops with `line N: Full` (max) or `line N: limit C reached`, exit 60 | Done for records and lists of ints and bools. Refused with the line: a list of lists, a list of variants, a list field inside a record that is copied, `set` of a whole record or list, a `check` or `max` on a field, `map`, `for each ... in parallel`, `require`, `let ... else`, `ensure`, text, money, float. A `sum` or a record or list argument in a `while` condition is refused |
