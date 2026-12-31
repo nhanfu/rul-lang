@@ -30,8 +30,11 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
    (run test `recordlists`).
 
 6. **Cross-field invariant.** `invariant expr` is a record line; matrix.sp uses `invariant count(cells) ==
-   rows * cols`. Status: **fixed (spec, reader); names open**: names in an invariant are not checked yet;
-   **compiler open**: emit refuses an invariant with its line.
+   rows * cols`. Status: **fixed (spec, reader, names, compiler)**: the names are the record's fields, checked
+   after each `let` of the record and at each action's write-back (run tests `invariant`, `invariant_let_fail`,
+   `invariant_write_fail`). Refused with their line: a call in it, a record with one in a list or as a field,
+   a constructor that is not a `let`. matrix.sp itself is not emitted: its fields have `check` clauses, which are not written yet
+   (`line 4: not supported yet: rows`).
 
 7. **Functions cannot raise.** `function f(...) -> T raises A, B`; matrix.sp: `get` and `row_sum` raise
    `BadIndex`. Status: **fixed (spec, reader, compiler)**: a raising function is emitted as an action with no
@@ -82,8 +85,8 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 - `let x = try call` takes its `else Name` lines below it, as a try statement does. Its else blocks should
   end with `return` or `stop`; that is not checked yet.
 - Actions take `-> type`; the value is the `return` expression.
-- `invariant` stops the program when it fails (a bug, not a reject); it is checked after construction and
-  after each action write.
+- `invariant` stops the program when it fails (a bug, not a reject); it is checked after construction (a
+  `let`) and when an action's writes are committed (at the caller's `try`).
 - `raises A, B` follows the return type of a function. Actions get their error names from `reject` and
   `ensure ... else` lines, not from `raises`.
 - `ensure expr else Name` is new. Without `else` the failure is unnamed and passes to the caller.

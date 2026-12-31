@@ -3,14 +3,16 @@
 # rux/build/ruxc (proof on), then runs the syntax, names, emit and run cases. Exit 0 when all pass.
 #   tests/syntax/NN.sp  first error of the reader, or ok (expected output: tests/syntax/NN.expect,
 #                       made from doc/s/parse.py)
-#   tests/names/*.sp    the names and writes checks
+#   tests/names/*.sp    the names and writes checks (invariant_unknown.sp: a name in an invariant
+#                       that is not a field of its record)
 #   examples/*.sp       the v1 examples: syntax and names pass
 #   tests/emit/*.sp     emit refusals with the line (refuse_ensure_*.sp, refuse_old_record.sp: ensure
 #                       without else, nested or of the wrong kind), and gcd.sp built with the proof on
 #                       and run (21); refuse_require_*.sp, refuse_raises_call.sp: require without
 #                       else, require outside a raising function, a call of one in an expression
 #                       (the refusals are their line; refuse_add_full_list.sp: add at a max in an action
-#                       that changes a list)
+#                       that changes a list; refuse_invariant_*.sp: an invariant that calls a function,
+#                       a record with one in a list or as a field, a constructor that is not a let)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
 #                       (return_try.sp: return in an action with -> type, and let x = try with else
 #                       blocks: an int and a record result, a zero value on reject, a return in an else;
@@ -18,7 +20,10 @@
 #                       raises.sp: functions with raises and require ... else Name, a try of them in
 #                       functions and main, the error passed on and the else blocks;
 #                       add_full_try.sp: add at a max in an action returns Full to the try (else Full,
-#                       or passed on); add_full_unhandled.sp: the Full with no else in main stops, exit 62)
+#                       or passed on); add_full_unhandled.sp: the Full with no else in main stops, exit 62;
+#                       invariant.sp: invariants that hold, checked after a let and at an action's
+#                       write-back (a count of a list field too); invariant_let_fail.sp and
+#                       invariant_write_fail.sp: an invariant that fails stops with its line, exit 63)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)

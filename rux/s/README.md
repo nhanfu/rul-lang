@@ -35,6 +35,8 @@ as `line N: note: list reserves 1024 items`.
 - `sp/actions.rux`: actions and raising functions: the `Out_<name>` result, `reject` and `require`
   results, and the write back of a `try` (every changed argument, field by field, from the result).
 - `sp/expr.rux`: expressions; the temporaries are marked nodes written as `t<n>` or `s<n>`.
+- `sp/invariant.rux`: the invariant of a record: its check after a let and after an action's writes are
+  committed (at the caller's `try`), and the refusals of the shapes that cannot be written.
 - `sp/values.rux`: records and lists as values (copies, construction, list binding), the hoisting of
   temporaries and sums before a statement, and the index guards that the Rux proof needs.
 - `sp/emit.rux`: statements, functions, and the program (`emit_run`).
@@ -46,14 +48,18 @@ as `line N: note: list reserves 1024 items`.
 - `tests/syntax/`: error and ok cases; `.expect` from `parse.py` (`38` and `42` are ok-only forms).
 - `tests/names/`: names, writes and `tune` placement cases.
 - `tests/emit/`: refusals with their line (`refuse_require_noelse`, `refuse_require_plain`,
-  `refuse_raises_call`, `refuse_add_full_list`, among them); `gcd_run.expect`.
+  `refuse_raises_call`, `refuse_add_full_list`, `refuse_invariant_call`, `refuse_invariant_list`,
+  `refuse_invariant_field`, `refuse_invariant_arg`, among them); `gcd_run.expect`.
 - `tests/run/`: programs that emit, build with the proof on and run; `.expect` is the output and
   `rc=`. `records.sp`, `lists.sp`, `lists_full.sp`, `recordlists.sp`, `recordlists_full.sp`,
   `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`, `return_try.sp`,
   `ensure_old.sp` (an `ensure ... else Name` that rejects after a write, and `old x`),
   `raises.sp` (functions that raise: `require ... else Name`, a `try` of them in functions and main).
   `add_full_try.sp` (add at a max in an action: Full to the caller's `try`), `add_full_unhandled.sp`
-  (the same with no `else`: the unhandled error in main).
+  (the same with no `else`: the unhandled error in main). `invariant.sp` (invariants that hold: a
+  construction with `count(items)`, an action that breaks lo <= hi between two writes and ends with it
+  true), `invariant_let_fail.sp` (a construction that breaks it: stop with its line, exit 63),
+  `invariant_write_fail.sp` (an action's write that breaks it, found by the caller's `try`: exit 63).
 - `check.sh`: builds and runs everything above.
 
 ## What the emitted Rux looks like
@@ -161,16 +167,38 @@ Each of these is refused with its line; nothing is written for the program then.
   declared after the start of the body, so a test at an early return would name a variable that is not
   there yet; a constant is not checked here, so it is refused too (the names are not looked up).
 
+- An `invariant` is checked after a record variable is bound by `let` (a construction, a copy or a call
+  result), and after an action's writes are committed: the caller's `try` writes the changed arguments back
+  only when the action returns no error, and each record written that way is checked then. An action is all
+  or nothing, so the invariant may be broken between the writes inside it (`tests/run/invariant.sp`, `shift`).
+  The stop is `line N: invariant failed` with the line of the invariant, exit 63.
+- An invariant may name the fields of its record, `true`, `false`, the operators, `not`, numbers, and
+  `count(list field)`. Anything else is refused with the line of the invariant, since the check is written
+  with each field read from the record variable and nothing else is written that way:
+  - a call (`invariant valid(lo)`, `tests/emit/refuse_invariant_call.sp`): a function takes its arguments by
+    value, and a record argument would move the variable being checked;
+  - a field path (`inner.x`) or an index (`xs[0]`): the emitter writes the fields of the record's own
+    variable only; a path has no form there yet, so it is refused (this is a gap, not a Rux limit).
+- A record with an invariant cannot be an item of a list (`tests/emit/refuse_invariant_list.sp`): a list of
+  records is a struct of arrays, one array per field (Rux arrays hold scalars only), so there is no record
+  value to check. It cannot be a field of another record either (`tests/emit/refuse_invariant_field.sp`):
+  a record field that holds a record is not a value in Rux (see above), so its check has no name.
+- A constructor of such a record that is not the value of a `let` is refused with its line
+  (`tests/emit/refuse_invariant_arg.sp`, an argument of a call): the value has no name to check, and a
+  temporary would be moved into the call.
+- An action cannot change a record with a list field (its write-back is refused, as for any changed list),
+  so an invariant on such a record is checked at its `let` only (`tests/run/invariant.sp`, `Bag`).
+
 ## Not yet
 
 A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
 or list, `check` and `max` on fields and types, `remove` of a record, `map`, `let ...
 else`, `for each ... in parallel`, `text`, `money` and `float`, `ai` forms, `endpoint`,
 `limits`, and `rewrite`/`role`/`allow`. The reader reads these forms and the emitter refuses them with
-their line: `extern` (any), `invariant`, `ensure` without `else` or in a
+their line: `extern` (any), `ensure` without `else` or in a
 nested block or a function (see above), `old` outside an `ensure` or of a record, a money literal
 and a money result, a list or variant result of an action, and a text with `{ }` parts. The names pass does not check
-the names inside `invariant`, the `{ }` parts of a text, or the `else` names of a try. A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
+the `{ }` parts of a text, or the `else` names of a try. A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
 are refused. The name checks are flow-insensitive (locals are
 collected per body, so a `reject` after a `try` that may write is refused) and skip unknown names
 when a `use ... from` line is present.

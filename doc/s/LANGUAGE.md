@@ -102,8 +102,11 @@ The modules are `io` and `strings`. `text` is only a type name, so `text.split` 
 - `ensure expr else Name` (in an action) is tested on the new values, before they are kept: if it is false
   the action rejects with Name and writes nothing. `old x` is the value before the action. An extern's
   `ensure` that fails rejects with `Unavailable`.
-- `invariant expr` names the fields of its record. It must hold after each construction of the record and
-  after each write by an action; if it does not, the program stops with a message naming the line.
+- `invariant expr` names the fields of its record (or `count` of a list field). It must hold after each
+  construction of the record (a `let` of it) and after each action's writes are committed: the caller's
+  `try` writes them back, and each record written that way is checked then. An action is all or nothing, so
+  it may break the invariant between its own writes. If it does not hold, the program stops with
+  `line N: invariant failed`, N the line of the invariant (exit 63).
 - A record is copied on assignment. Only places listed in `changes` can be written by an action.
 - An action with `-> type` gives the value of its `return expr`; `let name = try call` takes that value.
   The `else` blocks of such a let must end with `return` or `stop`, so the name is set when the code
