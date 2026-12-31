@@ -21,6 +21,8 @@ arena cn: i64 len 4
 # the field path of a write back, and the synthetic names of a result
 arena wp: i64 len 16
 arena sy: i64 len 16
+# the value of the return being written: rvn[0] 1 when rvn[1] is its node, 0 for a zero value
+arena rvn: i64 len 4
 
 fn ctx_get(k: i64) -> i64 {
   return ca[k & 3]
@@ -57,7 +59,18 @@ fn add_err(t: i64) -> i64 {
 # every error name of the file: a reject, and the name of an else block (see scan_block)
 fn scan_errors(head: i64) -> i64 {
   ex[0] = 0
-  scan_block(head)
+  var it = head
+  while it >= 0 {
+    let k = store::nd_kind(it)
+    if k == store::K_ACTION {
+      scan_block(store::nd_b_of(it))
+    } else if k == store::K_FUNCTION {
+      scan_block(store::nd_c_of(it))
+    } else if k == store::K_MAIN {
+      scan_block(store::nd_a_of(it))
+    }
+    it = store::nd_next(it)
+  }
   return 0
 }
 
@@ -148,7 +161,95 @@ fn is_changed_in(a: i64, t: i64) -> i64 {
   return 0
 }
 
-# struct Out_<a> { err: i64, p: T, ... } for the changed parameters of a
+# 1 when action a has a return type (-> type)
+fn has_ret(a: i64) -> i64 {
+  if a >= 0 && store::nd_c_of(a) >= 0 {
+    return 1
+  }
+  return 0
+}
+
+# the Rux type of the value of action a: int, or a record (types::KU for anything else)
+fn ret_kind(a: i64) -> i64 {
+  let rk = types::tkind(store::nd_c_of(a))
+  if rk == types::KS {
+    return rk
+  }
+  if rk >= 0 && store::nd_kind(rk) == store::K_RECORD {
+    return rk
+  }
+  return types::KU
+}
+
+# the next return writes v as its value (ret_clear after it)
+fn ret_value(v: i64) -> i64 {
+  rvn[0] = 1
+  rvn[1] = v
+  return 0
+}
+
+fn ret_clear() -> i64 {
+  rvn[0] = 0
+  return 0
+}
+
+# the field name ret is the value of an action: a changed parameter cannot be named so
+fn is_ret_name(t: i64) -> i64 {
+  if store::tk_end(t) - store::tk_start(t) != 3 {
+    return 0
+  }
+  let p = store::tk_start(t)
+  if store::src_at(p) == 114 && store::src_at(p + 1) == 101 && store::src_at(p + 2) == 116 {
+    return 1
+  }
+  return 0
+}
+
+# a zero value of kind kd (0 for an int, every field zero for a record); a list field is an empty list
+fn write_zero(kd: i64) -> i64 {
+  if kd == types::KS {
+    store::o_num(0)
+    return 0
+  }
+  store::o_tok(store::nd_tok(kd))
+  store::o_piece(tables::P_OPENS)
+  var f = store::nd_a_of(kd)
+  while f >= 0 {
+    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_COLONSP)
+    let ft = types::tkind(store::nd_a_of(f))
+    if ft == types::KS {
+      store::o_num(0)
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
+      write_zero(ft)
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_TLIST {
+      values::write_list_literal(ft)
+    } else {
+      expr::refuse_node(f)
+    }
+    if store::nd_next(f) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
+}
+
+# the ret field: the value of the return being written, or a zero value
+fn write_ret_value(a: i64) -> i64 {
+  let rk = ret_kind(a)
+  if rvn[0] == 0 {
+    write_zero(rk)
+  } else if rk == types::KS {
+    expr::emit_expr(rvn[1])
+  } else {
+    values::write_value(rvn[1], rk)
+  }
+  return 0
+}
+
+# struct Out_<a> { err: i64, ret: T, p: T, ... } for the changed parameters of a
 fn write_out_struct(a: i64) -> i64 {
   let n = changed_list(a)
   store::o_piece(tables::P_STRUCT)
@@ -157,9 +258,20 @@ fn write_out_struct(a: i64) -> i64 {
   store::o_piece(tables::P_OPENS)
   store::o_piece(tables::P_ERRF)
   store::o_piece(tables::P_TYI64)
+  if has_ret(a) == 1 {
+    if ret_kind(a) == types::KU {
+      expr::refuse_node(a)
+    }
+    store::o_piece(tables::P_COMMA)
+    store::o_piece(tables::P_RETF)
+    structs::write_type(ret_kind(a))
+  }
   var k = 0
   while k < n {
     let p = cl[k & 15]
+    if has_ret(a) == 1 && is_ret_name(store::nd_tok(p)) == 1 {
+      expr::refuse_node(p)
+    }
     store::o_piece(tables::P_COMMA)
     store::o_tok(store::nd_tok(p))
     store::o_piece(tables::P_COLONSP)
@@ -203,6 +315,11 @@ fn write_result(a: i64, code: i64, line: i64, s: i64) -> i64 {
     store::o_piece(tables::P_ERRN)
   } else {
     store::o_num(code)
+  }
+  if has_ret(a) == 1 {
+    store::o_piece(tables::P_COMMA)
+    store::o_piece(tables::P_RETF)
+    write_ret_value(a)
   }
   k = 0
   while k < n {

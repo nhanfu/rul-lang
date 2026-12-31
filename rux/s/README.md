@@ -48,7 +48,7 @@ as `line N: note: list reserves 1024 items`.
 - `tests/emit/`: refusals with their line; `gcd_run.expect`.
 - `tests/run/`: programs that emit, build with the proof on and run; `.expect` is the output and
   `rc=`. `records.sp`, `lists.sp`, `lists_full.sp`, `recordlists.sp`, `recordlists_full.sp`,
-  `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`.
+  `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`, `return_try.sp`.
 - `check.sh`: builds and runs everything above.
 
 ## What the emitted Rux looks like
@@ -68,6 +68,11 @@ as `line N: note: list reserves 1024 items`.
   `err` = the code of its name (1..n, in the file's order). `try` tests `err`: the write back is
   inside `if err == 0`, the `else Name` blocks test the code, and an error with no block returns
   itself from the enclosing action (or stops with exit 62 in main or a function).
+- An action with `-> type` also has `ret: T` (after `err`): `return expr` writes it with the changed
+  parameters as they are then; a reject writes a zero value (0, or a record with every field zero).
+  `let x = try a(...)` is the try, then `var x = rr<s>.ret` for an int, or a field-by-field copy
+  `let x = T { f: rr<s>.ret.f, ... }` for a record. Its `else` blocks are the lines after it (as for a
+  try statement), and each must end with `return` or `stop`, or the emitter refuses it with the line.
 - A condition that is a bare `true` or `false` is written `(1 == 1)` / `(0 == 1)`, since a Rux
   condition must be a bool. A function with a result that ends with a branch gets an unreached
   `return 0` (an int or bool; a record result is refused).
@@ -89,15 +94,29 @@ as `line N: note: list reserves 1024 items`.
 - The prover needs both bounds of an index in a branch on a local (`let k = ...; if k >= 0 &&
   k < 8`), and it does not take `@bound` for a loop whose count it cannot see.
 
+## What Rux cannot express here
+
+Each of these is refused with its line; nothing is written for the program then.
+
+- A record field that holds a record is not a value in Rux (`r.f` must name one of its fields). A
+  `let x = try` of a record result therefore copies it field by field. A field that holds a list would
+  need a loop to copy, which is not written, so such a record is refused at the field (`xs:` in
+  `tests/emit/refuse_let_record_list.sp`).
+- Rux has one field per name in a struct. The value of an action is the field `ret`, so a changed
+  parameter named `ret` is refused (`tests/emit/refuse_ret_changed.sp`).
+- A Rux function must return on every path. An int action that ends without `return` gets an unreached
+  `return 0` (as an int function does); a record action that does is refused.
+
 ## Not yet
 
 A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
 or list, `check` and `max` on fields and types, `remove` of a record, `map`, `require`, `let ...
 else`, `ensure`, `for each ... in parallel`, `text`, `money` and `float`, `ai` forms, `endpoint`,
 `limits`, and `rewrite`/`role`/`allow`. The reader reads these forms and the emitter refuses them with
-their line: `extern` (any), `invariant`, `raises` (its `require` too), `ensure ... else`, `return` and
-`let = try` in an action, a money literal, and a text with `{ }` parts. The names pass does not check
+their line: `extern` (any), `invariant`, `raises` (its `require` too), `ensure ... else`, a money literal
+and a money result, a list or variant result of an action, and a text with `{ }` parts. The names pass does not check
 the names inside `invariant`, the `{ }` parts of a text, or the `else` names of a try. A `try` of a function (not an action), a `reject` in a
-function and a `return` in an action are refused. The name checks are flow-insensitive (locals are
+function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
+are refused. The name checks are flow-insensitive (locals are
 collected per body, so a `reject` after a `try` that may write is refused) and skip unknown names
 when a `use ... from` line is present.

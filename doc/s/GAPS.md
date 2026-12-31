@@ -19,8 +19,9 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 ## Not expressible yet
 
 3. **Action results.** `action sell(...) -> money`, `return` in the action, and `let total = try sell(...)`
-   with `else Name` lines below it. Status: **fixed (spec, reader, names); compiler open**: `return` in an
-   action and a let of a try are refused in emit with their line. inventory.sp uses both.
+   with `else Name` lines below it. Status: **fixed (spec, reader, names, compiler for int and record
+   results)**: `return` and `let = try` are emitted (run test `return_try`). A money or list result is still
+   refused with its line, so inventory.sp is not emitted yet.
 
 4. **Typed empty collection.** `let t = list of Task`. Status: **fixed (spec, reader, names, compiler)**.
 
@@ -68,7 +69,7 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
     field or parameter names it. Status: **fixed (spec, reader)**: `status: Draft | Paid` is a syntax error
     (`extra |`). shop.sp (both copies) declares `OrderStatus` at top level.
 
-## Decisions to review
+## Syntax decisions (approved 31/12)
 
 - Money: only a decimal with exactly two places (`2.50`) is a literal.
 - `else if` nests the rest of the chain inside the else block, so its condition is hoisted there.

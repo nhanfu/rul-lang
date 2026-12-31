@@ -7,6 +7,8 @@
 #   examples/*.sp       the v1 examples: syntax and names pass
 #   tests/emit/*.sp     emit refusals with the line, and gcd.sp built with the proof on and run (21)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
+#                       (return_try.sp: return in an action with -> type, and let x = try with else
+#                       blocks: an int and a record result, a zero value on reject, a return in an else)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)

@@ -57,6 +57,7 @@ PIECES = [
  ("NRK", "rk"), ("NRQ", "rq"), ("NRP", "rp"),
  ("OF", "of"), ("RLOPEN", " { n: i64"), ("RLZOPEN", " { n: 0"), ("RLFLD", ": [i64; "),
  ("RLZFLD", ": [0; "), ("RLARRC", "]"), ("RLCLOSE", " }"), ("ARRA", "a"),
+ ("RETF", "ret: "), ("NRET", "ret"),
 ]
 
 def esc(s):

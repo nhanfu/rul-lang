@@ -19,6 +19,8 @@ use sp.actions
 arena cs: i64 len 8
 # the loops around the statement being written: lp[0] is their number, lp[1..] their nodes
 arena lp: i64 len 32
+# the field path of a record copy from a try result (write_rr_copy)
+arena rpath: i64 len 16
 
 # "{expr}" pieces of a text: the names inside are read as expressions
 fn emit_print(call: i64, arg: i64) -> i64 {
@@ -420,15 +422,18 @@ fn emit_body(head: i64) -> i64 {
   var s = head
   while s >= 0 {
     let k = store::nd_kind(s)
-    if k == store::K_LET {
+    if k == store::K_LET && is_try_let(s) == 1 {
+      s = emit_let_try(s)
+    } else if k == store::K_LET {
       emit_let(s)
     } else if k == store::K_SET {
       emit_set(s)
     } else if k == store::K_RETURN {
       if actions::ctx_get(0) > 0 {
-        expr::refuse_node(s)
+        emit_action_return(s)
+      } else {
+        emit_return(s)
       }
-      emit_return(s)
     } else if k == store::K_WHILE {
       emit_while(s)
     } else if k == store::K_IF {
@@ -527,7 +532,20 @@ fn emit_function(it: i64) -> i64 {
   if isact {
     ca_set(it + 1, 0)
     emit_body(t)
-    actions::write_result(it, 0, store::nd_line(it), -1)
+    # an action with a result ends with return; an int result that does not gets an unreached zero
+    # value (as a function does); a record result that does not is refused
+    var alast = t
+    while alast >= 0 && store::nd_next(alast) >= 0 {
+      alast = store::nd_next(alast)
+    }
+    if actions::has_ret(it) == 0 {
+      actions::write_result(it, 0, store::nd_line(it), -1)
+    } else if alast < 0 || store::nd_kind(alast) != store::K_RETURN {
+      if actions::ret_kind(it) != types::KS {
+        expr::refuse_node(it)
+      }
+      actions::write_result(it, 0, store::nd_line(it), -1)
+    }
     ca_set(0, 0)
   } else {
     ca_set(0, 1)
@@ -609,6 +627,11 @@ fn nth_node(head: i64, n: i64) -> i64 {
 # block goes on to the enclosing action, and stops the program in main or a function. Returns the
 # last else block, which is the next statement of the body.
 fn emit_try(s: i64) -> i64 {
+  return emit_try_at(s, store::nd_next(s))
+}
+
+# the same, with the else blocks from first on (a let try keeps them in its own body)
+fn emit_try_at(s: i64, first: i64) -> i64 {
   let call = store::nd_a_of(s)
   if call < 0 || store::nd_kind(call) != store::K_CALL || store::nd_kind(store::nd_a_of(call)) != store::K_NAME {
     expr::refuse_node(s)
@@ -671,7 +694,7 @@ fn emit_try(s: i64) -> i64 {
     store::o_piece(tables::P_RBRACE)
     store::o_nl()
   }
-  var e = store::nd_next(s)
+  var e = first
   var last = s
   var catchall = -1
   while e >= 0 && store::nd_kind(e) == store::K_ELSE {
@@ -694,7 +717,7 @@ fn emit_try(s: i64) -> i64 {
   }
   if catchall >= 0 {
     store::o_piece(tables::P_IF)
-    err_pending(s, catchall)
+    err_pending(s, first)
     store::o_piece(tables::P_OPEN)
     store::o_nl()
     if store::nd_a_of(catchall) >= 0 {
@@ -706,7 +729,7 @@ fn emit_try(s: i64) -> i64 {
     store::o_nl()
   } else {
     store::o_piece(tables::P_IF)
-    err_unhandled(s)
+    err_unhandled(s, first)
     store::o_piece(tables::P_OPEN)
     store::o_nl()
     if actions::ctx_get(0) > 0 {
@@ -746,14 +769,15 @@ fn err_is(s: i64, code: i64) -> i64 {
 }
 
 # "rr<s>.err != 0 && rr<s>.err != c ... {" for the catch-all block: every named else is not it
-fn err_pending(s: i64, catchall: i64) -> i64 {
+# (the named else blocks are the chain from first)
+fn err_pending(s: i64, first: i64) -> i64 {
   store::o_piece(tables::P_NRR)
   store::o_num(s)
   store::o_put(46)
   store::o_piece(tables::P_ERRN)
   store::o_piece(tables::P_NEQ)
   store::o_put(48)
-  var e = store::nd_next(s)
+  var e = first
   while e >= 0 && store::nd_kind(e) == store::K_ELSE {
     if is_named_else(e) == 1 {
       store::o_piece(tables::P_AND)
@@ -770,9 +794,128 @@ fn err_pending(s: i64, catchall: i64) -> i64 {
 }
 
 # the error with no block: the same condition as err_pending, for the propagation
-fn err_unhandled(s: i64) -> i64 {
-  err_pending(s, -1)
+fn err_unhandled(s: i64, first: i64) -> i64 {
+  err_pending(s, first)
   return 0
+}
+
+# return expr in an action with a result: the value, and the changed parameters as they are now
+fn emit_action_return(s: i64) -> i64 {
+  let a = actions::ctx_get(0) - 1
+  let v = store::nd_a_of(s)
+  if actions::has_ret(a) == 0 || v < 0 {
+    expr::refuse_node(s)
+  }
+  let rk = actions::ret_kind(a)
+  let kd = types::kind_of(v)
+  # an int value for an int result, and the same record for a record result
+  let ints = (kd == types::KS) && (rk == types::KS)
+  let recs = rk != types::KS && kd == rk
+  if rk == types::KU || kd == types::KU || (!ints && !recs) {
+    expr::refuse_node(s)
+  }
+  values::hoist(v)
+  actions::ret_value(v)
+  actions::write_result(a, 0, store::nd_line(s), -1)
+  actions::ret_clear()
+  return 0
+}
+
+# 1 when the let s is let NAME = try call (its else blocks are the lines after it, as for a try)
+fn is_try_let(s: i64) -> i64 {
+  let v = store::nd_a_of(s)
+  if v >= 0 && store::nd_kind(v) == store::K_TRY {
+    return 1
+  }
+  return 0
+}
+
+# the copy of the record kind kd from rr<s>.ret, field by field (Rux takes no record field as a value)
+fn write_rr_copy(s: i64, kd: i64, depth: i64) -> i64 {
+  store::o_tok(store::nd_tok(kd))
+  store::o_piece(tables::P_OPENS)
+  var f = store::nd_a_of(kd)
+  while f >= 0 {
+    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_COLONSP)
+    let ft = types::tkind(store::nd_a_of(f))
+    if ft == types::KS {
+      store::o_piece(tables::P_NRR)
+      store::o_num(s)
+      store::o_put(46)
+      store::o_piece(tables::P_NRET)
+      var p = 0
+      while p < depth {
+        store::o_put(46)
+        store::o_tok(rpath[p & 15])
+        p += 1
+      }
+      store::o_put(46)
+      store::o_tok(store::nd_tok(f))
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
+      rpath[depth & 15] = store::nd_tok(f)
+      write_rr_copy(s, ft, depth + 1)
+    } else {
+      expr::refuse_node(f)
+    }
+    if store::nd_next(f) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
+}
+
+# let NAME = try call with its else blocks (the lines after it). The try is written as a try
+# statement; then NAME is the value of the call. Each else block must end with return or stop, so
+# NAME is set only on success. Returns the last else block, which is the next statement's before.
+fn emit_let_try(l: i64) -> i64 {
+  let t = store::nd_a_of(l)
+  let call = store::nd_a_of(t)
+  let f = store::nd_a_of(call)
+  if call < 0 || store::nd_kind(call) != store::K_CALL || f < 0 || store::nd_kind(f) != store::K_NAME {
+    expr::refuse_node(l)
+  }
+  let d = types::action_index(store::nd_tok(f))
+  if d < 0 || actions::has_ret(d) == 0 || actions::ret_kind(d) == types::KU {
+    expr::refuse_node(l)
+  }
+  let rk = actions::ret_kind(d)
+  var lastn = l
+  var e = store::nd_next(l)
+  while e >= 0 && store::nd_kind(e) == store::K_ELSE {
+    var blast = store::nd_a_of(e)
+    if blast < 0 {
+      blast = store::nd_b_of(e)
+      while blast >= 0 && store::nd_next(blast) >= 0 {
+        blast = store::nd_next(blast)
+      }
+    }
+    if blast < 0 || (store::nd_kind(blast) != store::K_RETURN && store::nd_kind(blast) != store::K_STOP) {
+      expr::refuse_node(e)
+    }
+    lastn = e
+    e = store::nd_next(e)
+  }
+  emit_try_at(t, store::nd_next(l))
+  if rk == types::KS {
+    store::o_piece(tables::P_VAR)
+    store::o_tok(store::nd_tok(l))
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_NRR)
+    store::o_num(t)
+    store::o_put(46)
+    store::o_piece(tables::P_NRET)
+  } else {
+    store::o_piece(tables::P_LET)
+    store::o_tok(store::nd_tok(l))
+    store::o_piece(tables::P_EQ)
+    write_rr_copy(t, rk, 0)
+  }
+  store::o_nl()
+  types::lv_add(store::nd_tok(l), rk)
+  return lastn
 }
 
 # the items the emitter writes; the first other item is refused before anything is written
