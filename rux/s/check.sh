@@ -188,6 +188,38 @@ else
   fails=$((fails + 1))
 fi
 
+# run example of text in record fields and lists: a text field of a record is added to a list of text
+# on each pass; the 1025th add stops with the line of the add (exit 60); a list without max reserves 1024
+cat > "$TMP/textlist.sp" <<'EOF'
+use io
+
+type Pair = record
+    key: text
+    val: int
+
+main
+    let p = Pair("a", 1)
+    let xs = list of text
+    let i = 0
+    while i < 1100
+        add p.key to xs
+        increase i by 1
+    io.print("done")
+EOF
+printf 'line 12: limit 1024 reached\nrc=60\n' > "$TMP/textlist.expect"
+if timeout 10 "$TMP/sp" emit < "$TMP/textlist.sp" > "$TMP/textlist.rux" 2> "$TMP/textlist.err" \
+   && RUL_LANG="$ROOT" "$RUXC" "$TMP/textlist.rux" "$TMP/textlist.bin" > "$TMP/textlist.log" 2>&1; then
+  { timeout 10 "$TMP/textlist.bin" < /dev/null 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//' > "$TMP/textlist.out"
+  if diff -u "$TMP/textlist.expect" "$TMP/textlist.out" > "$TMP/diff" 2>&1; then
+    echo "ok run: text field in a list of text (add past 1024 stops with its line)"
+  else
+    echo "FAIL run: text field in a list of text"; cat "$TMP/diff"; fails=$((fails + 1))
+  fi
+else
+  echo "FAIL run: text field in a list of text does not emit or build"; cat "$TMP/textlist.err" "$TMP/textlist.log" 2>/dev/null
+  fails=$((fails + 1))
+fi
+
 if [ "$fails" -eq 0 ]; then
   echo "all passed"
   exit 0
