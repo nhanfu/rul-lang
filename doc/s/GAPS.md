@@ -34,8 +34,11 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
    **compiler open**: emit refuses an invariant with its line.
 
 7. **Functions cannot raise.** `function f(...) -> T raises A, B`; matrix.sp: `get` and `row_sum` raise
-   `BadIndex`. Status: **fixed (spec, reader); names open**: the `require ... else` names of a function are
-   not checked against `raises`; **compiler open**: emit refuses `require` in a function with its line.
+   `BadIndex`. Status: **fixed (spec, reader, compiler)**: a raising function is emitted as an action with no
+   changes; `require ... else Name` returns its code; callers take it with `try` (run test `raises`). Open:
+   the `require ... else` names are not checked against `raises`. Refused with their line: `require` without
+   `else`, `require` outside a raising function, and a call of a raising function that is not a `try`
+   (rux/s/README.md says why).
 
 ## Unclear meaning
 

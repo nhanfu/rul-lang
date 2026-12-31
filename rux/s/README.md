@@ -32,8 +32,8 @@ as `line N: note: list reserves 1024 items`.
   records in the order their fields need, and the structs of arrays of the lists of records.
 - `sp/steps.rux`: `increase`, `decrease` and `remove` (of a list of scalars).
 - `sp/variants.rux`: the head of a `case` of `match` on a variant (its tag test and payload names).
-- `sp/actions.rux`: actions: the `Out_<name>` result, `reject` results, and the write back of a
-  `try` (every changed argument, field by field, from the result).
+- `sp/actions.rux`: actions and raising functions: the `Out_<name>` result, `reject` and `require`
+  results, and the write back of a `try` (every changed argument, field by field, from the result).
 - `sp/expr.rux`: expressions; the temporaries are marked nodes written as `t<n>` or `s<n>`.
 - `sp/values.rux`: records and lists as values (copies, construction, list binding), the hoisting of
   temporaries and sums before a statement, and the index guards that the Rux proof needs.
@@ -45,11 +45,13 @@ as `line N: note: list reserves 1024 items`.
 - `examples/`: the v1 examples (`gcd.sp`, `library.sp`, `shop.sp`).
 - `tests/syntax/`: error and ok cases; `.expect` from `parse.py` (`38` and `42` are ok-only forms).
 - `tests/names/`: names, writes and `tune` placement cases.
-- `tests/emit/`: refusals with their line; `gcd_run.expect`.
+- `tests/emit/`: refusals with their line (`refuse_require_noelse`, `refuse_require_plain`,
+  `refuse_raises_call`, among them); `gcd_run.expect`.
 - `tests/run/`: programs that emit, build with the proof on and run; `.expect` is the output and
   `rc=`. `records.sp`, `lists.sp`, `lists_full.sp`, `recordlists.sp`, `recordlists_full.sp`,
   `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`, `return_try.sp`,
-  `ensure_old.sp` (an `ensure ... else Name` that rejects after a write, and `old x`).
+  `ensure_old.sp` (an `ensure ... else Name` that rejects after a write, and `old x`),
+  `raises.sp` (functions that raise: `require ... else Name`, a `try` of them in functions and main).
 - `check.sh`: builds and runs everything above.
 
 ## What the emitted Rux looks like
@@ -69,6 +71,11 @@ as `line N: note: list reserves 1024 items`.
   `err` = the code of its name (1..n, in the file's order). `try` tests `err`: the write back is
   inside `if err == 0`, the `else Name` blocks test the code, and an error with no block returns
   itself from the enclosing action (or stops with exit 62 in main or a function).
+- A function with `raises` is written as an action with no changes: `fn name(...) -> Out_name { err,
+  ret }`. Its `require expr else Name` is a `reject` (`if !(expr) { return Out_name { err: code, ... } }`),
+  placed where the line is, so it can sit in a loop or an `if`. A `try` of it (a statement, or `let x =
+  try`) is the same as a `try` of an action: an error with no block passes on, and stops in main or a
+  function that does not raise. The name of a `require` gets its code with the names of the file.
 - `ensure expr else Name` in an action (its top level only) is written as a test before every
   return of the action and at its end: `if !(expr) { return Out_<a> { err: code of Name, ... } }`,
   with the changed parameters as they are. The caller writes nothing back when `err` is not 0, so the
@@ -120,6 +127,17 @@ Each of these is refused with its line; nothing is written for the program then.
   Only the top level of the action body is tested.
 - `ensure` in a function is refused with its line. A function has no error to return, and the spec
   gives `ensure` only to actions.
+- `require` without `else Name` is refused with its line: its failure has no name, so there is no error
+  code to return (the same reason as `ensure` without `else`).
+- `require` in a function without `raises` is refused with its line: such a function has no error to
+  return. A `require` in `main` is refused for the same reason.
+- A call of a function that raises is refused with its line when it is not a `try`: an error is a value
+  of the call's own result, not an int, so it cannot sit in an expression (a `return`, an argument, a
+  `while` or `for each ... where` condition, a `print`). Rux has no exception that such an expression
+  could raise, and a `while` condition is re-evaluated on every pass, so the `try` cannot be hoisted out
+  of it without changing when the call is made. The spec's `try` is a statement; write the call as
+  `let x = try f(...)` before the expression.
+- `try` of a function that does not raise is refused with its line (there is no error to take).
 - `old x` is taken only where `x` is a field path of a parameter with an int or bool value (see
   `tests/emit/refuse_old_record.sp`). The snapshot is one value written at the start; a record or list
   would need a copy field by field, and a list copy needs a loop that is not written. `old` anywhere
@@ -131,14 +149,13 @@ Each of these is refused with its line; nothing is written for the program then.
 ## Not yet
 
 A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
-or list, `check` and `max` on fields and types, `remove` of a record, `map`, `require`, `let ...
+or list, `check` and `max` on fields and types, `remove` of a record, `map`, `let ...
 else`, `for each ... in parallel`, `text`, `money` and `float`, `ai` forms, `endpoint`,
 `limits`, and `rewrite`/`role`/`allow`. The reader reads these forms and the emitter refuses them with
-their line: `extern` (any), `invariant`, `raises` (its `require` too), `ensure` without `else` or in a
+their line: `extern` (any), `invariant`, `ensure` without `else` or in a
 nested block or a function (see above), `old` outside an `ensure` or of a record, a money literal
 and a money result, a list or variant result of an action, and a text with `{ }` parts. The names pass does not check
-the names inside `invariant`, the `{ }` parts of a text, or the `else` names of a try. A `try` of a function (not an action), a `reject` in a
-function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
+the names inside `invariant`, the `{ }` parts of a text, or the `else` names of a try. A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
 are refused. The name checks are flow-insensitive (locals are
 collected per body, so a `reject` after a `try` that may write is refused) and skip unknown names
 when a `use ... from` line is present.
