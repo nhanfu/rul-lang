@@ -78,7 +78,8 @@ Module functions are written `module.name(...)`; `count`, `keys`, `values` and `
 The modules are `io` and `strings`. `text` is only a type name, so `text.split` is not a call.
 
 Decisions of the compiler (rux/s/README.md, "Text values"; the program's text pool is fixed-size):
-`strings.length` counts bytes, so a multi-byte character counts as its bytes; `strings.split` with an empty
+`strings.length`, `strings.char_at` and `strings.slice` count bytes, so a multi-byte character counts as its bytes;
+a bad index or range stops with its line (exit 60); `strings.split` with an empty
 `sep` gives one part, the whole text; `int(t)` takes digits with an optional leading `-` and no value past
 9223372036854775807; `io.read_line()` and `int(t)` are used only as `let x = ... else <block>`, and the
 block must end with `return` or `stop`; a text made past the pool's limits stops with its line (exit 60).

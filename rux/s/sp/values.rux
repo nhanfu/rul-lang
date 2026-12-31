@@ -9,6 +9,8 @@ use sp.tables
 use sp.types
 use sp.expr
 use sp.structs
+use sp.read
+use sp.text
 
 # the path of field tokens of a copy (depth d is entry d)
 arena vp: i64 len 16
@@ -258,6 +260,149 @@ fn map_in(n: i64) -> i64 {
   return 0
 }
 
+# a text literal with { } parts, as a value: its temporary is t<n>. The parts come first, each one
+# computed into tk<n>_<k> (a text part is a handle, a number or money its value), so no other text is
+# made while this one is built. Then t<n> = tx_begin(line), the bytes of the literal parts (tx_put),
+# and each part appended (tx_app, tx_num or tx_money). The parts are read from the source twice: once
+# for their values, once for their kind (a fresh node each time).
+fn text_build(n: i64) -> i64 {
+  let tok = store::nd_tok(n)
+  let line = store::nd_line(n)
+  let e = store::tk_end(tok) - 1
+  var i = store::tk_start(tok) + 1
+  var k = 0
+  while i < e {
+    let c = store::src_at(i)
+    if c == 123 {
+      let j = read::brace_end(i, e)
+      if j < 0 {
+        expr::refuse_node(n)
+        return 0
+      }
+      let p = read_part(line, i + 1, j - 1)
+      if p < 0 {
+        expr::refuse_node(n)
+        return 0
+      }
+      hoist(p)
+      store::o_piece(tables::P_INDENT)
+      store::o_piece(tables::P_VAR)
+      o_part(n, k)
+      store::o_piece(tables::P_EQ)
+      expr::emit_expr(p)
+      store::o_nl()
+      k += 1
+      i = j
+    } else if c == 92 {
+      i += 2
+    } else {
+      i += 1
+    }
+  }
+  store::o_piece(tables::P_INDENT)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NT)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_TXBEG)
+  store::o_num(line)
+  store::o_put(41)
+  store::o_nl()
+  i = store::tk_start(tok) + 1
+  k = 0
+  while i < e {
+    let c = store::src_at(i)
+    if c == 123 {
+      let j = read::brace_end(i, e)
+      let p = read_part(line, i + 1, j - 1)
+      if p < 0 {
+        expr::refuse_node(n)
+        return 0
+      }
+      let kd = types::kind_of(p)
+      store::o_piece(tables::P_INDENT)
+      if kd == types::KT {
+        store::o_piece(tables::P_TXAPP)
+      } else if kd == types::KS && expr::is_money(p) == 1 {
+        store::o_piece(tables::P_TXMONEY)
+      } else if kd == types::KS {
+        store::o_piece(tables::P_TXNUM)
+      } else {
+        expr::refuse_node(n)
+        return 0
+      }
+      store::o_num(line)
+      store::o_piece(tables::P_COMMA)
+      o_part(n, k)
+      store::o_put(41)
+      store::o_nl()
+      k += 1
+      i = j
+    } else if c == 92 {
+      if i + 1 >= e || text::escape_ok(store::src_at(i + 1)) == 0 {
+        expr::refuse_node(n)
+        return 0
+      }
+      put_byte(line, store::src_at(i + 1))
+      i += 2
+    } else {
+      put_byte(line, c)
+      i += 1
+    }
+  }
+  expr::mark(n)
+  return 0
+}
+
+# the temporary of part k of the text node n: tk<n>_<k>
+fn o_part(n: i64, k: i64) -> i64 {
+  store::o_piece(tables::P_NTK)
+  store::o_num(n)
+  store::o_put(95)
+  store::o_num(k)
+  return 0
+}
+
+# tx_put(line, c): one byte of a text being built
+fn put_byte(line: i64, c: i64) -> i64 {
+  store::o_piece(tables::P_INDENT)
+  store::o_piece(tables::P_TXPUT)
+  store::o_num(line)
+  store::o_piece(tables::P_COMMA)
+  store::o_num(c)
+  store::o_put(41)
+  store::o_nl()
+  return 0
+}
+
+# the expression of a { } part (the source s..e, as in emit_part), read as a fresh node; -1 if none
+fn read_part(line: i64, s: i64, e: i64) -> i64 {
+  let saved = store::sv_get(store::S_LINE)
+  let saved_cur = store::sv_get(store::S_CUR)
+  let saved_end = store::sv_get(store::S_END)
+  store::sv_set(store::S_LINE, line)
+  read::lex(s, e)
+  let n = read::expr(0)
+  read::end_line()
+  store::sv_set(store::S_LINE, saved)
+  store::sv_set(store::S_CUR, saved_cur)
+  store::sv_set(store::S_END, saved_end)
+  return n
+}
+
+# 1 when n is a call of io.print
+fn is_print(n: i64) -> i64 {
+  let f = store::nd_a_of(n)
+  if f < 0 || store::nd_kind(f) != store::K_DOT {
+    return 0
+  }
+  let obj = store::nd_a_of(f)
+  if obj >= 0 && store::nd_kind(obj) == store::K_NAME && store::tok_is(store::nd_tok(obj), tables::W_IO) == 1 && store::tok_is(store::nd_tok(f), tables::W_PRINT) == 1 {
+    return 1
+  }
+  return 0
+}
+
 # the statements that compute the temporaries and sums of n, in order
 fn hoist(n: i64) -> i64 {
   if n < 0 || expr::marked(n) == 1 {
@@ -284,6 +429,10 @@ fn hoist(n: i64) -> i64 {
       bind_temp(store::nd_a_of(n))
     }
   } else if k == store::K_CALL {
+    # io.print writes its text argument in place (emit_print): nothing in it is a temporary
+    if is_print(n) == 1 {
+      return 0
+    }
     let ctor = types::is_ctor(n)
     var a = store::nd_b_of(n)
     while a >= 0 {
@@ -295,6 +444,8 @@ fn hoist(n: i64) -> i64 {
     }
   } else if k == store::K_SUM {
     emit_sum(n)
+  } else if k == store::K_TEXT && text::has_parts(store::nd_tok(n)) == 1 {
+    text_build(n)
   }
   return 0
 }

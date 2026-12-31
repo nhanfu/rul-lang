@@ -52,6 +52,13 @@
 #                       none): text values from literals, io.read_line and io.read_all with else and int with
 #                       else, strings.length, split, join, count, text parameters and results, a text argument
 #                       of an action; refusals in tests/emit/refuse_text_*.sp)
+#                       (text values, run: text_let.sp (a let of a literal with { } parts, an int, money, text
+#                       or call part, an escape), text_fn.sp (text parameters and results), text_slice.sp
+#                       (strings.char_at and strings.slice; a bad range stops with its line, exit 60),
+#                       text_eq.sp (== and != of texts), text_join.sp (strings.join, a separator with a part),
+#                       text_full_let.sp (a text with a part in a loop: the 1025th text, exit 60),
+#                       text_full_bytes.sp (the byte arena full, exit 60); the run example in this file
+#                       makes char_at texts until the pool is full; refuse_text_cmp_int.sp: text == int)
 #                       (extern_c.sp: from c functions with int parameters and results, a call from main and
 #                       from a function; the refusals of from rux, from process and reject are
 #                       tests/emit/refuse_extern*.sp, each with its line)
@@ -151,6 +158,33 @@ for f in "$HERE"/tests/run/*.sp; do
     fails=$((fails + 1))
   fi
 done
+
+# run example of the text pool (inline): strings.char_at makes one text per pass, and the 1025th
+# stops the program with the line of the call (exit 60); the pool's limit is 1024 texts
+cat > "$TMP/arena.sp" <<'EOF'
+use io
+
+main
+    let t = "abc"
+    let i = 0
+    while i < 2000
+        let c = strings.char_at(t, 1)
+        increase i by 1
+    io.print("done")
+EOF
+printf 'line 7: limit 1024 reached\nrc=60\n' > "$TMP/arena.expect"
+if timeout 10 "$TMP/sp" emit < "$TMP/arena.sp" > "$TMP/arena.rux" 2> "$TMP/arena.err" \
+   && RUL_LANG="$ROOT" "$RUXC" "$TMP/arena.rux" "$TMP/arena.bin" > "$TMP/arena.log" 2>&1; then
+  { timeout 10 "$TMP/arena.bin" < /dev/null 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//' > "$TMP/arena.out"
+  if diff -u "$TMP/arena.expect" "$TMP/arena.out" > "$TMP/diff" 2>&1; then
+    echo "ok run: text pool full (strings.char_at in a loop)"
+  else
+    echo "FAIL run: text pool full"; cat "$TMP/diff"; fails=$((fails + 1))
+  fi
+else
+  echo "FAIL run: text pool full does not emit or build"; cat "$TMP/arena.err" "$TMP/arena.log" 2>/dev/null
+  fails=$((fails + 1))
+fi
 
 if [ "$fails" -eq 0 ]; then
   echo "all passed"
