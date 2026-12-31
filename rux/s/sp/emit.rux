@@ -1183,13 +1183,88 @@ fn emit_let_try(l: i64) -> i64 {
   return lastn
 }
 
+# an int parameter or result of an extern function: a type name `int`
+fn ext_int(tn: i64) -> i64 {
+  if tn < 0 || store::nd_kind(tn) != store::K_TNAME {
+    return 0
+  }
+  return store::tok_is(store::nd_tok(tn), tables::W_INT)
+}
+
+# an extern function the emitter writes: one `from c` line (its library is the quoted name), at most
+# 6 int parameters and an int result, as Rux's `extern "lib" fn name(i64, ...) -> i64` takes them.
+# `from rux` and `from process` (and reject, timeout, ensure) are refused: see rux/s/README.md
+fn extern_ok(it: i64) -> i64 {
+  let kids = store::nd_c_of(it)
+  if kids < 0 || store::nd_next(kids) >= 0 {
+    return 0
+  }
+  if store::nd_kind(kids) != store::K_OTHER || store::tok_is(store::nd_tok(kids), tables::W_FROM) == 0 {
+    return 0
+  }
+  let kt = store::nd_a_of(kids)
+  if kt < 0 || read::from_kind(store::nd_tok(kt)) != 1 {
+    return 0
+  }
+  var n = 0
+  var p = store::nd_a_of(it)
+  while p >= 0 {
+    if ext_int(store::nd_a_of(p)) == 0 {
+      return 0
+    }
+    n += 1
+    p = store::nd_next(p)
+  }
+  if n > 6 {
+    return 0
+  }
+  return ext_int(store::nd_b_of(it))
+}
+
+# `extern "lib" fn name(i64, ...) -> i64` for an extern_ok item
+fn emit_extern(it: i64) -> i64 {
+  let kids = store::nd_c_of(it)
+  store::o_piece(tables::P_EXTERN)
+  store::o_tok(store::nd_tok(store::nd_b_of(kids)))
+  store::o_piece(tables::P_EXTFN)
+  store::o_tok(store::nd_tok(it))
+  store::o_piece(tables::P_OPENP)
+  var p = store::nd_a_of(it)
+  while p >= 0 {
+    store::o_piece(tables::P_TYI64)
+    if store::nd_next(p) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    p = store::nd_next(p)
+  }
+  store::o_piece(tables::P_CLOSE)
+  store::o_piece(tables::P_TO)
+  store::o_piece(tables::P_TYI64)
+  store::o_nl()
+  store::o_nl()
+  return 0
+}
+
+# the program has an extern function: its cap line adds FFI
+fn has_extern(head: i64) -> i64 {
+  var it = head
+  while it >= 0 {
+    if store::nd_kind(it) == store::K_EXTERN {
+      return 1
+    }
+    it = store::nd_next(it)
+  }
+  return 0
+}
+
 # the items the emitter writes; the first other item is refused before anything is written
 fn check_items(head: i64) -> i64 {
   var it = head
   while it >= 0 {
     let k = store::nd_kind(it)
     let io_use = k == store::K_USE && store::nd_a_of(it) < 0 && store::tok_is(store::nd_tok(it), tables::W_IO) == 1
-    if !(io_use || k == store::K_RECORD || k == store::K_VARIANTS || k == store::K_CONSTD || k == store::K_FUNCTION || k == store::K_ACTION || k == store::K_MAIN) {
+    let ext = k == store::K_EXTERN && extern_ok(it) == 1
+    if !(io_use || ext || k == store::K_RECORD || k == store::K_VARIANTS || k == store::K_CONSTD || k == store::K_FUNCTION || k == store::K_ACTION || k == store::K_MAIN) {
       refuse_item(it)
     }
     it = store::nd_next(it)
@@ -1237,6 +1312,11 @@ fn emit_run(head: i64) -> i64 {
   actions::scan_errors(head)
   money_scan()
   ca_set(0, 0)
+  if has_extern(head) == 1 {
+    store::o_piece(tables::P_CAPFFI)
+  } else {
+    store::o_piece(tables::P_CAPPLAIN)
+  }
   store::o_piece(tables::P_PRELUDE)
   store::o_nl()
   structs::emit_all()
@@ -1258,6 +1338,8 @@ fn emit_run(head: i64) -> i64 {
       store::o_nl()
     } else if k == store::K_FUNCTION || k == store::K_ACTION {
       emit_function(it)
+    } else if k == store::K_EXTERN {
+      emit_extern(it)
     } else if k == store::K_MAIN {
       types::lv_reset()
       types::set_ret_money(0)

@@ -54,7 +54,9 @@ as `line N: note: list reserves 1024 items`.
 - `tests/names/`: names, writes and `tune` placement cases.
 - `tests/emit/`: refusals with their line (`refuse_require_noelse`, `refuse_require_plain`,
   `refuse_raises_call`, `refuse_add_full_list`, `refuse_invariant_call`, `refuse_invariant_list`,
-  `refuse_invariant_field`, `refuse_invariant_arg`, among them); `gcd_run.expect`.
+  `refuse_invariant_field`, `refuse_invariant_arg`, among them); `gcd_run.expect`. The extern refusals:
+  `refuse_extern.sp` (`from process`), `refuse_extern_rux.sp` (`from rux`), `refuse_extern_reject.sp`
+  (`reject` on a `from c` function).
 - `tests/run/`: programs that emit, build with the proof on and run; `.expect` is the output and
   `rc=`. `records.sp`, `lists.sp`, `lists_full.sp`, `recordlists.sp`, `recordlists_full.sp`,
   `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`, `return_try.sp`,
@@ -62,7 +64,8 @@ as `line N: note: list reserves 1024 items`.
   literals, `+`, `-`, the comparisons, printing, functions, a record and an invariant with money),
   `money_invariant_fail.sp` (a money value under its invariant: stop, exit 63),
   `raises.sp` (functions that raise: `require ... else Name`, a `try` of them in functions and main),
-  `text.sp` (io.print of text: the escapes, `{expr}` parts, a text literal inside `{ }`, an empty text).
+  `text.sp` (io.print of text: the escapes, `{expr}` parts, a text literal inside `{ }`, an empty text),
+  `extern_c.sp` (`from c` functions: `labs` with an argument, `getpid` with none, a call in a function).
   `add_full_try.sp` (add at a max in an action: Full to the caller's `try`), `add_full_unhandled.sp`
   (the same with no `else`: the unhandled error in main). `invariant.sp` (invariants that hold: a
   construction with `count(items)`, an action that breaks lo <= hi between two writes and ends with it
@@ -336,6 +339,28 @@ same bytes are different handles (every literal makes a new one). A lookup by ke
 compared, which is text equality, and the emitter refuses that too (`refuse_text_equal.sp`). Text keys wait for
 text equality; they are not written in this version.
 
+## Extern functions
+
+- Written: `extern function f(x: int, ...) -> int` with exactly one line `from c "lib"` and no other line. Its
+  parameters are ints (at most 6) and its result is an int. It is written as Rux's own C declaration,
+  `extern "lib" fn f(i64, ...) -> i64`, which the file gets after its prelude; a call is `f(args)`. The program
+  gets the `FFI` capability in its `cap` line only when it has such a declaration. The test is
+  `tests/run/extern_c.sp` (`labs` and `getpid` from libc, called from `main` and from a function).
+- Refused with the line of the `extern` (`not supported yet: extern`), nothing written:
+  - `from process "..."` (`tests/emit/refuse_extern.sp`). Rux has no form for it in the program this
+    emitter writes: the process is a child with JSON over pipes, and the runtime in `tools/prelude.txt`
+    has no pipe, JSON or timer. Writing one would be a new runtime, not a lowering of the S line.
+  - `from rux "module.name"` (`tests/emit/refuse_extern_rux.sp`). A Rux function of another module is called
+    after a `use` of that module (`use DIRECTORY.FILE`, as in `rux/cli.rux`). The emitter writes one file,
+    and it refuses `use` (`tests/emit/library.sp`); the module's own file would be a second program that
+    the S file does not contain. So the call cannot be written from one `.sp` file yet.
+  - `reject`, `timeout` and `ensure` lines. A C library has no error value for `reject` to name, and
+    `ensure` on a C result (checked at run time) is not written (`tests/emit/refuse_extern_reject.sp`).
+  - A `float`, `text`, `money` or `bool` parameter or result, or more than 6 parameters. Rux's extern
+    takes i64 here; a float is not written yet, and a text is a handle (see Text).
+- The C call is not proved: nothing outside is checked. `from c` runs in the process, so a fault in the
+  library stops the program.
+
 ## Money
 
 - Written: a literal with two places, `+`, `-`, `==`, `!=`, `<`, `<=`, `>`, `>=` between money values,
@@ -362,7 +387,7 @@ maps with text keys (see "Maps"), `let ...
 else`, `for each ... in parallel`, `float`, `ai` forms, `endpoint`,
 `limits`, and `rewrite`/`role`/`allow`. Money is written as above; text is written only as the literal parts of
 `io.print` (see Text); `float` is not. The reader reads these forms and the emitter refuses them with
-their line: `extern` (any), `ensure` without `else` or in a
+their line: `extern` other than `from c` with int parameters (see Extern functions), `ensure` without `else` or in a
 nested block or a function (see above), `old` outside an `ensure` or of a record, a money constant,
 a money result of an action, a list or variant result of an action, and a text value (see Text). The names pass
 checks the `{ }` parts of a text as expressions, but not the `else` names of a try. A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`

@@ -66,6 +66,8 @@ PIECES = [
  ("STOPMISS", "stop_missing("), ("MAPDECL", "struct Map1024 { n: i64, k: [i64; 1024], v: [i64; 1024] }"),
  ("MAPLIT", "Map1024 { n: 0, k: [0; 1024], v: [0; 1024] }"), ("NMK", "mk"), ("NMF", "mf"), ("NMI", "mi"),
  ("NMX", "mx"), ("NMN", "mn"),
+ ("CAPPLAIN", "cap STDIO^DIVERGE"), ("CAPFFI", "cap STDIO^DIVERGE^FFI"),
+ ("EXTERN", "extern "), ("EXTFN", " fn "),
 ]
 
 def esc(s):

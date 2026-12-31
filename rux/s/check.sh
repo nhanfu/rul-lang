@@ -45,6 +45,9 @@
 #                       none): text values from literals, io.read_line and io.read_all with else and int with
 #                       else, strings.length, split, join, count, text parameters and results, a text argument
 #                       of an action; refusals in tests/emit/refuse_text_*.sp)
+#                       (extern_c.sp: from c functions with int parameters and results, a call from main and
+#                       from a function; the refusals of from rux, from process and reject are
+#                       tests/emit/refuse_extern*.sp, each with its line)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
