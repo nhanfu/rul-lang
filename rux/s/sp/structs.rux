@@ -1,0 +1,271 @@
+# S emit: the Rux structs of the program. First one list struct per capacity used in the file
+# ("struct Lst8 { n: i64, a: [i64; 8] }"), then the records, each after the records its fields need
+# (a Rux struct must be declared before it is used). A list of records is a struct of arrays, one
+# array per scalar field ("struct Lst8of Line { n: i64, qty: [i64; 8] }"), written after its record.
+# A record that is a list item must have scalar fields only, and no field named n (the count).
+# A list of lists is refused. A list without max notes its reserved size on stderr.
+use sp.store
+use sp.tables
+use sp.types
+
+# sx[0]: the number of scalar capacities in sc; rx[0]: the number of list-of-record types in rl
+arena sx: i64 len 16
+arena sc: i64 len 128
+arena rx: i64 len 16
+arena rl: i64 len 64
+# 0 not written, 2 written
+arena rw: i64 len 64
+
+# the Rux type of a kind: i64, the record name, or Lst<cap> (Lst<cap>of<Rec> for records)
+fn write_type(kd: i64) -> i64 {
+  if kd == types::KS {
+    store::o_piece(tables::P_TYI64)
+  } else if types::is_struct(kd) == 1 {
+    store::o_tok(store::nd_tok(kd))
+  } else {
+    write_list_name(kd)
+  }
+  return 0
+}
+
+# Lst<cap>, or Lst<cap>of<Rec> when the items are records
+fn write_list_name(kd: i64) -> i64 {
+  store::o_piece(tables::P_LST)
+  store::o_num(types::list_cap(kd))
+  let et = types::tkind(types::list_elem(kd))
+  if et >= 0 && store::nd_kind(et) == store::K_RECORD {
+    store::o_piece(tables::P_OF)
+    store::o_tok(store::nd_tok(et))
+  }
+  return 0
+}
+
+fn cap_add(c: i64) -> i64 {
+  var k = 0
+  while k < sx[0] {
+    if sc[k & 127] == c {
+      return 0
+    }
+    k += 1
+  }
+  if sx[0] < 128 {
+    sc[sx[0] & 127] = c
+    sx[0] = sx[0] + 1
+  }
+  return 0
+}
+
+# the index of the list-of-record type kd in rl, or -1 (same capacity and record)
+fn rl_find(kd: i64) -> i64 {
+  var k = 0
+  let et = types::tkind(types::list_elem(kd))
+  while k < rx[0] {
+    if types::list_cap(rl[k & 63]) == types::list_cap(kd) && types::tkind(types::list_elem(rl[k & 63])) == et {
+      return k
+    }
+    k += 1
+  }
+  return -1
+}
+
+# the fields of record d can be list items: scalars only, none named n
+fn check_item_record(d: i64) -> i64 {
+  var f = store::nd_a_of(d)
+  while f >= 0 {
+    let t = store::nd_tok(f)
+    let one = store::tk_end(t) - store::tk_start(t) == 1 && store::src_at(store::tk_start(t)) == 110
+    if store::nd_b_of(f) >= 0 || one || types::tkind(store::nd_a_of(f)) != types::KS {
+      store::err_tok(store::nd_line(f), tables::M_UNSUP, t)
+    }
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# every list type of the file: a scalar item gives a list struct, a record item a struct of arrays
+fn scan_lists() -> i64 {
+  sx[0] = 0
+  rx[0] = 0
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_TLIST {
+      let et = types::tkind(types::list_elem(i))
+      if et == types::KS {
+        cap_add(types::list_cap(i))
+      } else if et >= 0 && store::nd_kind(et) == store::K_RECORD {
+        check_item_record(et)
+        if rl_find(i) < 0 && rx[0] < 64 {
+          rl[rx[0] & 63] = i
+          rw[rx[0] & 63] = 0
+          rx[0] = rx[0] + 1
+        }
+      } else {
+        store::err_line(store::nd_line(i), tables::M_LISTREC)
+      }
+      if types::list_has_max(i) == 0 {
+        store::note_reserve(store::nd_line(i), types::LIST_DEFAULT)
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+fn write_list_struct(c: i64) -> i64 {
+  store::o_piece(tables::P_LSTDECL)
+  store::o_num(c)
+  store::o_piece(tables::P_LSTMID)
+  store::o_num(c)
+  store::o_piece(tables::P_LSTEND)
+  store::o_nl()
+  return 0
+}
+
+# the struct of arrays of the list-of-record type kd (once); its record is already written
+fn write_rlist(kd: i64) -> i64 {
+  let k = rl_find(kd)
+  if k < 0 || rw[k & 63] == 2 {
+    return 0
+  }
+  rw[k & 63] = 2
+  let et = types::tkind(types::list_elem(kd))
+  let cap = types::list_cap(kd)
+  store::o_piece(tables::P_LSTDECL)
+  store::o_num(cap)
+  store::o_piece(tables::P_OF)
+  store::o_tok(store::nd_tok(et))
+  store::o_piece(tables::P_RLOPEN)
+  var f = store::nd_a_of(et)
+  while f >= 0 {
+    store::o_piece(tables::P_COMMA)
+    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_RLFLD)
+    store::o_num(cap)
+    store::o_piece(tables::P_RLARRC)
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_RLCLOSE)
+  store::o_nl()
+  return 0
+}
+
+# a variant type: one struct with the tag and one field per payload field, Type_Ctor_field
+# ("struct Shape { tag: i64, Circle_r: i64 }"), and a const per constructor ("const Shape_Circle = 0").
+# A payload field must be a scalar.
+fn emit_variant(d: i64) -> i64 {
+  store::o_piece(tables::P_STRUCT)
+  store::o_tok(store::nd_tok(d))
+  store::o_piece(tables::P_OPENS)
+  store::o_piece(tables::P_TAGF)
+  store::o_piece(tables::P_TYI64)
+  var v = store::nd_a_of(d)
+  while v >= 0 {
+    var p = store::nd_a_of(v)
+    while p >= 0 {
+      if types::tkind(store::nd_a_of(p)) != types::KS {
+        store::err_tok(store::nd_line(p), tables::M_UNSUP, store::nd_tok(p))
+      }
+      store::o_piece(tables::P_COMMA)
+      store::o_tok(store::nd_tok(v))
+      store::o_put(95)
+      store::o_tok(store::nd_tok(p))
+      store::o_piece(tables::P_COLONSP)
+      store::o_piece(tables::P_TYI64)
+      p = store::nd_next(p)
+    }
+    v = store::nd_next(v)
+  }
+  store::o_piece(tables::P_CLOSES)
+  store::o_nl()
+  var t = 0
+  v = store::nd_a_of(d)
+  while v >= 0 {
+    store::o_piece(tables::P_CONST)
+    store::o_tok(store::nd_tok(d))
+    store::o_put(95)
+    store::o_tok(store::nd_tok(v))
+    store::o_piece(tables::P_EQ)
+    store::o_num(t)
+    store::o_nl()
+    t += 1
+    v = store::nd_next(v)
+  }
+  store::o_nl()
+  return 0
+}
+
+# the record declared by d, after the records its fields need (and the struct of arrays of a
+# list field of records)
+fn emit_record(d: i64) -> i64 {
+  let k = types::rec_slot(d)
+  if types::rec_state(k) == 2 {
+    return 0
+  }
+  if types::rec_state(k) == 1 {
+    store::err_tok(store::nd_line(d), tables::M_UNSUP, store::nd_tok(d))
+  }
+  types::rec_set_state(k, 1)
+  var f = store::nd_a_of(d)
+  while f >= 0 {
+    if store::nd_b_of(f) >= 0 {
+      store::err_tok(store::nd_line(f), tables::M_UNSUP, store::nd_tok(f))
+    }
+    let ft = types::tkind(store::nd_a_of(f))
+    if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
+      emit_record(ft)
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_TLIST {
+      let et = types::tkind(types::list_elem(ft))
+      if et >= 0 && store::nd_kind(et) == store::K_RECORD {
+        emit_record(et)
+        write_rlist(ft)
+      }
+    } else if ft == types::KU {
+      store::err_tok(store::nd_line(f), tables::M_UNSUP, store::nd_tok(f))
+    }
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_STRUCT)
+  store::o_tok(store::nd_tok(d))
+  store::o_piece(tables::P_OPENS)
+  f = store::nd_a_of(d)
+  while f >= 0 {
+    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_COLONSP)
+    write_type(types::tkind(store::nd_a_of(f)))
+    if store::nd_next(f) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_CLOSES)
+  store::o_nl()
+  types::rec_set_state(k, 2)
+  return 0
+}
+
+# the list structs, then every record, then the structs of arrays not yet written
+fn emit_all() -> i64 {
+  scan_lists()
+  var k = 0
+  while k < sx[0] {
+    write_list_struct(sc[k & 127])
+    k += 1
+  }
+  var vi = 0
+  while vi < types::nvar() {
+    emit_variant(types::var_at(vi))
+    vi += 1
+  }
+  var r = 0
+  while r < types::nrec() {
+    emit_record(types::rec_at(r))
+    r += 1
+  }
+  var q = 0
+  while q < rx[0] {
+    write_rlist(rl[q & 63])
+    q += 1
+  }
+  return 0
+}

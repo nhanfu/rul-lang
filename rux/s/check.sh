@@ -1,0 +1,105 @@
+#!/bin/sh
+# Checks the S pre-compiler (rux/s/main.rux with the modules in rux/s/sp/): builds it with
+# rux/build/ruxc (proof on), then runs the syntax, names, emit and run cases. Exit 0 when all pass.
+#   tests/syntax/NN.sp  first error of the reader, or ok (expected output: tests/syntax/NN.expect,
+#                       made from spec-lang-example/v1/parse.py)
+#   tests/names/*.sp    the names and writes checks
+#   examples/*.sp       the v1 examples: syntax and names pass
+#   tests/emit/*.sp     emit refusals with the line, and gcd.sp built with the proof on and run (21)
+#   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+RUXC="$ROOT/rux/build/ruxc"
+TMP=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMP"' EXIT
+fails=0
+
+# the generated tables must be the ones the generator makes now
+if ! python3 "$HERE/tools/gen_tables.py" "$TMP/tables.rux" > /dev/null; then
+  echo "FAIL tables: generator"; exit 1
+fi
+if ! cmp -s "$TMP/tables.rux" "$HERE/sp/tables.rux"; then
+  echo "FAIL tables: sp/tables.rux is stale; run python3 rux/s/tools/gen_tables.py"; exit 1
+fi
+echo "ok tables: up to date"
+
+if ! RUL_LANG="$ROOT" "$RUXC" "$HERE/main.rux" "$TMP/sp" > "$TMP/build.log" 2>&1; then
+  echo "FAIL build: rux/s/main.rux"; cat "$TMP/build.log"; exit 1
+fi
+echo "ok build: rux/s/main.rux (proof on)"
+
+# run a case: prints stdout+stderr and the exit code, trailing blanks removed
+case_run() {
+  input=$1
+  shift
+  { timeout 10 "$TMP/sp" "$@" < "$input" 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//'
+}
+
+check() {
+  name=$1
+  expect=$2
+  input=$3
+  shift 3
+  if case_run "$input" "$@" | diff -u "$expect" - > "$TMP/diff" 2>&1; then
+    echo "ok $name"
+  else
+    echo "FAIL $name"
+    cat "$TMP/diff"
+    fails=$((fails + 1))
+  fi
+}
+
+for f in "$HERE"/tests/syntax/*.sp; do
+  check "syntax $(basename "$f")" "${f%.sp}.expect" "$f" tree
+done
+
+for f in "$HERE"/tests/names/*.sp; do
+  check "names $(basename "$f")" "${f%.sp}.expect" "$f"
+done
+
+for f in "$HERE"/examples/*.sp; do
+  check "example $(basename "$f") syntax and names" "$HERE/tests/examples/ok.expect" "$f"
+done
+
+for f in "$HERE"/tests/emit/refuse_*.sp; do
+  check "emit refuses $(basename "$f")" "${f%.sp}.expect" "$f" emit
+done
+check "emit refuses library.sp (use)" "$HERE/tests/emit/refuse_library.expect" "$HERE/tests/emit/library.sp" emit
+
+# gcd.sp: the emitted Rux builds with the proof on and prints 21
+if timeout 10 "$TMP/sp" emit < "$HERE/examples/gcd.sp" > "$TMP/gcd.rux" 2> "$TMP/gcd.err" \
+   && RUL_LANG="$ROOT" "$RUXC" "$TMP/gcd.rux" "$TMP/gcd" > "$TMP/gcd.log" 2>&1; then
+  { timeout 10 "$TMP/gcd" 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//' > "$TMP/gcd.out"
+  if diff -u "$HERE/tests/emit/gcd_run.expect" "$TMP/gcd.out" > "$TMP/diff" 2>&1; then
+    echo "ok run: gcd.sp emits, builds with the proof on, prints 21"
+  else
+    echo "FAIL run: gcd.sp"; cat "$TMP/diff"; fails=$((fails + 1))
+  fi
+else
+  echo "FAIL run: gcd.sp does not emit or build"; cat "$TMP/gcd.err" "$TMP/gcd.log" 2>/dev/null; fails=$((fails + 1))
+fi
+
+# tests/run/*.sp: emitted, built with the proof on, run; the output and exit code are the .expect
+for f in "$HERE"/tests/run/*.sp; do
+  name=$(basename "$f" .sp)
+  if timeout 10 "$TMP/sp" emit < "$f" > "$TMP/$name.rux" 2> "$TMP/$name.err" \
+     && RUL_LANG="$ROOT" "$RUXC" "$TMP/$name.rux" "$TMP/$name.bin" > "$TMP/$name.log" 2>&1; then
+    { timeout 10 "$TMP/$name.bin" 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//' > "$TMP/$name.out"
+    if diff -u "${f%.sp}.expect" "$TMP/$name.out" > "$TMP/diff" 2>&1; then
+      echo "ok run: $name"
+    else
+      echo "FAIL run: $name"; cat "$TMP/diff"; fails=$((fails + 1))
+    fi
+  else
+    echo "FAIL run: $name does not emit or build"; cat "$TMP/$name.err" "$TMP/$name.log" 2>/dev/null
+    fails=$((fails + 1))
+  fi
+done
+
+if [ "$fails" -eq 0 ]; then
+  echo "all passed"
+  exit 0
+fi
+echo "$fails failed"
+exit 1

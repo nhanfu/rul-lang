@@ -1,0 +1,580 @@
+# S emit: records and lists as values, and the statements that compute them before a statement uses
+# them. S copies a record or list on assignment, so a record or list read from a place is copied: a
+# record is written field by field from the scalars of its source (Rux moves a record it is given,
+# and takes a record literal only in a binding), a list is copied by a loop over its items. A call
+# that takes a record or list gets that value in a temporary (t<n>) bound before the statement.
+# A sum becomes a loop that adds into s<n>. Both are computed in the order the statement needs them.
+use sp.store
+use sp.tables
+use sp.types
+use sp.expr
+use sp.structs
+
+# the path of field tokens of a copy (depth d is entry d)
+arena vp: i64 len 16
+
+# the whole expression reads a sum or calls a function with a non-scalar argument (a while cannot
+# hold such a statement: its condition would be computed once)
+fn wants_hoist(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_SUM {
+    return 1
+  }
+  if k == store::K_BIN {
+    return wants_hoist(store::nd_a_of(n)) + wants_hoist(store::nd_b_of(n))
+  }
+  if k == store::K_NOT {
+    return wants_hoist(store::nd_a_of(n))
+  }
+  if k == store::K_DOT {
+    if store::nd_kind(store::nd_a_of(n)) == store::K_CALL {
+      return 1
+    }
+    return wants_hoist(store::nd_a_of(n))
+  }
+  if k == store::K_CALL {
+    var a = store::nd_b_of(n)
+    while a >= 0 {
+      if types::kind_of(a) >= 0 || wants_hoist(a) == 1 {
+        return 1
+      }
+      a = store::nd_next(a)
+    }
+  }
+  return 0
+}
+
+# a record or list argument of a call is a temporary; a record literal takes its places inline
+fn needs_temp(a: i64, ctor: i64) -> i64 {
+  if types::kind_of(a) < 0 {
+    return 0
+  }
+  if ctor == 1 {
+    let k = store::nd_kind(a)
+    if k == store::K_NAME || k == store::K_DOT || k == store::K_NEWLIST {
+      return 0
+    }
+    if types::is_ctor(a) == 1 {
+      return 0
+    }
+  }
+  return 1
+}
+
+# the statements that compute the temporaries and sums of n, in order
+fn hoist(n: i64) -> i64 {
+  if n < 0 || expr::marked(n) == 1 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_BIN {
+    hoist(store::nd_a_of(n))
+    hoist(store::nd_b_of(n))
+  } else if k == store::K_NOT {
+    hoist(store::nd_a_of(n))
+  } else if k == store::K_DOT {
+    hoist(store::nd_a_of(n))
+    if store::nd_kind(store::nd_a_of(n)) == store::K_CALL {
+      bind_temp(store::nd_a_of(n))
+    }
+  } else if k == store::K_CALL {
+    let ctor = types::is_ctor(n)
+    var a = store::nd_b_of(n)
+    while a >= 0 {
+      hoist(a)
+      if needs_temp(a, ctor) == 1 {
+        bind_temp(a)
+      }
+      a = store::nd_next(a)
+    }
+  } else if k == store::K_SUM {
+    emit_sum(n)
+  }
+  return 0
+}
+
+# a list value written as a literal with no items: Lst<cap> { n: 0, a: [0; cap] }, or for records
+# Lst<cap>of<Rec> { n: 0, f: [0; cap], ... }
+fn write_list_literal(kd: i64) -> i64 {
+  let cap = types::list_cap(kd)
+  structs::write_list_name(kd)
+  if types::tkind(types::list_elem(kd)) == types::KS {
+    store::o_piece(tables::P_LSTZERO)
+    store::o_num(cap)
+    store::o_piece(tables::P_ZEROEND)
+  } else {
+    store::o_piece(tables::P_RLZOPEN)
+    var f = store::nd_a_of(types::tkind(types::list_elem(kd)))
+    while f >= 0 {
+      store::o_piece(tables::P_COMMA)
+      store::o_tok(store::nd_tok(f))
+      store::o_piece(tables::P_RLZFLD)
+      store::o_num(cap)
+      store::o_piece(tables::P_RLARRC)
+      f = store::nd_next(f)
+    }
+    store::o_piece(tables::P_RLCLOSE)
+  }
+  return 0
+}
+
+# one array of the items copied from n to t, at index lc<n>: t.f[lc] = n.f[lc]; f is a field token,
+# or -1 for the array a of a scalar list
+fn copy_array(t: i64, n: i64, f: i64) -> i64 {
+  write_name(t, n)
+  store::o_put(46)
+  if f < 0 {
+    store::o_piece(tables::P_ARRA)
+  } else {
+    store::o_tok(f)
+  }
+  store::o_put(91)
+  store::o_piece(tables::P_NLC)
+  store::o_num(n)
+  store::o_put(93)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(n)
+  store::o_put(46)
+  if f < 0 {
+    store::o_piece(tables::P_ARRA)
+  } else {
+    store::o_tok(f)
+  }
+  store::o_put(91)
+  store::o_piece(tables::P_NLC)
+  store::o_num(n)
+  store::o_put(93)
+  store::o_nl()
+  return 0
+}
+
+# the name of a binding: its own token, or the temporary t<n>
+fn write_name(t: i64, n: i64) -> i64 {
+  if t >= 0 {
+    store::o_tok(t)
+  } else {
+    store::o_piece(tables::P_NT)
+    store::o_num(n)
+  }
+  return 0
+}
+
+# "let NAME = value" for a list of kind kd: a literal, a call, or a copy of a place (item by item)
+fn bind_list(n: i64, kd: i64, t: i64) -> i64 {
+  store::o_piece(tables::P_LET)
+  write_name(t, n)
+  store::o_piece(tables::P_EQ)
+  let k = store::nd_kind(n)
+  if k == store::K_NEWLIST {
+    write_list_literal(kd)
+    store::o_nl()
+  } else if k == store::K_CALL {
+    expr::emit_expr(n)
+    store::o_nl()
+  } else {
+    write_list_literal(kd)
+    store::o_nl()
+    write_name(t, n)
+    store::o_put(46)
+    store::o_put(110)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(n)
+    store::o_put(46)
+    store::o_put(110)
+    store::o_nl()
+    store::o_piece(tables::P_VAR)
+    store::o_piece(tables::P_NLC)
+    store::o_num(n)
+    store::o_piece(tables::P_EQ0)
+    store::o_nl()
+    store::o_piece(tables::P_WHILE)
+    store::o_piece(tables::P_NLC)
+    store::o_num(n)
+    store::o_piece(tables::P_LT)
+    store::o_num(types::list_cap(kd))
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    if types::tkind(types::list_elem(kd)) == types::KS {
+      copy_array(t, n, -1)
+    } else {
+      var f = store::nd_a_of(types::tkind(types::list_elem(kd)))
+      while f >= 0 {
+        copy_array(t, n, store::nd_tok(f))
+        f = store::nd_next(f)
+      }
+    }
+    store::o_piece(tables::P_NLC)
+    store::o_num(n)
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_NLC)
+    store::o_num(n)
+    store::o_piece(tables::P_PLUS)
+    store::o_put(49)
+    store::o_nl()
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  }
+  return 0
+}
+
+# "let t<n> = value" for a record or list value, marked as the temporary of n
+fn bind_temp(n: i64) -> i64 {
+  let kd = types::kind_of(n)
+  if kd == types::KS || kd == types::KU {
+    expr::refuse_node(n)
+  }
+  if types::is_struct(kd) == 1 {
+    store::o_piece(tables::P_LET)
+    store::o_piece(tables::P_NT)
+    store::o_num(n)
+    store::o_piece(tables::P_EQ)
+    write_value(n, kd)
+    store::o_nl()
+  } else {
+    bind_list(n, kd, -1)
+  }
+  expr::mark(n)
+  return 0
+}
+
+# the number of arguments in the list a (a node chain, -1 for none)
+fn arg_count(a: i64) -> i64 {
+  var k = 0
+  var x = a
+  while x >= 0 {
+    k += 1
+    x = store::nd_next(x)
+  }
+  return k
+}
+
+# Shape { tag: T, Circle_r: a, Square_s: 0 } for a variant constructor (the arguments of its payload),
+# a constructor name (no payload), or a copy of a place; the fields of the other constructors are 0
+fn write_variant(n: i64, kd: i64) -> i64 {
+  var tagv = -1
+  var args = -1
+  var ctor = -1
+  if types::is_vctor(n) == 1 {
+    ctor = types::ctor_index(store::nd_tok(store::nd_a_of(n)))
+    args = store::nd_b_of(n)
+  } else if store::nd_kind(n) == store::K_NAME && types::ctor_index(store::nd_tok(n)) >= 0 {
+    ctor = types::ctor_index(store::nd_tok(n))
+  }
+  if ctor >= 0 {
+    tagv = types::ctor_tag(ctor)
+    let cn = types::ctor_node(ctor)
+    if types::is_vctor(n) == 1 && types::payload_count(cn) != arg_count(args) {
+      store::err_tok(store::nd_line(n), tables::M_ARITY, store::nd_tok(store::nd_a_of(n)))
+    }
+    if types::is_vctor(n) == 0 && types::payload_count(cn) > 0 {
+      store::err_tok(store::nd_line(n), tables::M_ARITY, store::nd_tok(n))
+    }
+  }
+  store::o_tok(store::nd_tok(kd))
+  store::o_piece(tables::P_OPENS)
+  store::o_piece(tables::P_TAGF)
+  if tagv >= 0 {
+    store::o_num(tagv)
+  } else {
+    expr::emit_expr(n)
+    store::o_put(46)
+    store::o_piece(tables::P_TAG)
+  }
+  var v = store::nd_a_of(kd)
+  var vi = 0
+  while v >= 0 {
+    var p = store::nd_a_of(v)
+    while p >= 0 {
+      store::o_piece(tables::P_COMMA)
+      store::o_tok(store::nd_tok(v))
+      store::o_put(95)
+      store::o_tok(store::nd_tok(p))
+      store::o_piece(tables::P_COLONSP)
+      if tagv == vi && args >= 0 {
+        expr::emit_expr(args)
+        args = store::nd_next(args)
+      } else if tagv < 0 {
+        expr::emit_expr(n)
+        store::o_put(46)
+        store::o_tok(store::nd_tok(v))
+        store::o_put(95)
+        store::o_tok(store::nd_tok(p))
+      } else {
+        store::o_put(48)
+      }
+      p = store::nd_next(p)
+    }
+    v = store::nd_next(v)
+    vi += 1
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
+}
+
+# a record value written in a binding (no temporary is needed for it)
+fn write_value(n: i64, kd: i64) -> i64 {
+  if store::nd_kind(kd) == store::K_VARIANTS {
+    if store::nd_kind(n) == store::K_CALL && types::is_vctor(n) == 0 {
+      expr::emit_expr(n)
+    } else {
+      write_variant(n, kd)
+    }
+    return 0
+  }
+  if store::nd_kind(n) == store::K_CALL && types::is_ctor(n) == 1 {
+    write_ctor(n, kd)
+  } else if store::nd_kind(n) == store::K_CALL {
+    expr::emit_expr(n)
+  } else {
+    write_copy(n, kd, 0)
+  }
+  return 0
+}
+
+# a record value as an argument or a field: a temporary is copied, not moved
+fn write_record(n: i64, kd: i64) -> i64 {
+  if store::nd_kind(kd) == store::K_VARIANTS {
+    write_variant(n, kd)
+  } else if expr::marked(n) == 1 {
+    write_copy(n, kd, 0)
+  } else {
+    write_value(n, kd)
+  }
+  return 0
+}
+
+# Rec { f: value, ... } for a constructor call n of the record kd
+fn write_ctor(n: i64, kd: i64) -> i64 {
+  var fields = 0
+  var f = store::nd_a_of(kd)
+  while f >= 0 {
+    fields += 1
+    f = store::nd_next(f)
+  }
+  var args = 0
+  var a = store::nd_b_of(n)
+  while a >= 0 {
+    args += 1
+    a = store::nd_next(a)
+  }
+  if fields != args {
+    store::err_tok(store::nd_line(n), tables::M_ARITY, store::nd_tok(kd))
+  }
+  store::o_tok(store::nd_tok(kd))
+  store::o_piece(tables::P_OPENS)
+  f = store::nd_a_of(kd)
+  a = store::nd_b_of(n)
+  while f >= 0 {
+    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_COLONSP)
+    let ft = types::tkind(store::nd_a_of(f))
+    if ft == types::KS {
+      expr::emit_expr(a)
+    } else if ft >= 0 && types::is_struct(ft) == 1 {
+      write_record(a, ft)
+    } else if store::nd_kind(a) == store::K_NEWLIST {
+      write_list_literal(ft)
+    } else {
+      store::err_tok(store::nd_line(a), tables::M_UNSUP, store::nd_tok(f))
+    }
+    if store::nd_next(f) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    f = store::nd_next(f)
+    a = store::nd_next(a)
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
+}
+
+# Rec { f: place.f, ... }: the scalar fields of the place n, depth fields down from its root
+fn write_copy(n: i64, kd: i64, depth: i64) -> i64 {
+  store::o_tok(store::nd_tok(kd))
+  store::o_piece(tables::P_OPENS)
+  var f = store::nd_a_of(kd)
+  while f >= 0 {
+    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_COLONSP)
+    let ft = types::tkind(store::nd_a_of(f))
+    if ft == types::KS && depth == 0 {
+      expr::emit_field_of(n, store::nd_tok(f))
+    } else if ft == types::KS {
+      expr::emit_expr(n)
+      var p = 0
+      while p < depth {
+        store::o_put(46)
+        store::o_tok(vp[p & 15])
+        p += 1
+      }
+      store::o_put(46)
+      store::o_tok(store::nd_tok(f))
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
+      vp[depth & 15] = store::nd_tok(f)
+      write_copy(n, ft, depth + 1)
+    } else {
+      store::err_tok(store::nd_line(n), tables::M_UNSUP, store::nd_tok(f))
+    }
+    if store::nd_next(f) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
+}
+
+# "if ix >= 0 && ix < cap {", the index ix of node n: the proof of the item access needs both bounds
+fn open_guard(pre: i64, n: i64, cap: i64) -> i64 {
+  store::o_piece(tables::P_IF)
+  store::o_piece(pre)
+  store::o_num(n)
+  store::o_piece(tables::P_GE)
+  store::o_put(48)
+  store::o_piece(tables::P_AND)
+  store::o_piece(pre)
+  store::o_num(n)
+  store::o_piece(tables::P_LT)
+  store::o_num(cap)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  return 0
+}
+
+# "} else { stop }": an index outside the list stops the program at line; full (a max) says Full,
+# otherwise the reserved size is the limit
+fn close_guard(line: i64, cap: i64, full: i64) -> i64 {
+  store::o_piece(tables::P_ELSE)
+  store::o_nl()
+  if full == 1 {
+    store::o_piece(tables::P_STOPFULL)
+    store::o_num(line)
+  } else {
+    store::o_piece(tables::P_STOPLIM)
+    store::o_num(line)
+    store::o_piece(tables::P_COMMA)
+    store::o_num(cap)
+  }
+  store::o_piece(tables::P_CLOSE)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# "var fe_i<n> = 0", "var fe_n<n> = src.n", then the loop head over the items of the list src;
+# the caller writes the body and the step, then close_items
+fn open_items(src: i64, n: i64) -> i64 {
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NFI)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_put(48)
+  store::o_nl()
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NFN)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(src)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_nl()
+  store::o_piece(tables::P_WHILE)
+  store::o_piece(tables::P_NFI)
+  store::o_num(n)
+  store::o_piece(tables::P_LT)
+  store::o_piece(tables::P_NFN)
+  store::o_num(n)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  return 0
+}
+
+# the step of the loop over the items: the index moves on (skip writes it before its continue)
+fn step_items(n: i64) -> i64 {
+  store::o_piece(tables::P_NFI)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NFI)
+  store::o_num(n)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  return 0
+}
+
+# the step of the loop over the items, and its end
+fn close_items(n: i64) -> i64 {
+  step_items(n)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# "var s<n> = 0", a loop over the items of the list src, then s<n> holds the sum of the body
+fn emit_sum(n: i64) -> i64 {
+  let src = store::nd_b_of(n)
+  let body = store::nd_a_of(n)
+  let v = store::nd_tok(n)
+  let ks = types::kind_of(src)
+  if ks < 0 || store::nd_kind(ks) != store::K_TLIST {
+    expr::refuse_node(n)
+  }
+  hoist(src)
+  if store::nd_kind(src) == store::K_CALL || store::nd_kind(src) == store::K_NEWLIST {
+    bind_temp(src)
+  }
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_put(48)
+  store::o_nl()
+  open_items(src, n)
+  open_guard(tables::P_NFI, n, types::list_cap(ks))
+  open_item(v, src, n)
+  hoist(body)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_PLUS)
+  expr::emit_expr(body)
+  store::o_nl()
+  close_guard(store::nd_line(n), types::list_cap(ks), 0)
+  close_items(n)
+  expr::mark(n)
+  return 0
+}
+
+# the item of the list src at the index of loop n: src.a[fe_i<n>]
+fn emit_item(src: i64, n: i64) -> i64 {
+  expr::emit_expr(src)
+  store::o_put(46)
+  store::o_put(97)
+  store::o_put(91)
+  store::o_piece(tables::P_NFI)
+  store::o_num(n)
+  store::o_put(93)
+  return 0
+}
+
+# "var NAME = item" for a scalar list item, or an alias of the record item at the loop index n (the
+# loop variable of a for each or a sum over the list src)
+fn open_item(name: i64, src: i64, n: i64) -> i64 {
+  let et = types::tkind(types::list_elem(types::kind_of(src)))
+  if et == types::KS {
+    store::o_piece(tables::P_VAR)
+    store::o_tok(name)
+    store::o_piece(tables::P_EQ)
+    emit_item(src, n)
+    store::o_nl()
+    types::lv_add(name, types::KS)
+  } else {
+    types::lv_add_alias(name, et, src, n)
+  }
+  return 0
+}

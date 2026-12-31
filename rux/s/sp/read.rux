@@ -1,0 +1,1220 @@
+# S reader (v1): lexes the source into lines and tokens, builds the line tree by indentation,
+# and parses each line into nodes (store.rux). The rules are those of spec-lang-example/v1/parse.py:
+# the same branches, the same order of checks, and the same first error ("line N: ...").
+use sp.store
+use sp.tables
+
+const CTX_TOP = 0
+const CTX_BODY = 1
+const CTX_ARMS = 2
+const CTX_RECORD = 3
+const CTX_LIMITS = 4
+const CTX_REWRITE = 5
+const CTX_EVERY = 6
+
+# ---- lines ------------------------------------------------------------------------
+
+fn is_ws(c: i64) -> i64 {
+  if c == 32 || c == 9 || c == 13 || c == 11 || c == 12 {
+    return 1
+  }
+  return 0
+}
+
+fn is_digit(c: i64) -> i64 {
+  if c >= 48 && c <= 57 {
+    return 1
+  }
+  return 0
+}
+
+fn is_alpha(c: i64) -> i64 {
+  if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 {
+    return 1
+  }
+  return 0
+}
+
+fn is_wordc(c: i64) -> i64 {
+  if is_alpha(c) == 1 || is_digit(c) == 1 {
+    return 1
+  }
+  return 0
+}
+
+# the source line split as parse.py does: cut at '#', strip; keep non-empty lines
+fn split_lines(n: i64) -> i64 {
+  var p = 0
+  var lineno = 0
+  var nl = 0
+  while p < n {
+    lineno += 1
+    var q = p
+    while q < n && store::src_at(q) != 10 {
+      q += 1
+    }
+    var h = p
+    while h < q && store::src_at(h) != 35 {
+      h += 1
+    }
+    var e = h
+    while e > p && is_ws(store::src_at(e - 1)) == 1 {
+      e -= 1
+    }
+    var s = p
+    while s < e && is_ws(store::src_at(s)) == 1 {
+      s += 1
+    }
+    if s < e {
+      if nl >= 16384 {
+        store::err_begin(lineno)
+        store::msg_put(tables::M_LINEBIG)
+        store::err_end()
+      }
+      store::sv_set(store::S_LINE, lineno)
+      store::ln_span(nl, s, e)
+      store::ln_meta(nl, lineno, s - p)
+      nl += 1
+    }
+    p = q + 1
+  }
+  store::sv_set(store::S_NLINE, nl)
+  return nl
+}
+
+
+# the first line after line i that is not in its subtree (indent not greater than i's)
+fn subtree_end(i: i64) -> i64 {
+  let ind = store::ln_indent(i)
+  let n = store::sv_get(store::S_NLINE)
+  var j = i + 1
+  while j < n && store::ln_indent(j) > ind {
+    j += 1
+  }
+  return j
+}
+
+# ---- tokens ----------------------------------------------------------------------
+
+# the keyword or operator id of a span, or -1
+fn word_id(s: i64, e: i64) -> i64 {
+  var k = 0
+  while k < tables::WCOUNT {
+    let a = wstart(k)
+    let b = wend(k)
+    if b - a == e - s {
+      var j = 0
+      var ok = 1
+      while j < b - a {
+        if wdat(a + j) != store::src_at(s + j) {
+          ok = 0
+        }
+        j += 1
+      }
+      if ok == 1 {
+        return k
+      }
+    }
+    k += 1
+  }
+  return -1
+}
+
+fn wdat(i: i64) -> i64 {
+  return tables::wdat(i)
+}
+
+fn wstart(k: i64) -> i64 {
+  return tables::wstart(k)
+}
+
+fn wend(k: i64) -> i64 {
+  return tables::wend(k)
+}
+
+fn bad_char(p: i64) -> i64 {
+  store::err_begin(store::sv_get(store::S_LINE))
+  store::msg_put(tables::M_BADCHAR)
+  store::ob_put(store::src_at(p))
+  store::err_end()
+  return 0
+}
+
+# the tokens of src[s, e) become the current line (cursor and end)
+fn lex(s: i64, e: i64) -> i64 {
+  let first = store::sv_get(store::S_NTOK)
+  var p = s
+  while p < e {
+    let c = store::src_at(p)
+    if is_ws(c) == 1 {
+      p += 1
+    } else if c == 34 {
+      var q = p + 1
+      while q < e && store::src_at(q) != 34 {
+        q += 1
+      }
+      if q >= e {
+        bad_char(p)
+      }
+      store::tk_add(3, p, q + 1, -1)
+      p = q + 1
+    } else if is_digit(c) == 1 {
+      var q = p
+      while q < e && (is_digit(store::src_at(q)) == 1 || store::src_at(q) == 95) {
+        q += 1
+      }
+      store::tk_add(2, p, q, -1)
+      p = q
+    } else if is_alpha(c) == 1 {
+      var q = p
+      while q < e && is_wordc(store::src_at(q)) == 1 {
+        q += 1
+      }
+      store::tk_add(1, p, q, word_id(p, q))
+      p = q
+    } else if p + 1 < e && two_op(c, store::src_at(p + 1)) == 1 {
+      store::tk_add(4, p, p + 2, word_id(p, p + 2))
+      p += 2
+    } else if one_op(c) == 1 {
+      store::tk_add(4, p, p + 1, word_id(p, p + 1))
+      p += 1
+    } else {
+      bad_char(p)
+    }
+  }
+  store::sv_set(store::S_CUR, first)
+  store::sv_set(store::S_END, store::sv_get(store::S_NTOK))
+  return 0
+}
+
+fn two_op(c: i64, d: i64) -> i64 {
+  if c == 45 && d == 62 {
+    return 1
+  }
+  if c == 61 && d == 61 {
+    return 1
+  }
+  if c == 33 && d == 61 {
+    return 1
+  }
+  if c == 60 && d == 61 {
+    return 1
+  }
+  if c == 62 && d == 61 {
+    return 1
+  }
+  return 0
+}
+
+# - + * / % < > = . , : ( ) [ ] | ? &
+fn one_op(c: i64) -> i64 {
+  if c == 45 || c == 43 || c == 42 || c == 47 || c == 37 || c == 60 || c == 62 || c == 61 {
+    return 1
+  }
+  if c == 46 || c == 44 || c == 58 || c == 40 || c == 41 || c == 91 || c == 93 || c == 124 {
+    return 1
+  }
+  if c == 63 || c == 38 {
+    return 1
+  }
+  return 0
+}
+
+# ---- cursor over the current line ------------------------------------------------
+
+fn pk() -> i64 {
+  let c = store::sv_get(store::S_CUR)
+  if c < store::sv_get(store::S_END) {
+    return c
+  }
+  return -1
+}
+
+fn is_at(id: i64) -> i64 {
+  let t = pk()
+  if t < 0 {
+    return 0
+  }
+  if store::tk_id_of(t) == id {
+    return 1
+  }
+  return 0
+}
+
+fn take(id: i64) -> i64 {
+  if is_at(id) == 1 {
+    store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+    return 1
+  }
+  return 0
+}
+
+# the next token, whatever it is ("expected more" at the end of the line)
+fn anyn() -> i64 {
+  let t = pk()
+  if t < 0 {
+    fail_expect(-1)
+  }
+  store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+  return t
+}
+
+# the next token, which must be id
+fn want(id: i64) -> i64 {
+  let t = pk()
+  if t < 0 || store::tk_id_of(t) != id {
+    fail_expect(id)
+  }
+  store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+  return t
+}
+
+# a name: a word token (keywords too, as in parse.py)
+fn name() -> i64 {
+  let t = anyn()
+  if store::tk_kind(t) != 1 {
+    store::err_begin(store::sv_get(store::S_LINE))
+    store::msg_put(tables::M_NAME)
+    store::put_tok(t)
+    store::err_end()
+  }
+  return t
+}
+
+fn end_line() -> i64 {
+  let t = pk()
+  if t >= 0 {
+    store::err_begin(store::sv_get(store::S_LINE))
+    store::msg_put(tables::M_EXTRA)
+    store::put_tok(t)
+    store::err_end()
+  }
+  return 0
+}
+
+# "expected X, got Y"; want -1 is "expected more"
+fn fail_expect(id: i64) -> i64 {
+  store::err_begin(store::sv_get(store::S_LINE))
+  store::msg_put(tables::M_EXPECTED)
+  if id >= 0 {
+    put_word(id)
+  } else {
+    store::msg_put(tables::M_MORE)
+  }
+  store::msg_put(tables::M_GOT)
+  let t = pk()
+  if t >= 0 {
+    store::put_tok(t)
+  } else {
+    store::msg_put(tables::M_NONE)
+  }
+  store::err_end()
+  return 0
+}
+
+fn put_word(id: i64) -> i64 {
+  var i = wstart(id)
+  let e = wend(id)
+  while i < e {
+    store::ob_put(wdat(i))
+    i += 1
+  }
+  return 0
+}
+
+fn fail_at(m: i64) -> i64 {
+  store::err_begin(store::sv_get(store::S_LINE))
+  store::msg_put(m)
+  store::err_end()
+  return 0
+}
+
+fn fail_token(m: i64, t: i64) -> i64 {
+  store::err_begin(store::sv_get(store::S_LINE))
+  store::msg_put(m)
+  store::put_tok(t)
+  store::err_end()
+  return 0
+}
+
+# ---- expressions -------------------------------------------------------------------
+
+fn prec_of(t: i64) -> i64 {
+  if t < 0 {
+    return 0
+  }
+  let id = store::tk_id_of(t)
+  if id == tables::W_OR {
+    return 1
+  }
+  if id == tables::W_AND {
+    return 2
+  }
+  if id == tables::T_EQ || id == tables::T_NE || id == tables::T_LT || id == tables::T_LE {
+    return 4
+  }
+  if id == tables::T_GT || id == tables::T_GE || id == tables::W_IN {
+    return 4
+  }
+  if id == tables::T_AMP {
+    return 5
+  }
+  if id == tables::T_PLUS || id == tables::T_MINUS {
+    return 6
+  }
+  if id == tables::T_STAR || id == tables::T_SLASH || id == tables::T_PCT {
+    return 7
+  }
+  return 0
+}
+
+fn node1(k: i64, t: i64) -> i64 {
+  return store::nd_new(k, store::sv_get(store::S_LINE), t)
+}
+
+fn expr(low: i64) -> i64 {
+  var left = unary()
+  while prec_of(pk()) > low {
+    let op = anyn()
+    let right = expr(prec_of(op))
+    let b = node1(store::K_BIN, op)
+    store::nd_set_a(b, left)
+    store::nd_set_b(b, right)
+    left = b
+  }
+  return left
+}
+
+# a list of expressions separated by commas (at least one)
+fn many_expr() -> i64 {
+  let head = expr(0)
+  var last = head
+  while take(tables::T_COMMA) == 1 {
+    let x = expr(0)
+    store::nd_set_next(last, x)
+    last = x
+  }
+  return head
+}
+
+fn many_name() -> i64 {
+  let head = node1(store::K_NAME, name())
+  var last = head
+  while take(tables::T_COMMA) == 1 {
+    let x = node1(store::K_NAME, name())
+    store::nd_set_next(last, x)
+    last = x
+  }
+  return head
+}
+
+fn unary() -> i64 {
+  let t = pk()
+  if t >= 0 {
+    let id = store::tk_id_of(t)
+    if id == tables::W_NOT {
+      store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      let a = expr(3)
+      let n = node1(store::K_NOT, t)
+      store::nd_set_a(n, a)
+      return n
+    }
+    if id == tables::W_OLD {
+      store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      let a = unary()
+      let n = node1(store::K_OLD, t)
+      store::nd_set_a(n, a)
+      return n
+    }
+    if (id == tables::W_ANY || id == tables::W_ALL) && store::sv_get(store::S_CUR) + 2 < store::sv_get(store::S_END) && store::tk_id_of(store::sv_get(store::S_CUR) + 2) == tables::W_IN {
+      store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      let v = name()
+      want(tables::W_IN)
+      let src = expr(4)
+      want(tables::T_COLON)
+      let body = expr(0)
+      let n = node1(store::K_QUANT, v)
+      store::nd_set_a(n, src)
+      store::nd_set_b(n, body)
+      return n
+    }
+    if id == tables::W_SUM {
+      store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      let body = expr(0)
+      want(tables::W_FOR)
+      let v = name()
+      want(tables::W_IN)
+      let src = expr(4)
+      let n = node1(store::K_SUM, v)
+      store::nd_set_a(n, body)
+      store::nd_set_b(n, src)
+      return n
+    }
+    if id == tables::W_AI {
+      store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      let text = anyn()
+      let n = node1(store::K_AI, text)
+      if take(tables::W_USING) == 1 {
+        store::nd_set_a(n, many_expr())
+      }
+      return n
+    }
+    if id == tables::T_LPAREN {
+      store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      let e = expr(0)
+      want(tables::T_RPAREN)
+      return postfix(e)
+    }
+    if id == tables::T_LBRACK {
+      store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      let n = node1(store::K_LIST, t)
+      if is_at(tables::T_RBRACK) == 0 {
+        store::nd_set_a(n, many_expr())
+      }
+      want(tables::T_RBRACK)
+      return n
+    }
+    if id == tables::W_LIST && store::sv_get(store::S_CUR) + 1 < store::sv_get(store::S_END) && store::tk_id_of(store::sv_get(store::S_CUR) + 1) == tables::W_OF {
+      let n = node1(store::K_NEWLIST, t)
+      store::nd_set_a(n, base_type())
+      return n
+    }
+    if id == tables::W_MAP && store::sv_get(store::S_CUR) + 1 < store::sv_get(store::S_END) && store::tk_id_of(store::sv_get(store::S_CUR) + 1) == tables::W_OF {
+      let n = node1(store::K_NEWMAP, t)
+      store::nd_set_a(n, base_type())
+      return n
+    }
+  }
+  let x = anyn()
+  if store::tk_kind(x) == 4 {
+    fail_token(tables::M_UNEXPECTED, x)
+  }
+  var n = node1(store::K_NAME, x)
+  if store::tk_kind(x) == 2 {
+    n = node1(store::K_NUM, x)
+  }
+  if store::tk_kind(x) == 3 {
+    n = node1(store::K_TEXT, x)
+  }
+  return postfix(n)
+}
+
+fn postfix(e: i64) -> i64 {
+  var cur = e
+  while 1 == 1 {
+    if take(tables::T_DOT) == 1 {
+      let f = name()
+      let n = node1(store::K_DOT, f)
+      store::nd_set_a(n, cur)
+      cur = n
+    } else if take(tables::T_LPAREN) == 1 {
+      var args = -1
+      if is_at(tables::T_RPAREN) == 0 {
+        args = many_expr()
+      }
+      want(tables::T_RPAREN)
+      let n = node1(store::K_CALL, -1)
+      store::nd_set_a(n, cur)
+      store::nd_set_b(n, args)
+      cur = n
+    } else if take(tables::T_LBRACK) == 1 {
+      let i = expr(0)
+      want(tables::T_RBRACK)
+      let n = node1(store::K_INDEX, -1)
+      store::nd_set_a(n, cur)
+      store::nd_set_b(n, i)
+      cur = n
+    } else {
+      return cur
+    }
+  }
+  return cur
+}
+
+# ---- types -------------------------------------------------------------------------
+
+fn type_of() -> i64 {
+  let t = base_type()
+  if take(tables::W_MAX) == 1 {
+    let n = node1(store::K_TMAX, anyn())
+    store::nd_set_a(n, t)
+    return n
+  }
+  return t
+}
+
+fn base_type() -> i64 {
+  if take(tables::W_LIST) == 1 {
+    want(tables::W_OF)
+    let n = node1(store::K_TLIST, -1)
+    store::nd_set_a(n, type_of())
+    return n
+  }
+  if take(tables::W_MAP) == 1 {
+    want(tables::W_OF)
+    let k = type_of()
+    want(tables::W_TO)
+    let n = node1(store::K_TMAP, -1)
+    store::nd_set_a(n, k)
+    store::nd_set_b(n, type_of())
+    return n
+  }
+  let t = name()
+  var r = node1(store::K_TNAME, t)
+  if take(tables::T_QMARK) == 1 {
+    r = node1(store::K_TMAYBE, t)
+    return r
+  }
+  if is_at(tables::T_BAR) == 1 {
+    r = node1(store::K_TONEOF, t)
+    while take(tables::T_BAR) == 1 {
+      name()
+    }
+  }
+  return r
+}
+
+# ---- nodes -------------------------------------------------------------------------
+
+# "(p1: t1, p2: t2)"; returns the first parameter or -1
+fn params() -> i64 {
+  want(tables::T_LPAREN)
+  var head = -1
+  if is_at(tables::T_RPAREN) == 0 {
+    head = param1()
+    var last = head
+    while take(tables::T_COMMA) == 1 {
+      let x = param1()
+      store::nd_set_next(last, x)
+      last = x
+    }
+  }
+  want(tables::T_RPAREN)
+  return head
+}
+
+fn param1() -> i64 {
+  let n = name()
+  let p = node1(store::K_PARAM, n)
+  want(tables::T_COLON)
+  store::nd_set_a(p, type_of())
+  return p
+}
+
+# the child lines of line i, parsed in context ctx; the cursor and the line are kept
+fn sub(i: i64, ctx: i64) -> i64 {
+  if i < 0 {
+    return -1
+  }
+  let save_c = store::sv_get(store::S_CUR)
+  let save_e = store::sv_get(store::S_END)
+  let save_l = store::sv_get(store::S_LINE)
+  let save_le = store::sv_get(store::S_LEND)
+  var head = -1
+  var last = -1
+  var j = i + 1
+  let stop = subtree_end(i)
+  while j < stop {
+    let c = node(j, ctx)
+    if head < 0 {
+      head = c
+    } else {
+      store::nd_set_next(last, c)
+    }
+    last = c
+    j = subtree_end(j)
+  }
+  store::sv_set(store::S_CUR, save_c)
+  store::sv_set(store::S_END, save_e)
+  store::sv_set(store::S_LINE, save_l)
+  store::sv_set(store::S_LEND, save_le)
+  return head
+}
+
+# the first chunk of text at s (up to a space or e)
+fn chunk_end(s: i64, e: i64) -> i64 {
+  var k = s
+  while k < e && is_ws(store::src_at(k)) == 0 {
+    k += 1
+  }
+  return k
+}
+
+fn is_statement(cid: i64) -> i64 {
+  if cid < 0 {
+    return 0
+  }
+  if cid == tables::W_LET || cid == tables::W_SET || cid == tables::W_INCREASE || cid == tables::W_DECREASE {
+    return 1
+  }
+  if cid == tables::W_ADD || cid == tables::W_REMOVE || cid == tables::W_WHILE || cid == tables::W_STOP {
+    return 1
+  }
+  if cid == tables::W_SKIP || cid == tables::W_FOR || cid == tables::W_IF || cid == tables::W_ELSE {
+    return 1
+  }
+  if cid == tables::W_TUNE {
+    return 1
+  }
+  if cid == tables::W_MATCH || cid == tables::W_CASE || cid == tables::W_REQUIRE || cid == tables::W_REJECT {
+    return 1
+  }
+  if cid == tables::W_TRY || cid == tables::W_RETURN || cid == tables::W_AI || cid == tables::W_CHANGES {
+    return 1
+  }
+  if cid == tables::W_NOTE || cid == tables::W_HINT || cid == tables::W_ENSURE || cid == tables::W_WITH {
+    return 1
+  }
+  if cid == tables::W_EXAMPLE || cid == tables::W_KEEPS || cid == tables::W_WHEN || cid == tables::W_INTO {
+    return 1
+  }
+  return 0
+}
+
+# line i (its subtree is parsed by sub) in context ctx
+fn node(i: i64, ctx: i64) -> i64 {
+  store::sv_set(store::S_LINE, store::ln_num(i))
+  let s0 = store::ln_start(i)
+  let e0 = store::ln_end(i)
+  return node_text(i, ctx, s0, e0)
+}
+
+# the text [s0, e0) as a statement or item; i is its line (for children)
+fn node_text(i: i64, ctx: i64, s0: i64, e0: i64) -> i64 {
+  store::sv_set(store::S_LEND, e0)
+  let cid = word_id(s0, chunk_end(s0, e0))
+  if cid == tables::W_EXAMPLE || cid == tables::W_KEEPS {
+    return node1(store::K_OTHER, -1)
+  }
+  if ctx == CTX_LIMITS {
+    return limit_line(s0, e0)
+  }
+  if cid == tables::W_ENDPOINT {
+    return endpoint_line(s0, e0)
+  }
+  lex(s0, e0)
+  if ctx == CTX_RECORD {
+    return field_line()
+  }
+  if ctx == CTX_BODY && is_statement(cid) == 0 {
+    let e = expr(0)
+    end_line()
+    let n = node1(store::K_CALLSTMT, -1)
+    store::nd_set_a(n, e)
+    return n
+  }
+  return dispatch(i, ctx, cid)
+}
+
+# "name: type [check expr]"
+fn field_line() -> i64 {
+  let n = name()
+  let f = node1(store::K_FIELD, n)
+  want(tables::T_COLON)
+  store::nd_set_a(f, type_of())
+  if take(tables::W_CHECK) == 1 {
+    store::nd_set_b(f, expr(0))
+  }
+  end_line()
+  return f
+}
+
+# "endpoint NAME PATH runs CALL" (the regex of parse.py)
+fn endpoint_line(s0: i64, e0: i64) -> i64 {
+  var p = s0 + 8
+  if p >= e0 || is_ws(store::src_at(p)) == 0 {
+    fail_at(tables::M_BADENDPOINT)
+  }
+  p += 1
+  let n1 = p
+  while p < e0 && is_wordc(store::src_at(p)) == 1 {
+    p += 1
+  }
+  if p == n1 || p >= e0 || is_ws(store::src_at(p)) == 0 {
+    fail_at(tables::M_BADENDPOINT)
+  }
+  p += 1
+  let n2 = p
+  while p < e0 && is_ws(store::src_at(p)) == 0 {
+    p += 1
+  }
+  if p == n2 || p + 6 > e0 || is_ws(store::src_at(p)) == 0 {
+    fail_at(tables::M_BADENDPOINT)
+  }
+  if store::src_at(p + 1) != 114 || store::src_at(p + 2) != 117 || store::src_at(p + 3) != 110 || store::src_at(p + 4) != 115 {
+    fail_at(tables::M_BADENDPOINT)
+  }
+  if is_ws(store::src_at(p + 5)) == 0 || p + 6 >= e0 {
+    fail_at(tables::M_BADENDPOINT)
+  }
+  let call_start = p + 6
+  lex(call_start, e0)
+  let call = expr(0)
+  end_line()
+  let n = node1(store::K_ENDPOINT, -1)
+  store::nd_set_a(n, call)
+  return n
+}
+
+# "min max N [bytes]" or "default text|list|map max N [bytes]" (the regex of parse.py)
+fn limit_line(s0: i64, e0: i64) -> i64 {
+  var p = s0
+  var ok = 0
+  if e0 - s0 > 8 && store::src_at(s0) == 100 && store::src_at(s0 + 7) == 32 {
+    var q = s0 + 8
+    var r = q
+    while r < e0 && is_wordc(store::src_at(r)) == 1 {
+      r += 1
+    }
+    let w = r - q
+    if (w == 4 && store::src_at(q) == 116 && store::src_at(q + 1) == 101 && store::src_at(q + 2) == 120 && store::src_at(q + 3) == 116) || (w == 4 && store::src_at(q) == 108 && store::src_at(q + 1) == 105 && store::src_at(q + 2) == 115 && store::src_at(q + 3) == 116) || (w == 3 && store::src_at(q) == 109 && store::src_at(q + 1) == 97 && store::src_at(q + 2) == 112) {
+      p = r
+      ok = 1
+    }
+  }
+  if ok == 0 {
+    p = s0
+    while p < e0 && (is_wordc(store::src_at(p)) == 1 || store::src_at(p) == 46) {
+      p += 1
+    }
+    if p == s0 {
+      fail_at(tables::M_BADLIMIT)
+    }
+  }
+  if p + 5 > e0 || store::src_at(p) != 32 || store::src_at(p + 1) != 109 || store::src_at(p + 2) != 97 || store::src_at(p + 3) != 120 || store::src_at(p + 4) != 32 {
+    fail_at(tables::M_BADLIMIT)
+  }
+  p += 5
+  let d0 = p
+  while p < e0 && (is_digit(store::src_at(p)) == 1 || store::src_at(p) == 95) {
+    p += 1
+  }
+  if p == d0 {
+    fail_at(tables::M_BADLIMIT)
+  }
+  if p == e0 {
+    return node1(store::K_LIMIT, -1)
+  }
+  if e0 - p == 6 && store::src_at(p) == 32 && store::src_at(p + 1) == 98 && store::src_at(p + 2) == 121 && store::src_at(p + 3) == 116 && store::src_at(p + 4) == 101 && store::src_at(p + 5) == 115 {
+    return node1(store::K_LIMIT, -1)
+  }
+  fail_at(tables::M_BADLIMIT)
+  return -1
+}
+
+# the line after its first token: the statement or item named by cid
+fn dispatch(i: i64, ctx: i64, cid: i64) -> i64 {
+  let first = anyn()
+  if cid == tables::W_PUBLIC {
+    let rest = pk()
+    var s1 = store::sv_get(store::S_END)
+    if rest >= 0 {
+      s1 = store::tk_start(rest)
+    }
+    let inner = node_text(i, ctx, s1, store::sv_get(store::S_LEND))
+    let n = node1(store::K_PUBLIC, first)
+    store::nd_set_a(n, inner)
+    return n
+  }
+  if cid == tables::W_TYPE {
+    let name_t = name()
+    want(tables::T_EQUALS)
+    if take(tables::W_RECORD) == 1 {
+      end_line()
+      let n = node1(store::K_RECORD, name_t)
+      store::nd_set_a(n, sub(i, CTX_RECORD))
+      return n
+    }
+    let v = variant1()
+    let n = node1(store::K_VARIANTS, name_t)
+    store::nd_set_a(n, v)
+    var last = v
+    while take(tables::T_BAR) == 1 {
+      let x = variant1()
+      store::nd_set_next(last, x)
+      last = x
+    }
+    end_line()
+    return n
+  }
+  if cid == tables::W_USE {
+    let n = node1(store::K_USE, name())
+    if take(tables::W_FROM) == 1 {
+      store::nd_set_a(n, node1(store::K_NAME, anyn()))
+    }
+    end_line()
+    return n
+  }
+  if cid == tables::W_RECORD {
+    let n = node1(store::K_RECORD, name())
+    store::nd_set_a(n, sub(i, CTX_RECORD))
+    end_line()
+    return n
+  }
+  if cid == tables::W_ACTION {
+    let n = node1(store::K_ACTION, name())
+    store::nd_set_a(n, params())
+    store::nd_set_b(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_FUNCTION {
+    let n = node1(store::K_FUNCTION, name())
+    store::nd_set_a(n, params())
+    want(tables::T_ARROW)
+    store::nd_set_b(n, type_of())
+    store::nd_set_c(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_REWRITE {
+    let n = node1(store::K_OTHER, name())
+    store::nd_set_a(n, sub(i, CTX_REWRITE))
+    end_line()
+    return n
+  }
+  if cid == tables::W_ROLE {
+    let n = node1(store::K_OTHER, name())
+    end_line()
+    return n
+  }
+  if cid == tables::W_ALLOW {
+    let n = node1(store::K_OTHER, name())
+    want(tables::W_TO)
+    name()
+    if take(tables::W_IF) == 1 {
+      store::nd_set_a(n, expr(0))
+    }
+    end_line()
+    return n
+  }
+  if cid == tables::W_EVERY {
+    let n = node1(store::K_OTHER, name())
+    if take(tables::W_CHANGING) == 1 {
+      name()
+    }
+    store::nd_set_a(n, sub(i, CTX_EVERY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_WITH && ctx == CTX_EVERY {
+    let n = node1(store::K_OTHER, first)
+    store::nd_set_a(n, expr(0))
+    end_line()
+    return n
+  }
+  if (cid == tables::W_WHEN || cid == tables::W_INTO) && ctx == CTX_REWRITE {
+    let n = node1(store::K_OTHER, first)
+    store::nd_set_a(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_NOTE || cid == tables::W_HINT {
+    let n = node1(store::K_OTHER, anyn())
+    end_line()
+    return n
+  }
+  if cid == tables::W_CHANGES {
+    let n = node1(store::K_CHANGES, first)
+    store::nd_set_a(n, many_expr())
+    end_line()
+    return n
+  }
+  if cid == tables::W_ENSURE {
+    let n = node1(store::K_OTHER, first)
+    store::nd_set_a(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_RETURN {
+    let n = node1(store::K_RETURN, first)
+    store::nd_set_a(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_CONST {
+    let n = node1(store::K_CONSTD, name())
+    want(tables::T_EQUALS)
+    store::nd_set_a(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_EXTERN {
+    want(tables::W_FUNCTION)
+    let n = node1(store::K_EXTERN, name())
+    store::nd_set_a(n, params())
+    want(tables::T_ARROW)
+    store::nd_set_b(n, type_of())
+    anyn()
+    end_line()
+    return n
+  }
+  if cid == tables::W_MAIN {
+    let n = node1(store::K_MAIN, first)
+    store::nd_set_a(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_LIMITS {
+    let n = node1(store::K_OTHER, first)
+    store::nd_set_a(n, sub(i, CTX_LIMITS))
+    end_line()
+    return n
+  }
+  if cid == tables::W_LET {
+    let n = node1(store::K_LET, name())
+    want(tables::T_EQUALS)
+    store::nd_set_a(n, expr(0))
+    if take(tables::W_ELSE) == 1 {
+      if pk() < 0 {
+        store::nd_set_b(n, sub(i, CTX_BODY))
+      } else {
+        store::nd_set_b(n, inline_stmt())
+        store::sv_set(store::S_CUR, store::sv_get(store::S_END))
+      }
+    }
+    end_line()
+    return n
+  }
+  if cid == tables::W_ADD {
+    let n = node1(store::K_ADD, first)
+    store::nd_set_a(n, expr(0))
+    want(tables::W_TO)
+    store::nd_set_b(n, expr(0))
+    if take(tables::W_AT) == 1 {
+      store::nd_set_c(n, expr(0))
+    }
+    end_line()
+    return n
+  }
+  if cid == tables::W_REMOVE {
+    let n = node1(store::K_REMOVE, first)
+    store::nd_set_a(n, expr(0))
+    want(tables::W_FROM)
+    store::nd_set_b(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_WHILE {
+    let n = node1(store::K_WHILE, first)
+    store::nd_set_a(n, expr(0))
+    store::nd_set_b(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_STOP {
+    let n = node1(store::K_STOP, first)
+    end_line()
+    return n
+  }
+  if cid == tables::W_SKIP {
+    let n = node1(store::K_SKIP, first)
+    end_line()
+    return n
+  }
+  if cid == tables::W_MATCH && ctx != CTX_REWRITE {
+    let n = node1(store::K_MATCH, first)
+    store::nd_set_a(n, expr(0))
+    store::nd_set_b(n, sub(i, CTX_ARMS))
+    end_line()
+    return n
+  }
+  if cid == tables::W_MATCH {
+    let n = node1(store::K_OTHER, first)
+    name()
+    want(tables::T_EQUALS)
+    store::nd_set_a(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_CASE && ctx == CTX_ARMS {
+    let n = node1(store::K_CASE, name())
+    if take(tables::T_LPAREN) == 1 {
+      store::nd_set_a(n, many_name())
+      want(tables::T_RPAREN)
+    }
+    store::nd_set_b(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_TRY {
+    let n = node1(store::K_TRY, first)
+    store::nd_set_a(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_REJECT && store::sv_get(store::S_CUR) == store::sv_get(store::S_END) - 1 {
+    let n = node1(store::K_REJECT, name())
+    end_line()
+    return n
+  }
+  if cid == tables::W_REQUIRE {
+    let n = node1(store::K_REQUIRE, first)
+    store::nd_set_a(n, expr(0))
+    if take(tables::W_ELSE) == 1 {
+      store::nd_set_b(n, name())
+    }
+    end_line()
+    return n
+  }
+  if cid == tables::W_REJECT {
+    let n = node1(store::K_REJECT, name())
+    want(tables::W_IF)
+    store::nd_set_a(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_SET {
+    let n = node1(store::K_SET, first)
+    store::nd_set_a(n, expr(4))
+    want(tables::T_EQUALS)
+    store::nd_set_b(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_INCREASE || cid == tables::W_DECREASE {
+    var n = node1(store::K_INCR, first)
+    if cid == tables::W_DECREASE {
+      n = node1(store::K_DECR, first)
+    }
+    store::nd_set_a(n, expr(0))
+    want(tables::W_BY)
+    store::nd_set_b(n, expr(0))
+    end_line()
+    return n
+  }
+  if cid == tables::W_FOR {
+    want(tables::W_EACH)
+    let v = name()
+    want(tables::W_IN)
+    let n = node1(store::K_FOR, v)
+    let end_t = store::sv_get(store::S_END)
+    if end_t - 2 >= 0 && store::tk_id_of(end_t - 2) == tables::W_IN && store::tk_id_of(end_t - 1) == tables::W_PARALLEL {
+      store::sv_set(store::S_END, end_t - 2)
+      store::nd_set_d(n, 1)
+    }
+    store::nd_set_a(n, expr(4))
+    if take(tables::W_WHERE) == 1 {
+      store::nd_set_b(n, expr(0))
+    }
+    store::nd_set_c(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_IF {
+    let n = node1(store::K_IF, first)
+    store::nd_set_a(n, expr(0))
+    store::nd_set_b(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_ELSE {
+    if pk() < 0 {
+      let n = node1(store::K_ELSE, first)
+      store::nd_set_b(n, sub(i, CTX_BODY))
+      return n
+    }
+    if is_at(tables::W_IO) == 1 {
+      let n = node1(store::K_ELSE, first)
+      let c = node1(store::K_CALLSTMT, -1)
+      store::nd_set_a(c, expr(0))
+      store::nd_set_next(c, -1)
+      store::nd_set_a(n, c)
+      end_line()
+      return n
+    }
+    let n = node1(store::K_ELSE, name())
+    store::nd_set_b(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  if cid == tables::W_TUNE {
+    let t = anyn()
+    if store::tk_kind(t) != 3 {
+      fail_at(tables::M_TUNE_TEXT)
+    }
+    let n = node1(store::K_TUNE, t)
+    end_line()
+    return n
+  }
+  if cid == tables::W_AI {
+    want(tables::W_DO)
+    let n = node1(store::K_AIDO, anyn())
+    if take(tables::W_USING) == 1 {
+      store::nd_set_a(n, many_expr())
+    }
+    if take(tables::W_CHANGES) == 1 {
+      store::nd_set_b(n, many_expr())
+    }
+    store::nd_set_c(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
+  fail_unknown(first, store::sv_get(store::S_LEND))
+  return -1
+}
+
+# "unknown keyword" with the chunk of text that starts at the token t and ends at e
+fn fail_unknown(t: i64, e: i64) -> i64 {
+  store::err_begin(store::sv_get(store::S_LINE))
+  store::msg_put(tables::M_UNKNOWN_KW)
+  var k = store::tk_start(t)
+  let stop = chunk_end(k, e)
+  while k < stop {
+    store::ob_put(store::src_at(k))
+    k += 1
+  }
+  store::err_end()
+  return 0
+}
+
+fn variant1() -> i64 {
+  let v = node1(store::K_VARIANT, name())
+  if is_at(tables::T_LPAREN) == 1 {
+    store::nd_set_a(v, params())
+  }
+  return v
+}
+
+# the rest of a "let ... else" line, parsed as a body statement with the same tokens
+fn inline_stmt() -> i64 {
+  let t = pk()
+  let cid = word_id(store::tk_start(t), store::tk_end(t))
+  let saved_end = store::sv_get(store::S_END)
+  let n = dispatch_inline(cid)
+  store::sv_set(store::S_END, saved_end)
+  return n
+}
+
+fn dispatch_inline(cid: i64) -> i64 {
+  if cid == tables::W_EXAMPLE || cid == tables::W_KEEPS {
+    return node1(store::K_OTHER, -1)
+  }
+  if is_statement(cid) == 0 {
+    let e = expr(0)
+    end_line()
+    let n = node1(store::K_CALLSTMT, -1)
+    store::nd_set_a(n, e)
+    return n
+  }
+  return dispatch(-1, CTX_BODY, cid)
+}
+
+# the top level: the items of the file, in order
+fn parse_file() -> i64 {
+  let n = store::sv_get(store::S_NLINE)
+  var head = -1
+  var last = -1
+  var j = 0
+  while j < n {
+    let c = node(j, CTX_TOP)
+    if head < 0 {
+      head = c
+    } else {
+      store::nd_set_next(last, c)
+    }
+    last = c
+    j = subtree_end(j)
+  }
+  return head
+}

@@ -1,0 +1,231 @@
+# S emit: expressions of the Rux program. A node that values.rux computed into a temporary is
+# marked, and is written as the temporary's name: s<n> for a sum, t<n> for a record or list value.
+# A field of a record is written as obj.field after a check that the field exists.
+use sp.store
+use sp.tables
+use sp.read
+use sp.check
+use sp.types
+
+arena hm: i64 len 65536
+
+# "line N: not supported yet: WORD", WORD being the first word of line N
+fn refuse_line(line: i64) -> i64 {
+  store::err_begin(line)
+  store::msg_put(tables::M_UNSUP)
+  var p = 0
+  var ln = 1
+  let n = store::src_len()
+  while p < n && ln < line {
+    if store::src_at(p) == 10 {
+      ln += 1
+    }
+    p += 1
+  }
+  while p < n && read::is_ws(store::src_at(p)) == 1 {
+    p += 1
+  }
+  while p < n && read::is_ws(store::src_at(p)) == 0 && store::src_at(p) != 10 {
+    store::ob_put(store::src_at(p))
+    p += 1
+  }
+  store::err_end()
+  return 0
+}
+
+fn refuse_node(n: i64) -> i64 {
+  refuse_line(store::nd_line(n))
+  return 0
+}
+
+fn mark(n: i64) -> i64 {
+  if n >= 0 {
+    hm[n & 65535] = 1
+  }
+  return 0
+}
+
+fn marked(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  return hm[n & 65535]
+}
+
+# the name of the temporary of node n
+fn o_temp(n: i64) -> i64 {
+  if store::nd_kind(n) == store::K_SUM {
+    store::o_piece(tables::P_NS)
+  } else {
+    store::o_piece(tables::P_NT)
+  }
+  store::o_num(n)
+  return 0
+}
+
+# an expression, fully parenthesised where an operator is involved
+fn emit_expr(n: i64) -> i64 {
+  if marked(n) == 1 {
+    o_temp(n)
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_NUM {
+    store::o_numtok(store::nd_tok(n))
+  } else if k == store::K_NAME {
+    emit_name(n)
+  } else if k == store::K_BIN {
+    emit_bin(n)
+  } else if k == store::K_NOT {
+    store::o_put(33)
+    store::o_put(40)
+    emit_expr(store::nd_a_of(n))
+    store::o_put(41)
+  } else if k == store::K_DOT {
+    emit_field(n)
+  } else if k == store::K_CALL {
+    emit_call(n)
+  } else {
+    refuse_node(n)
+  }
+  return 0
+}
+
+fn emit_name(n: i64) -> i64 {
+  let t = store::nd_tok(n)
+  if store::tok_is(t, tables::W_TRUE) == 1 {
+    store::o_put(49)
+  } else if store::tok_is(t, tables::W_FALSE) == 1 {
+    store::o_put(48)
+  } else if check::is_builtin(t) == 1 {
+    refuse_node(n)
+  } else if types::alias_src(t) >= 0 || types::ctor_index(t) >= 0 {
+    refuse_node(n)
+  } else {
+    store::o_tok(t)
+  }
+  return 0
+}
+
+fn emit_bin(n: i64) -> i64 {
+  let op = store::nd_tok(n)
+  let id = store::tk_id_of(op)
+  if id == tables::T_AMP || id == tables::W_IN {
+    refuse_node(n)
+  }
+  if id == tables::T_PCT || id == tables::T_SLASH {
+    if id == tables::T_PCT {
+      store::o_piece(tables::P_PCT)
+    } else {
+      store::o_piece(tables::P_SLASH)
+    }
+    emit_expr(store::nd_a_of(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(store::nd_b_of(n))
+    store::o_put(41)
+    return 0
+  }
+  store::o_put(40)
+  emit_expr(store::nd_a_of(n))
+  store::o_put(32)
+  if id == tables::W_AND {
+    store::o_put(38)
+    store::o_put(38)
+  } else if id == tables::W_OR {
+    store::o_put(124)
+    store::o_put(124)
+  } else {
+    store::o_tok(op)
+  }
+  store::o_put(32)
+  emit_expr(store::nd_b_of(n))
+  store::o_put(41)
+  return 0
+}
+
+# obj.field: the object is a record that has the field
+fn emit_field(n: i64) -> i64 {
+  let obj = store::nd_a_of(n)
+  let kd = types::kind_of(obj)
+  if kd < 0 || store::nd_kind(kd) != store::K_RECORD {
+    store::err_tok(store::nd_line(n), tables::M_NOFIELD, store::nd_tok(n))
+  }
+  if types::field_of(kd, store::nd_tok(n)) < 0 {
+    store::err_tok(store::nd_line(n), tables::M_NOFIELD, store::nd_tok(n))
+  }
+  emit_field_of(obj, store::nd_tok(n))
+  return 0
+}
+
+# obj.ft: a for-each variable over a list of records is the item at its loop index, so its field
+# is list.ft[fe_i<n>] (a read and a write)
+fn emit_field_of(obj: i64, ft: i64) -> i64 {
+  var src = -1
+  if obj >= 0 && store::nd_kind(obj) == store::K_NAME && marked(obj) == 0 {
+    src = types::alias_src(store::nd_tok(obj))
+  }
+  if src >= 0 {
+    emit_expr(src)
+    store::o_put(46)
+    store::o_tok(ft)
+    store::o_put(91)
+    store::o_piece(tables::P_NFI)
+    store::o_num(types::alias_ix(store::nd_tok(obj)))
+    store::o_put(93)
+  } else {
+    emit_expr(obj)
+    store::o_put(46)
+    store::o_tok(ft)
+  }
+  return 0
+}
+
+# a condition (while, if, where): a bare true or false is written as a Rux bool, since a bool value
+# is an i64 in Rux and a condition must be a bool
+fn emit_cond(n: i64) -> i64 {
+  if n >= 0 && store::nd_kind(n) == store::K_NAME && marked(n) == 0 {
+    let t = store::nd_tok(n)
+    if store::tok_is(t, tables::W_TRUE) == 1 || store::tok_is(t, tables::W_FALSE) == 1 {
+      store::o_put(40)
+      store::o_put(49)
+      store::o_piece(tables::P_EQEQ)
+      if store::tok_is(t, tables::W_TRUE) == 1 {
+        store::o_put(49)
+      } else {
+        store::o_put(48)
+      }
+      store::o_put(41)
+      return 0
+    }
+  }
+  emit_expr(n)
+  return 0
+}
+
+# a call of a function; its record and list arguments must be temporaries (see values)
+fn emit_call(n: i64) -> i64 {
+  let f = store::nd_a_of(n)
+  if f < 0 || store::nd_kind(f) != store::K_NAME {
+    refuse_node(n)
+  }
+  if types::rec_index(store::nd_tok(f)) >= 0 || types::ctor_index(store::nd_tok(f)) >= 0 || types::action_index(store::nd_tok(f)) >= 0 {
+    refuse_node(n)
+  }
+  store::o_tok(store::nd_tok(f))
+  store::o_put(40)
+  var a = store::nd_b_of(n)
+  var first = 1
+  while a >= 0 {
+    if first == 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    if types::kind_of(a) >= 0 && marked(a) == 0 {
+      refuse_node(n)
+    }
+    emit_expr(a)
+    first = 0
+    a = store::nd_next(a)
+  }
+  store::o_put(41)
+  return 0
+}

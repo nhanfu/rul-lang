@@ -186,3 +186,43 @@ All changes to the `.rl` container land by `v0.9`; `v1.0` only freezes it.
 2. **No Garbage Collector or Hidden M:N Runtime Scheduler**: Memory lifetime is governed explicitly by versioned arenas/regions, and concurrency uses explicit share-nothing thread-per-core execution.
 3. **No Silent Fallbacks**: Every supported execution tier must match the `Tier 0` reference oracle (`Tier 0 == AOT` for general programs; `Tier 0 == Tier 1 == Tier 2 == AOT` for columnar pipelines) or fail closed with an explicit error. Fail-closed limits are defined by the ISA, never by host settings such as the process stack limit.
 4. **No Whole-Program Optimization Passes**: Code generation stays a single forward pass per function with no intermediate representation, inlining heuristics, or global analyses. Performance comes from schedule hints and proofs supplied in the binary and from linear-scan register allocation.
+
+---
+
+## 5. Spec Language S (`.sp`) — Pre-Compiler (v1 and v2 in progress)
+
+**Purpose.** S is a spec language close to English that a reviewer can read. The compiler is
+written in Rux under `rux/s/` (entry `main.rux`, modules in `sp/`). It reads one `.sp` file in
+the v1 grammar (`spec-lang-example/v1/LANGUAGE.md`) plus the v2 additions (`tune`, `list of`
+forms; `spec-lang-example/v2/LANGUAGE.md`), and does three things: `sp tree` checks the
+syntax, `sp` also checks names and writes, and `sp emit` writes Rux for the supported core.
+The AI is meant to fill only the `ai` holes; that part is not started.
+
+**Status by stage:**
+
+| Stage | What it does | Status |
+| :--- | :--- | :--- |
+| a. Syntax (`sp tree`) | Full v1 grammar, same first error as `v1/parse.py` (`line N: ...`) | Implemented; 30 error and ok cases match `parse.py`; 1500 fuzzed mutants of the examples agree |
+| b. Names and writes (`sp`) | Unknown names and types; writes outside `changes`; writes in a function; guard after a write. Locals are collected per body, not by flow. A `use ... from` line turns off the unknown-name checks | Implemented; `gcd.sp`, `library.sp`, `shop.sp` pass |
+| c. Emit (`sp emit`) | `const`, `function`/`main` with int, bool, record and list parameters and results, `let`, `set` of a scalar place, `while`, `if`/`else`, `return`, calls, int and bool operators, `io.print` with `{expr}`. Anything else is refused with its line and writes nothing | `gcd.sp` prints 21; `tests/run/*.sp` build with the proof on and print the expected output |
+| d. Records and lists | `record` as a Rux struct (field access, `Name(a, b)` construction, copies field by field); `list of int` as `Lst<cap>` (`add`, `for each ... where`, `sum`); a list without max reserves 1024 items and a note on stderr; a full list stops with `line N: Full` (max) or `line N: limit C reached`, exit 60 | Done for records and lists of ints and bools. Refused with the line: a list of lists, a list of variants, a list field inside a record that is copied, `set` of a whole record or list, a `check` or `max` on a field, `map`, `for each ... in parallel`, `require`, `let ... else`, `ensure`, text, money, float. A `sum` or a record or list argument in a `while` condition is refused |
+| d3. Lists of records, `remove`, `increase`/`decrease`, `stop`/`skip` | A list of records is a struct of arrays (`Lst<cap>of<Rec>`, one array per scalar field); `add` of a record; `for each x in list of records` binds `x` as an alias of the item at the loop index, so `set x.f = ...` writes the list; `remove x from xs` of a list of scalars (first equal item, order kept); `increase`/`decrease` of a scalar place; `stop` leaves the innermost loop, `skip` moves to the next item. `stop` and `skip` outside a loop are refused | `tests/run/recordlists.sp`, `recordlists_full.sp` (Full at the max), `steps.sp` |
+| d4. Variants and `match` | `type T = A(x: int) \| B \| C` as one struct: `tag` and one field per payload field (`A_x`); constructors, copies, a variant as a parameter, result, local or record field; `match` on a variant (a place or a call result): one `if` per case on the tag, the case names bound to the payload fields. A payload field must be a scalar | `tests/run/variants.sp` |
+| d5. Actions | `action name(params)` returns `Out_name { err, changed params }`; a `reject` returns its error code before any write; `try call` writes the changed arguments back only when `err` is 0, runs `else Name` for that error, a plain `else` for any other, and with no `else` passes the error on (in main or a function it stops with `line N: unhandled error`, exit 62). `changes` names the parameters an action may write; a `return` in an action and a `reject` in a function are refused. A plain `else` after `if` is written as the else branch | `tests/run/actions.sp`, `tests/run/steps.sp` |
+| d2. Tune (v2) | `tune "..."` as the leading line of a function or action: parsed, checked (refused elsewhere, with its line), and emitted as a `# tune` comment | `tests/run/tune.sp` prints 21 |
+| e. AI fill and wiring | AI fills the holes, the compiler checks their types; endpoints and roles wired | Not started |
+
+**Limits.** Rux has no heap or strings; records are move-only and a record field must be a
+literal, so S copies are written field by field from the scalars of the source; a Rux array holds
+only scalars, so a list of records is one array per field, and a list of variants or lists is
+refused; a record cannot be assigned as a whole, so `set` of one is refused; every list is a fixed-size struct; functions take
+at most 4 parameters; `/` and `%` stop with exit 70 on a zero divisor; `print` stops with exit 71
+when one line writes more than 4096 bytes; a full list stops with exit 60 (the Rux runtime clamps
+exit codes to 63). A Rux `main` that returns normally writes its i64 result to stdout, so emitted
+programs end with `sys_exit`.
+
+**Where it stands.** `rux/s/check.sh` builds the compiler with the proof on and runs every case:
+syntax, names, emit refusals, the gcd run, and `tests/run/*.sp` (records, lists, record lists, a
+full list, steps with stop and skip, variants, actions, tune, mixed uses), each built with the proof
+on and compared with its `.expect`. `rux/s/sp/tables.rux` is generated by `rux/s/tools/gen_tables.py`
+and checked for staleness. Not committed.

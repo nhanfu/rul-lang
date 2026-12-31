@@ -1,0 +1,810 @@
+# S emit (v2): writes the Rux program. A statement or an expression the emitter cannot write is
+# refused with its line ("line N: not supported yet: WORD"), and nothing is written then, so no
+# statement is dropped silently. Supported: const, records (structs, see structs), functions and main
+# with int, bool, record and list parameters and results; let, set of a scalar place, add to a list
+# (with its max, or the reserved size), for each (with where), sum (see values), while, if/else,
+# return, calls, the int and bool operators, tune (kept as a comment), and io.print("text {expr}").
+use sp.store
+use sp.tables
+use sp.read
+use sp.check
+use sp.types
+use sp.structs
+use sp.expr
+use sp.values
+use sp.steps
+use sp.variants
+use sp.actions
+
+arena cs: i64 len 8
+# the loops around the statement being written: lp[0] is their number, lp[1..] their nodes
+arena lp: i64 len 32
+
+# "{expr}" pieces of a text: the names inside are read as expressions
+fn emit_print(call: i64, arg: i64) -> i64 {
+  if store::nd_kind(arg) != store::K_TEXT {
+    expr::refuse_node(call)
+  }
+  let q = cs[0] + 1
+  cs[0] = q
+  let t = store::nd_tok(arg)
+  let e = store::tk_end(t) - 1
+  var i = store::tk_start(t) + 1
+  store::o_piece(tables::P_INDENT)
+  store::o_piece(tables::P_VARPQ)
+  store::o_num(q)
+  store::o_piece(tables::P_ZERO)
+  store::o_nl()
+  while i < e {
+    let c = store::src_at(i)
+    if c == 123 {
+      var k = i + 1
+      while k < e && store::src_at(k) != 125 {
+        k += 1
+      }
+      if k >= e {
+        expr::refuse_node(call)
+      }
+      let saved = store::sv_get(store::S_LINE)
+      read::lex(i + 1, k)
+      let n = read::expr(0)
+      read::end_line()
+      store::sv_set(store::S_LINE, saved)
+      values::hoist(n)
+      store::o_piece(tables::P_INDENT)
+      pq_at(q)
+      store::o_piece(tables::P_NUMF)
+      pq_at(q)
+      store::o_piece(tables::P_COMMA)
+      expr::emit_expr(n)
+      store::o_piece(tables::P_CLOSE)
+      store::o_nl()
+      i = k + 1
+    } else if c == 125 || c == 92 {
+      expr::refuse_node(call)
+    } else {
+      store::o_piece(tables::P_INDENT)
+      pq_at(q)
+      store::o_piece(tables::P_BYTE)
+      pq_at(q)
+      store::o_piece(tables::P_COMMA)
+      store::o_num(c)
+      store::o_piece(tables::P_CLOSE)
+      store::o_nl()
+      i += 1
+    }
+  }
+  store::o_piece(tables::P_INDENT)
+  pq_at(q)
+  store::o_piece(tables::P_BYTE)
+  pq_at(q)
+  store::o_piece(tables::P_NEWBYTE)
+  store::o_nl()
+  store::o_piece(tables::P_FLUSH)
+  pq_at(q)
+  store::o_piece(tables::P_CLOSE)
+  store::o_nl()
+  return 0
+}
+
+fn pq_at(q: i64) -> i64 {
+  store::o_piece(tables::P_PQ)
+  store::o_num(q)
+  return 0
+}
+
+# a call used as a statement: io.print, or a function
+fn emit_call_stmt(s: i64) -> i64 {
+  let e = store::nd_a_of(s)
+  if store::nd_kind(e) != store::K_CALL {
+    expr::refuse_node(s)
+  }
+  let f = store::nd_a_of(e)
+  if store::nd_kind(f) == store::K_DOT {
+    let obj = store::nd_a_of(f)
+    if store::nd_kind(obj) == store::K_NAME && store::tok_is(store::nd_tok(obj), tables::W_IO) == 1 && store::tok_is(store::nd_tok(f), tables::W_PRINT) == 1 {
+      let arg = store::nd_b_of(e)
+      if arg < 0 || store::nd_next(arg) >= 0 {
+        expr::refuse_node(s)
+      }
+      emit_print(s, arg)
+      return 0
+    }
+    expr::refuse_node(s)
+  }
+  expr::emit_expr(e)
+  store::o_nl()
+  return 0
+}
+
+# let NAME = value: a scalar is a var, a record or a list is a let (its fields stay writable)
+fn emit_let(s: i64) -> i64 {
+  if store::nd_b_of(s) >= 0 {
+    expr::refuse_node(s)
+  }
+  let val = store::nd_a_of(s)
+  let kd = types::kind_of(val)
+  if kd == types::KU {
+    expr::refuse_node(s)
+  }
+  values::hoist(val)
+  if kd == types::KS {
+    store::o_piece(tables::P_VAR)
+    store::o_tok(store::nd_tok(s))
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(val)
+    store::o_nl()
+    types::lv_add(store::nd_tok(s), types::KS)
+  } else if types::is_struct(kd) == 1 {
+    store::o_piece(tables::P_LET)
+    store::o_tok(store::nd_tok(s))
+    store::o_piece(tables::P_EQ)
+    values::write_value(val, kd)
+    store::o_nl()
+    types::lv_add(store::nd_tok(s), kd)
+  } else {
+    values::bind_list(val, kd, store::nd_tok(s))
+    types::lv_add(store::nd_tok(s), kd)
+  }
+  return 0
+}
+
+# set place = value, for a scalar place (a local, or a field of a record)
+fn emit_set(s: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  if types::kind_of(place) != types::KS {
+    expr::refuse_node(s)
+  }
+  values::hoist(store::nd_b_of(s))
+  expr::emit_expr(place)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(store::nd_b_of(s))
+  store::o_nl()
+  return 0
+}
+
+fn emit_return(s: i64) -> i64 {
+  let v = store::nd_a_of(s)
+  let kd = types::kind_of(v)
+  if kd == types::KU {
+    expr::refuse_node(s)
+  }
+  values::hoist(v)
+  if types::is_struct(kd) == 0 && kd != types::KS {
+    values::bind_temp(v)
+  }
+  store::o_piece(tables::P_RET)
+  if kd == types::KS {
+    expr::emit_expr(v)
+  } else if types::is_struct(kd) == 1 {
+    values::write_value(v, kd)
+  } else {
+    expr::emit_expr(v)
+  }
+  store::o_nl()
+  return 0
+}
+
+fn emit_while(s: i64) -> i64 {
+  if values::wants_hoist(store::nd_a_of(s)) == 1 {
+    expr::refuse_node(s)
+  }
+  store::o_piece(tables::P_WHILE)
+  expr::emit_cond(store::nd_a_of(s))
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  loop_push(s)
+  emit_body(store::nd_b_of(s))
+  loop_pop()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+fn loop_push(s: i64) -> i64 {
+  let d = lp[0] + 1
+  if d >= 32 {
+    expr::refuse_node(s)
+  }
+  lp[d & 31] = s
+  lp[0] = d
+  return 0
+}
+
+fn loop_pop() -> i64 {
+  lp[0] = lp[0] - 1
+  return 0
+}
+
+# match on a variant: the value is a place or a temporary; each case is an if on its tag (see variants)
+fn emit_match(s: i64) -> i64 {
+  let sc = store::nd_a_of(s)
+  let kd = types::kind_of(sc)
+  if kd < 0 || store::nd_kind(kd) != store::K_VARIANTS {
+    expr::refuse_node(s)
+  }
+  if store::nd_kind(sc) != store::K_NAME {
+    values::hoist(sc)
+    if expr::marked(sc) == 0 {
+      values::bind_temp(sc)
+    }
+  }
+  var c = store::nd_b_of(s)
+  while c >= 0 {
+    if store::nd_kind(c) != store::K_CASE {
+      expr::refuse_node(c)
+    }
+    variants::case_open(sc, c, kd)
+    emit_body(store::nd_b_of(c))
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    c = store::nd_next(c)
+  }
+  return 0
+}
+
+# stop leaves the innermost loop; skip goes on with the next item (a for each moves its index on
+# first). Outside a loop both are refused with their line
+fn emit_exit(s: i64) -> i64 {
+  let d = lp[0]
+  if d == 0 {
+    expr::refuse_node(s)
+  }
+  if store::nd_kind(s) == store::K_STOP {
+    store::o_piece(tables::P_BREAK)
+  } else {
+    if store::nd_kind(lp[d & 31]) == store::K_FOR {
+      values::step_items(lp[d & 31])
+    }
+    store::o_piece(tables::P_CONTINUE)
+  }
+  store::o_nl()
+  return 0
+}
+
+# add x to xs: an item past the end stops the program with its line (Full at a max, the limit
+# otherwise); the index is a local, so the proof sees both of its bounds. A record item is written
+# field by field from a temporary (the list is a struct of arrays)
+fn emit_add(s: i64) -> i64 {
+  let x = store::nd_a_of(s)
+  let place = store::nd_b_of(s)
+  let kd = types::kind_of(place)
+  if store::nd_c_of(s) >= 0 || kd < 0 || store::nd_kind(kd) != store::K_TLIST {
+    expr::refuse_node(s)
+  }
+  let et = types::tkind(types::list_elem(kd))
+  let rec = et >= 0 && store::nd_kind(et) == store::K_RECORD
+  if types::kind_of(x) != et || (et != types::KS && !rec) {
+    expr::refuse_node(s)
+  }
+  values::hoist(x)
+  if rec && expr::marked(x) == 0 {
+    values::bind_temp(x)
+  }
+  let cap = types::list_cap(kd)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NAD)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(place)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_nl()
+  values::open_guard(tables::P_NAD, s, cap)
+  if rec {
+    var f = store::nd_a_of(et)
+    while f >= 0 {
+      expr::emit_expr(place)
+      store::o_put(46)
+      store::o_tok(store::nd_tok(f))
+      store::o_put(91)
+      store::o_piece(tables::P_NAD)
+      store::o_num(s)
+      store::o_put(93)
+      store::o_piece(tables::P_EQ)
+      expr::emit_expr(x)
+      store::o_put(46)
+      store::o_tok(store::nd_tok(f))
+      store::o_nl()
+      f = store::nd_next(f)
+    }
+  } else {
+    expr::emit_expr(place)
+    store::o_put(46)
+    store::o_put(97)
+    store::o_put(91)
+    store::o_piece(tables::P_NAD)
+    store::o_num(s)
+    store::o_put(93)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(x)
+    store::o_nl()
+  }
+  expr::emit_expr(place)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NAD)
+  store::o_num(s)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  values::close_guard(store::nd_line(s), cap, types::list_has_max(kd))
+  return 0
+}
+
+# for each x in src where w: the items of the list src, read by index; the count is fixed first
+fn emit_for(s: i64) -> i64 {
+  let src = store::nd_a_of(s)
+  let w = store::nd_b_of(s)
+  let body = store::nd_c_of(s)
+  if store::nd_d_of(s) == 1 {
+    expr::refuse_node(s)
+  }
+  let ks = types::kind_of(src)
+  if ks < 0 || store::nd_kind(ks) != store::K_TLIST {
+    expr::refuse_node(s)
+  }
+  values::hoist(src)
+  let k = store::nd_kind(src)
+  if k != store::K_NAME && k != store::K_DOT && expr::marked(src) == 0 {
+    values::bind_temp(src)
+  }
+  values::open_items(src, s)
+  values::open_guard(tables::P_NFI, s, types::list_cap(ks))
+  values::open_item(store::nd_tok(s), src, s)
+  loop_push(s)
+  if w >= 0 {
+    values::hoist(w)
+    store::o_piece(tables::P_IF)
+    expr::emit_cond(w)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    emit_body(body)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  } else {
+    emit_body(body)
+  }
+  loop_pop()
+  values::close_guard(store::nd_line(s), types::list_cap(ks), 0)
+  values::close_items(s)
+  return 0
+}
+
+# the statements of a body
+fn emit_body(head: i64) -> i64 {
+  var s = head
+  while s >= 0 {
+    let k = store::nd_kind(s)
+    if k == store::K_LET {
+      emit_let(s)
+    } else if k == store::K_SET {
+      emit_set(s)
+    } else if k == store::K_RETURN {
+      if actions::ctx_get(0) > 0 {
+        expr::refuse_node(s)
+      }
+      emit_return(s)
+    } else if k == store::K_WHILE {
+      emit_while(s)
+    } else if k == store::K_IF {
+      values::hoist(store::nd_a_of(s))
+      store::o_piece(tables::P_IF)
+      expr::emit_cond(store::nd_a_of(s))
+      store::o_piece(tables::P_OPEN)
+      store::o_nl()
+      emit_body(store::nd_b_of(s))
+      let nx = store::nd_next(s)
+      if nx >= 0 && store::nd_kind(nx) == store::K_ELSE {
+        if store::nd_a_of(nx) >= 0 || (store::nd_tok(nx) >= 0 && store::tok_is(store::nd_tok(nx), tables::W_ELSE) == 0) {
+          expr::refuse_node(nx)
+        }
+        store::o_piece(tables::P_ELSE)
+        store::o_nl()
+        emit_body(store::nd_b_of(nx))
+        s = nx
+      }
+      store::o_piece(tables::P_RBRACE)
+      store::o_nl()
+    } else if k == store::K_ELSE {
+      expr::refuse_node(s)
+    } else if k == store::K_CALLSTMT {
+      values::hoist(store::nd_a_of(s))
+      emit_call_stmt(s)
+    } else if k == store::K_CHANGES || (k == store::K_OTHER && store::tok_is(store::nd_tok(s), tables::W_ENSURE) == 0) {
+      # changes names the places an action may write (checked by names); note and hint are for the
+      # reader and the AI: none of them is written
+    } else if k == store::K_REJECT {
+      emit_reject(s)
+    } else if k == store::K_TRY {
+      s = emit_try(s)
+    } else if k == store::K_ADD {
+      emit_add(s)
+    } else if k == store::K_FOR {
+      emit_for(s)
+    } else if k == store::K_INCR || k == store::K_DECR {
+      steps::emit_step(s)
+    } else if k == store::K_REMOVE {
+      steps::emit_remove(s)
+    } else if k == store::K_STOP || k == store::K_SKIP {
+      emit_exit(s)
+    } else if k == store::K_MATCH {
+      emit_match(s)
+    } else {
+      expr::refuse_node(s)
+    }
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
+# fn name(a: i64, b: Rec) -> Lst8 { ... }, the leading tune lines as comments. An action is the
+# same with the result Out_name (see actions): its body ends with the success return.
+fn emit_function(it: i64) -> i64 {
+  let isact = store::nd_kind(it) == store::K_ACTION
+  var rt = types::KS
+  if !isact {
+    rt = types::tkind(store::nd_b_of(it))
+    if rt == types::KU {
+      expr::refuse_node(it)
+    }
+  }
+  types::lv_reset()
+  if isact {
+    actions::write_out_struct(it)
+  }
+  store::o_piece(tables::P_FN)
+  store::o_tok(store::nd_tok(it))
+  store::o_put(40)
+  var p = store::nd_a_of(it)
+  var count = 0
+  var first = 1
+  while p >= 0 {
+    let pt = types::tkind(store::nd_a_of(p))
+    if pt == types::KU {
+      expr::refuse_node(p)
+    }
+    if first == 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    store::o_tok(store::nd_tok(p))
+    store::o_piece(tables::P_COLONSP)
+    structs::write_type(pt)
+    types::lv_add(store::nd_tok(p), pt)
+    first = 0
+    count += 1
+    p = store::nd_next(p)
+  }
+  if count > 4 {
+    expr::refuse_node(it)
+  }
+  store::o_put(41)
+  store::o_piece(tables::P_TO)
+  if isact {
+    actions::write_out_name(it)
+  } else {
+    structs::write_type(rt)
+  }
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  var t = store::nd_c_of(it)
+  if isact {
+    t = store::nd_b_of(it)
+  }
+  while t >= 0 && store::nd_kind(t) == store::K_TUNE {
+    store::o_piece(tables::P_TUNEPFX)
+    store::o_tok(store::nd_tok(t))
+    store::o_nl()
+    t = store::nd_next(t)
+  }
+  if isact {
+    ca_set(it + 1, 0)
+    emit_body(t)
+    actions::write_result(it, 0, store::nd_line(it), -1)
+    ca_set(0, 0)
+  } else {
+    ca_set(0, 1)
+    emit_body(t)
+    # Rux wants a function with a result to end with return: an int or bool gets an unreached
+    # return 0 (its branches return); a record or list result that ends without return is refused
+    var last = t
+    while last >= 0 && store::nd_next(last) >= 0 {
+      last = store::nd_next(last)
+    }
+    if last < 0 || store::nd_kind(last) != store::K_RETURN {
+      if rt != types::KS {
+        expr::refuse_node(it)
+      }
+      store::o_piece(tables::P_RET)
+      store::o_put(48)
+      store::o_nl()
+    }
+  }
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_nl()
+  return 0
+}
+
+fn ca_set(a: i64, f: i64) -> i64 {
+  actions::ctx_set(0, a)
+  actions::ctx_set(1, f)
+  return 0
+}
+
+# reject Name if cond: when cond holds, the action returns the code of Name (see actions)
+fn emit_reject(s: i64) -> i64 {
+  let c = store::nd_a_of(s)
+  if actions::ctx_get(0) == 0 || c < 0 {
+    expr::refuse_node(s)
+  }
+  values::hoist(c)
+  if types::kind_of(c) != types::KS {
+    expr::refuse_node(s)
+  }
+  store::o_piece(tables::P_IF)
+  expr::emit_cond(c)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  actions::write_result(actions::ctx_get(0) - 1, actions::err_code(store::nd_tok(s)), store::nd_line(s), -1)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# the index of parameter p in the parameters of action d, or -1
+fn param_index(d: i64, p: i64) -> i64 {
+  var k = 0
+  var x = store::nd_a_of(d)
+  while x >= 0 {
+    if x == p {
+      return k
+    }
+    k += 1
+    x = store::nd_next(x)
+  }
+  return -1
+}
+
+# the n-th node of a chain, or -1
+fn nth_node(head: i64, n: i64) -> i64 {
+  var k = 0
+  var x = head
+  while x >= 0 && k < n {
+    x = store::nd_next(x)
+    k += 1
+  }
+  return x
+}
+
+# try a(args) with its else blocks. The call's result is rr<s>: err 0 writes the changed arguments
+# back; else Name runs for that error, a plain else (or an io line) for any other; an error with no
+# block goes on to the enclosing action, and stops the program in main or a function. Returns the
+# last else block, which is the next statement of the body.
+fn emit_try(s: i64) -> i64 {
+  let call = store::nd_a_of(s)
+  if call < 0 || store::nd_kind(call) != store::K_CALL || store::nd_kind(store::nd_a_of(call)) != store::K_NAME {
+    expr::refuse_node(s)
+  }
+  let f = store::nd_a_of(call)
+  let d = types::action_index(store::nd_tok(f))
+  if d < 0 {
+    expr::refuse_node(s)
+  }
+  let line = store::nd_line(s)
+  let nargs = values::arg_count(store::nd_b_of(call))
+  let npar = values::arg_count(store::nd_a_of(d))
+  if nargs != npar {
+    store::err_tok(line, tables::M_ARITY, store::nd_tok(f))
+  }
+  let nc = actions::changed_list(d)
+  if nc > 0 && actions::ctx_get(1) == 1 {
+    expr::refuse_node(s)
+  }
+  var a = store::nd_b_of(call)
+  while a >= 0 {
+    values::hoist(a)
+    if types::kind_of(a) != types::KS && expr::marked(a) == 0 {
+      values::bind_temp(a)
+    }
+    a = store::nd_next(a)
+  }
+  store::o_piece(tables::P_LET)
+  store::o_piece(tables::P_NRR)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_tok(store::nd_tok(f))
+  store::o_put(40)
+  a = store::nd_b_of(call)
+  while a >= 0 {
+    expr::emit_expr(a)
+    if store::nd_next(a) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    a = store::nd_next(a)
+  }
+  store::o_put(41)
+  store::o_nl()
+  if nc > 0 {
+    store::o_piece(tables::P_IF)
+    err_is(s, 0)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    var k = 0
+    while k < nc {
+      let p = actions::changed_at(k)
+      let arg = nth_node(store::nd_b_of(call), param_index(d, p))
+      actions::check_place(arg, line)
+      if actions::ctx_get(0) > 0 && actions::is_changed_in(actions::ctx_get(0) - 1, check::place_root(arg)) == 0 {
+        expr::refuse_node(s)
+      }
+      actions::wb_top(arg, s, store::nd_tok(p), types::tkind(store::nd_a_of(p)))
+      k += 1
+    }
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  }
+  var e = store::nd_next(s)
+  var last = s
+  var catchall = -1
+  while e >= 0 && store::nd_kind(e) == store::K_ELSE {
+    last = e
+    if is_named_else(e) == 1 {
+      store::o_piece(tables::P_IF)
+      err_is(s, actions::err_code(store::nd_tok(e)))
+      store::o_piece(tables::P_OPEN)
+      store::o_nl()
+      emit_body(store::nd_b_of(e))
+      store::o_piece(tables::P_RBRACE)
+      store::o_nl()
+    } else {
+      if catchall >= 0 {
+        expr::refuse_node(e)
+      }
+      catchall = e
+    }
+    e = store::nd_next(e)
+  }
+  if catchall >= 0 {
+    store::o_piece(tables::P_IF)
+    err_pending(s, catchall)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    if store::nd_a_of(catchall) >= 0 {
+      emit_body(store::nd_a_of(catchall))
+    } else {
+      emit_body(store::nd_b_of(catchall))
+    }
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  } else {
+    store::o_piece(tables::P_IF)
+    err_unhandled(s)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    if actions::ctx_get(0) > 0 {
+      actions::write_result(actions::ctx_get(0) - 1, -2, line, s)
+    } else {
+      store::o_piece(tables::P_STOPUNH)
+      store::o_num(line)
+      store::o_piece(tables::P_CLOSE)
+      store::o_nl()
+    }
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  }
+  return last
+}
+
+# a named else (else Name) has a name token that is not the keyword else
+fn is_named_else(e: i64) -> i64 {
+  if store::nd_a_of(e) >= 0 || store::nd_tok(e) < 0 {
+    return 0
+  }
+  if store::tok_is(store::nd_tok(e), tables::W_ELSE) == 1 {
+    return 0
+  }
+  return 1
+}
+
+# "rr<s>.err == code {" (code 0 for an ok result)
+fn err_is(s: i64, code: i64) -> i64 {
+  store::o_piece(tables::P_NRR)
+  store::o_num(s)
+  store::o_put(46)
+  store::o_piece(tables::P_ERRN)
+  store::o_piece(tables::P_EQEQ)
+  store::o_num(code)
+  return 0
+}
+
+# "rr<s>.err != 0 && rr<s>.err != c ... {" for the catch-all block: every named else is not it
+fn err_pending(s: i64, catchall: i64) -> i64 {
+  store::o_piece(tables::P_NRR)
+  store::o_num(s)
+  store::o_put(46)
+  store::o_piece(tables::P_ERRN)
+  store::o_piece(tables::P_NEQ)
+  store::o_put(48)
+  var e = store::nd_next(s)
+  while e >= 0 && store::nd_kind(e) == store::K_ELSE {
+    if is_named_else(e) == 1 {
+      store::o_piece(tables::P_AND)
+      store::o_piece(tables::P_NRR)
+      store::o_num(s)
+      store::o_put(46)
+      store::o_piece(tables::P_ERRN)
+      store::o_piece(tables::P_NEQ)
+      store::o_num(actions::err_code(store::nd_tok(e)))
+    }
+    e = store::nd_next(e)
+  }
+  return 0
+}
+
+# the error with no block: the same condition as err_pending, for the propagation
+fn err_unhandled(s: i64) -> i64 {
+  err_pending(s, -1)
+  return 0
+}
+
+# the items the emitter writes; the first other item is refused before anything is written
+fn check_items(head: i64) -> i64 {
+  var it = head
+  while it >= 0 {
+    let k = store::nd_kind(it)
+    let io_use = k == store::K_USE && store::nd_a_of(it) < 0 && store::tok_is(store::nd_tok(it), tables::W_IO) == 1
+    if !(io_use || k == store::K_RECORD || k == store::K_VARIANTS || k == store::K_CONSTD || k == store::K_FUNCTION || k == store::K_ACTION || k == store::K_MAIN) {
+      refuse_item(it)
+    }
+    it = store::nd_next(it)
+  }
+  return 0
+}
+
+fn refuse_item(it: i64) -> i64 {
+  expr::refuse_node(it)
+  return 0
+}
+
+fn emit_run(head: i64) -> i64 {
+  types::register(head)
+  check_items(head)
+  actions::scan_errors(head)
+  ca_set(0, 0)
+  store::o_piece(tables::P_PRELUDE)
+  store::o_nl()
+  structs::emit_all()
+  var it = head
+  while it >= 0 {
+    let k = store::nd_kind(it)
+    if k == store::K_USE && store::nd_a_of(it) < 0 && store::tok_is(store::nd_tok(it), tables::W_IO) == 1 {
+      store::o_nl()
+    } else if k == store::K_RECORD || k == store::K_VARIANTS {
+      store::o_nl()
+    } else if k == store::K_CONSTD {
+      store::o_piece(tables::P_CONST)
+      store::o_tok(store::nd_tok(it))
+      store::o_piece(tables::P_EQ)
+      expr::emit_expr(store::nd_a_of(it))
+      store::o_nl()
+    } else if k == store::K_FUNCTION || k == store::K_ACTION {
+      emit_function(it)
+    } else if k == store::K_MAIN {
+      types::lv_reset()
+      ca_set(0, 0)
+      store::o_piece(tables::P_MAIN)
+      store::o_nl()
+      emit_body(store::nd_a_of(it))
+      store::o_piece(tables::P_EXIT)
+      store::o_nl()
+      store::o_piece(tables::P_RBRACE)
+      store::o_nl()
+    } else {
+      expr::refuse_node(it)
+    }
+    it = store::nd_next(it)
+  }
+  return 0
+}

@@ -1,0 +1,546 @@
+# S names and writes (v1). Runs on the tree that read.rux built, and only when the syntax passed.
+#   unknown name X / unknown type X      a name that is not declared, a parameter, a local, or builtin
+#   write to X which is not in changes   an action writes a place whose root is not in its changes
+#   write in a function                  a function or main writes a place
+#   reject or require after a write      a guard after a write in the same action
+# Locals are collected over the whole body (no flow order), as the v0 checks did. When the file
+# uses a library (`use NAME from ...`), unknown names and types are not reported.
+use sp.store
+use sp.tables
+use sp.read
+
+arena gl_s: i64 len 4096
+arena gl_e: i64 len 4096
+arena gl_i: i64 len 4096
+arena lc_s: i64 len 4096
+arena lc_e: i64 len 4096
+arena ch_s: i64 len 256
+arena ch_e: i64 len 256
+arena pm_s: i64 len 256
+arena pm_e: i64 len 256
+arena cs: i64 len 16
+
+# cs: 0 globals, 1 locals, 2 changes, 3 library flag, 4 wrote flag, 5 function (1) or action (2)
+
+# a global (item name), tokens are kept by their span
+fn global_add(t: i64) -> i64 {
+  let n = cs[0 & 15]
+  if n >= 4096 {
+    store::err_begin(store::sv_get(store::S_LINE))
+    store::msg_put(tables::M_TOKBIG)
+    store::err_end()
+  }
+  gl_s[n & 4095] = store::tk_start(t)
+  gl_e[n & 4095] = store::tk_end(t)
+  gl_i[n & 4095] = t
+  cs[0] = n + 1
+  return n
+}
+
+fn is_global(s: i64, e: i64) -> i64 {
+  var k = 0
+  let n = cs[0]
+  while k < n {
+    if store::same_span(gl_s[k & 4095], gl_e[k & 4095], s, e) == 1 {
+      return 1
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn local_add(t: i64) -> i64 {
+  let n = cs[1]
+  if n >= 4096 {
+    store::err_begin(store::sv_get(store::S_LINE))
+    store::msg_put(tables::M_TOKBIG)
+    store::err_end()
+  }
+  lc_s[n & 4095] = store::tk_start(t)
+  lc_e[n & 4095] = store::tk_end(t)
+  cs[1] = n + 1
+  return n
+}
+
+fn is_local(s: i64, e: i64) -> i64 {
+  var k = 0
+  let n = cs[1]
+  while k < n {
+    if store::same_span(lc_s[k & 4095], lc_e[k & 4095], s, e) == 1 {
+      return 1
+    }
+    k += 1
+  }
+  return 0
+}
+
+# a parameter: state of the item, not a local (a write needs changes)
+fn param_add(t: i64) -> i64 {
+  let n = cs[6]
+  if n < 256 {
+    pm_s[n & 255] = store::tk_start(t)
+    pm_e[n & 255] = store::tk_end(t)
+    cs[6] = n + 1
+  }
+  return 0
+}
+
+fn is_param(s: i64, e: i64) -> i64 {
+  var k = 0
+  let n = cs[6]
+  while k < n {
+    if store::same_span(pm_s[k & 255], pm_e[k & 255], s, e) == 1 {
+      return 1
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn is_changed(s: i64, e: i64) -> i64 {
+  var k = 0
+  let n = cs[2]
+  while k < n {
+    if store::same_span(ch_s[k & 255], ch_e[k & 255], s, e) == 1 {
+      return 1
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn changed_add(t: i64) -> i64 {
+  let n = cs[2]
+  if n < 256 {
+    ch_s[n & 255] = store::tk_start(t)
+    ch_e[n & 255] = store::tk_end(t)
+    cs[2] = n + 1
+  }
+  return 0
+}
+
+fn fail_name(m: i64, t: i64, line: i64) -> i64 {
+  store::err_begin(line)
+  store::msg_put(m)
+  store::put_tok(t)
+  store::err_end()
+  return 0
+}
+
+# builtin names: io, text, count, values, true, false, none, int, float, bool, money, list, map
+fn is_builtin(t: i64) -> i64 {
+  let id = store::tk_id_of(t)
+  if id == tables::W_IO || id == tables::W_TEXT || id == tables::W_COUNT || id == tables::W_VALUES || id == tables::W_KEYS {
+    return 1
+  }
+  if id == tables::W_TRUE || id == tables::W_FALSE || id == tables::W_NONE || id == tables::W_LIST || id == tables::W_MAP {
+    return 1
+  }
+  if id == tables::W_INT || id == tables::W_FLOAT || id == tables::W_BOOL || id == tables::W_MONEY {
+    return 1
+  }
+  return 0
+}
+
+fn type_ok(t: i64) -> i64 {
+  let id = store::tk_id_of(t)
+  if id == tables::W_INT || id == tables::W_FLOAT || id == tables::W_BOOL || id == tables::W_TEXT || id == tables::W_MONEY {
+    return 1
+  }
+  return 0
+}
+
+# a name used as a value: declared, local or builtin
+fn value_name(t: i64, line: i64) -> i64 {
+  if cs[3] == 1 || is_builtin(t) == 1 {
+    return 0
+  }
+  if is_local(store::tk_start(t), store::tk_end(t)) == 1 || is_global(store::tk_start(t), store::tk_end(t)) == 1 {
+    return 0
+  }
+  fail_name(tables::M_UNKNOWN_NAME, t, line)
+  return 0
+}
+
+fn type_name(t: i64, line: i64) -> i64 {
+  if cs[3] == 1 || type_ok(t) == 1 {
+    return 0
+  }
+  if is_global(store::tk_start(t), store::tk_end(t)) == 1 {
+    return 0
+  }
+  fail_name(tables::M_UNKNOWN_TYPE, t, line)
+  return 0
+}
+
+fn check_type(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_TNAME || k == store::K_TMAYBE || k == store::K_TONEOF {
+    type_name(store::nd_tok(n), store::nd_line(n))
+  } else if k == store::K_TLIST {
+    check_type(store::nd_a_of(n))
+  } else if k == store::K_TMAP {
+    check_type(store::nd_a_of(n))
+    check_type(store::nd_b_of(n))
+  } else if k == store::K_TMAX {
+    check_type(store::nd_a_of(n))
+  }
+  return 0
+}
+
+# a list of parameters or fields: each has a type in a
+fn check_params(p: i64) -> i64 {
+  var x = p
+  while x >= 0 {
+    check_type(store::nd_a_of(x))
+    x = store::nd_next(x)
+  }
+  return 0
+}
+
+# the text of a string token: names inside {...} are checked as expressions
+fn check_text(t: i64) -> i64 {
+  var k = store::tk_start(t) + 1
+  let e = store::tk_end(t) - 1
+  let line = store::sv_get(store::S_LINE)
+  while k < e {
+    if store::src_at(k) == 123 {
+      var q = k + 1
+      while q < e && store::src_at(q) != 125 {
+        q += 1
+      }
+      if q >= e {
+        return 0
+      }
+      let saved = store::sv_get(store::S_LINE)
+      read::lex(k + 1, q)
+      let n = read::expr(0)
+      store::sv_set(store::S_LINE, saved)
+      check_expr(n)
+      k = q + 1
+    } else {
+      k += 1
+    }
+  }
+  return 0
+}
+
+# the names of an expression (and of its sub-expressions and arguments)
+fn check_expr(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_NAME {
+    value_name(store::nd_tok(n), store::nd_line(n))
+  } else if k == store::K_TEXT {
+    check_text(store::nd_tok(n))
+  } else if k == store::K_BIN {
+    check_expr(store::nd_a_of(n))
+    check_expr(store::nd_b_of(n))
+  } else if k == store::K_NOT || k == store::K_OLD {
+    check_expr(store::nd_a_of(n))
+  } else if k == store::K_DOT {
+    check_expr(store::nd_a_of(n))
+  } else if k == store::K_INDEX {
+    check_expr(store::nd_a_of(n))
+    check_expr(store::nd_b_of(n))
+  } else if k == store::K_CALL {
+    check_expr(store::nd_a_of(n))
+    var a = store::nd_b_of(n)
+    while a >= 0 {
+      check_expr(a)
+      a = store::nd_next(a)
+    }
+  } else if k == store::K_NEWLIST {
+    check_type(store::nd_a_of(n))
+  } else if k == store::K_LIST {
+    var a = store::nd_a_of(n)
+    while a >= 0 {
+      check_expr(a)
+      a = store::nd_next(a)
+    }
+  } else if k == store::K_QUANT {
+    check_expr(store::nd_a_of(n))
+    local_add(store::nd_tok(n))
+    check_expr(store::nd_b_of(n))
+  } else if k == store::K_SUM {
+    check_expr(store::nd_b_of(n))
+    local_add(store::nd_tok(n))
+    check_expr(store::nd_a_of(n))
+  } else if k == store::K_AI {
+    var a = store::nd_a_of(n)
+    while a >= 0 {
+      check_expr(a)
+      a = store::nd_next(a)
+    }
+  }
+  return 0
+}
+
+# the root name of a place (x in x.f[k]); -1 when the place has no name
+fn place_root(n: i64) -> i64 {
+  var p = n
+  while p >= 0 && (store::nd_kind(p) == store::K_DOT || store::nd_kind(p) == store::K_INDEX) {
+    p = store::nd_a_of(p)
+  }
+  if p >= 0 && store::nd_kind(p) == store::K_NAME {
+    return store::nd_tok(p)
+  }
+  return -1
+}
+
+# a write to place (of the statement at line)
+fn check_write(place: i64, line: i64) -> i64 {
+  let r0 = place_root(place)
+  if r0 >= 0 && is_local(store::tk_start(r0), store::tk_end(r0)) == 1 && is_param(store::tk_start(r0), store::tk_end(r0)) == 0 {
+    return 0
+  }
+  if cs[5] == 1 {
+    store::err_begin(line)
+    store::msg_put(tables::M_WRITE_FN)
+    store::err_end()
+  }
+  let root = place_root(place)
+  if root >= 0 && cs[3] == 0 && is_changed(store::tk_start(root), store::tk_end(root)) == 0 {
+    store::err_begin(line)
+    store::msg_put(tables::M_WRITE_TO)
+    store::put_tok(root)
+    store::msg_put(tables::M_NOT_IN_CHANGES)
+    store::err_end()
+  }
+  cs[4] = 1
+  return 0
+}
+
+# the changes of an action: every name in its changes lines (and ai changes)
+fn collect_changes(head: i64) -> i64 {
+  var s = head
+  while s >= 0 {
+    let k = store::nd_kind(s)
+    if k == store::K_CHANGES {
+      var a = store::nd_a_of(s)
+      while a >= 0 {
+        let r = place_root(a)
+        if r >= 0 {
+          changed_add(r)
+        }
+        a = store::nd_next(a)
+      }
+    }
+    if k == store::K_AIDO {
+      var b = store::nd_b_of(s)
+      while b >= 0 {
+        let r = place_root(b)
+        if r >= 0 {
+          changed_add(r)
+        }
+        b = store::nd_next(b)
+      }
+    }
+    if k == store::K_WHILE || k == store::K_IF {
+      collect_changes(store::nd_b_of(s))
+    }
+    if k == store::K_FOR {
+      collect_changes(store::nd_c_of(s))
+    }
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
+# the locals of a body: lets, for-each variables and case names (any depth)
+fn collect_locals(head: i64) -> i64 {
+  var s = head
+  while s >= 0 {
+    let k = store::nd_kind(s)
+    if k == store::K_LET {
+      local_add(store::nd_tok(s))
+      collect_locals(store::nd_b_of(s))
+    } else if k == store::K_FOR {
+      local_add(store::nd_tok(s))
+      collect_locals(store::nd_c_of(s))
+    } else if k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE {
+      collect_locals(store::nd_b_of(s))
+    } else if k == store::K_MATCH {
+      collect_locals(store::nd_b_of(s))
+    } else if k == store::K_CASE {
+      var c = store::nd_a_of(s)
+      while c >= 0 {
+        local_add(store::nd_tok(c))
+        c = store::nd_next(c)
+      }
+      collect_locals(store::nd_b_of(s))
+    } else if k == store::K_AIDO {
+      collect_locals(store::nd_c_of(s))
+    }
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
+# the statements of a body, in order; wrote is set by the writes before a guard
+fn check_body(head: i64) -> i64 {
+  var s = head
+  while s >= 0 {
+    let k = store::nd_kind(s)
+    let line = store::nd_line(s)
+    if k == store::K_LET {
+      check_expr(store::nd_a_of(s))
+      check_body(store::nd_b_of(s))
+    } else if k == store::K_SET || k == store::K_INCR || k == store::K_DECR {
+      check_write(store::nd_a_of(s), line)
+      check_expr(store::nd_b_of(s))
+    } else if k == store::K_ADD || k == store::K_REMOVE {
+      check_write(store::nd_b_of(s), line)
+      check_expr(store::nd_a_of(s))
+    } else if k == store::K_WHILE || k == store::K_IF {
+      check_expr(store::nd_a_of(s))
+      check_body(store::nd_b_of(s))
+    } else if k == store::K_FOR {
+      check_expr(store::nd_a_of(s))
+      check_expr(store::nd_b_of(s))
+      check_body(store::nd_c_of(s))
+    } else if k == store::K_ELSE {
+      check_expr(store::nd_a_of(s))
+      check_body(store::nd_b_of(s))
+    } else if k == store::K_MATCH {
+      check_expr(store::nd_a_of(s))
+      check_body(store::nd_b_of(s))
+    } else if k == store::K_CASE {
+      check_body(store::nd_b_of(s))
+    } else if k == store::K_REQUIRE || k == store::K_REJECT {
+      if cs[4] == 1 {
+        store::err_begin(line)
+        store::msg_put(tables::M_AFTER_WRITE)
+        store::err_end()
+      }
+      check_expr(store::nd_a_of(s))
+    } else if k == store::K_RETURN || k == store::K_CALLSTMT {
+      check_expr(store::nd_a_of(s))
+    } else if k == store::K_TRY {
+      # a try may write the places it passes (the write back on success): a reject after it is late
+      check_expr(store::nd_a_of(s))
+      cs[4] = 1
+    } else if k == store::K_CHANGES {
+      check_expr(store::nd_a_of(s))
+    } else if k == store::K_AIDO {
+      check_body(store::nd_c_of(s))
+    } else if k == store::K_TUNE {
+      store::err_line(line, tables::M_TUNE_POS)
+    }
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
+fn collect_globals(head: i64) -> i64 {
+  var it = head
+  while it >= 0 {
+    var x = it
+    if store::nd_kind(x) == store::K_PUBLIC {
+      x = store::nd_a_of(x)
+    }
+    let k = store::nd_kind(x)
+    if k == store::K_CONSTD || k == store::K_RECORD || k == store::K_FUNCTION || k == store::K_ACTION || k == store::K_EXTERN {
+      global_add(store::nd_tok(x))
+    } else if k == store::K_VARIANTS {
+      global_add(store::nd_tok(x))
+      var v = store::nd_a_of(x)
+      while v >= 0 {
+        global_add(store::nd_tok(v))
+        v = store::nd_next(v)
+      }
+    } else if k == store::K_USE {
+      global_add(store::nd_tok(x))
+      if store::nd_a_of(x) >= 0 {
+        cs[3] = 1
+      }
+    }
+    it = store::nd_next(it)
+  }
+  return 0
+}
+
+# one item: its names, with the locals of its own body
+fn check_item(x: i64) -> i64 {
+  cs[6] = 0
+  var it = x
+  if store::nd_kind(it) == store::K_PUBLIC {
+    it = store::nd_a_of(it)
+  }
+  let k = store::nd_kind(it)
+  if k == store::K_CONSTD {
+    cs[1] = 0
+    check_expr(store::nd_a_of(it))
+  } else if k == store::K_RECORD {
+    var f = store::nd_a_of(it)
+    while f >= 0 {
+      if store::nd_kind(f) == store::K_FIELD {
+        check_type(store::nd_a_of(f))
+      }
+      f = store::nd_next(f)
+    }
+  } else if k == store::K_FUNCTION {
+    cs[1] = 0
+    cs[4] = 0
+    cs[5] = 1
+    cs[2] = 0
+    check_params(store::nd_a_of(it))
+    var p = store::nd_a_of(it)
+    while p >= 0 {
+      local_add(store::nd_tok(p))
+      param_add(store::nd_tok(p))
+      p = store::nd_next(p)
+    }
+    check_type(store::nd_b_of(it))
+    collect_locals(store::nd_c_of(it))
+    check_body(store::skip_tunes(store::nd_c_of(it)))
+  } else if k == store::K_ACTION {
+    cs[1] = 0
+    cs[4] = 0
+    cs[5] = 2
+    cs[2] = 0
+    check_params(store::nd_a_of(it))
+    var p = store::nd_a_of(it)
+    while p >= 0 {
+      local_add(store::nd_tok(p))
+      param_add(store::nd_tok(p))
+      p = store::nd_next(p)
+    }
+    collect_changes(store::nd_b_of(it))
+    collect_locals(store::nd_b_of(it))
+    check_body(store::skip_tunes(store::nd_b_of(it)))
+  } else if k == store::K_TUNE {
+    store::err_line(store::nd_line(it), tables::M_TUNE_POS)
+  } else if k == store::K_MAIN {
+    cs[1] = 0
+    cs[4] = 0
+    cs[5] = 1
+    cs[2] = 0
+    collect_locals(store::nd_a_of(it))
+    check_body(store::nd_a_of(it))
+  }
+  return 0
+}
+
+# the names of the whole file (pass 1); the caller has passed the syntax
+fn run_checks(head: i64) -> i64 {
+  cs[0] = 0
+  cs[1] = 0
+  cs[2] = 0
+  cs[3] = 0
+  cs[4] = 0
+  cs[5] = 0
+  cs[6] = 0
+  collect_globals(head)
+  var it = head
+  while it >= 0 {
+    check_item(it)
+    it = store::nd_next(it)
+  }
+  return 0
+}
