@@ -64,7 +64,10 @@ as `line N: note: list reserves 1024 items`.
   true), `invariant_let_fail.sp` (a construction that breaks it: stop with its line, exit 63),
   `invariant_write_fail.sp` (an action's write that breaks it, found by the caller's `try`: exit 63).
 - `tests/emit/refuse_money_*.sp`: money refusals with their line (`mul`, `int`, `list`, `const`, `arg`, `set`).
-- `tests/emit/refuse_text_*.sp`: text refusals with their line (`escape`, `value`, `strings`).
+- `tests/emit/refuse_text_*.sp`: text refusals with their line (`escape`, `value`, `strings`, `char_at`,
+  `slice`, `equal`).
+- `tests/run/text_while.sp`: a while loop that prints text literals with int, call and text-literal parts
+  (no text value is used).
 - `check.sh`: builds and runs everything above.
 
 ## What the emitted Rux looks like
@@ -219,6 +222,16 @@ Each of these is refused with its line; nothing is written for the program then.
   `set` of a text is refused where it stands (`tests/emit/refuse_text_value.sp`). The `strings` module
   (`length`, `split`, `join`, `char_at`, `slice`) and `int(t)`, `io.read_line`, `io.read_all` would need
   those values, so a call of them in a `{ }` part is refused (`tests/emit/refuse_text_strings.sp`).
+- `strings.length`, `strings.char_at`, `strings.slice` and text equality, each refused with its line:
+  - `strings.char_at(t, i)` and `strings.slice(t, from, to)` return a text, and a text cannot be held in a
+    Rux value (above), so the result has nowhere to go; `tests/emit/refuse_text_char_at.sp`,
+    `refuse_text_slice.sp` (the print line).
+  - `strings.length(t)` returns an int, but it reads a text, and the text is a value Rux does not hold
+    (`tests/emit/refuse_text_strings.sp`, the print line). A literal argument is a constant to the reader,
+    and the emitter writes no text value to read it from.
+  - Text equality (`t == "abc"`, `"a" == "a"`) compares the bytes of two texts. Rux has no text to compare,
+    so an `if` whose condition compares texts is refused at its line
+    (`tests/emit/refuse_text_equal.sp`). This is the same limit as the text value, not a missing operator.
 - Open, not a Rux limit: a `bool` in a `{ }` part prints its number (`1` or `0`), since the emitter
   keeps no bool kind (`types` has `KS` for an int and a bool alike). A bool would need its own form
   (`true`/`false`, which the spec does not name yet). No test prints a bool.

@@ -31,7 +31,10 @@
 #                       parts (int, money, a call) and a text literal inside { } written in place, and
 #                       an empty text; refuse_text_escape.sp (an escape other than the three),
 #                       refuse_text_value.sp (a text value in a let), refuse_text_strings.sp (a call of
-#                       the strings module in a { } part) are refused with their line)
+#                       the strings module in a { } part), refuse_text_char_at.sp and refuse_text_slice.sp
+#                       (strings.char_at and strings.slice in a { } part), refuse_text_equal.sp (text
+#                       equality in an if) are refused with their line; text_while.sp: a while loop that
+#                       prints text literals with int, call and text-literal parts, and no text value)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
