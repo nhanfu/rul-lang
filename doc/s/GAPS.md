@@ -1,61 +1,90 @@
 # S v2 gaps (from examples/)
 
-Six programs: inventory, transfer, todo, matrix, tokenizer, jobqueue.
-parse.py results: matrix, todo, tokenizer, transfer pass. inventory and jobqueue fail (gaps 1 and 2).
+Status: **fixed (spec, reader, names, compiler)** lists the parts that are done; **open** names the part
+still missing and why. spec = LANGUAGE.md; reader = doc/s/parse.py and rux/s/sp/read.rux; names = the
+name pass (rux/s/sp/check.rux); compiler = rux/s/sp/emit.rux. A form the compiler cannot write is refused
+with its line, never dropped.
+
+Status of the examples: all nine in doc/s/examples/ pass `python3 -B doc/s/parse.py`. The pre-compiler
+checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in rux/s/examples/.
 
 ## Reader rejects what the draft seems to allow
 
-1. **Money literal.** `add Item("A1", "Bolt", 10, 2.50) to stock` fails: `expected a name, got 50` (inventory.sp:28).
-   Proposed: a decimal literal with two places is `money`: `2.50`, lexed as `\d+\.\d{2}`.
+1. **Money literal.** `2.50` is a `money` value (inventory.sp). Status: **fixed (spec, reader); compiler
+   open**: emit refuses a money literal with its line, because money is not emitted yet.
 
-2. **`else if`.** (RESOLVED: added to v2) `else if j.attempts < 3` fails: `extra j` (jobqueue.sp:48). LANGUAGE has only `if` / `else`.
-   Proposed: `else if expr` as sugar for `else` followed by a nested `if`.
+2. **`else if`.** Status: **fixed (spec, reader, names, compiler)**. Emitted as a nested else block, so
+   the condition is tested only after the branches before it failed (jobqueue.sp, run test `elseif`).
 
 ## Not expressible yet
 
-3. **Action results.** An action cannot return a value, so `sell` cannot give the total for a receipt.
-   `let total = try sell(stock, SKU, 3)` is rejected (`extra sell`). Shown in no example for this reason.
-   Proposed: `action sell(...) -> money` and `let total = try sell(...)` with the same `else Name` blocks.
+3. **Action results.** `action sell(...) -> money`, `return` in the action, and `let total = try sell(...)`
+   with `else Name` lines below it. Status: **fixed (spec, reader, names); compiler open**: `return` in an
+   action and a let of a try are refused in emit with their line. inventory.sp uses both.
 
-4. **Typed empty collection in an expression.** `let t = list of Task` is rejected (`extra of`); only `map of` works.
-   I used `let tasks = []`, which carries no element type. Proposed: allow `list of T` like `map of K to V`.
+4. **Typed empty collection.** `let t = list of Task`. Status: **fixed (spec, reader, names, compiler)**.
 
-5. **Updating a list element.** `for each t in tasks where t.id == id` then `set t.done = true` (todo.sp, jobqueue.sp).
-   LANGUAGE says a record is copied on assignment, so it is unclear whether `t` writes into `tasks`.
-   Proposed: `update tasks where t.id == id` followed by `set t.done = true` (rejected today: `extra tasks`).
+5. **Updating a list element.** `for each t in tasks where ...` then `set t.done = true`. Status: **fixed
+   (spec, compiler)**: no new syntax; LANGUAGE says the loop variable is the item, so `set` writes the list
+   (run test `recordlists`).
 
-6. **Cross-field invariant.** `check` sees only `value`; matrix needs `count(cells) == rows * cols`.
-   Proposed: a record line `invariant expr` (rejected today: `expected :, got count`).
+6. **Cross-field invariant.** `invariant expr` is a record line; matrix.sp uses `invariant count(cells) ==
+   rows * cols`. Status: **fixed (spec, reader); names open**: names in an invariant are not checked yet;
+   **compiler open**: emit refuses an invariant with its line.
 
-7. **Functions cannot raise.** `require ... else` needs a name, but a function has no signature for the names it may raise.
-   Proposed: `function f(...) -> T raises BadIndex, Empty`.
+7. **Functions cannot raise.** `function f(...) -> T raises A, B`; matrix.sp: `get` and `row_sum` raise
+   `BadIndex`. Status: **fixed (spec, reader); names open**: the `require ... else` names of a function are
+   not checked against `raises`; **compiler open**: emit refuses `require` in a function with its line.
 
 ## Unclear meaning
 
-8. **Unhandled errors and `Full`.** `add` into a list at `max` raises `Full` implicitly, and `try` may name only some errors.
-   Is an unnamed error a compile error, or does it pass to the caller? Is `Full` in the action's raise list?
-   Proposed: the compiler lists every raised name, including `Full`, in the action signature; a `try` must handle each one or re-raise it.
+8. **Unhandled errors and `Full`.** Rule: an error with no `else` block passes to the caller; `Full` is the
+   error of `add` into a list at its `max`. Status: **fixed (spec)**; **names open**: an `else Name` is not
+   checked against the callee's errors; **compiler open**: `add` at a full list stops with exit 60
+   (`stop_full`), not `Full`, so the emitter and the spec disagree.
 
-9. **`ensure` after writes.** `ensure accounts[t.from].balance >= 0` runs after `decrease`, but the rule is "all or nothing"
-   and "all reject and require run before the first write". If `ensure` fails, is the write rolled back?
-   Proposed: `ensure` runs after writes and a failure undoes them, or `ensure` is only allowed before the first write, using `old`.
+9. **`ensure` after writes.** Rule: `ensure expr else Name` is tested on the new values, before they are
+   kept; if false the action rejects with Name and writes nothing (all or nothing). An extern's failed
+   `ensure` rejects `Unavailable`. Status: **fixed (spec, reader, names); compiler open**: emit refuses
+   `ensure` with its line. shop.sp uses it.
 
-10. **Index and key out of range.** `m.cells[r * m.cols + c]` and `stock[sku]` with a missing key are not stated.
-    LANGUAGE says only that integer overflow stops the program.
-    Proposed: the same as overflow: stop the program with a message naming the line.
+10. **Index and key out of range.** Rule: stop with a message naming the line, as for overflow. Status:
+    **fixed (spec); compiler open**: not verified in the emitter (list reads in the forms I could try are
+    refused in emit; `map` is not emitted at all).
 
-11. **Standard library.** `text.split`, `text.join`, `text.length`, `text.char_at`, `text.slice`, `io.read_line`,
-    `io.read_all`, `io.print`, `int(...)`, `count`, `keys`, `values` are used but not defined.
-    `int("abc")` and `io.read_line()` at end of file have no stated result.
-    Proposed: a stdlib section listing signatures, and `int(text) -> int?`, `io.read_line() -> text?`.
+11. **Standard library.** Signatures are in LANGUAGE (`strings.*`, `io.*`, `count`, `keys`, `values`,
+    `int(t) -> int?`, `io.read_line() -> text?`). Status: **fixed (spec, names: the modules are
+    builtins)**; **compiler open**: `text`, `int`, `io.read_line` and `io.read_all` are not emitted.
 
-12. **String interpolation and escapes.** `"only {stock[SKU].qty} left"` is used, but LANGUAGE does not define `{}`.
-    The tokenizer takes `"[^"]*"`, so `"{stock["A1"]}"` and `\"` cannot be written.
-    Proposed: `{expr}` interpolation in strings, and `\"` and `\\` escapes.
+12. **String interpolation and escapes.** `{expr}` in a text; `\"`, `\\`, `\{`; a quote inside `{ }` starts
+    a nested text; `#` in a text is not a comment. Status: **fixed (spec, reader)**; **names open**: names
+    inside `{ }` are not checked (both readers check the syntax of each part; tests 39 and 40); **compiler
+    open**: text is not emitted.
 
-13. **Type name and module share a name.** `use text` and the type `text` are both used in todo.sp and tokenizer.sp,
-    so the name is overloaded. A field `text: text` also parses (checked), which hides the clash. Proposed: reserve `text`
-    as a module name, or rename the module to `strings`.
+13. **Type name and module share a name.** Decision: the module is `strings`; `text` is only a type.
+    Status: **fixed (spec, reader, names, examples)**: todo, library, tokenizer and words use `strings`.
 
-14. **Inline union in a field.** parse.py accepts `state: Queued | Running` in a record field, but LANGUAGE only has
-    `type Name = A | B` at top level. Proposed: keep only the top-level form (examples use it), or document the field form.
+14. **Inline union in a field.** Decision: a union is declared at top level (`type Name = A | B`) and a
+    field or parameter names it. Status: **fixed (spec, reader)**: `status: Draft | Paid` is a syntax error
+    (`extra |`). shop.sp (both copies) declares `OrderStatus` at top level.
+
+## Decisions to review
+
+- Money: only a decimal with exactly two places (`2.50`) is a literal.
+- `else if` nests the rest of the chain inside the else block, so its condition is hoisted there.
+- `let x = try call` takes its `else Name` lines below it, as a try statement does. Its else blocks should
+  end with `return` or `stop`; that is not checked yet.
+- Actions take `-> type`; the value is the `return` expression.
+- `invariant` stops the program when it fails (a bug, not a reject); it is checked after construction and
+  after each action write.
+- `raises A, B` follows the return type of a function. Actions get their error names from `reject` and
+  `ensure ... else` lines, not from `raises`.
+- `ensure expr else Name` is new. Without `else` the failure is unnamed and passes to the caller.
+- An unhandled error passes to the caller of an action; in a function or main it stops (exit 62).
+- Stops, not errors: index out of range, missing map key, a bad text range, overflow.
+- Standard library: `strings.length`, `strings.split`, `strings.join`, `strings.char_at`, `strings.slice`,
+  `count`, `keys`, `values`, `int`, `io.print`, `io.read_line`, `io.read_all`.
+- `int(t)` and `io.read_line()` give `none` (not an error) on bad input and at end of file.
+- Module rename `text` -> `strings`; the type name `text` stays.
+- Inline unions are removed, not just unused: `|` after a type is only in `type Name = A | B`.
+- `text.split(...)` is no longer valid (a type name is not a module); use `strings.split(...)`.

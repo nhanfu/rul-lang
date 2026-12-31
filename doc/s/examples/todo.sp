@@ -1,5 +1,5 @@
 use io
-use text
+use strings
 
 type Task = record
     id: int
@@ -9,10 +9,10 @@ type Task = record
 type Command = Add(title: text) | Done(id: int) | Show | Quit
 
 function parse(line: text) -> Command?
-    let words = text.split(line, " ")
+    let words = strings.split(line, " ")
     require count(words) > 0 else none
     if words[0] == "add"
-        return Add(text.join(words.from(1), " "))
+        return Add(strings.join(words.from(1), " "))
     if words[0] == "done" and count(words) == 2
         return Done(int(words[1]))
     if words[0] == "show"

@@ -9,9 +9,10 @@ A file with no `ai` is meant to be compiled and run without any AI.
     use name ["from" "path"]
     const name = expr
     type Name = record            fields below:  name: type [max N] [check expr]
+                                  and  invariant expr  (across fields; see Meaning)
     type Name = A(x: t) | B | C
-    [public] function name(params) -> type
-    [public] action name(params)  with: changes, note, hint, tune, statements, ensure
+    [public] function name(params) -> type [raises Name, Name]
+    [public] action name(params) [-> type]  with: changes, note, hint, tune, statements, ensure
     extern function name(params) -> type      code in another language, see below
     main
     limits                        lines:  Type.field max N [bytes]  |  default (text|list|map) max N
@@ -42,9 +43,22 @@ One boundary per level, and every call out is declared. An undeclared outside fu
 
     int  float  bool  text  money  Name  Name?  list of T  map of K to V   (each may carry max N)
 
+A union is declared at top level (`type Name = A | B`) and a field or parameter names it. There is no
+inline union: `status: Draft | Paid` is a syntax error.
+
+`list of T` and `map of K to V` as an expression give an empty collection of that type (`let t = list of Task`).
+
+A text is in quotes. `{expr}` in a text is the value of expr, written into the text. `\"`, `\\` and `\{`
+are escapes. A quote inside `{ }` starts a text of its own, so `"{stock["A1"].qty}"` is one text. A `#`
+inside a text is not a comment.
+
+A decimal literal with exactly two places is a `money` value: `2.50`. Other decimals are not in the
+language yet (`float` has no literal).
+
 ## Statements
 
     let name = expr                 let name = expr else <block or one statement>
+    let name = try call             then the  else Name  blocks of a try (below); name is set on success
     set place = expr                increase / decrease place by expr
     add x to place ["at" key]       remove x from place
     while expr                      stop / skip
@@ -58,6 +72,23 @@ One boundary per level, and every call out is declared. An undeclared outside fu
     tune "..."                      first lines of a function or action: how to make it better, not what it does
     test lines: example / keeps (text read by the library that owns the thing under test)
 
+## Standard library
+
+Module functions are written `module.name(...)`; `count`, `keys`, `values` and `int` are plain names.
+The modules are `io` and `strings`. `text` is only a type name, so `text.split` is not a call.
+
+    strings.length(t) -> int            characters in t
+    strings.split(t, sep) -> list of text
+    strings.join(parts, sep) -> text    parts: list of text
+    strings.char_at(t, i) -> text       one character; i outside 0 .. length-1 stops the program
+    strings.slice(t, from, to) -> text  characters from ..< to; a bad range stops the program
+    count(c) -> int                  items in a list or entries in a map
+    keys(m) -> list of K             values(m) -> list of V
+    int(t) -> int?                   none when t is not a whole number
+    io.print(t)                      writes t and a newline
+    io.read_line() -> text?          the next line without its newline; none at end of file
+    io.read_all() -> text
+
 ## Meaning
 
 - Loops and recursion are unbounded. The compiler adds what Rux needs to accept them.
@@ -65,10 +96,26 @@ One boundary per level, and every call out is declared. An undeclared outside fu
   naming the line. (Today's Rux arenas are fixed size, so the compiler has to reserve a size and print it.)
 - `max` is a rule: going past it rejects with `Full`. A field may have it beside the field or in
   `limits`, never both.
+- A function that raises lists the names in `raises`; its `require expr else Name` gives one of them, and
+  callers handle it with `try` (the same `else Name` blocks as an action). Not checked yet: that the
+  names of `require` are in `raises`.
+- `ensure expr else Name` (in an action) is tested on the new values, before they are kept: if it is false
+  the action rejects with Name and writes nothing. `old x` is the value before the action. An extern's
+  `ensure` that fails rejects with `Unavailable`.
+- `invariant expr` names the fields of its record. It must hold after each construction of the record and
+  after each write by an action; if it does not, the program stops with a message naming the line.
 - A record is copied on assignment. Only places listed in `changes` can be written by an action.
+- An action with `-> type` gives the value of its `return expr`; `let name = try call` takes that value.
+  The `else` blocks of such a let must end with `return` or `stop`, so the name is set when the code
+  after the let runs (not checked yet).
+- `for each x in list` binds `x` to the item, not a copy: `set x.field = v` writes the list (the
+  list must be in `changes`).
 - All `reject` and `require` run before the first write; an action is all or nothing.
-- Errors come only from `reject`; the caller must handle them with `try`. No exceptions, no null.
-- Integer overflow stops the program.
+- Errors come from `reject`, `require ... else Name`, `ensure ... else Name` and `Full` (a list at its max).
+  The caller must handle them with `try`, or they pass to its caller (see Standard library for stops).
+  No exceptions, no null.
+- Integer overflow stops the program. So does an index outside a list (`xs[i]`, `text.char_at`) and a map
+  key that is not there (`stock[sku]`); the message names the line, as for overflow.
 - `ai` decides a result. `tune` never does: the code generated from the statements is the reference.
   The AI's version of a tuned unit is kept only if it gives the same results, errors and writes as the
   reference on the tests and on random inputs, is proved like any code, and measures better.

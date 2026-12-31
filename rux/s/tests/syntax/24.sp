@@ -13,7 +13,7 @@ type Line = record
 type Order = record
     owner: User
     lines: list of Line check count(value) > 0
-    status: Draft | Paid | Cancelled
+    status: OrderStatus
     total: money
 
 function quantity_of(order: Order, product: Product) -> int
@@ -53,3 +53,5 @@ every action changing wallet
 
 endpoint POST /orders/{order}/pay runs pay(order, auth.caller().wallet)
 endpoint POST /orders/{order}/discount runs apply_discount(order)
+
+type OrderStatus = Draft | Paid | Cancelled

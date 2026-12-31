@@ -1,5 +1,5 @@
 use io
-use text
+use strings
 
 type Book = record
     title: text max 200
@@ -20,9 +20,9 @@ action give_back(shelf: map of text to Book, title: text)
     increase shelf[title].copies by 1
 
 function parse(line: text) -> Command?
-    let words = text.split(line, " ")
+    let words = strings.split(line, " ")
     require count(words) > 0 else none
-    let rest = text.join(words.from(1), " ")
+    let rest = strings.join(words.from(1), " ")
     if words[0] == "borrow"
         return Borrow(rest)
     if words[0] == "return"

@@ -43,12 +43,12 @@ as `line N: note: list reserves 1024 items`.
 - `tools/prelude.txt`: the runtime text the emitted programs start with, including `stop_full` and
   `stop_limit` (a full list: message on stderr, exit 60).
 - `examples/`: the v1 examples (`gcd.sp`, `library.sp`, `shop.sp`).
-- `tests/syntax/`: error and ok cases; `.expect` from `parse.py`.
+- `tests/syntax/`: error and ok cases; `.expect` from `parse.py` (`38` and `42` are ok-only forms).
 - `tests/names/`: names, writes and `tune` placement cases.
 - `tests/emit/`: refusals with their line; `gcd_run.expect`.
 - `tests/run/`: programs that emit, build with the proof on and run; `.expect` is the output and
   `rc=`. `records.sp`, `lists.sp`, `lists_full.sp`, `recordlists.sp`, `recordlists_full.sp`,
-  `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`.
+  `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`.
 - `check.sh`: builds and runs everything above.
 
 ## What the emitted Rux looks like
@@ -94,7 +94,10 @@ as `line N: note: list reserves 1024 items`.
 A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
 or list, `check` and `max` on fields and types, `remove` of a record, `map`, `require`, `let ...
 else`, `ensure`, `for each ... in parallel`, `text`, `money` and `float`, `ai` forms, `endpoint`,
-`limits`, and `rewrite`/`role`/`allow`. A `try` of a function (not an action), a `reject` in a
+`limits`, and `rewrite`/`role`/`allow`. The reader reads these forms and the emitter refuses them with
+their line: `extern` (any), `invariant`, `raises` (its `require` too), `ensure ... else`, `return` and
+`let = try` in an action, a money literal, and a text with `{ }` parts. The names pass does not check
+the names inside `invariant`, the `{ }` parts of a text, or the `else` names of a try. A `try` of a function (not an action), a `reject` in a
 function and a `return` in an action are refused. The name checks are flow-insensitive (locals are
 collected per body, so a `reject` after a `try` that may write is refused) and skip unknown names
 when a `use ... from` line is present.

@@ -10,8 +10,8 @@ import os, sys
 WORDS = """use from const type record public function action extern main limits default rewrite role
 allow to if every endpoint with changes note hint let else add at remove while stop skip for each in
 where parallel changing match case try reject require return ai do using example keeps old not any all sum map
-list of max check set increase decrease by ensure when into and or io
- text count values keys true false none int float bool money print tune""".split()
+list of max check set increase decrease by ensure when into and or io invariant raises
+ text count values keys true false none int float bool money print tune strings""".split()
 OPS = [("->", "ARROW"), ("==", "EQ"), ("!=", "NE"), ("<=", "LE"), (">=", "GE"), ("<", "LT"), (">", "GT"),
        ("=", "EQUALS"), ("+", "PLUS"), ("-", "MINUS"), ("*", "STAR"), ("/", "SLASH"), ("%", "PCT"),
        ("&", "AMP"), (".", "DOT"), (",", "COMMA"), (":", "COLON"), ("(", "LPAREN"), (")", "RPAREN"),
@@ -25,12 +25,15 @@ MSGS = [
  "stopped: ", "ok", "ok, ", " top items", "unknown type ", "use of ", " before it is defined",
  "tune must come first in a function or action", "tune takes a text", "no field ",
  "wrong number of fields in ", "note: list reserves ", " items", "list of records is not supported yet",
+ "an extern function needs one from line", "from needs c, process or rux", "expected a quoted name",
+ "an extern function takes only from, reject, timeout and ensure",
 ]
 MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA", "UNEXPECTED",
  "NAME", "BADLIMIT", "BADENDPOINT", "MORE", "NONE", "SRCBIG", "TOKBIG", "LINEBIG", "NODEBIG",
  "UNSUP", "UNKNOWN_NAME", "WRITE_TO", "NOT_IN_CHANGES", "WRITE_FN", "AFTER_WRITE", "STOPPED",
  "OK", "OK_COMMA", "TOP_ITEMS", "UNKNOWN_TYPE", "USE_OF", "BEFORE_DEF",
- "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC"]
+ "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC",
+ "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY"]
 assert len(MSG_NAMES) == len(MSGS)
 # the words after the keywords are builtin names; names are checked against them
 

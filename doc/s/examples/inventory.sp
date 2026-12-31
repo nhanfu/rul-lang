@@ -17,17 +17,19 @@ action restock(stock: map of text to Item, sku: text, amount: int)
     require amount > 0 else BadAmount
     increase stock[sku].qty by amount
 
-action sell(stock: map of text to Item, sku: text, amount: int)
+action sell(stock: map of text to Item, sku: text, amount: int) -> money
     changes stock
     reject Unknown if not (sku in stock)
     reject SoldOut if stock[sku].qty < amount
     decrease stock[sku].qty by amount
+    return stock[sku].price * amount
 
 main
     let stock = map of text to Item
     add Item("A1", "Bolt", 10, 2.50) to stock at "A1"
     restock(stock, SKU, 5)
-    try sell(stock, SKU, 3)
+    let sold = try sell(stock, SKU, 3)
     else SoldOut
-        io.print("only {stock[SKU].qty} left")
-    io.print("cost {line_total(stock, SKU, 3)}")
+        io.print("{stock["A1"].name}: \"{stock[SKU].qty}\" left")
+        return 1
+    io.print("sold for {sold}")

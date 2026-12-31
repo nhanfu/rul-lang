@@ -1,5 +1,5 @@
 use io
-use text
+use strings
 
 type Kind = Number | Word | Symbol | Space
 
@@ -19,18 +19,18 @@ function classify(ch: text) -> Kind
 function tokenize(src: text) -> list of Token
     tune "the input may be several GB, do not keep the whole token list in memory"
     let tokens = []
-    let n = text.length(src)
+    let n = strings.length(src)
     let i = 0
     while i < n
-        let kind = classify(text.char_at(src, i))
+        let kind = classify(strings.char_at(src, i))
         let start = i
         if kind == Number or kind == Word
-            while i < n and classify(text.char_at(src, i)) == kind
+            while i < n and classify(strings.char_at(src, i)) == kind
                 increase i by 1
         else
             increase i by 1
         if kind != Space
-            add Token(kind, text.slice(src, start, i)) to tokens
+            add Token(kind, strings.slice(src, start, i)) to tokens
     return tokens
 
 main

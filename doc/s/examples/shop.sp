@@ -10,10 +10,12 @@ type Line = record
     product: Product
     quantity: int check value > 0
 
+type OrderStatus = Draft | Paid | Cancelled
+
 type Order = record
     owner: User
     lines: list of Line check count(value) > 0
-    status: Draft | Paid | Cancelled
+    status: OrderStatus
     total: money
 
 function quantity_of(order: Order, product: Product) -> int
@@ -36,8 +38,8 @@ action apply_discount(order: Order)
     changes order.total
     if count(order.lines) >= 3
         ai do "take 10% of the cheapest line off the total" using order.lines changes order.total
-    ensure order.total >= 0
-    ensure order.total <= old order.total
+    ensure order.total >= 0 else NegativeTotal
+    ensure order.total <= old order.total else Increased
 
 role Customer
 role Staff

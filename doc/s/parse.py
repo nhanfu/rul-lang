@@ -2,18 +2,65 @@
 """Reads a .spec file into an AST (nested lists) and prints it. Grammar: LANGUAGE.md (S v2)."""
 import re, sys
 
-TOK = re.compile(r'\s*(?:("[^"]*")|(\d[\d_]*)|([A-Za-z_]\w*)|(->|==|!=|<=|>=|[-+*/%<>=.,:()\[\]|?&]))')
+TOK = re.compile(r'\s*(?:(\d[\d_]*(?:\.\d\d(?!\d))?)|([A-Za-z_]\w*)|(->|==|!=|<=|>=|[-+*/%<>=.,:()\[\]|?&]))')
 PREC = {'or': 1, 'and': 2, '==': 4, '!=': 4, '<': 4, '<=': 4, '>': 4, '>=': 4, 'in': 4, '&': 5,
         '+': 6, '-': 6, '*': 7, '/': 7, '%': 7}
+
+def text_end(t, p):
+    """t[p] is a quote: the index after the closing quote, or None. A backslash escapes the next
+    character; a { } part may hold quotes of its own."""
+    i = p + 1
+    while i < len(t):
+        c = t[i]
+        if c == '\\': i += 2
+        elif c == '"': return i + 1
+        elif c == '{':
+            i = brace_end(t, i)
+            if i is None: return None
+        else: i += 1
+    return None
+
+def brace_end(t, p):
+    """t[p] is {: the index after the matching }, or None."""
+    depth, i = 0, p
+    while i < len(t):
+        c = t[i]
+        if c == '"':
+            i = text_end(t, i)
+            if i is None: return None
+            continue
+        if c == '{': depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0: return i + 1
+        i += 1
+    return None
 
 class Line:
     def __init__(s, text, n):
         s.n, s.i, s.t = n, 0, []
         p, text = 0, text.rstrip()
         while p < len(text):
+            while p < len(text) and text[p] == ' ': p += 1
+            if p < len(text) and text[p] == '"':
+                q = text_end(text, p)
+                if q is None: s.fail('bad character "')
+                s.parts(text[p:q]); s.t.append(text[p:q]); p = q
+                continue
             m = TOK.match(text, p)
             if not m: s.fail('bad character ' + text[p:].strip()[:1])
             s.t.append(m.group(m.lastindex)); p = m.end()
+    def parts(s, tok):
+        """the { } parts of a text token must be expressions"""
+        i = 1
+        while i < len(tok) - 1:
+            if tok[i] == '\\': i += 2
+            elif tok[i] == '{':
+                j = brace_end(tok, i)
+                sub = Line(tok[i + 1:j - 1], s.n)
+                sub.expr(); sub.end()
+                i = j
+            else: i += 1
     def fail(s, why): raise SyntaxError(f'line {s.n}: {why}')
     def peek(s): return s.t[s.i] if s.i < len(s.t) else None
     def next(s, want=None):
@@ -52,7 +99,7 @@ class Line:
         if x == '(': s.next(); e = s.expr(); s.next(')'); return s.postfix(e)
         if x == '[':
             s.next(); items = [] if s.peek() == ']' else s.many(s.expr); s.next(']'); return ['list', *items]
-        if x == 'map' and s.i + 1 < len(s.t) and s.t[s.i + 1] == 'of': return ['new', s.base_type()]
+        if x in ('map', 'list') and s.i + 1 < len(s.t) and s.t[s.i + 1] == 'of': return ['new', s.base_type()]
         x = s.next()
         if not re.match(r'["\w]', x): s.fail('unexpected ' + x)
         return s.postfix(x)
@@ -73,15 +120,23 @@ class Line:
         if s.take('map'): s.next('of'); k = s.type(); s.next('to'); return ['map', k, s.type()]
         t = s.name()
         if s.take('?'): return ['maybe', t]
-        if s.peek() == '|':
-            t = ['one_of', t]
-            while s.take('|'): t.append(s.name())
         return t
+
+def strip_comment(line):
+    """the line without its # comment (a # inside a text is not a comment)"""
+    i = 0
+    while i < len(line):
+        if line[i] == '"':
+            i = text_end(line, i)
+            if i is None: return line
+        elif line[i] == '#': return line[:i]
+        else: i += 1
+    return line
 
 def tree(path):
     root = []; stack = [(-1, root)]
     for n, raw in enumerate(open(path), 1):
-        body = raw.split('#')[0].rstrip()
+        body = strip_comment(raw).rstrip()
         if not body: continue
         ind = len(body) - len(body.lstrip())
         while stack[-1][0] >= ind: stack.pop()
@@ -103,6 +158,8 @@ def node(text, n, kids, inside):
     sub = lambda ctx: [node(*k, ctx) for k in kids]
     def params():
         s.next('('); ps = [] if s.peek() == ')' else s.many(lambda: [s.name(), s.next(':') and s.type()]); s.next(')'); return ps
+    if inside == 'record' and word == 'invariant':
+        s.next(); out = ['invariant', s.expr()]; s.end(); return out
     if inside == 'record':
         f = ['field', s.name()]; s.next(':'); f.append(s.type()); f.append(s.expr() if s.take('check') else None)
         s.end(); return f
@@ -122,9 +179,11 @@ def node(text, n, kids, inside):
         s.end(); return out
     if word == 'use': out = [word, s.name(), s.next() if s.take('from') else None]
     elif word == 'record': out = [word, s.name(), sub('record')]
-    elif word == 'action': out = [word, s.name(), params(), sub('body')]
+    elif word == 'action':
+        name, ps = s.name(), params(); ret = s.type() if s.take('->') else None; out = [word, name, ps, ret, sub('body')]
     elif word == 'function':
-        name, ps = s.name(), params(); s.next('->'); out = [word, name, ps, s.type(), sub('body')]
+        name, ps = s.name(), params(); s.next('->'); ret = s.type(); rz = s.many(s.name) if s.take('raises') else []
+        out = [word, name, ps, ret, sub('body'), rz]
     elif word == 'rewrite': out = [word, s.name(), sub('rewrite')]
     elif word == 'role': out = [word, s.name()]
     elif word == 'allow':
@@ -135,11 +194,12 @@ def node(text, n, kids, inside):
     elif word in ('when', 'into') and inside == 'rewrite': out = [word, s.expr()]
     elif word in ('note', 'hint', 'tune'): out = [word, s.next()]
     elif word == 'changes': out = [word, *s.many(s.expr)]
-    elif word in ('ensure', 'return'): out = [word, s.expr()]
+    elif word == 'ensure': out = [word, s.expr(), s.name() if s.take('else') else None]
+    elif word == 'return': out = [word, s.expr()]
     elif word == 'const': name = s.name(); s.next('='); out = [word, name, s.expr()]
     elif word == 'extern':
         s.next('function'); name, ps = s.name(), params(); s.next('->'); out = [word, name, ps, s.type(), sub('extern')]
-        if [k[0] for k in out[4]].count('from') != 1: s.fail('an extern function needs one "from" line')
+        if [k[0] for k in out[4]].count('from') != 1: s.fail('an extern function needs one from line')
     elif inside == 'extern':
         if word == 'from':
             kind = s.name()
@@ -152,7 +212,10 @@ def node(text, n, kids, inside):
         else: s.fail('an extern function takes only from, reject, timeout and ensure')
     elif word in ('main', 'limits'): out = [word, sub('body' if word == 'main' else 'limits')]
     elif word == 'let':
-        name = s.name(); s.next('='); value = s.expr(); other = None
+        name = s.name(); s.next('='); other = None
+        if s.take('try'):                              # let x = try call: the else lines follow it
+            value = ['try', s.expr()]; other = sub('body')
+        else: value = s.expr()
         if s.take('else'): other = sub('body') if s.peek() is None else [node(' '.join(s.t[s.i:]), n, [], 'body')]; s.i = len(s.t)
         out = [word, name, value, other]
     elif word == 'add':
