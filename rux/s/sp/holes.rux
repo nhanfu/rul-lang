@@ -1,0 +1,218 @@
+# S holes (v2): the `ai "..."` holes of the file, as JSON (`sp holes FILE`). Runs on the tree that
+# read.rux built, after the syntax check, and does not check names or writes.
+#   [
+#   {"line": N, "signature": "function f(...) -> T", "expected": "T" or null, "prompt": "..."},
+#   ...
+#   ]
+# signature: the header line of the enclosing function, action or main (the source text); null at the top
+# level. expected: the declared result type of the function or action when the hole is its `return` value
+# (a type is written as the file writes it: int, text, list of int, map of text to int, T?, int max 5);
+# null otherwise, since the file gives no type for a let, a set or an argument. prompt: the text of the hole
+# with its escapes decoded (\" \\ \{), then JSON-escaped. `ai do` holes are not listed.
+use sp.store
+use sp.tables
+
+# a hole: its JSON object, after a comma when it is not the first. The walk visits the nodes in the
+# order of their lines (a node's children come after its line), so the holes are written in line order.
+fn hl_add(s: i64, encl: i64, exp: i64) -> i64 {
+  let n = store::sv_get(store::S_HOLES)
+  if n >= 1024 {
+    store::err_begin(store::nd_line(s))
+    store::msg_put(tables::M_HOLES_MANY)
+    store::err_end()
+  }
+  if n > 0 {
+    store::o_put(44)
+    store::o_nl()
+  }
+  hl_write(s, encl, exp)
+  store::sv_set(store::S_HOLES, n + 1)
+  return 0
+}
+
+# the children of a chain of siblings, from n; exp is the expected type of the first one only
+fn hl_chain(n: i64, encl: i64, ret: i64, exp: i64) -> i64 {
+  var s = n
+  var e = exp
+  while s >= 0 {
+    hl_node(s, encl, ret, e)
+    e = -1
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
+# one node: a hole is recorded; the children are walked with the enclosing item and its result type
+# (ret: the declared type of the function or action around s, -1 for none)
+fn hl_node(s: i64, encl: i64, ret: i64, exp: i64) -> i64 {
+  let k = store::nd_kind(s)
+  if k == store::K_AI {
+    hl_add(s, encl, exp)
+  }
+  var en = encl
+  var rt = ret
+  if k == store::K_FUNCTION {
+    en = s
+    rt = store::nd_b_of(s)
+  } else if k == store::K_ACTION {
+    en = s
+    rt = store::nd_c_of(s)
+  } else if k == store::K_MAIN {
+    en = s
+    rt = -1
+  }
+  var ea = -1
+  if k == store::K_RETURN {
+    ea = rt
+  }
+  hl_chain(store::nd_a_of(s), en, rt, ea)
+  hl_chain(store::nd_b_of(s), en, rt, -1)
+  hl_chain(store::nd_c_of(s), en, rt, -1)
+  hl_chain(store::nd_d_of(s), en, rt, -1)
+  return 0
+}
+
+# one character of a JSON string
+fn hl_json_char(c: i64) -> i64 {
+  if c == 34 {
+    store::o_put(92)
+    store::o_put(34)
+  } else if c == 92 {
+    store::o_put(92)
+    store::o_put(92)
+  } else if c < 32 {
+    store::o_put(92)
+    store::o_put(117)
+    store::o_put(48)
+    store::o_put(48)
+    hl_hex(c / 16)
+    hl_hex(c % 16)
+  } else {
+    store::o_put(c)
+  }
+  return 0
+}
+
+fn hl_hex(d: i64) -> i64 {
+  if d < 10 {
+    store::o_put(48 + d)
+  } else {
+    store::o_put(87 + d)
+  }
+  return 0
+}
+
+# the source bytes [s, e) as the inside of a JSON string; with text = 1 an S escape (\" \\ \{) is decoded
+fn hl_span(s: i64, e: i64, text: i64) -> i64 {
+  var i = s
+  while i < e {
+    let c = store::src_at(i)
+    if text == 1 && c == 92 && i + 1 < e {
+      i += 1
+      hl_json_char(store::src_at(i))
+    } else {
+      hl_json_char(c)
+    }
+    i += 1
+  }
+  return 0
+}
+
+# the header line of item en: its source text, found by its line number
+fn hl_sig(en: i64) -> i64 {
+  let want = store::nd_line(en)
+  var j = 0
+  let n = store::sv_get(store::S_NLINE)
+  while j < n {
+    if store::ln_num(j) == want {
+      hl_span(store::ln_start(j), store::ln_end(j), 0)
+      return 0
+    }
+    j += 1
+  }
+  return 0
+}
+
+# a declared type, written as the file writes it
+fn hl_type(t: i64) -> i64 {
+  let k = store::nd_kind(t)
+  if k == store::K_TNAME {
+    store::o_tok(store::nd_tok(t))
+  } else if k == store::K_TMAYBE {
+    store::o_tok(store::nd_tok(t))
+    store::o_put(63)
+  } else if k == store::K_TLIST {
+    store::o_piece(tables::P_HL_LIST)
+    hl_type(store::nd_a_of(t))
+  } else if k == store::K_TMAP {
+    store::o_piece(tables::P_HL_MAP)
+    hl_type(store::nd_a_of(t))
+    store::o_piece(tables::P_HL_TO)
+    hl_type(store::nd_b_of(t))
+  } else if k == store::K_TMAX {
+    hl_type(store::nd_a_of(t))
+    store::o_piece(tables::P_HL_MAX)
+    store::o_numtok(store::nd_tok(t))
+  }
+  return 0
+}
+
+# "key": with the key a piece of the table
+fn hl_key(p: i64) -> i64 {
+  store::o_put(34)
+  store::o_piece(p)
+  store::o_put(34)
+  store::o_piece(tables::P_HL_SEP)
+  return 0
+}
+
+# one hole, as one JSON object
+fn hl_write(s: i64, en: i64, ex: i64) -> i64 {
+  let t = store::nd_tok(s)
+  store::o_put(123)
+  hl_key(tables::P_HL_LINE)
+  store::o_num(store::nd_line(s))
+  store::o_piece(tables::P_COMMA)
+  hl_key(tables::P_HL_SIG)
+  if en < 0 {
+    store::o_piece(tables::P_HL_NULL)
+  } else {
+    store::o_put(34)
+    hl_sig(en)
+    store::o_put(34)
+  }
+  store::o_piece(tables::P_COMMA)
+  hl_key(tables::P_HL_EXP)
+  if ex < 0 {
+    store::o_piece(tables::P_HL_NULL)
+  } else {
+    store::o_put(34)
+    hl_type(ex)
+    store::o_put(34)
+  }
+  store::o_piece(tables::P_COMMA)
+  hl_key(tables::P_HL_PROMPT)
+  store::o_put(34)
+  if store::tk_kind(t) == 3 {
+    hl_span(store::tk_start(t) + 1, store::tk_end(t) - 1, 1)
+  } else {
+    hl_span(store::tk_start(t), store::tk_end(t), 0)
+  }
+  store::o_put(34)
+  store::o_put(125)
+  return 0
+}
+
+# the holes of the file, as a JSON array on stdout (one object per line)
+fn list_holes(head: i64) -> i64 {
+  store::sv_set(store::S_HOLES, 0)
+  store::o_put(91)
+  store::o_nl()
+  hl_chain(head, -1, -1, -1)
+  if store::sv_get(store::S_HOLES) > 0 {
+    store::o_nl()
+  }
+  store::o_put(93)
+  store::o_nl()
+  return 0
+}

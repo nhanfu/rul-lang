@@ -29,7 +29,7 @@ MSGS = [
  "an extern function needs one from line", "from needs c, process or rux", "expected a quoted name",
  "an extern function takes only from, reject, timeout and ensure",
  "not in raises: ", "not an error of the callee: ", "not checked with an extern in the file: ",
- "too many error names or actions",
+ "too many error names or actions", "too many holes",
 ]
 MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA", "UNEXPECTED",
  "NAME", "BADLIMIT", "BADENDPOINT", "MORE", "NONE", "SRCBIG", "TOKBIG", "LINEBIG", "NODEBIG",
@@ -37,7 +37,7 @@ MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA
  "OK", "OK_COMMA", "TOP_ITEMS", "UNKNOWN_TYPE", "USE_OF", "BEFORE_DEF",
  "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC",
  "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY",
- "NOT_RAISED", "NOT_CALLEE", "EXT_ELSE", "ERRLIM"]
+ "NOT_RAISED", "NOT_CALLEE", "EXT_ELSE", "ERRLIM", "HOLES_MANY"]
 assert len(MSG_NAMES) == len(MSGS)
 # the words after the keywords are builtin names; names are checked against them
 
@@ -71,6 +71,9 @@ PIECES = [
  ("NMX", "mx"), ("NMN", "mn"),
  ("CAPPLAIN", "cap STDIO^DIVERGE"), ("CAPFFI", "cap STDIO^DIVERGE^FFI"),
  ("EXTERN", "extern "), ("EXTFN", " fn "),
+ ("HL_LINE", "line"), ("HL_SIG", "signature"), ("HL_EXP", "expected"), ("HL_PROMPT", "prompt"),
+ ("HL_NULL", "null"), ("HL_SEP", ": "), ("HL_LIST", "list of "), ("HL_MAP", "map of "),
+ ("HL_TO", " to "), ("HL_MAX", " max "),
 ]
 
 def esc(s):

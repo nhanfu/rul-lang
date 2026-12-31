@@ -6,6 +6,10 @@
 #   tests/names/*.sp    the names and writes checks (invariant_unknown.sp: a name in an invariant
 #                       that is not a field of its record)
 #   examples/*.sp       the v1 examples: syntax and names pass
+#   tests/holes/*.sp    sp holes (the ai "..." holes as JSON, line, enclosing signature and expected type):
+#                       holes.sp (a return, a let and an if, escapes, an action), none.sp (no hole, []), and
+#                       examples/library.sp (one hole, with its expected type text); the emit refusal of a
+#                       hole is tests/emit/refuse_ai_return.sp (its line)
 #   tests/emit/*.sp     emit refusals with the line (refuse_ensure_*.sp, refuse_old_record.sp: ensure
 #                       without else, nested or of the wrong kind), and gcd.sp built with the proof on
 #                       and run (21); refuse_require_*.sp, refuse_raises_call.sp: require without
@@ -105,6 +109,11 @@ done
 for f in "$HERE"/examples/*.sp; do
   check "example $(basename "$f") syntax and names" "$HERE/tests/examples/ok.expect" "$f"
 done
+
+for f in "$HERE"/tests/holes/*.sp; do
+  check "holes $(basename "$f")" "${f%.sp}.expect" "$f" holes
+done
+check "holes library.sp" "$HERE/tests/holes/library.expect" "$HERE/examples/library.sp" holes
 
 for f in "$HERE"/tests/emit/refuse_*.sp; do
   check "emit refuses $(basename "$f")" "${f%.sp}.expect" "$f" emit

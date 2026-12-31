@@ -196,7 +196,8 @@ written in Rux under `rux/s/` (entry `main.rux`, modules in `sp/`). It reads one
 the v1 grammar (`doc/s/LANGUAGE.md`) plus the v2 additions (`tune`, `list of`
 forms; `doc/s/LANGUAGE.md`), and does three things: `sp tree` checks the
 syntax, `sp` also checks names and writes, and `sp emit` writes Rux for the supported core.
-The AI is meant to fill only the `ai` holes; that part is not started.
+`sp holes FILE` lists the `ai "..."` holes as JSON (line, enclosing signature, expected type). The AI is meant
+to fill only those holes; the fill is not started.
 
 **Status by stage:**
 
@@ -217,7 +218,7 @@ The AI is meant to fill only the `ai` holes; that part is not started.
 | d10. Text values | A text is a handle into a fixed text pool (16384 bytes, 1024 texts, 256 lists of texts): `let`, parameters and results of functions, `io.print` of a text value, `strings.length`, `strings.split`, `strings.join`, `count` of a split list, `io.read_all`, and `int(t)` and `io.read_line()` as the value of `let x = ... else <block>` (the block ends with `return` or `stop`). Refused with the line: text in record fields, lists of text as parameters or `let`, `for each` over a list of text, a `{ }` part in a text value, text equality and arithmetic, `set` or an int parameter or result from a text, text action results, and an optional with no `else` (rux/s/README.md) | `tests/run/text_io.sp` (stdin `text_io.stdin`), `text_full.sp` (pool full, exit 60); `tests/emit/refuse_text_*.sp` |
 | d11. Maps | `map of int to V` (V an int or a bool) as a local: `let` (the empty map, room for 1024 keys, a `Map1024` struct), `add x to m at k` (a new key is appended, a key that is there is changed), `m[k]`, `set`, `increase` and `decrease` of `m[k]`, `k in m`, `count(m)`. A key that is not there stops with its line (exit 61); a full map stops with its line (exit 60). A read on the right of `and`/`or`, and a read in a `while` condition, are refused with their line | Done for int keys. `tests/run/map.sp`, `map_missing.sp`, `map_full.sp`; `tests/emit/refuse_map_*.sp`. Refused with the line: text keys (text equality is not written, rux/s/README.md "Maps"), money or record values, a map as a parameter, result, field or copy, `for each`, `remove`, `keys`, `values` |
 | d12. Extern (`from c`) | `extern function f(x: int) -> int` with one `from c "lib"` line and int parameters (at most 6) and result: written as `extern "lib" fn f(i64) -> i64`, the program gets `FFI` in its `cap` line, and a call is `f(args)`. Refused with the line: `from process` (no pipe, JSON or timer in the runtime), `from rux` (a module's `use` is not written, and the emitter writes one file), `reject`, `timeout`, `ensure`, and a float, text, money or bool parameter | `tests/run/extern_c.sp`; `tests/emit/refuse_extern*.sp` |
-| e. AI fill and wiring | AI fills the holes, the compiler checks their types; endpoints and roles wired | Not started |
+| e. AI fill and wiring | AI fills the holes, the compiler checks their types; endpoints and roles wired | Holes listed by `sp holes` (JSON; `tests/holes/`); `emit` refuses each hole with its line (`tests/emit/refuse_ai_return.sp`, rux/s/README.md "AI holes"). Fill and wiring not started |
 
 **Limits.** Rux has no heap or strings: a text is a handle into the program's fixed text pool (`rux/s/README.md`), and
 records are move-only and a record field must be a
