@@ -1,6 +1,7 @@
 use io
 
-extern function run_job(payload: text) -> bool "worker.run_job"
+extern function run_job(payload: text) -> bool
+    from rux "worker.run_job"
 
 type JobState = Queued | Running | Done | Failed
 
