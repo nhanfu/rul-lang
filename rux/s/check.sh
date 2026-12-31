@@ -34,7 +34,11 @@
 #                       the strings module in a { } part), refuse_text_char_at.sp and refuse_text_slice.sp
 #                       (strings.char_at and strings.slice in a { } part), refuse_text_equal.sp (text
 #                       equality in an if) are refused with their line; text_while.sp: a while loop that
-#                       prints text literals with int, call and text-literal parts, and no text value)
+#                       prints text literals with int, call and text-literal parts, and no text value;
+#                       text_io.sp (stdin is text_io.stdin, read as the run's input, /dev/null when there is
+#                       none): text values from literals, io.read_line and io.read_all with else and int with
+#                       else, strings.length, split, join, count, text parameters and results, a text argument
+#                       of an action; refusals in tests/emit/refuse_text_*.sp)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -113,7 +117,9 @@ for f in "$HERE"/tests/run/*.sp; do
   name=$(basename "$f" .sp)
   if timeout 10 "$TMP/sp" emit < "$f" > "$TMP/$name.rux" 2> "$TMP/$name.err" \
      && RUL_LANG="$ROOT" "$RUXC" "$TMP/$name.rux" "$TMP/$name.bin" > "$TMP/$name.log" 2>&1; then
-    { timeout 10 "$TMP/$name.bin" 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//' > "$TMP/$name.out"
+    input=/dev/null
+    [ -f "${f%.sp}.stdin" ] && input="${f%.sp}.stdin"
+    { timeout 10 "$TMP/$name.bin" < "$input" 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//' > "$TMP/$name.out"
     if diff -u "${f%.sp}.expect" "$TMP/$name.out" > "$TMP/diff" 2>&1; then
       echo "ok run: $name"
     else

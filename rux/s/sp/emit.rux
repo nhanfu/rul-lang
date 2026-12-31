@@ -10,6 +10,7 @@ use sp.read
 use sp.check
 use sp.types
 use sp.structs
+use sp.text
 use sp.expr
 use sp.values
 use sp.steps
@@ -27,7 +28,8 @@ arena rpath: i64 len 16
 # pieces are the text's bytes, with the escapes \" \\ \{ and a bare } as itself; a { } part is an
 # expression (its value written with the number or money form), or a text literal written in place.
 fn emit_print(call: i64, arg: i64) -> i64 {
-  if store::nd_kind(arg) != store::K_TEXT {
+  let lit = store::nd_kind(arg) == store::K_TEXT
+  if !lit && types::kind_of(arg) != types::KT {
     expr::refuse_node(call)
     return 0
   }
@@ -38,7 +40,20 @@ fn emit_print(call: i64, arg: i64) -> i64 {
   store::o_num(q)
   store::o_piece(tables::P_ZERO)
   store::o_nl()
-  emit_text(q, call, store::nd_tok(arg))
+  if lit {
+    emit_text(q, call, store::nd_tok(arg))
+  } else {
+    # a text value: its bytes are written by tx_pr into the buffer
+    store::o_piece(tables::P_INDENT)
+    pq_at(q)
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_TXPR)
+    pq_at(q)
+    store::o_piece(tables::P_COMMA)
+    expr::emit_expr(arg)
+    store::o_piece(tables::P_CLOSE)
+    store::o_nl()
+  }
   store::o_piece(tables::P_INDENT)
   pq_at(q)
   store::o_piece(tables::P_BYTE)
@@ -124,6 +139,22 @@ fn emit_part(q: i64, call: i64, s: i64, e: i64) -> i64 {
     return 0
   }
   values::hoist(n)
+  if types::kind_of(n) == types::KT {
+    # a text value: its bytes are written by tx_pr into the buffer
+    store::o_piece(tables::P_INDENT)
+    pq_at(q)
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_TXPR)
+    pq_at(q)
+    store::o_piece(tables::P_COMMA)
+    expr::emit_expr(n)
+    store::o_piece(tables::P_CLOSE)
+    store::o_nl()
+    return 0
+  }
+  if types::kind_of(n) == types::KTL {
+    expr::refuse_node(call)
+  }
   store::o_piece(tables::P_INDENT)
   pq_at(q)
   if expr::is_money(n) == 1 {
@@ -172,12 +203,22 @@ fn emit_call_stmt(s: i64) -> i64 {
 # let NAME = value: a scalar is a var, a record or a list is a let (its fields stay writable)
 fn emit_let(s: i64) -> i64 {
   if store::nd_b_of(s) >= 0 {
-    expr::refuse_node(s)
+    emit_let_opt(s)
+    return 0
   }
   let val = store::nd_a_of(s)
   let kd = types::kind_of(val)
   if kd == types::KU {
     expr::refuse_node(s)
+  }
+  if kd == types::KT || kd == types::KTL {
+    store::o_piece(tables::P_VAR)
+    store::o_tok(store::nd_tok(s))
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(val)
+    store::o_nl()
+    types::lv_add(store::nd_tok(s), kd)
+    return 0
   }
   values::hoist(val)
   if kd == types::KS {
@@ -206,9 +247,77 @@ fn emit_let(s: i64) -> i64 {
   return 0
 }
 
+# let NAME = int(t) else BLOCK, or let NAME = io.read_line() else BLOCK: the optional value is
+# unwrapped here. BLOCK runs when there is none, and must end with return or stop (as a try's does),
+# so NAME is set only when BLOCK did not run. int reads the ok flag of tx_int; read_line gives -1 at end
+fn emit_let_opt(s: i64) -> i64 {
+  let val = store::nd_a_of(s)
+  if val < 0 || store::nd_kind(val) != store::K_CALL {
+    expr::refuse_node(s)
+  }
+  let f = store::nd_a_of(val)
+  let blk = store::nd_b_of(s)
+  var last = blk
+  while last >= 0 && store::nd_next(last) >= 0 {
+    last = store::nd_next(last)
+  }
+  if last < 0 || (store::nd_kind(last) != store::K_RETURN && store::nd_kind(last) != store::K_STOP) {
+    expr::refuse_node(s)
+  }
+  if f >= 0 && store::nd_kind(f) == store::K_NAME && store::tok_is(store::nd_tok(f), tables::W_INT) == 1 {
+    let arg = store::nd_b_of(val)
+    if arg < 0 || store::nd_next(arg) >= 0 || types::kind_of(arg) != types::KT {
+      expr::refuse_node(s)
+    }
+    store::o_piece(tables::P_VAR)
+    store::o_tok(store::nd_tok(s))
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_TXINT)
+    expr::emit_expr(arg)
+    store::o_put(41)
+    store::o_nl()
+    store::o_piece(tables::P_IF)
+    store::o_piece(tables::P_TXOK)
+    store::o_piece(tables::P_EQEQ)
+    store::o_put(48)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    emit_body(blk)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    types::lv_add(store::nd_tok(s), types::KS)
+    types::lv_set_money(0)
+    return 0
+  }
+  let mf = store::nd_a_of(f)
+  if f >= 0 && store::nd_kind(f) == store::K_DOT && mf >= 0 && store::nd_kind(mf) == store::K_NAME && store::tok_is(store::nd_tok(mf), tables::W_IO) == 1 && store::tok_is(store::nd_tok(f), tables::W_READ_LINE) == 1 && store::nd_b_of(val) < 0 {
+    store::o_piece(tables::P_VAR)
+    store::o_tok(store::nd_tok(s))
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_TXRLINE)
+    store::o_num(store::nd_line(s))
+    store::o_put(41)
+    store::o_nl()
+    store::o_piece(tables::P_IF)
+    store::o_tok(store::nd_tok(s))
+    store::o_piece(tables::P_LT)
+    store::o_put(48)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    emit_body(blk)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    types::lv_add(store::nd_tok(s), types::KT)
+    return 0
+  }
+  expr::refuse_node(s)
+  return 0
+}
+
 # set place = value, for a scalar place (a local, or a field of a record)
 fn emit_set(s: i64) -> i64 {
   let place = store::nd_a_of(s)
+  expr::text_refuse(store::nd_b_of(s))
   if types::kind_of(place) != types::KS || expr::fits_money(expr::is_money(place), store::nd_b_of(s)) == 0 {
     expr::refuse_node(s)
   }
@@ -225,6 +334,23 @@ fn emit_return(s: i64) -> i64 {
   let kd = types::kind_of(v)
   if kd == types::KU || expr::fits_money(types::ret_money(), v) == 0 {
     expr::refuse_node(s)
+  }
+  var vt = 0
+  if kd == types::KT {
+    vt = 1
+  }
+  var rt_t = 0
+  if types::ret_kind_now() == types::KT {
+    rt_t = 1
+  }
+  if vt != rt_t || kd == types::KTL {
+    expr::refuse_node(s)
+  }
+  if kd == types::KT {
+    store::o_piece(tables::P_RET)
+    expr::emit_expr(v)
+    store::o_nl()
+    return 0
   }
   values::hoist(v)
   if types::is_struct(kd) == 0 && kd != types::KS {
@@ -552,10 +678,14 @@ fn emit_function(it: i64) -> i64 {
   var rt = types::KS
   if !isact {
     rt = types::tkind(store::nd_b_of(it))
-    if rt == types::KU {
+    if rt == types::KU || rt == types::KTL {
       expr::refuse_node(it)
     }
   }
+  if isact && types::tkind(actions::rtype_of(it)) == types::KT {
+    expr::refuse_node(it)
+  }
+  types::set_ret_kind(rt)
   types::lv_reset()
   # money is an i64 of cents: a function may return it, an action's result is refused (see README)
   types::set_ret_money(types::tn_money(actions::rtype_of(it)))
@@ -641,7 +771,7 @@ fn emit_function(it: i64) -> i64 {
       last = store::nd_next(last)
     }
     if last < 0 || store::nd_kind(last) != store::K_RETURN {
-      if rt != types::KS {
+      if rt != types::KS && rt != types::KT {
         expr::refuse_node(it)
       }
       store::o_piece(tables::P_RET)
@@ -764,7 +894,8 @@ fn emit_try_at(s: i64, first: i64) -> i64 {
   var a = store::nd_b_of(call)
   while a >= 0 {
     values::hoist(a)
-    if types::kind_of(a) != types::KS && expr::marked(a) == 0 {
+    let ak = types::kind_of(a)
+    if ak != types::KS && ak != types::KT && expr::marked(a) == 0 {
       values::bind_temp(a)
     }
     a = store::nd_next(a)
@@ -995,6 +1126,9 @@ fn emit_let_try(l: i64) -> i64 {
     expr::refuse_node(l)
   }
   let rk = actions::ret_kind(d)
+  if rk == types::KT || rk == types::KTL {
+    expr::refuse_node(l)
+  }
   var lastn = l
   var e = store::nd_next(l)
   while e >= 0 && store::nd_kind(e) == store::K_ELSE {
@@ -1110,6 +1244,7 @@ fn emit_run(head: i64) -> i64 {
     } else if k == store::K_MAIN {
       types::lv_reset()
       types::set_ret_money(0)
+      types::set_ret_kind(types::KS)
       ca_set(0, 0)
       store::o_piece(tables::P_MAIN)
       store::o_nl()
@@ -1123,5 +1258,6 @@ fn emit_run(head: i64) -> i64 {
     }
     it = store::nd_next(it)
   }
+  text::emit_data()
   return 0
 }

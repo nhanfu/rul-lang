@@ -9,6 +9,10 @@ const KS = 0 - 2
 const KU = 0 - 1
 # a local of type money: an i64 of cents, read as KS by kind_of (see lv_set_money)
 const KM = 0 - 3
+# a text value: a handle into the text pool of the program (see tools/prelude.txt), and a list of
+# text values (strings.split): a handle into the pool's list table
+const KT = 0 - 4
+const KTL = 0 - 5
 # a list without max reserves this many items
 const LIST_DEFAULT = 1024
 
@@ -272,6 +276,9 @@ fn tkind(tn: i64) -> i64 {
     if store::tok_is(t, tables::W_INT) == 1 || store::tok_is(t, tables::W_BOOL) == 1 || store::tok_is(t, tables::W_MONEY) == 1 {
       return KS
     }
+    if store::tok_is(t, tables::W_TEXT) == 1 {
+      return KT
+    }
     let r = rec_index(t)
     if r >= 0 {
       return rg[r & 255]
@@ -329,6 +336,15 @@ fn kind_of(n: i64) -> i64 {
   }
   if k == store::K_CALL {
     let f = store::nd_a_of(n)
+    if f >= 0 && store::nd_kind(f) == store::K_DOT {
+      return lib_kind(f)
+    }
+    if f >= 0 && store::nd_kind(f) == store::K_NAME && store::tok_is(store::nd_tok(f), tables::W_COUNT) == 1 {
+      let a = store::nd_b_of(n)
+      if a >= 0 && store::nd_next(a) < 0 && kind_of(a) == KTL {
+        return KS
+      }
+    }
     if f >= 0 && store::nd_kind(f) == store::K_NAME {
       let r = rec_index(store::nd_tok(f))
       if r >= 0 {
@@ -350,13 +366,46 @@ fn kind_of(n: i64) -> i64 {
     return KU
   }
   if k == store::K_NEWLIST {
+    # a list of text is not written (its items would be handles): refused, see README
+    if tkind(list_elem(store::nd_a_of(n))) == KT {
+      return KU
+    }
     return store::nd_a_of(n)
   }
-  if k == store::K_NUM || k == store::K_TEXT || k == store::K_BIN || k == store::K_NOT || k == store::K_SUM {
+  if k == store::K_TEXT {
+    return KT
+  }
+  if k == store::K_NUM || k == store::K_BIN || k == store::K_NOT || k == store::K_SUM {
     return KS
   }
   if k == store::K_OLD {
     return kind_of(store::nd_a_of(n))
+  }
+  return KU
+}
+
+# the kind of a call of a module function: strings.length, strings.split, strings.join, io.read_all.
+# io.read_line and int are optional: they are written only as the value of a let with else (emit)
+fn lib_kind(f: i64) -> i64 {
+  let obj = store::nd_a_of(f)
+  if obj < 0 || store::nd_kind(obj) != store::K_NAME {
+    return KU
+  }
+  let m = store::nd_tok(f)
+  if store::tok_is(store::nd_tok(obj), tables::W_STRINGS) == 1 {
+    if store::tok_is(m, tables::W_LENGTH) == 1 {
+      return KS
+    }
+    if store::tok_is(m, tables::W_SPLIT) == 1 {
+      return KTL
+    }
+    if store::tok_is(m, tables::W_JOIN) == 1 {
+      return KT
+    }
+    return KU
+  }
+  if store::tok_is(store::nd_tok(obj), tables::W_IO) == 1 && store::tok_is(m, tables::W_READ_ALL) == 1 {
+    return KT
   }
   return KU
 }
@@ -518,6 +567,16 @@ fn name_field_money(root: i64, t: i64) -> i64 {
 fn set_ret_money(flag: i64) -> i64 {
   tc[10] = flag
   return flag
+}
+
+# the kind of the result of the function being written (KS for an action, main, int or bool)
+fn set_ret_kind(k: i64) -> i64 {
+  tc[11] = k
+  return k
+}
+
+fn ret_kind_now() -> i64 {
+  return tc[11]
 }
 
 fn ret_money() -> i64 {

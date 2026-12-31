@@ -6,6 +6,7 @@ use sp.tables
 use sp.read
 use sp.check
 use sp.types
+use sp.text
 
 arena hm: i64 len 65536
 # S_INVROOT (store) is 1 + the token of the record variable an invariant is written on (0 when no
@@ -195,6 +196,11 @@ fn check_args(params: i64, args: i64, call: i64) -> i64 {
     if fits_money(types::tn_money(store::nd_a_of(p)), a) == 0 {
       refuse_node(call)
     }
+    let pk = types::tkind(store::nd_a_of(p))
+    let ak = types::kind_of(a)
+    if (pk == types::KT || ak == types::KT || ak == types::KTL || pk == types::KTL) && pk != ak {
+      refuse_node(call)
+    }
     p = store::nd_next(p)
     a = store::nd_next(a)
   }
@@ -248,7 +254,10 @@ fn emit_expr(n: i64) -> i64 {
     emit_name(n)
   } else if k == store::K_BIN {
     emit_bin(n)
+  } else if k == store::K_TEXT {
+    emit_lit(n)
   } else if k == store::K_NOT {
+    text_refuse(store::nd_a_of(n))
     if is_money(store::nd_a_of(n)) == 1 {
       refuse_node(n)
     }
@@ -303,6 +312,8 @@ fn emit_name(n: i64) -> i64 {
 fn emit_bin(n: i64) -> i64 {
   let op = store::nd_tok(n)
   let id = store::tk_id_of(op)
+  text_refuse(store::nd_a_of(n))
+  text_refuse(store::nd_b_of(n))
   if id == tables::T_AMP || id == tables::W_IN {
     refuse_node(n)
   }
@@ -379,6 +390,7 @@ fn emit_field_of(obj: i64, ft: i64) -> i64 {
 # a condition (while, if, where): a bare true or false is written as a Rux bool, since a bool value
 # is an i64 in Rux and a condition must be a bool
 fn emit_cond(n: i64) -> i64 {
+  text_refuse(n)
   if n >= 0 && store::nd_kind(n) == store::K_NAME && marked(n) == 0 {
     let t = store::nd_tok(n)
     if store::tok_is(t, tables::W_TRUE) == 1 || store::tok_is(t, tables::W_FALSE) == 1 {
@@ -398,11 +410,121 @@ fn emit_cond(n: i64) -> i64 {
   return 0
 }
 
+# a text value (a handle) is not a number or a bool: an operator or a condition refuses it
+fn text_refuse(n: i64) -> i64 {
+  if n >= 0 {
+    let k = types::kind_of(n)
+    if k == types::KT || k == types::KTL {
+      refuse_node(n)
+    }
+  }
+  return 0
+}
+
+# a text literal as a value: tx_lit(line, off, n), its bytes at off in the data block
+fn emit_lit(n: i64) -> i64 {
+  let off = text::lit_count()
+  if text::lit_add(store::nd_tok(n)) == 0 {
+    refuse_node(n)
+  }
+  store::o_piece(tables::P_TXLIT)
+  store::o_num(store::nd_line(n))
+  store::o_piece(tables::P_COMMA)
+  store::o_num(off)
+  store::o_piece(tables::P_COMMA)
+  store::o_num(text::lit_count() - off)
+  store::o_put(41)
+  return 0
+}
+
+# strings.length, strings.split, strings.join and io.read_all: a call of a module function
+fn emit_lib(n: i64, f: i64) -> i64 {
+  let obj = store::nd_a_of(f)
+  if obj < 0 || store::nd_kind(obj) != store::K_NAME {
+    refuse_node(n)
+  }
+  let m = store::nd_tok(f)
+  let a1 = store::nd_b_of(n)
+  let a2 = if_next(a1)
+  let a3 = if_next(a2)
+  if store::tok_is(store::nd_tok(obj), tables::W_STRINGS) == 1 && store::tok_is(m, tables::W_LENGTH) == 1 {
+    if a1 < 0 || a2 >= 0 || types::kind_of(a1) != types::KT {
+      refuse_node(n)
+    }
+    store::o_piece(tables::P_TXLEN)
+    emit_expr(a1)
+    store::o_put(41)
+    return 0
+  }
+  if store::tok_is(store::nd_tok(obj), tables::W_STRINGS) == 1 && store::tok_is(m, tables::W_SPLIT) == 1 {
+    if a2 < 0 || a3 >= 0 || types::kind_of(a1) != types::KT || types::kind_of(a2) != types::KT {
+      refuse_node(n)
+    }
+    store::o_piece(tables::P_TXSPLIT)
+    store::o_num(store::nd_line(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(a1)
+    store::o_piece(tables::P_COMMA)
+    emit_expr(a2)
+    store::o_put(41)
+    return 0
+  }
+  if store::tok_is(store::nd_tok(obj), tables::W_STRINGS) == 1 && store::tok_is(m, tables::W_JOIN) == 1 {
+    if a2 < 0 || a3 >= 0 || types::kind_of(a1) != types::KTL || types::kind_of(a2) != types::KT {
+      refuse_node(n)
+    }
+    store::o_piece(tables::P_TXJOIN)
+    store::o_num(store::nd_line(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(a1)
+    store::o_piece(tables::P_COMMA)
+    emit_expr(a2)
+    store::o_put(41)
+    return 0
+  }
+  if store::tok_is(store::nd_tok(obj), tables::W_IO) == 1 && store::tok_is(m, tables::W_READ_ALL) == 1 {
+    if a1 >= 0 {
+      refuse_node(n)
+    }
+    store::o_piece(tables::P_TXREAD)
+    store::o_num(store::nd_line(n))
+    store::o_put(41)
+    return 0
+  }
+  # io.read_line and int are optional: only the value of a let with else (emit_let_opt)
+  refuse_node(n)
+  return 0
+}
+
+fn if_next(a: i64) -> i64 {
+  if a < 0 {
+    return -1
+  }
+  return store::nd_next(a)
+}
+
 # a call of a function; its record and list arguments must be temporaries (see values)
 fn emit_call(n: i64) -> i64 {
   let f = store::nd_a_of(n)
+  if f >= 0 && store::nd_kind(f) == store::K_DOT {
+    emit_lib(n, f)
+    return 0
+  }
   if f < 0 || store::nd_kind(f) != store::K_NAME {
     refuse_node(n)
+  }
+  if store::tok_is(store::nd_tok(f), tables::W_INT) == 1 {
+    refuse_node(n)
+  }
+  if store::tok_is(store::nd_tok(f), tables::W_COUNT) == 1 && inv_active() == 0 {
+    let a = store::nd_b_of(n)
+    if a < 0 || store::nd_next(a) >= 0 || types::kind_of(a) != types::KTL {
+      refuse_node(n)
+    }
+    store::o_piece(tables::P_TXLCNT)
+    emit_expr(a)
+    store::o_put(41)
+    return 0
   }
   if inv_active() == 1 && store::tok_is(store::nd_tok(f), tables::W_COUNT) == 1 {
     # count(list field) of an invariant: the count of the list, read from the record variable

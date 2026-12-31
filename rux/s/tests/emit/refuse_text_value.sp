@@ -1,7 +1,7 @@
-# a text value is not a Rux value (no strings): a let of a text is refused with its line
+# a text value with a { } part is not written (the parts are joined at run time, not yet): the let is refused
 use io
 
 main
     let n = 3
-    let word = "abc"
+    let word = "a{n}"
     io.print("{n} {word}")
