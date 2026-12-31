@@ -10,8 +10,10 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 
 ## Reader rejects what the draft seems to allow
 
-1. **Money literal.** `2.50` is a `money` value (inventory.sp). Status: **fixed (spec, reader); compiler
-   open**: emit refuses a money literal with its line, because money is not emitted yet.
+1. **Money literal.** `2.50` is a `money` value (inventory.sp). Status: **fixed (spec, reader, compiler)**:
+   a literal is its cents, `+`, `-`, the comparisons, printing and the money locals, parameters, fields and
+   function results are emitted (run test `money`). Refused with their line: `*`, `/`, `%`, a plain int next
+   to money (except `0`), a list of money, a money constant, a money action result (rux/s/README.md).
 
 2. **`else if`.** Status: **fixed (spec, reader, names, compiler)**. Emitted as a nested else block, so
    the condition is tested only after the branches before it failed (jobqueue.sp, run test `elseif`).
@@ -21,7 +23,7 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 3. **Action results.** `action sell(...) -> money`, `return` in the action, and `let total = try sell(...)`
    with `else Name` lines below it. Status: **fixed (spec, reader, names, compiler for int and record
    results)**: `return` and `let = try` are emitted (run test `return_try`). A money or list result is still
-   refused with its line, so inventory.sp is not emitted yet.
+   refused with its line, so inventory.sp is not emitted yet (its `-> money` results and `*`).
 
 4. **Typed empty collection.** `let t = list of Task`. Status: **fixed (spec, reader, names, compiler)**.
 

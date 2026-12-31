@@ -53,13 +53,16 @@ as `line N: note: list reserves 1024 items`.
 - `tests/run/`: programs that emit, build with the proof on and run; `.expect` is the output and
   `rc=`. `records.sp`, `lists.sp`, `lists_full.sp`, `recordlists.sp`, `recordlists_full.sp`,
   `steps.sp`, `variants.sp`, `actions.sp`, `tune.sp`, `mixed.sp`, `elseif.sp`, `return_try.sp`,
-  `ensure_old.sp` (an `ensure ... else Name` that rejects after a write, and `old x`),
+  `ensure_old.sp` (an `ensure ... else Name` that rejects after a write, and `old x`), `money.sp` (money
+  literals, `+`, `-`, the comparisons, printing, functions, a record and an invariant with money),
+  `money_invariant_fail.sp` (a money value under its invariant: stop, exit 63),
   `raises.sp` (functions that raise: `require ... else Name`, a `try` of them in functions and main).
   `add_full_try.sp` (add at a max in an action: Full to the caller's `try`), `add_full_unhandled.sp`
   (the same with no `else`: the unhandled error in main). `invariant.sp` (invariants that hold: a
   construction with `count(items)`, an action that breaks lo <= hi between two writes and ends with it
   true), `invariant_let_fail.sp` (a construction that breaks it: stop with its line, exit 63),
   `invariant_write_fail.sp` (an action's write that breaks it, found by the caller's `try`: exit 63).
+- `tests/emit/refuse_money_*.sp`: money refusals with their line (`mul`, `int`, `list`, `const`, `arg`, `set`).
 - `check.sh`: builds and runs everything above.
 
 ## What the emitted Rux looks like
@@ -99,6 +102,10 @@ as `line N: note: list reserves 1024 items`.
   `let x = try a(...)` is the try, then `var x = rr<s>.ret` for an int, or a field-by-field copy
   `let x = T { f: rr<s>.ret.f, ... }` for a record. Its `else` blocks are the lines after it (as for a
   try statement), and each must end with `return` or `stop`, or the emitter refuses it with the line.
+- Money is an i64 of cents: `2.50` is `250`, and a money value is written, passed and stored as an int.
+  The emitter knows which values are money (`expr::is_money`: a literal, a local, parameter, field or
+  function result of type `money`, and a `+` or `-` of money), so `io.print` writes `pr_money`, which
+  prints `-2.45` and `0.07` (the prelude has it). A money local has the kind KM in `types`, read as an int.
 - A condition that is a bare `true` or `false` is written `(1 == 1)` / `(0 == 1)`, since a Rux
   condition must be a bool. A function with a result that ends with a branch gets an unreached
   `return 0` (an int or bool; a record result is refused).
@@ -189,15 +196,33 @@ Each of these is refused with its line; nothing is written for the program then.
 - An action cannot change a record with a list field (its write-back is refused, as for any changed list),
   so an invariant on such a record is checked at its `let` only (`tests/run/invariant.sp`, `Bag`).
 
+## Money
+
+- Written: a literal with two places, `+`, `-`, `==`, `!=`, `<`, `<=`, `>`, `>=` between money values,
+  money locals, parameters, record fields and function results, `set`, `increase` and `decrease` of a
+  money place, printing with `{expr}`, and an invariant on a money field.
+- A plain integer next to money is refused with its line, except the literal `0` (zero is zero money).
+  `price + 5` would be read as five cents, and the spec gives no unit for a bare int in money. Write
+  `0.05` for five cents. The same goes for an int argument, `set`, `increase` and `return` of the other kind.
+- `*`, `/`, `%` and `not` of money are refused with their line. A product of two amounts has no unit.
+  `money * int` is exact in cents and is not written yet (a scope cut, not a Rux limit). `money / x` needs
+  a rounding rule that the spec does not give.
+- A list of money is refused with the line of its declaration: a list is an array of ints, and the sum,
+  `add` and `for each` of it would need the money kind. `add` or `remove` of a money value is refused.
+- A variant payload of money is refused at the variant (a case name read as an int would print as one).
+- A money constant (`const FEE = 2.50`) is refused with its line: the constant is not written as money yet.
+- An action with a money result (`-> money`) is refused with its line (`tests/emit/refuse_return_money.sp`).
+  Its result is the field `ret` of `Out_name`, and that is not written yet. A function may return money.
+
 ## Not yet
 
 A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
 or list, `check` and `max` on fields and types, `remove` of a record, `map`, `let ...
-else`, `for each ... in parallel`, `text`, `money` and `float`, `ai` forms, `endpoint`,
-`limits`, and `rewrite`/`role`/`allow`. The reader reads these forms and the emitter refuses them with
+else`, `for each ... in parallel`, `text` and `float`, `ai` forms, `endpoint`,
+`limits`, and `rewrite`/`role`/`allow`. Money is written as above (`text` and `float` are not). The reader reads these forms and the emitter refuses them with
 their line: `extern` (any), `ensure` without `else` or in a
-nested block or a function (see above), `old` outside an `ensure` or of a record, a money literal
-and a money result, a list or variant result of an action, and a text with `{ }` parts. The names pass does not check
+nested block or a function (see above), `old` outside an `ensure` or of a record, a money constant,
+a money result of an action, a list or variant result of an action, and a text with `{ }` parts. The names pass does not check
 the `{ }` parts of a text, or the `else` names of a try. A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
 are refused. The name checks are flow-insensitive (locals are
 collected per body, so a `reject` after a `try` that may write is refused) and skip unknown names

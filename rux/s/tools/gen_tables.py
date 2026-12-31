@@ -42,7 +42,7 @@ PIECES = [
  ("CONST", "const "), ("EQ", " = "), ("VAR", "var "), ("RET", "return "), ("IF", "if "),
  ("OPEN", " {"), ("WHILE", "while "), ("COMMA", ", "), ("MAIN", "entry fn main() -> i64 {"),
  ("EXIT", "  sys_exit(0)"), ("PCT", "rem_s("), ("SLASH", "div_s("), ("PQ", "pq"), ("INDENT", "  "),
- ("VARPQ", "var pq"), ("ZERO", " = 0"), ("NUMF", " = pr_num("), ("CLOSE", ")"), ("BYTE", " = pr_byte("),
+ ("VARPQ", "var pq"), ("ZERO", " = 0"), ("NUMF", " = pr_num("), ("MONEYF", " = pr_money("), ("CLOSE", ")"), ("BYTE", " = pr_byte("),
  ("NEWBYTE", ", 10)"), ("FLUSH", "  pr_flush("), ("OPENP", "("), ("NL", "~"),
  ("PRELUDE", open(os.path.join(os.path.dirname(__file__), "prelude.txt")).read()),
  ("STRUCT", "struct "), ("OPENS", " { "), ("CLOSES", " }"), ("COLONSP", ": "), ("TYI64", "i64"),

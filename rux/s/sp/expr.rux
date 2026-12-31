@@ -65,7 +65,7 @@ fn refuse_line(line: i64) -> i64 {
   return 0
 }
 
-# a money literal (2.50) has a point; the emitter does not write money yet
+# a money literal (2.50) has a point: its value is its cents (250), see is_money
 fn has_point(t: i64) -> i64 {
   var p = store::tk_start(t)
   while p < store::tk_end(t) {
@@ -73,6 +73,130 @@ fn has_point(t: i64) -> i64 {
       return 1
     }
     p += 1
+  }
+  return 0
+}
+
+# money: a literal 2.50 is 250 cents (the reader allows exactly two places after the point)
+fn money_cents(t: i64) -> i64 {
+  var p = store::tk_start(t)
+  let e = store::tk_end(t)
+  var v = 0
+  while p < e && store::src_at(p) != 46 {
+    v = v * 10 + store::src_at(p) - 48
+    p += 1
+  }
+  p += 1
+  var f = 0
+  while p < e {
+    f = f * 10 + store::src_at(p) - 48
+    p += 1
+  }
+  return v * 100 + f
+}
+
+# 1 when the expression n is of type money (a value in cents): a money literal, a local, parameter or
+# field of type money, a call of a function with a money result, and a + or - of money
+fn is_money(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_NUM {
+    return has_point(store::nd_tok(n))
+  }
+  if k == store::K_NAME {
+    let t = store::nd_tok(n)
+    if types::lv_find(t) >= 0 {
+      return types::lv_money(t)
+    }
+    if inv_active() == 1 {
+      return types::name_field_money(inv_root(), t)
+    }
+    return 0
+  }
+  if k == store::K_DOT {
+    let obj = types::kind_of(store::nd_a_of(n))
+    if obj >= 0 && store::nd_kind(obj) == store::K_RECORD {
+      return types::field_money(obj, store::nd_tok(n))
+    }
+    return 0
+  }
+  if k == store::K_CALL {
+    let f = store::nd_a_of(n)
+    if f >= 0 && store::nd_kind(f) == store::K_NAME {
+      let d = types::fn_index(store::nd_tok(f))
+      if d >= 0 {
+        return types::tn_money(store::nd_b_of(d))
+      }
+    }
+    return 0
+  }
+  if k == store::K_BIN {
+    let id = store::tk_id_of(store::nd_tok(n))
+    if id == tables::T_PLUS || id == tables::T_MINUS {
+      if is_money(store::nd_a_of(n)) == 1 || is_money(store::nd_b_of(n)) == 1 {
+        return 1
+      }
+    }
+    return 0
+  }
+  if k == store::K_OLD {
+    return is_money(store::nd_a_of(n))
+  }
+  return 0
+}
+
+# the literal 0 (a plain zero is zero money too, so it may be compared with or added to money)
+fn lit_zero(n: i64) -> i64 {
+  if n < 0 || store::nd_kind(n) != store::K_NUM {
+    return 0
+  }
+  let t = store::nd_tok(n)
+  if store::tk_end(t) - store::tk_start(t) == 1 && store::src_at(store::tk_start(t)) == 48 {
+    return 1
+  }
+  return 0
+}
+
+# a value n may be written into a place (or a parameter, or a result) of money flag tm: the same
+# type, or the literal 0. A plain int in money (or money in an int) is refused: it would be read as cents
+fn fits_money(tm: i64, n: i64) -> i64 {
+  if is_money(n) == tm || lit_zero(n) == 1 {
+    return 1
+  }
+  return 0
+}
+
+# the operands of a binary operator: money has + - and the comparisons only; both sides money, or one
+# is the literal 0
+fn money_bin_refused(n: i64) -> i64 {
+  let a = store::nd_a_of(n)
+  let b = store::nd_b_of(n)
+  if is_money(a) == 0 && is_money(b) == 0 {
+    return 0
+  }
+  let id = store::tk_id_of(store::nd_tok(n))
+  if id != tables::T_PLUS && id != tables::T_MINUS && id != tables::T_EQ && id != tables::T_NE && id != tables::T_LT && id != tables::T_LE && id != tables::T_GT && id != tables::T_GE {
+    return 1
+  }
+  if is_money(a) == is_money(b) || lit_zero(a) == 1 || lit_zero(b) == 1 {
+    return 0
+  }
+  return 1
+}
+
+# the arguments of a call (or the fields of a constructor, or the payload of a variant) against the
+# parameters of its declaration: a money argument for an int parameter, or the reverse, is refused
+fn check_args(params: i64, args: i64, call: i64) -> i64 {
+  var p = params
+  var a = args
+  while p >= 0 && a >= 0 {
+    if fits_money(types::tn_money(store::nd_a_of(p)), a) == 0 {
+      refuse_node(call)
+    }
+    p = store::nd_next(p)
+    a = store::nd_next(a)
   }
   return 0
 }
@@ -116,14 +240,18 @@ fn emit_expr(n: i64) -> i64 {
   let k = store::nd_kind(n)
   if k == store::K_NUM {
     if has_point(store::nd_tok(n)) == 1 {
-      refuse_node(n)
+      store::o_num(money_cents(store::nd_tok(n)))
+    } else {
+      store::o_numtok(store::nd_tok(n))
     }
-    store::o_numtok(store::nd_tok(n))
   } else if k == store::K_NAME {
     emit_name(n)
   } else if k == store::K_BIN {
     emit_bin(n)
   } else if k == store::K_NOT {
+    if is_money(store::nd_a_of(n)) == 1 {
+      refuse_node(n)
+    }
     store::o_put(33)
     store::o_put(40)
     emit_expr(store::nd_a_of(n))
@@ -176,6 +304,9 @@ fn emit_bin(n: i64) -> i64 {
   let op = store::nd_tok(n)
   let id = store::tk_id_of(op)
   if id == tables::T_AMP || id == tables::W_IN {
+    refuse_node(n)
+  }
+  if money_bin_refused(n) == 1 {
     refuse_node(n)
   }
   if id == tables::T_PCT || id == tables::T_SLASH {
@@ -285,6 +416,10 @@ fn emit_call(n: i64) -> i64 {
   }
   if types::rec_index(store::nd_tok(f)) >= 0 || types::ctor_index(store::nd_tok(f)) >= 0 || types::action_index(store::nd_tok(f)) >= 0 || types::raising_index(store::nd_tok(f)) >= 0 {
     refuse_node(n)
+  }
+  let fd = types::fn_index(store::nd_tok(f))
+  if fd >= 0 {
+    check_args(store::nd_a_of(fd), store::nd_b_of(n), n)
   }
   store::o_tok(store::nd_tok(f))
   store::o_put(40)

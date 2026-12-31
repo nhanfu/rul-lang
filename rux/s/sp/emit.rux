@@ -56,7 +56,11 @@ fn emit_print(call: i64, arg: i64) -> i64 {
       values::hoist(n)
       store::o_piece(tables::P_INDENT)
       pq_at(q)
-      store::o_piece(tables::P_NUMF)
+      if expr::is_money(n) == 1 {
+        store::o_piece(tables::P_MONEYF)
+      } else {
+        store::o_piece(tables::P_NUMF)
+      }
       pq_at(q)
       store::o_piece(tables::P_COMMA)
       expr::emit_expr(n)
@@ -132,12 +136,14 @@ fn emit_let(s: i64) -> i64 {
   }
   values::hoist(val)
   if kd == types::KS {
+    let money = expr::is_money(val)
     store::o_piece(tables::P_VAR)
     store::o_tok(store::nd_tok(s))
     store::o_piece(tables::P_EQ)
     expr::emit_expr(val)
     store::o_nl()
     types::lv_add(store::nd_tok(s), types::KS)
+    types::lv_set_money(money)
   } else if types::is_struct(kd) == 1 {
     store::o_piece(tables::P_LET)
     store::o_tok(store::nd_tok(s))
@@ -158,7 +164,7 @@ fn emit_let(s: i64) -> i64 {
 # set place = value, for a scalar place (a local, or a field of a record)
 fn emit_set(s: i64) -> i64 {
   let place = store::nd_a_of(s)
-  if types::kind_of(place) != types::KS {
+  if types::kind_of(place) != types::KS || expr::fits_money(expr::is_money(place), store::nd_b_of(s)) == 0 {
     expr::refuse_node(s)
   }
   values::hoist(store::nd_b_of(s))
@@ -172,7 +178,7 @@ fn emit_set(s: i64) -> i64 {
 fn emit_return(s: i64) -> i64 {
   let v = store::nd_a_of(s)
   let kd = types::kind_of(v)
-  if kd == types::KU {
+  if kd == types::KU || expr::fits_money(types::ret_money(), v) == 0 {
     expr::refuse_node(s)
   }
   values::hoist(v)
@@ -280,7 +286,7 @@ fn emit_add(s: i64) -> i64 {
   }
   let et = types::tkind(types::list_elem(kd))
   let rec = et >= 0 && store::nd_kind(et) == store::K_RECORD
-  if types::kind_of(x) != et || (et != types::KS && !rec) {
+  if types::kind_of(x) != et || (et != types::KS && !rec) || expr::is_money(x) == 1 {
     expr::refuse_node(s)
   }
   values::hoist(x)
@@ -506,6 +512,11 @@ fn emit_function(it: i64) -> i64 {
     }
   }
   types::lv_reset()
+  # money is an i64 of cents: a function may return it, an action's result is refused (see README)
+  types::set_ret_money(types::tn_money(actions::rtype_of(it)))
+  if isact && types::tn_money(actions::rtype_of(it)) == 1 {
+    expr::refuse_node(it)
+  }
   if isact {
     actions::write_out_struct(it)
   }
@@ -527,6 +538,7 @@ fn emit_function(it: i64) -> i64 {
     store::o_piece(tables::P_COLONSP)
     structs::write_type(pt)
     types::lv_add(store::nd_tok(p), pt)
+    types::lv_set_money(types::tn_money(store::nd_a_of(p)))
     first = 0
     count += 1
     p = store::nd_next(p)
@@ -699,6 +711,7 @@ fn emit_try_at(s: i64, first: i64) -> i64 {
   if nargs != npar {
     store::err_tok(line, tables::M_ARITY, store::nd_tok(f))
   }
+  expr::check_args(store::nd_a_of(d), store::nd_b_of(call), s)
   let nc = actions::changed_list(d)
   if nc > 0 && actions::ctx_get(1) == 1 {
     expr::refuse_node(s)
@@ -993,10 +1006,40 @@ fn refuse_item(it: i64) -> i64 {
   return 0
 }
 
+# money is refused where Rux has no money form: a list of money (the list is an array of ints) and a
+# variant payload of money (its case names are read as ints). A money constant is refused with its line
+fn money_scan() -> i64 {
+  let n = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < n {
+    if store::nd_kind(i) == store::K_TLIST && types::tn_money(types::list_elem(i)) == 1 {
+      expr::refuse_node(i)
+    }
+    i += 1
+  }
+  var v = 0
+  while v < types::nvar() {
+    var c = store::nd_a_of(types::var_at(v))
+    while c >= 0 {
+      var p = store::nd_a_of(c)
+      while p >= 0 {
+        if types::tn_money(store::nd_a_of(p)) == 1 {
+          expr::refuse_node(c)
+        }
+        p = store::nd_next(p)
+      }
+      c = store::nd_next(c)
+    }
+    v += 1
+  }
+  return 0
+}
+
 fn emit_run(head: i64) -> i64 {
   types::register(head)
   check_items(head)
   actions::scan_errors(head)
+  money_scan()
   ca_set(0, 0)
   store::o_piece(tables::P_PRELUDE)
   store::o_nl()
@@ -1009,6 +1052,9 @@ fn emit_run(head: i64) -> i64 {
     } else if k == store::K_RECORD || k == store::K_VARIANTS {
       store::o_nl()
     } else if k == store::K_CONSTD {
+      if expr::is_money(store::nd_a_of(it)) == 1 {
+        expr::refuse_node(it)
+      }
       store::o_piece(tables::P_CONST)
       store::o_tok(store::nd_tok(it))
       store::o_piece(tables::P_EQ)
@@ -1018,6 +1064,7 @@ fn emit_run(head: i64) -> i64 {
       emit_function(it)
     } else if k == store::K_MAIN {
       types::lv_reset()
+      types::set_ret_money(0)
       ca_set(0, 0)
       store::o_piece(tables::P_MAIN)
       store::o_nl()

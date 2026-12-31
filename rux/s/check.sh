@@ -14,6 +14,9 @@
 #                       that changes a list; refuse_invariant_*.sp: an invariant that calls a function,
 #                       a record with one in a list or as a field, a constructor that is not a let)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
+#                       (money.sp: money literals as cents, + - and comparisons, printing, a function, a
+#                       record and an invariant; money_invariant_fail.sp: a money value under its invariant
+#                       stops with its line, exit 63; the money refusals are tests/emit/refuse_money_*.sp)
 #                       (return_try.sp: return in an action with -> type, and let x = try with else
 #                       blocks: an int and a record result, a zero value on reject, a return in an else;
 #                       ensure_old.sp: ensure ... else Name tested before the writes are kept, and old x;
