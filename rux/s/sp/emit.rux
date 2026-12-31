@@ -23,64 +23,22 @@ arena lp: i64 len 32
 # the field path of a record copy from a try result (write_rr_copy)
 arena rpath: i64 len 16
 
-# "{expr}" pieces of a text: the names inside are read as expressions
+# io.print(text): one print buffer pq<q>, the pieces of the text, the newline, and the flush. The
+# pieces are the text's bytes, with the escapes \" \\ \{ and a bare } as itself; a { } part is an
+# expression (its value written with the number or money form), or a text literal written in place.
 fn emit_print(call: i64, arg: i64) -> i64 {
   if store::nd_kind(arg) != store::K_TEXT {
     expr::refuse_node(call)
+    return 0
   }
   let q = cs[0] + 1
   cs[0] = q
-  let t = store::nd_tok(arg)
-  let e = store::tk_end(t) - 1
-  var i = store::tk_start(t) + 1
   store::o_piece(tables::P_INDENT)
   store::o_piece(tables::P_VARPQ)
   store::o_num(q)
   store::o_piece(tables::P_ZERO)
   store::o_nl()
-  while i < e {
-    let c = store::src_at(i)
-    if c == 123 {
-      var k = i + 1
-      while k < e && store::src_at(k) != 125 {
-        k += 1
-      }
-      if k >= e {
-        expr::refuse_node(call)
-      }
-      let saved = store::sv_get(store::S_LINE)
-      read::lex(i + 1, k)
-      let n = read::expr(0)
-      read::end_line()
-      store::sv_set(store::S_LINE, saved)
-      values::hoist(n)
-      store::o_piece(tables::P_INDENT)
-      pq_at(q)
-      if expr::is_money(n) == 1 {
-        store::o_piece(tables::P_MONEYF)
-      } else {
-        store::o_piece(tables::P_NUMF)
-      }
-      pq_at(q)
-      store::o_piece(tables::P_COMMA)
-      expr::emit_expr(n)
-      store::o_piece(tables::P_CLOSE)
-      store::o_nl()
-      i = k + 1
-    } else if c == 125 || c == 92 {
-      expr::refuse_node(call)
-    } else {
-      store::o_piece(tables::P_INDENT)
-      pq_at(q)
-      store::o_piece(tables::P_BYTE)
-      pq_at(q)
-      store::o_piece(tables::P_COMMA)
-      store::o_num(c)
-      store::o_piece(tables::P_CLOSE)
-      store::o_nl()
-      i += 1
-    }
-  }
+  emit_text(q, call, store::nd_tok(arg))
   store::o_piece(tables::P_INDENT)
   pq_at(q)
   store::o_piece(tables::P_BYTE)
@@ -89,6 +47,93 @@ fn emit_print(call: i64, arg: i64) -> i64 {
   store::o_nl()
   store::o_piece(tables::P_FLUSH)
   pq_at(q)
+  store::o_piece(tables::P_CLOSE)
+  store::o_nl()
+  return 0
+}
+
+# the pieces of the text token t, written into the buffer of print q (see emit_print)
+fn emit_text(q: i64, call: i64, t: i64) -> i64 {
+  let e = store::tk_end(t) - 1
+  var i = store::tk_start(t) + 1
+  while i < e {
+    let c = store::src_at(i)
+    if c == 123 {
+      let j = read::brace_end(i, e)
+      if j < 0 {
+        expr::refuse_node(call)
+        return 0
+      }
+      emit_part(q, call, i + 1, j - 1)
+      i = j
+    } else if c == 92 {
+      if i + 1 >= e || is_escape(store::src_at(i + 1)) == 0 {
+        expr::refuse_node(call)
+        return 0
+      }
+      emit_byte(q, store::src_at(i + 1))
+      i += 2
+    } else {
+      emit_byte(q, c)
+      i += 1
+    }
+  }
+  return 0
+}
+
+# the characters an escape may name in a text: a quote, a backslash and an opening brace
+fn is_escape(c: i64) -> i64 {
+  if c == 34 || c == 92 || c == 123 {
+    return 1
+  }
+  return 0
+}
+
+# one byte of a text (its code c) into the buffer of print q
+fn emit_byte(q: i64, c: i64) -> i64 {
+  store::o_piece(tables::P_INDENT)
+  pq_at(q)
+  store::o_piece(tables::P_BYTE)
+  pq_at(q)
+  store::o_piece(tables::P_COMMA)
+  store::o_num(c)
+  store::o_piece(tables::P_CLOSE)
+  store::o_nl()
+  return 0
+}
+
+# a { } part: the source s..e (the text between the braces) is read as one expression. A text
+# literal is written in place; any other value is written with its number or money form.
+fn emit_part(q: i64, call: i64, s: i64, e: i64) -> i64 {
+  let saved = store::sv_get(store::S_LINE)
+  let saved_cur = store::sv_get(store::S_CUR)
+  let saved_end = store::sv_get(store::S_END)
+  store::sv_set(store::S_LINE, store::nd_line(call))
+  read::lex(s, e)
+  let n = read::expr(0)
+  read::end_line()
+  store::sv_set(store::S_LINE, saved)
+  store::sv_set(store::S_CUR, saved_cur)
+  store::sv_set(store::S_END, saved_end)
+  if n < 0 {
+    expr::refuse_node(call)
+    return 0
+  }
+  if store::nd_kind(n) == store::K_TEXT {
+    emit_text(q, call, store::nd_tok(n))
+    return 0
+  }
+  values::hoist(n)
+  store::o_piece(tables::P_INDENT)
+  pq_at(q)
+  if expr::is_money(n) == 1 {
+    store::o_piece(tables::P_MONEYF)
+  } else {
+    store::o_piece(tables::P_NUMF)
+  }
+  pq_at(q)
+  store::o_piece(tables::P_COMMA)
+  expr::emit_expr(n)
   store::o_piece(tables::P_CLOSE)
   store::o_nl()
   return 0

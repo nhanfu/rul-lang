@@ -26,7 +26,12 @@
 #                       or passed on); add_full_unhandled.sp: the Full with no else in main stops, exit 62;
 #                       invariant.sp: invariants that hold, checked after a let and at an action's
 #                       write-back (a count of a list field too); invariant_let_fail.sp and
-#                       invariant_write_fail.sp: an invariant that fails stops with its line, exit 63)
+#                       invariant_write_fail.sp: an invariant that fails stops with its line, exit 63;
+#                       text.sp: io.print of text literals with the escapes \" \\ \{, a bare }, #, {expr}
+#                       parts (int, money, a call) and a text literal inside { } written in place, and
+#                       an empty text; refuse_text_escape.sp (an escape other than the three),
+#                       refuse_text_value.sp (a text value in a let), refuse_text_strings.sp (a call of
+#                       the strings module in a { } part) are refused with their line)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)

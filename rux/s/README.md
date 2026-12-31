@@ -56,13 +56,15 @@ as `line N: note: list reserves 1024 items`.
   `ensure_old.sp` (an `ensure ... else Name` that rejects after a write, and `old x`), `money.sp` (money
   literals, `+`, `-`, the comparisons, printing, functions, a record and an invariant with money),
   `money_invariant_fail.sp` (a money value under its invariant: stop, exit 63),
-  `raises.sp` (functions that raise: `require ... else Name`, a `try` of them in functions and main).
+  `raises.sp` (functions that raise: `require ... else Name`, a `try` of them in functions and main),
+  `text.sp` (io.print of text: the escapes, `{expr}` parts, a text literal inside `{ }`, an empty text).
   `add_full_try.sp` (add at a max in an action: Full to the caller's `try`), `add_full_unhandled.sp`
   (the same with no `else`: the unhandled error in main). `invariant.sp` (invariants that hold: a
   construction with `count(items)`, an action that breaks lo <= hi between two writes and ends with it
   true), `invariant_let_fail.sp` (a construction that breaks it: stop with its line, exit 63),
   `invariant_write_fail.sp` (an action's write that breaks it, found by the caller's `try`: exit 63).
 - `tests/emit/refuse_money_*.sp`: money refusals with their line (`mul`, `int`, `list`, `const`, `arg`, `set`).
+- `tests/emit/refuse_text_*.sp`: text refusals with their line (`escape`, `value`, `strings`).
 - `check.sh`: builds and runs everything above.
 
 ## What the emitted Rux looks like
@@ -195,6 +197,31 @@ Each of these is refused with its line; nothing is written for the program then.
   temporary would be moved into the call.
 - An action cannot change a record with a list field (its write-back is refused, as for any changed list),
   so an invariant on such a record is checked at its `let` only (`tests/run/invariant.sp`, `Bag`).
+- A text value: a `let`, a parameter, a record field, a result or a `set` of a text. Rux has no strings
+  and no heap, and a Rux array holds scalars only, so there is no value to store the text in. Only a text
+  literal in `io.print` is written, as its bytes (see Text).
+
+## Text
+
+- Written: a text literal in `io.print`. Its bytes are written one by one into the print's buffer, then
+  the newline and the flush. The escapes are `\"`, `\\` and `\{` (the character itself); a `}` with no
+  `{` before it is an ordinary character, and `#` is too. A `{ }` part is read as one expression and written
+  with the number or money form (`pr_num`, `pr_money`), after its temporaries. A text literal inside `{ }`
+  (`"{"x {n}"}"`) is written in place, with its own escapes and parts, so its value is its bytes. An empty
+  text prints the newline only.
+- The names pass reads each `{ }` part as an expression, and skips a `\` escape (so `\{x}` is text, not a
+  name).
+- Refused with the line of the `io.print`, and nothing written: an escape other than `\"`, `\\`, `\{`
+  (`\n` and any other letter are not in the language, and the reader only reads a backslash as escaping the
+  next character), and an `io.print` whose argument is not a text literal.
+- Refused with their line because Rux cannot express them: a text value. A text is not a Rux value (no
+  strings, no heap, and a Rux array holds scalars only), so a `let`, a parameter, a result, a field or a
+  `set` of a text is refused where it stands (`tests/emit/refuse_text_value.sp`). The `strings` module
+  (`length`, `split`, `join`, `char_at`, `slice`) and `int(t)`, `io.read_line`, `io.read_all` would need
+  those values, so a call of them in a `{ }` part is refused (`tests/emit/refuse_text_strings.sp`).
+- Open, not a Rux limit: a `bool` in a `{ }` part prints its number (`1` or `0`), since the emitter
+  keeps no bool kind (`types` has `KS` for an int and a bool alike). A bool would need its own form
+  (`true`/`false`, which the spec does not name yet). No test prints a bool.
 
 ## Money
 
@@ -218,12 +245,13 @@ Each of these is refused with its line; nothing is written for the program then.
 
 A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
 or list, `check` and `max` on fields and types, `remove` of a record, `map`, `let ...
-else`, `for each ... in parallel`, `text` and `float`, `ai` forms, `endpoint`,
-`limits`, and `rewrite`/`role`/`allow`. Money is written as above (`text` and `float` are not). The reader reads these forms and the emitter refuses them with
+else`, `for each ... in parallel`, `float`, `ai` forms, `endpoint`,
+`limits`, and `rewrite`/`role`/`allow`. Money is written as above; text is written only as the literal parts of
+`io.print` (see Text); `float` is not. The reader reads these forms and the emitter refuses them with
 their line: `extern` (any), `ensure` without `else` or in a
 nested block or a function (see above), `old` outside an `ensure` or of a record, a money constant,
-a money result of an action, a list or variant result of an action, and a text with `{ }` parts. The names pass does not check
-the `{ }` parts of a text, or the `else` names of a try. A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
+a money result of an action, a list or variant result of an action, and a text value (see Text). The names pass
+checks the `{ }` parts of a text as expressions, but not the `else` names of a try. A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
 are refused. The name checks are flow-insensitive (locals are
 collected per body, so a `reject` after a `try` that may write is refused) and skip unknown names
 when a `use ... from` line is present.

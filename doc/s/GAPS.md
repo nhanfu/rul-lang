@@ -69,9 +69,9 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
     builtins)**; **compiler open**: `text`, `int`, `io.read_line` and `io.read_all` are not emitted.
 
 12. **String interpolation and escapes.** `{expr}` in a text; `\"`, `\\`, `\{`; a quote inside `{ }` starts
-    a nested text; `#` in a text is not a comment. Status: **fixed (spec, reader)**; **names open**: names
-    inside `{ }` are not checked (both readers check the syntax of each part; tests 39 and 40); **compiler
-    open**: text is not emitted.
+    a nested text; `#` in a text is not a comment. Status: **fixed (spec, reader, names, compiler)** for
+    `io.print` of a text literal (run test `text`, refusals `refuse_text_*`): the escapes, `{ }` parts, a
+    literal inside `{ }`. A text value is refused (rux/s/README.md says why); a `bool` part prints its number (open).
 
 13. **Type name and module share a name.** Decision: the module is `strings`; `text` is only a type.
     Status: **fixed (spec, reader, names, examples)**: todo, library, tokenizer and words use `strings`.
