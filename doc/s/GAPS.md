@@ -44,8 +44,10 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 
 8. **Unhandled errors and `Full`.** Rule: an error with no `else` block passes to the caller; `Full` is the
    error of `add` into a list at its `max`. Status: **fixed (spec)**; **names open**: an `else Name` is not
-   checked against the callee's errors; **compiler open**: `add` at a full list stops with exit 60
-   (`stop_full`), not `Full`, so the emitter and the spec disagree.
+   checked against the callee's errors. Emit: `add` at a full list inside an action returns `Full` to the
+   caller's `try` (`else Full`, or it passes on); in `main` nothing can take it, so it stops with
+   `line N: Full`, exit 60 (`stop_full`). An action that changes a list and adds at a max is refused
+   with its line (rux/s/README.md says why).
 
 9. **`ensure` after writes.** Rule: `ensure expr else Name` is tested on the new values, before they are
    kept; if false the action rejects with Name and writes nothing (all or nothing). An extern's failed

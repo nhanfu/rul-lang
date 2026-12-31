@@ -9,13 +9,16 @@
 #                       without else, nested or of the wrong kind), and gcd.sp built with the proof on
 #                       and run (21); refuse_require_*.sp, refuse_raises_call.sp: require without
 #                       else, require outside a raising function, a call of one in an expression
-#                       (the refusals are their line)
+#                       (the refusals are their line; refuse_add_full_list.sp: add at a max in an action
+#                       that changes a list)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
 #                       (return_try.sp: return in an action with -> type, and let x = try with else
 #                       blocks: an int and a record result, a zero value on reject, a return in an else;
 #                       ensure_old.sp: ensure ... else Name tested before the writes are kept, and old x;
 #                       raises.sp: functions with raises and require ... else Name, a try of them in
-#                       functions and main, the error passed on and the else blocks)
+#                       functions and main, the error passed on and the else blocks;
+#                       add_full_try.sp: add at a max in an action returns Full to the try (else Full,
+#                       or passed on); add_full_unhandled.sp: the Full with no else in main stops, exit 62)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
