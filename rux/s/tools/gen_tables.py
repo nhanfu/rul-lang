@@ -25,7 +25,7 @@ MSGS = [
  "write to ", " which is not in changes", "write in a function", "reject or require after a write",
  "stopped: ", "ok", "ok, ", " top items", "unknown type ", "use of ", " before it is defined",
  "tune must come first in a function or action", "tune takes a text", "no field ",
- "wrong number of fields in ", "note: list reserves ", " items", "list of records is not supported yet",
+ "wrong number of fields in ", "note: list reserves ", " items", "list of records is not supported yet", "note: for each in parallel runs in order",
  "an extern function needs one from line", "from needs c, process or rux", "expected a quoted name",
  "an extern function takes only from, reject, timeout and ensure",
  "not in raises: ", "not an error of the callee: ",
@@ -35,7 +35,7 @@ MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA
  "NAME", "BADLIMIT", "BADENDPOINT", "MORE", "NONE", "SRCBIG", "TOKBIG", "LINEBIG", "NODEBIG",
  "UNSUP", "UNKNOWN_NAME", "WRITE_TO", "NOT_IN_CHANGES", "WRITE_FN", "AFTER_WRITE", "STOPPED",
  "OK", "OK_COMMA", "TOP_ITEMS", "UNKNOWN_TYPE", "USE_OF", "BEFORE_DEF",
- "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC",
+ "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC", "PARA",
  "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY",
  "NOT_RAISED", "NOT_CALLEE", "ERRLIM", "HOLES_MANY"]
 assert len(MSG_NAMES) == len(MSGS)
