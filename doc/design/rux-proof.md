@@ -2842,3 +2842,17 @@ Evidence: `rux/tests/proof/ok_if_mid*.rux` (6, refused before) and `bad_if_mid*.
 `if`s, returns, shadowed names and calls, compared with a simulator over n, m in 0..8 (scripts not in the repository): 0 accepted programs with a
 false invariant in about 70,000, and about 13% more programs accepted than before. `check_proof` 520/0, `check_jumps` 93/0, `rul test rux/tests/rux`
 1297/0, `check_x64`, `check_x64_checked`, `check_modules`, `check_depth`, `check_traps` pass.
+
+## 56. D-P121: a read past the cell table is still the same value as the read before it (2027-01-01)
+
+Found with `bytes::push_fit`: a `requires` on a struct field could not be used in the body of its function when the module was checked on its own, and
+whether it could depended on which functions stood before it. The cause: the generator keeps 64 cell atoms for a whole program (the kernel reads at
+most 64 `cell` lines), and a read past them was a new unknown value each time, so the fact of the `requires` and the `let n = q.len` of the body spoke
+of two different values.
+
+Now a second table (`ob5::rf_atom`, 1024 entries, a ring) names a read past the 64: the same region, version and index give the same atom. No `cell`
+line is printed for it, so no frame rule speaks of it and the kernel is unchanged. A write still makes a new version: `err_requires_field_many_cells.rux`
+(a call, a store, another arena) is refused, `requires_field_many_cells.rux` is accepted.
+
+Still limits of a whole program, not changed: past 64 cells or 32 stores, what a store wrote is not followed to a later read (the read is a value of its
+own), so a proof that needs the written value can be refused.
