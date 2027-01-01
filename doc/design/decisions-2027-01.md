@@ -57,3 +57,7 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | câu 7 của `package-config.md` | phần runtime nằm cùng file `rux.toml` (theo đề xuất) | một file, một lần xem xét quyền | file riêng |
 
 ## 7. Quyết định trong lúc làm
+
+| Mã | Quyết định | Vì sao | Cách khác |
+|---|---|---|---|
+| Q9d: `try` khi nhận arena | không cho: sau `Err` arena đã bị bỏ, hàm không được trả về khi arena bị bỏ, nên chương trình viết `switch` | tự `new(r, 0)` trên nhánh lỗi có thể trap 74 đúng lúc hệ thống hết bộ nhớ, ngược với yêu cầu lỗi phải là giá trị | tự cấp lại arena; thêm hiệu ứng "hàm có thể trả về với arena đã bỏ" (đổi luật ở mọi nơi gọi) |

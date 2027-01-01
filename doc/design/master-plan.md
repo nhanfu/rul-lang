@@ -22,7 +22,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Data-dependent cost (T6) | `cost-t6.md` | NOT STARTED | its plan document |
 | Sorting and join examples | `examples/sort`, `examples/join` | DONE | none |
 | Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1 to Q6 DONE; Q7, Q8 put off by the owner; Q9 see N5 | none until the owner asks for Q7, Q8 |
-| Allocation errors and `try` (N5) | `error-handling.md` 12 | Q9a, Q9b, Q9c DONE on `develop` (2027-01-02; for `bytes` the old behaviour is kept as `put`) | Q9d |
+| Allocation errors and `try` (N5) | `error-handling.md` 12 | Q9a to Q9d DONE (Q9d on `claude/master-plan-next`) | none |
 | Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | DONE on `develop` (`claude/chore` merged 2026-12-29): `@bound` and `@depth` proved, 78 closed without DIVERGE, `mem N`, `trap NN:` on every backend, the trap table (P4) | 75, 76, 77 have no obligation yet |
 | Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | DONE on `develop` | none |
 | Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates and docs | `chore-plan.md` | DONE on `develop` (CI dropped, ArrowIPC deferred by the owner, 2026-12-28) | open: growth laws of `pow2`, `ilog2`; D-CH7 (O2) put off |
