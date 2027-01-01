@@ -49,19 +49,18 @@ viết tay, và phải ghi rõ là chưa đối chiếu. AI không được tự
 
 ## 4. Bản Rux phải đúng trước
 
-Đã làm chuẩn thì lỗi của Rux sẽ thành "nghĩa" của S. Đo trên `claude/s-plan` (fa871f6c):
+Đã làm chuẩn thì lỗi của Rux sẽ thành "nghĩa" của S. Đo trên `claude/s-plan` (6c9249aa):
 
 | Thử | Spec nói | Thực tế |
 |---|---|---|
-| `9223372036854775807 + 1` | dừng, báo dòng | không dừng, in `-0`, exit 0 |
-| `4000000000 * 4000000000` | dừng, báo dòng | in số âm sai, exit 0 |
-| `1 / 0` | không nói | exit 63, không báo dòng |
-| `strings.char_at("Nhân", 2)` | một ký tự | một byte, chuỗi hỏng |
+| tràn số (`+`, `*`) | dừng, báo dòng | đúng: `line N: integer overflow`, exit 59 (trước fa871f6c chạy tiếp ra số sai) |
+| `1 / 0` | không nói | dừng: `line N: division by zero`, exit 59 |
+| `strings.char_at("Nhân", 2)` | một ký tự | một byte, chuỗi hỏng (bản Rux ghi rõ là đếm byte) |
 | literal có chữ ngoài ASCII | text bất kỳ | bị từ chối |
 
-- Tràn số và chia 0: sửa ở Rux (việc tràn số đã chuyển cho phần đang làm compiler).
-- Chữ tiếng Việt: trước khi Rux đếm theo ký tự, test so sánh chỉ dùng được input ASCII, và bản Python sẽ
-  khác bản Rux ở `length`, `char_at`, `slice` với chữ có dấu.
+Chữ tiếng Việt: trước khi Rux đếm theo ký tự, test so sánh chỉ dùng được input ASCII, và bản Python sẽ
+khác bản Rux ở `length`, `char_at`, `slice` với chữ có dấu. `LANGUAGE.md` nên thêm exit 59 cho tràn số và
+chia 0.
 
 ## 5. Việc cần làm
 
