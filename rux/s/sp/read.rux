@@ -539,6 +539,14 @@ fn unary() -> i64 {
       }
       return n
     }
+    if id == tables::W_FIRST && store::sv_get(store::S_CUR) + 2 < store::sv_get(store::S_END) && store::tk_id_of(store::sv_get(store::S_CUR) + 2) == tables::W_IN {
+      store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      let c = clause()
+      let n = node1(store::K_FIRST, store::nd_tok(c))
+      store::nd_set_a(n, store::nd_a_of(c))
+      store::nd_set_b(n, store::nd_b_of(c))
+      return n
+    }
     if id == tables::W_SUM {
       store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
       let body = expr(0)
@@ -568,9 +576,31 @@ fn unary() -> i64 {
     }
     if id == tables::T_LBRACK {
       store::sv_set(store::S_CUR, store::sv_get(store::S_CUR) + 1)
+      if is_at(tables::T_RBRACK) == 1 {
+        want(tables::T_RBRACK)
+        return node1(store::K_LIST, t)
+      }
+      let head = expr(0)
+      if take(tables::W_FOR) == 1 {
+        let c = node1(store::K_COMP, t)
+        store::nd_set_a(c, head)
+        var last = clause()
+        store::nd_set_b(c, last)
+        while take(tables::W_FOR) == 1 {
+          let more = clause()
+          store::nd_set_next(last, more)
+          last = more
+        }
+        want(tables::T_RBRACK)
+        return c
+      }
       let n = node1(store::K_LIST, t)
-      if is_at(tables::T_RBRACK) == 0 {
-        store::nd_set_a(n, many_expr())
+      store::nd_set_a(n, head)
+      var tail = head
+      while take(tables::T_COMMA) == 1 {
+        let x = expr(0)
+        store::nd_set_next(tail, x)
+        tail = x
       }
       want(tables::T_RBRACK)
       return n
@@ -598,6 +628,34 @@ fn unary() -> i64 {
     n = node1(store::K_TEXT, x)
   }
   return postfix(n)
+}
+
+# "x in xs where c", after a for or a first
+fn clause() -> i64 {
+  let v = name()
+  want(tables::W_IN)
+  let n = node1(store::K_CLAUSE, v)
+  store::nd_set_a(n, expr(4))
+  if take(tables::W_WHERE) == 1 {
+    store::nd_set_b(n, expr(0))
+  } else {
+    store::nd_set_b(n, -1)
+  }
+  store::nd_set_next(n, -1)
+  return n
+}
+
+# a statement, or the statement done for each x of the clause after it
+fn suffixed(s: i64) -> i64 {
+  let t = pk()
+  if take(tables::W_FOR) == 0 {
+    return s
+  }
+  let n = node1(store::K_EACH, t)
+  store::nd_set_next(s, -1)
+  store::nd_set_a(n, s)
+  store::nd_set_b(n, clause())
+  return n
 }
 
 fn postfix(e: i64) -> i64 {
@@ -805,10 +863,11 @@ fn node_text(i: i64, ctx: i64, s0: i64, e0: i64) -> i64 {
   }
   if ctx == CTX_BODY && is_statement(cid) == 0 {
     let e = expr(0)
-    end_line()
     let n = node1(store::K_CALLSTMT, -1)
     store::nd_set_a(n, e)
-    return n
+    let whole = suffixed(n)
+    end_line()
+    return whole
   }
   return dispatch(i, ctx, cid)
 }
@@ -1240,16 +1299,18 @@ fn dispatch(i: i64, ctx: i64, cid: i64) -> i64 {
     if take(tables::W_AT) == 1 {
       store::nd_set_c(n, expr(0))
     }
+    let whole = suffixed(n)
     end_line()
-    return n
+    return whole
   }
   if cid == tables::W_REMOVE {
     let n = node1(store::K_REMOVE, first)
     store::nd_set_a(n, expr(0))
     want(tables::W_FROM)
     store::nd_set_b(n, expr(0))
+    let whole = suffixed(n)
     end_line()
-    return n
+    return whole
   }
   if cid == tables::W_WHILE {
     let n = node1(store::K_WHILE, first)
@@ -1298,8 +1359,9 @@ fn dispatch(i: i64, ctx: i64, cid: i64) -> i64 {
     let n = node1(store::K_TRY, first)
     store::nd_set_a(n, expr(0))
     store::nd_set_b(n, sub(i, CTX_BODY))
+    let whole = suffixed(n)
     end_line()
-    return n
+    return whole
   }
   if cid == tables::W_REJECT && store::sv_get(store::S_CUR) == store::sv_get(store::S_END) - 1 {
     let n = node1(store::K_REJECT, name())

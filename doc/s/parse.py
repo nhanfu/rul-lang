@@ -97,12 +97,30 @@ class Line:
         if x == 'ai':
             s.next(); text = s.next(); return ['ai', text, s.many(s.expr) if s.take('using') else []]
         if x == '(': s.next(); e = s.expr(); s.next(')'); return s.postfix(e)
+        if x == 'first' and s.i + 2 < len(s.t) and s.t[s.i + 2] == 'in':
+            s.next(); return ['first', *s.clause()]
         if x == '[':
-            s.next(); items = [] if s.peek() == ']' else s.many(s.expr); s.next(']'); return ['list', *items]
+            s.next()
+            if s.peek() == ']': s.next(); return ['list']
+            head = s.expr()
+            if s.take('for'):
+                clauses = [s.clause()]
+                while s.take('for'): clauses.append(s.clause())
+                s.next(']'); return ['comp', head, *clauses]
+            items = [head]
+            while s.take(','): items.append(s.expr())
+            s.next(']'); return ['list', *items]
         if x in ('map', 'list') and s.i + 1 < len(s.t) and s.t[s.i + 1] == 'of': return ['new', s.base_type()]
         x = s.next()
         if not re.match(r'["\w]', x): s.fail('unexpected ' + x)
         return s.postfix(x)
+    def clause(s):
+        """x in xs where c, after a for or a first"""
+        v = s.name(); s.next('in'); src = s.expr(4)
+        return [v, src, s.expr() if s.take('where') else None]
+    def suffixed(s, node):
+        """a statement done for each x of the clause after it"""
+        return ['each', node, s.clause()] if s.take('for') else node
     def postfix(s, e):
         while True:
             if s.take('.'): e = ['.', e, s.name()]
@@ -166,7 +184,7 @@ def node(text, n, kids, inside):
     if inside == 'variant':
         pass
     if inside == 'body' and word not in STATEMENTS:
-        e = s.expr(); s.end(); return ['call', e]
+        e = s.expr(); out = s.suffixed(['call', e]); s.end(); return out
     s.next()
     if word == 'public': return ['public', node(text[7:], n, kids, inside)]
     if word == 'type':
@@ -219,8 +237,8 @@ def node(text, n, kids, inside):
         if s.take('else'): other = sub('body') if s.peek() is None else [node(' '.join(s.t[s.i:]), n, [], 'body')]; s.i = len(s.t)
         out = [word, name, value, other]
     elif word == 'add':
-        x = s.expr(); s.next('to'); place = s.expr(); out = [word, x, place, s.expr() if s.take('at') else None]
-    elif word == 'remove': x = s.expr(); s.next('from'); out = [word, x, s.expr()]
+        x = s.expr(); s.next('to'); place = s.expr(); out = s.suffixed([word, x, place, s.expr() if s.take('at') else None])
+    elif word == 'remove': x = s.expr(); s.next('from'); out = s.suffixed([word, x, s.expr()])
     elif word == 'while': out = [word, s.expr(), sub('body')]
     elif word in ('stop', 'skip'): out = [word]
     elif word == 'match': out = [word, s.expr(), sub('arms')] if inside != 'rewrite' else ['match', s.name(), s.next('=') and s.expr()]
@@ -228,7 +246,7 @@ def node(text, n, kids, inside):
         v = s.name(); names = []
         if s.take('('): names = s.many(s.name); s.next(')')
         out = [word, v, names, sub('body')]
-    elif word == 'try': out = [word, s.expr()]
+    elif word == 'try': out = s.suffixed([word, s.expr()])
     elif word == 'reject' and s.i == len(s.t) - 1: out = [word, s.name(), None]
     elif word == 'require': out = [word, s.expr(), s.name() if s.take('else') else None]
     elif word == 'reject': name = s.name(); s.next('if'); out = [word, name, s.expr()]

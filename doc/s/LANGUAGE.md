@@ -147,3 +147,12 @@ block must end with `return` or `stop`; a text made past the pool's limits stops
 - `ai` is filled at compile time and the result kept; a model is never called at run time.
   An unfilled hole is a compile error. A fill is a `fill "text"` block at the top level, checked and
   compiled like the code around the hole; a fill of `ai do` writes only its locals and the hole's `changes`.
+
+## Lists without loops (read and checked; the compiler does not write them yet)
+
+    [e for x in xs where c]          a new list: e for each x of xs that c holds for; more `for` clauses nest
+    first x in xs where c            the first such x, or none (take it with `let ... else`)
+    range(n)                         the numbers 0 to n - 1
+    dedup(xs)                        xs without its repeated items
+    a & b                            the items of a, then those of b
+    statement for x in xs where c    the statement done once for each x, in order (a call, try, add, remove)

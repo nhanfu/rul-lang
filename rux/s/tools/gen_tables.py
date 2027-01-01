@@ -13,7 +13,7 @@ allow to if every endpoint with changes note hint let else add at remove while s
 where parallel changing match case try reject require return ai do using example keeps old not any all sum map
 list of max check set increase decrease by ensure when into and or io invariant raises
  text count values keys true false none int float bool money print tune strings
-length split join read_line read_all char_at slice fill""".split()
+length split join read_line read_all char_at slice fill first range dedup""".split()
 OPS = [("->", "ARROW"), ("==", "EQ"), ("!=", "NE"), ("<=", "LE"), (">=", "GE"), ("<", "LT"), (">", "GT"),
        ("=", "EQUALS"), ("+", "PLUS"), ("-", "MINUS"), ("*", "STAR"), ("/", "SLASH"), ("%", "PCT"),
        ("&", "AMP"), (".", "DOT"), (",", "COMMA"), (":", "COLON"), ("(", "LPAREN"), (")", "RPAREN"),
@@ -21,7 +21,7 @@ OPS = [("->", "ARROW"), ("==", "EQ"), ("!=", "NE"), ("<=", "LE"), (">=", "GE"), 
 
 MSGS = [
  "line ", ": ", "expected ", ", got ", "unknown keyword ", "bad character ", "extra ", "unexpected ",
- "expected a name, got ", "bad limit", "bad endpoint", "more", "None", "source larger than 65536 bytes",
+ "expected a name, got ", "bad limit", "bad endpoint", "more", "None", "source larger than 262144 bytes",
  "too many tokens", "too many lines", "too many nodes", "not supported yet: ", "unknown name ",
  "write to ", " which is not in changes", "write in a function", "reject or require after a write",
  "stopped: ", "ok", "ok, ", " top items", "unknown type ", "use of ", " before it is defined",
