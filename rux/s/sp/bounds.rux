@@ -149,8 +149,10 @@ fn max_set(s: i64) -> i64 {
 }
 
 # limits: each line "Type.field max N [bytes]" puts the max on that field, as if it were written beside
-# it. A limits block with a default line, or a line that names no text or list field without a max of
-# its own, is left unapplied, and the emitter refuses the block
+# it. "default text max N" does so for every text field of a record with no max, "default list max N"
+# for every list type with none, and "default map max N" (N <= 1024) bounds every map (sv 64). The
+# defaults are applied after the lines that name a field. A block with a line that cannot be applied
+# is left, and the emitter refuses it
 fn apply_limits(head: i64) -> i64 {
   var it = head
   while it >= 0 {
@@ -167,7 +169,85 @@ fn apply_limits(head: i64) -> i64 {
     }
     it = store::nd_next(it)
   }
+  it = head
+  while it >= 0 {
+    if store::nd_kind(it) == store::K_OTHER && store::tok_is(store::nd_tok(it), tables::W_LIMITS) == 1 {
+      var j = store::nd_a_of(it)
+      while j >= 0 {
+        if is_default(j) == 1 && apply_default(head, j) == 0 {
+          store::nd_set_d(it, 0)
+        }
+        j = store::nd_next(j)
+      }
+    }
+    it = store::nd_next(it)
+  }
   return 0
+}
+
+# 1 when the limits line starts with "default " (a named line has a dot in its first word)
+fn is_default(j: i64) -> i64 {
+  let s0 = store::nd_a_of(j)
+  let e0 = store::nd_b_of(j)
+  if find_byte(s0, e0, 46) >= find_byte(s0, e0, 32) {
+    return 1
+  }
+  return 0
+}
+
+# "default text|list|map max N [bytes]": 1 when applied
+fn apply_default(head: i64, j: i64) -> i64 {
+  let e0 = store::nd_b_of(j)
+  # after "default " the kind, then " max " and the digits
+  let q = store::nd_a_of(j) + 8
+  let sp = find_byte(q, e0, 32)
+  let d0 = sp + 5
+  var d1 = d0
+  while d1 < e0 && store::src_at(d1) != 32 {
+    d1 += 1
+  }
+  let num = store::tk_add(1, d0, d1, -1)
+  let line = store::nd_line(j)
+  let kind = store::src_at(q)
+  if kind == 109 {
+    let m = store::num_of_tok(num)
+    if m < 1 || m > types::MAP_CAP || store::sv_get(64) != 0 {
+      return 0
+    }
+    store::sv_set(64, m)
+    return 1
+  }
+  if kind == 116 {
+    var it = head
+    while it >= 0 {
+      if store::nd_kind(it) == store::K_RECORD {
+        var f = store::nd_a_of(it)
+        while f >= 0 {
+          let tn = store::nd_a_of(f)
+          if store::nd_kind(f) == store::K_FIELD && tn >= 0 && store::nd_kind(tn) == store::K_TNAME && store::tok_is(store::nd_tok(tn), tables::W_TEXT) == 1 {
+            put_max(f, num, line)
+          }
+          f = store::nd_next(f)
+        }
+      }
+      it = store::nd_next(it)
+    }
+    return 1
+  }
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_TLIST {
+      let el = store::nd_a_of(i)
+      if el >= 0 && store::nd_kind(el) != store::K_TMAX {
+        let m = store::nd_new(store::K_TMAX, line, num)
+        store::nd_set_a(m, el)
+        store::nd_set_a(i, m)
+      }
+    }
+    i += 1
+  }
+  return 1
 }
 
 # the first byte from p on (before e) that is c, or e
@@ -184,9 +264,9 @@ fn apply_limit(head: i64, j: i64) -> i64 {
   let e0 = store::nd_b_of(j)
   let dot = find_byte(s0, e0, 46)
   let sp = find_byte(s0, e0, 32)
-  # "default ..." has no dot before its first space
+  # a default line is applied after the named ones
   if dot >= sp {
-    return 0
+    return 1
   }
   let f = field_named(record_named(head, s0, dot), dot + 1, sp)
   if f < 0 {

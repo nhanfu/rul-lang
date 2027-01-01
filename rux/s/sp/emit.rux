@@ -22,6 +22,9 @@ use sp.lists
 use sp.bounds
 use sp.assign
 use sp.items
+use sp.lines
+use sp.externs
+use sp.procs
 
 # lp[0] is the number of loops around the statement being written, lp[1..31] their nodes, lp[32] the
 # number of print buffers, lp[48..63] the field path of a record copy from a try result
@@ -282,9 +285,91 @@ fn emit_let(s: i64) -> i64 {
   return 0
 }
 
+# 1 when v is int(t), 2 when v is io.read_line(): the optional values of the language; else 0
+fn opt_kind(v: i64) -> i64 {
+  if v < 0 || store::nd_kind(v) != store::K_CALL {
+    return 0
+  }
+  let f = store::nd_a_of(v)
+  if f >= 0 && store::nd_kind(f) == store::K_NAME && store::tok_is(store::nd_tok(f), tables::W_INT) == 1 {
+    return 1
+  }
+  if f >= 0 && store::nd_kind(f) == store::K_DOT && store::nd_b_of(v) < 0 {
+    let mf = store::nd_a_of(f)
+    if mf >= 0 && store::nd_kind(mf) == store::K_NAME && store::tok_is(store::nd_tok(mf), tables::W_IO) == 1 && store::tok_is(store::nd_tok(f), tables::W_READ_LINE) == 1 {
+      return 2
+    }
+  }
+  return 0
+}
+
+# the argument of int(t)
+fn int_arg(s: i64, v: i64) -> i64 {
+  let arg = store::nd_b_of(v)
+  if arg < 0 || store::nd_next(arg) >= 0 || types::kind_of(arg) != types::KT {
+    expr::refuse_node(s)
+  }
+  values::hoist(arg)
+  return arg
+}
+
+# "if there is no value {": int sets the ok flag of tx_int; read_line gives -1 at end
+fn open_none(kind: i64) -> i64 {
+  store::o_piece(tables::P_IF)
+  if kind == 1 {
+    store::o_piece(tables::P_TXOK)
+    store::o_piece(tables::P_EQEQ)
+    store::o_put(48)
+  }
+  return 0
+}
+
+fn o_opt_value(s: i64, v: i64, kind: i64, arg: i64) -> i64 {
+  if kind == 1 {
+    store::o_piece(tables::P_TXINT)
+    expr::emit_expr(arg)
+  } else {
+    store::o_piece(tables::P_TXRLINE)
+    store::o_num(store::nd_line(s))
+  }
+  store::o_put(41)
+  store::o_nl()
+  return 0
+}
+
+# an optional argument of a call in a let with else: t<a> = the value, BLOCK when there is none
+fn emit_opt_arg(s: i64, a: i64) -> i64 {
+  let kind = opt_kind(a)
+  var arg = -1
+  if kind == 1 {
+    arg = int_arg(s, a)
+  }
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NT)
+  store::o_num(a)
+  store::o_piece(tables::P_EQ)
+  o_opt_value(s, a, kind, arg)
+  open_none(kind)
+  if kind == 2 {
+    store::o_piece(tables::P_NT)
+    store::o_num(a)
+    store::o_piece(tables::P_LT)
+    store::o_put(48)
+  }
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  emit_body(store::nd_b_of(s))
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  # BLOCK is written again after the call
+  expr::unmark_all(store::nd_b_of(s))
+  expr::mark(a)
+  return 0
+}
+
 # let NAME = int(t) else BLOCK, or let NAME = io.read_line() else BLOCK: the optional value is
 # unwrapped here. BLOCK runs when there is none, and must end with return or stop (as a try's does),
-# so NAME is set only when BLOCK did not run. int reads the ok flag of tx_int; read_line gives -1 at end
+# so NAME is set only when BLOCK did not run
 fn emit_let_opt(s: i64) -> i64 {
   let val = store::nd_a_of(s)
   if val < 0 || store::nd_kind(val) != store::K_CALL {
@@ -300,56 +385,45 @@ fn emit_let_opt(s: i64) -> i64 {
     expr::refuse_node(s)
   }
   if f >= 0 && store::nd_kind(f) == store::K_NAME && types::is_opt(types::fn_index(store::nd_tok(f))) == 1 {
+    # an optional argument (io.read_line(), int(t)) is unwrapped first: none runs BLOCK too
+    var a = store::nd_b_of(val)
+    while a >= 0 {
+      if opt_kind(a) > 0 {
+        emit_opt_arg(s, a)
+      }
+      a = store::nd_next(a)
+    }
     return emit_let_fn(s, val, types::fn_index(store::nd_tok(f)))
   }
-  if f >= 0 && store::nd_kind(f) == store::K_NAME && store::tok_is(store::nd_tok(f), tables::W_INT) == 1 {
-    let arg = store::nd_b_of(val)
-    if arg < 0 || store::nd_next(arg) >= 0 || types::kind_of(arg) != types::KT {
-      expr::refuse_node(s)
-    }
-    values::hoist(arg)
-    store::o_piece(tables::P_VAR)
-    store::o_tok(store::nd_tok(s))
-    store::o_piece(tables::P_EQ)
-    store::o_piece(tables::P_TXINT)
-    expr::emit_expr(arg)
-    store::o_put(41)
-    store::o_nl()
-    store::o_piece(tables::P_IF)
-    store::o_piece(tables::P_TXOK)
-    store::o_piece(tables::P_EQEQ)
-    store::o_put(48)
-    store::o_piece(tables::P_OPEN)
-    store::o_nl()
-    emit_body(blk)
-    store::o_piece(tables::P_RBRACE)
-    store::o_nl()
-    types::lv_add(store::nd_tok(s), types::KS)
-    types::lv_set_money(0)
-    return 0
+  let kind = opt_kind(val)
+  if kind == 0 {
+    expr::refuse_node(s)
   }
-  let mf = store::nd_a_of(f)
-  if f >= 0 && store::nd_kind(f) == store::K_DOT && mf >= 0 && store::nd_kind(mf) == store::K_NAME && store::tok_is(store::nd_tok(mf), tables::W_IO) == 1 && store::tok_is(store::nd_tok(f), tables::W_READ_LINE) == 1 && store::nd_b_of(val) < 0 {
-    store::o_piece(tables::P_VAR)
-    store::o_tok(store::nd_tok(s))
-    store::o_piece(tables::P_EQ)
-    store::o_piece(tables::P_TXRLINE)
-    store::o_num(store::nd_line(s))
-    store::o_put(41)
-    store::o_nl()
-    store::o_piece(tables::P_IF)
+  var arg = -1
+  if kind == 1 {
+    arg = int_arg(s, val)
+  }
+  store::o_piece(tables::P_VAR)
+  store::o_tok(store::nd_tok(s))
+  store::o_piece(tables::P_EQ)
+  o_opt_value(s, val, kind, arg)
+  open_none(kind)
+  if kind == 2 {
     store::o_tok(store::nd_tok(s))
     store::o_piece(tables::P_LT)
     store::o_put(48)
-    store::o_piece(tables::P_OPEN)
-    store::o_nl()
-    emit_body(blk)
-    store::o_piece(tables::P_RBRACE)
-    store::o_nl()
-    types::lv_add(store::nd_tok(s), types::KT)
-    return 0
   }
-  expr::refuse_node(s)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  emit_body(blk)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  if kind == 1 {
+    types::lv_add(store::nd_tok(s), types::KS)
+    types::lv_set_money(0)
+  } else {
+    types::lv_add(store::nd_tok(s), types::KT)
+  }
   return 0
 }
 
@@ -695,7 +769,7 @@ fn emit_exit(s: i64) -> i64 {
   if store::nd_kind(s) == store::K_STOP {
     store::o_piece(tables::P_BREAK)
   } else {
-    if store::nd_kind(lp[d & 31]) == store::K_FOR {
+    if store::nd_kind(lp[d & 31]) == store::K_FOR && lines::is_lines(store::nd_a_of(lp[d & 31])) == 0 {
       values::step_items(lp[d & 31])
     }
     store::o_piece(tables::P_CONTINUE)
@@ -842,6 +916,22 @@ fn emit_for(s: i64) -> i64 {
   return 0
 }
 
+# the body of a loop, under its where condition w when it has one
+fn emit_where(w: i64, body: i64) -> i64 {
+  if w < 0 {
+    return emit_body(body)
+  }
+  values::hoist(w)
+  store::o_piece(tables::P_IF)
+  expr::emit_cond(w)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  emit_body(body)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
 fn emit_loop(s: i64) -> i64 {
   let src = store::nd_a_of(s)
   let w = store::nd_b_of(s)
@@ -852,6 +942,13 @@ fn emit_loop(s: i64) -> i64 {
   }
   if map_source(src) >= 0 {
     return for_map(s, map_source(src))
+  }
+  if lines::is_lines(src) == 1 {
+    lines::open(s)
+    loop_push(s)
+    emit_where(w, body)
+    loop_pop()
+    return lines::close(s)
   }
   let ks = types::kind_of(src)
   if ks == types::KTL {
@@ -869,18 +966,7 @@ fn emit_loop(s: i64) -> i64 {
   values::open_guard(tables::P_NFI, s, types::list_cap(ks))
   values::open_item(store::nd_tok(s), src, s)
   loop_push(s)
-  if w >= 0 {
-    values::hoist(w)
-    store::o_piece(tables::P_IF)
-    expr::emit_cond(w)
-    store::o_piece(tables::P_OPEN)
-    store::o_nl()
-    emit_body(body)
-    store::o_piece(tables::P_RBRACE)
-    store::o_nl()
-  } else {
-    emit_body(body)
-  }
+  emit_where(w, body)
   loop_pop()
   values::close_guard(store::nd_line(s), types::list_cap(ks), 0)
   values::close_items(s)
@@ -1330,6 +1416,16 @@ fn emit_try_at(s: i64, first: i64) -> i64 {
     store::o_piece(tables::P_RBRACE)
     store::o_nl()
   }
+  # the indented lines of "try call" run when it gave no error
+  if store::nd_kind(s) == store::K_TRY && store::nd_b_of(s) >= 0 {
+    store::o_piece(tables::P_IF)
+    err_is(s, 0)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    emit_body(store::nd_b_of(s))
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  }
   var e = first
   var last = s
   var catchall = -1
@@ -1344,7 +1440,8 @@ fn emit_try_at(s: i64, first: i64) -> i64 {
       store::o_piece(tables::P_RBRACE)
       store::o_nl()
     } else {
-      if catchall >= 0 || store::nd_a_of(e) >= 0 {
+      # the one statement of "else io.print(..)" is in a; "else if" after a try is refused
+      if catchall >= 0 || (store::nd_a_of(e) >= 0 && store::nd_kind(store::nd_a_of(e)) != store::K_CALLSTMT) {
         expr::refuse_node(e)
       }
       catchall = e
@@ -1559,68 +1656,16 @@ fn ext_int(tn: i64) -> i64 {
   return store::tok_is(store::nd_tok(tn), tables::W_INT)
 }
 
-# an extern function the emitter writes: one `from c` line (its library is the quoted name), at most
-# 6 int parameters and an int result, as Rux's `extern "lib" fn name(i64, ...) -> i64` takes them.
-# `from rux` and `from process` (and reject, timeout, ensure) are refused: see rux/s/README.md
-fn extern_ok(it: i64) -> i64 {
-  let kids = store::nd_c_of(it)
-  if kids < 0 || store::nd_next(kids) >= 0 {
-    return 0
-  }
-  if store::nd_kind(kids) != store::K_OTHER || store::tok_is(store::nd_tok(kids), tables::W_FROM) == 0 {
-    return 0
-  }
-  let kt = store::nd_a_of(kids)
-  if kt < 0 || read::from_kind(store::nd_tok(kt)) != 1 {
-    return 0
-  }
-  var n = 0
-  var p = store::nd_a_of(it)
-  while p >= 0 {
-    if ext_int(store::nd_a_of(p)) == 0 {
-      return 0
-    }
-    n += 1
-    p = store::nd_next(p)
-  }
-  if n > 6 {
-    return 0
-  }
-  return ext_int(store::nd_b_of(it))
-}
-
-# `extern "lib" fn name(i64, ...) -> i64` for an extern_ok item
-fn emit_extern(it: i64) -> i64 {
-  let kids = store::nd_c_of(it)
-  store::o_piece(tables::P_EXTERN)
-  store::o_tok(store::nd_tok(store::nd_b_of(kids)))
-  store::o_piece(tables::P_EXTFN)
-  store::o_tok(store::nd_tok(it))
-  store::o_piece(tables::P_OPENP)
-  var p = store::nd_a_of(it)
-  while p >= 0 {
-    store::o_piece(tables::P_TYI64)
-    if store::nd_next(p) >= 0 {
-      store::o_piece(tables::P_COMMA)
-    }
-    p = store::nd_next(p)
-  }
-  store::o_piece(tables::P_CLOSE)
-  store::o_piece(tables::P_TO)
-  store::o_piece(tables::P_TYI64)
-  store::o_nl()
-  store::o_nl()
-  return 0
-}
-
 # the program has an extern function: its cap line adds FFI
-fn has_extern(head: i64) -> i64 {
-  var it = head
-  while it >= 0 {
-    if store::nd_kind(it) == store::K_EXTERN {
+# 1 when a for each of the program reads io.lines
+fn uses_lines() -> i64 {
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_FOR && lines::is_lines(store::nd_a_of(i)) == 1 {
       return 1
     }
-    it = store::nd_next(it)
+    i += 1
   }
   return 0
 }
@@ -1646,7 +1691,7 @@ fn check_items(head: i64) -> i64 {
   while it >= 0 {
     let k = store::nd_kind(it)
     let io_use = std_use(it) == 1
-    let ext = k == store::K_EXTERN && extern_ok(it) == 1
+    let ext = k == store::K_EXTERN
     let lim = k == store::K_OTHER && store::nd_d_of(it) == 1
     if !(io_use || ext || lim || k == store::K_RECORD || k == store::K_VARIANTS || k == store::K_CONSTD || k == store::K_FUNCTION || k == store::K_ACTION || k == store::K_MAIN) {
       refuse_item(it)
@@ -1713,13 +1758,31 @@ fn emit_run(head: i64) -> i64 {
   actions::scan_errors(head)
   money_scan()
   ca_set(0, 0)
-  if has_extern(head) == 1 {
-    store::o_piece(tables::P_CAPFFI)
+  let files = uses_lines()
+  let process = externs::any_kind(2)
+  # a Rux module may need any capability: Rux computes them
+  if externs::any_kind(3) == 1 {
+    store::o_piece(tables::P_CAPAUTO)
   } else {
-    store::o_piece(tables::P_CAPPLAIN)
+    if externs::any_kind(1) == 1 || process == 1 {
+      store::o_piece(tables::P_CAPFFI)
+    } else {
+      store::o_piece(tables::P_CAPPLAIN)
+    }
+    if files == 1 {
+      store::o_piece(tables::P_CAPFILE)
+    }
   }
   store::o_piece(tables::P_PRELUDE)
   store::o_nl()
+  if files == 1 {
+    store::o_piece(tables::P_LINES)
+    store::o_nl()
+  }
+  if process == 1 {
+    store::o_piece(tables::P_PROC)
+    store::o_nl()
+  }
   structs::emit_all()
   var main_at = -1
   var it = head
@@ -1744,7 +1807,11 @@ fn emit_run(head: i64) -> i64 {
     } else if k == store::K_FUNCTION || k == store::K_ACTION {
       emit_function(it)
     } else if k == store::K_EXTERN {
-      emit_extern(it)
+      if externs::kind(it) == 2 {
+        procs::emit_process(it)
+      } else {
+        externs::emit(it)
+      }
     } else if k == store::K_MAIN {
       # written last: Rux takes the last function as the entry
       main_at = it
@@ -1755,6 +1822,14 @@ fn emit_run(head: i64) -> i64 {
   }
   if main_at >= 0 {
     emit_main(main_at)
+  } else {
+    # a file with no main does nothing when run
+    store::o_piece(tables::P_MAIN)
+    store::o_nl()
+    store::o_piece(tables::P_EXIT)
+    store::o_nl()
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
   }
   text::emit_data()
   return 0

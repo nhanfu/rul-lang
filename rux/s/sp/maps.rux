@@ -6,6 +6,7 @@
 # in values.rux (map_read, map_in), and count(m) is in expr.rux. Refused with their line: money
 # as a plain value, a map as a result or a field, a max on a map.
 use sp.store
+use sp.actions
 use sp.tables
 use sp.expr
 use sp.types
@@ -83,6 +84,16 @@ fn add_map(s: i64) -> i64 {
   write_entry(s, m, x, tables::P_NMF)
   store::o_piece(tables::P_ELSE)
   store::o_nl()
+  new_key(s, m, x)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# append the key mk<s> with its value at the end of the map; past the size (or the default max) the
+# program stops, and in an action with a default max it returns Full
+fn new_key(s: i64, m: i64, x: i64) -> i64 {
+  let line = store::nd_line(s)
   store::o_piece(tables::P_VAR)
   store::o_piece(tables::P_NMN)
   store::o_num(s)
@@ -91,7 +102,12 @@ fn add_map(s: i64) -> i64 {
   store::o_put(46)
   store::o_put(110)
   store::o_nl()
-  values::open_guard(tables::P_NMN, s, types::MAP_CAP)
+  # "default map max N": a new key past N is Full, as an add to a full list
+  var cap = types::MAP_CAP
+  if store::sv_get(64) > 0 {
+    cap = store::sv_get(64)
+  }
+  values::open_guard(tables::P_NMN, s, cap)
   expr::emit_expr(m)
   store::o_put(46)
   store::o_put(107)
@@ -100,8 +116,18 @@ fn add_map(s: i64) -> i64 {
   store::o_num(s)
   store::o_put(93)
   store::o_piece(tables::P_EQ)
+  # inside an io.lines loop that releases its texts, the key is kept
+  let keep = store::sv_get(65) == 1 && types::map_key(types::kind_of(m)) == types::KT
+  if keep {
+    store::o_piece(tables::P_TXKEEP)
+    store::o_num(store::nd_line(s))
+    store::o_piece(tables::P_COMMA)
+  }
   store::o_piece(tables::P_NMK)
   store::o_num(s)
+  if keep {
+    store::o_put(41)
+  }
   store::o_nl()
   write_entry(s, m, x, tables::P_NMN)
   expr::emit_expr(m)
@@ -113,9 +139,19 @@ fn add_map(s: i64) -> i64 {
   store::o_piece(tables::P_PLUS)
   store::o_put(49)
   store::o_nl()
-  values::close_guard(line, types::MAP_CAP, 0)
-  store::o_piece(tables::P_RBRACE)
-  store::o_nl()
+  if store::sv_get(64) > 0 && actions::ctx_get(0) > 0 {
+    store::o_piece(tables::P_ELSE)
+    store::o_nl()
+    actions::write_result(actions::ctx_get(0) - 1, actions::full_code(), line, -1)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  } else {
+    var full = 0
+    if store::sv_get(64) > 0 {
+      full = 1
+    }
+    values::close_guard(line, cap, full)
+  }
   return 0
 }
 
@@ -308,6 +344,30 @@ fn put_map(s: i64) -> i64 {
   }
   values::hoist(x)
   values::map_find(s, m, key)
+  # increase of a key that is not there starts it at the amount (counting)
+  let count = store::nd_kind(s) == store::K_INCR
+  if count {
+    store::o_piece(tables::P_VAR)
+    store::o_piece(tables::P_NMX)
+    store::o_num(s)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(x)
+    store::o_nl()
+    store::o_piece(tables::P_IF)
+    store::o_piece(tables::P_NMF)
+    store::o_num(s)
+    store::o_piece(tables::P_LT)
+    store::o_put(48)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    new_key(s, m, x)
+    store::o_piece(tables::P_ELSE)
+    store::o_nl()
+    update_value(s, m, x)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    return 0
+  }
   store::o_piece(tables::P_IF)
   store::o_piece(tables::P_NMF)
   store::o_num(s)
@@ -321,6 +381,12 @@ fn put_map(s: i64) -> i64 {
   store::o_nl()
   store::o_piece(tables::P_RBRACE)
   store::o_nl()
+  return update_value(s, m, x)
+}
+
+# m.v[mf<s>] = x, or the checked step on it
+fn update_value(s: i64, m: i64, x: i64) -> i64 {
+  let line = store::nd_line(s)
   values::open_guard(tables::P_NMF, s, types::MAP_CAP)
   expr::emit_expr(m)
   store::o_put(46)

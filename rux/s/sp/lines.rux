@@ -1,0 +1,159 @@
+# S emit: "for each line in io.lines(path)". The file is read a line at a time into the text pool.
+# When the body keeps no text (see keeps_nothing), what each line made is released before the next
+# one, so a large file is read in bounded memory; a new text key a map gets from increase is first
+# moved to the kept end of the pool (maps). One io.lines loop runs at a time.
+use sp.store
+use sp.tables
+use sp.types
+use sp.expr
+use sp.values
+use sp.fill
+
+# 1 when the loop source n is io.lines(..)
+fn is_lines(n: i64) -> i64 {
+  if n < 0 || store::nd_kind(n) != store::K_CALL {
+    return 0
+  }
+  let f = store::nd_a_of(n)
+  if f < 0 || store::nd_kind(f) != store::K_DOT {
+    return 0
+  }
+  let obj = store::nd_a_of(f)
+  if obj < 0 || store::nd_kind(obj) != store::K_NAME || store::tok_is(store::nd_tok(obj), tables::W_IO) == 0 {
+    return 0
+  }
+  let t = store::nd_tok(f)
+  let p = store::tk_start(t)
+  if store::tk_end(t) - p == 5 && store::src_at(p) == 108 && store::src_at(p + 1) == 105 && store::src_at(p + 2) == 110 && store::src_at(p + 3) == 101 && store::src_at(p + 4) == 115 {
+    return 1
+  }
+  return 0
+}
+
+# the file is opened and the loop begun; the caller writes the body, then close
+fn open(s: i64) -> i64 {
+  let src = store::nd_a_of(s)
+  let path = store::nd_b_of(src)
+  if store::sv_get(66) != 0 || path < 0 || store::nd_next(path) >= 0 || types::kind_of(path) != types::KT {
+    expr::refuse_node(s)
+  }
+  if returns(store::nd_c_of(s)) == 1 {
+    # a return from inside the loop would leave the file open
+    expr::refuse_node(s)
+  }
+  values::hoist(path)
+  let free = keeps_nothing(store::nd_c_of(s), store::nd_c_of(s))
+  store::sv_set(66, 1)
+  store::sv_set(65, free)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NLS)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_LNOPEN)
+  store::o_num(store::nd_line(s))
+  store::o_piece(tables::P_COMMA)
+  expr::emit_expr(path)
+  store::o_put(41)
+  store::o_nl()
+  if free == 1 {
+    store::o_piece(tables::P_LNMARK)
+    store::o_nl()
+  }
+  store::o_piece(tables::P_WHILE)
+  store::o_put(49)
+  store::o_piece(tables::P_EQEQ)
+  store::o_put(49)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  if free == 1 {
+    store::o_piece(tables::P_LNREL)
+    store::o_nl()
+  }
+  let name = store::nd_tok(s)
+  store::o_piece(tables::P_VAR)
+  store::o_tok(name)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_LNNEXT)
+  store::o_num(store::nd_line(s))
+  store::o_put(41)
+  store::o_nl()
+  store::o_piece(tables::P_IF)
+  store::o_tok(name)
+  store::o_piece(tables::P_LT)
+  store::o_put(48)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_BREAK)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  types::lv_add(name, types::KT)
+  types::lv_set_copy()
+  return 0
+}
+
+fn close(s: i64) -> i64 {
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_LNCLOSE)
+  store::o_piece(tables::P_NLS)
+  store::o_num(s)
+  store::o_put(41)
+  store::o_nl()
+  store::sv_set(66, 0)
+  store::sv_set(65, 0)
+  return 0
+}
+
+# 1 when a return is among the statements from s on
+fn returns(s: i64) -> i64 {
+  var x = s
+  while x >= 0 {
+    let k = store::nd_kind(x)
+    if k == store::K_RETURN {
+      return 1
+    }
+    if (k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE || k == store::K_MATCH || k == store::K_CASE || k == store::K_TRY) && returns(store::nd_b_of(x)) == 1 {
+      return 1
+    }
+    if k == store::K_FOR && returns(store::nd_c_of(x)) == 1 {
+      return 1
+    }
+    x = store::nd_next(x)
+  }
+  return 0
+}
+
+# 1 when the statements from s on keep no text past the pass they run in: they only count (increase,
+# decrease), print, remove, or write to what the body declares (head is the body's first statement)
+fn keeps_nothing(s: i64, head: i64) -> i64 {
+  var x = s
+  while x >= 0 {
+    let k = store::nd_kind(x)
+    if k == store::K_SET || k == store::K_ADD {
+      var place = store::nd_a_of(x)
+      if k == store::K_ADD {
+        place = store::nd_b_of(x)
+      }
+      if fill::declared(head, place) == 0 {
+        return 0
+      }
+    } else if k == store::K_TRY || (k == store::K_LET && store::nd_a_of(x) >= 0 && store::nd_kind(store::nd_a_of(x)) == store::K_TRY) {
+      return 0
+    } else if k == store::K_CALLSTMT {
+      if values::is_print(store::nd_a_of(x)) == 0 {
+        return 0
+      }
+    } else if k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE || k == store::K_MATCH || k == store::K_CASE {
+      if keeps_nothing(store::nd_b_of(x), head) == 0 {
+        return 0
+      }
+    } else if k == store::K_FOR {
+      if keeps_nothing(store::nd_c_of(x), head) == 0 {
+        return 0
+      }
+    }
+    x = store::nd_next(x)
+  }
+  return 1
+}

@@ -3,7 +3,7 @@
 
 Run from anywhere: python3 rux/s/tools/gen_tables.py. check.sh fails when the file is stale.
 Each table is one data block; W_*/M_*/O_* are the indexes; wstart/wend (and m*/o*) give the
-byte range of entry k. Output pieces may use '~' for a newline and '^' for '|'.
+byte range of entry k. Output pieces may use '~' for a newline, '^' for '|' and '`' for a double quote.
 """
 import os, sys
 
@@ -12,7 +12,7 @@ allow to if every endpoint with changes note hint let else add at remove while s
 where parallel changing match case try reject require return ai do using example keeps old not any all sum map
 list of max check set increase decrease by ensure when into and or io invariant raises
  text count values keys true false none int float bool money print tune strings
-length split join read_line read_all char_at slice""".split()
+length split join read_line read_all char_at slice fill""".split()
 OPS = [("->", "ARROW"), ("==", "EQ"), ("!=", "NE"), ("<=", "LE"), (">=", "GE"), ("<", "LT"), (">", "GT"),
        ("=", "EQUALS"), ("+", "PLUS"), ("-", "MINUS"), ("*", "STAR"), ("/", "SLASH"), ("%", "PCT"),
        ("&", "AMP"), (".", "DOT"), (",", "COMMA"), (":", "COLON"), ("(", "LPAREN"), (")", "RPAREN"),
@@ -31,6 +31,9 @@ MSGS = [
  "not in raises: ", "not an error of the callee: ",
  "too many error names or actions", "too many holes",
  "a list of lists holds at most 4096 items (set max on both lists)",
+ "a fill must match the text of exactly one hole",
+ "a fill of ai do writes only what its changes line names",
+ "unexpected indented line",
 ]
 MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA", "UNEXPECTED",
  "NAME", "BADLIMIT", "BADENDPOINT", "MORE", "NONE", "SRCBIG", "TOKBIG", "LINEBIG", "NODEBIG",
@@ -38,7 +41,7 @@ MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA
  "OK", "OK_COMMA", "TOP_ITEMS", "UNKNOWN_TYPE", "USE_OF", "BEFORE_DEF",
  "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC", "PARA",
  "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY",
- "NOT_RAISED", "NOT_CALLEE", "ERRLIM", "HOLES_MANY", "LOLBIG"]
+ "NOT_RAISED", "NOT_CALLEE", "ERRLIM", "HOLES_MANY", "LOLBIG", "FILL_HOLE", "FILL_WRITE", "INDENT"]
 assert len(MSG_NAMES) == len(MSGS)
 # the words after the keywords are builtin names; names are checked against them
 
@@ -73,6 +76,16 @@ PIECES = [
  ("MAPLIT", "Map1024 { n: 0, k: [0; 1024], v: [0; 1024] }"), ("NMK", "mk"), ("NMF", "mf"), ("NMI", "mi"),
  ("NMX", "mx"), ("NMN", "mn"),
  ("CAPPLAIN", "cap STDIO^DIVERGE"), ("CAPFFI", "cap STDIO^DIVERGE^FFI"),
+ ("CAPFILE", "^FS_READ"), ("LINES", open(os.path.join(os.path.dirname(__file__), "lines.txt")).read()),
+ ("PROC", open(os.path.join(os.path.dirname(__file__), "proc.txt")).read()),
+ ("PJBEGIN", "pj_begin()"), ("PJB", "pj_b("), ("PJC", "pj_c("), ("PJNUM", "pj_num("), ("PJMONEY", "pj_money("),
+ ("PJBOOL", "pj_bool("), ("PJSTR", "pj_str("), ("PJRUN", "pj_run("), ("PJSTART", "pj_start()"),
+ ("PJEND", "pj_end()"), ("PJINT", "pj_int()"), ("PJCENTS", "pj_cents()"), ("PJBOOLV", "pj_boolv()"),
+ ("PJTEXT", "pj_text("), ("PJFLOAT", "pj_float()"), ("PJKIND", "kind"), ("PJST", "st"), ("RESULT", "result"),
+ ("TXBYTE", "tx_byte("), ("DOTZ", ".0"), ("OROR", " ^^ "), ("USE", "use ext."), ("MODSEP", "::"),
+ ("RBUF", "txb, o"), ("TXSN", "n"), ("F64", "f64"), ("CAPAUTO", "cap auto"), ("ARGA", "a"),
+ ("LNOPEN", "ln_open("), ("LNNEXT", "ln_next("), ("LNMARK", "ln_mark()"), ("LNREL", "ln_release()"),
+ ("LNCLOSE", "sys_close("), ("TXKEEP", "tx_keep("), ("NLS", "ls"),
  ("EXTERN", "extern "), ("EXTFN", " fn "), ("EXITF", "sys_exit("), ("TOI64", "i64("), ("NAMEPR", "pr_"), ("NAMETX", "tx_"),
  ("NAMERQ", "(q: i64, tag: i64) -> i64 {~var r = q"), ("NAMERT", "(line: i64, tag: i64) -> i64 {"),
  ("LINEV", "line"), ("NLK", "lk"), ("NOUT", "out"), ("NIX", "ix"),

@@ -150,6 +150,11 @@ else
 fi
 
 # tests/run/*.sp: emitted, built with the proof on, run; the output and exit code are the .expect
+# (io.lines paths are from the repository root)
+cd "$ROOT"
+# the Rux modules of from rux externs are found beside the emitted programs
+mkdir -p "$TMP/ext"
+cp "$ROOT"/doc/s/examples/ext/*.rux "$HERE"/tests/run/ext/*.rux "$TMP/ext/"
 for f in "$HERE"/tests/run/*.sp; do
   name=$(basename "$f" .sp)
   if timeout 10 "$TMP/sp" emit < "$f" > "$TMP/$name.rux" 2> "$TMP/$name.err" \
@@ -172,11 +177,15 @@ done
 # tests/doc/NAME.expect the output and exit code
 for f in "$HERE"/tests/doc/*.expect; do
   name=$(basename "$f" .expect)
-  if timeout 10 "$TMP/sp" emit < "$ROOT/doc/s/examples/$name.sp" > "$TMP/$name.rux" 2> "$TMP/$name.err" \
+  # an example with ai holes has its fills beside it (NAME.fill)
+  cat "$ROOT/doc/s/examples/$name.sp" > "$TMP/$name.sp"
+  [ -f "$ROOT/doc/s/examples/$name.fill" ] && cat "$ROOT/doc/s/examples/$name.fill" >> "$TMP/$name.sp"
+  if timeout 10 "$TMP/sp" emit < "$TMP/$name.sp" > "$TMP/$name.rux" 2> "$TMP/$name.err" \
      && RUL_LANG="$ROOT" "$RUXC" "$TMP/$name.rux" "$TMP/$name.bin" > "$TMP/$name.log" 2>&1; then
     input=/dev/null
     [ -f "${f%.expect}.stdin" ] && input="${f%.expect}.stdin"
-    { timeout 10 "$TMP/$name.bin" < "$input" 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//' > "$TMP/$name.out"
+    # run beside the example: a from process command is relative to it
+    (cd "$ROOT/doc/s/examples" && { timeout 10 "$TMP/$name.bin" < "$input" 2>&1; echo "rc=$?"; }) | sed 's/[[:space:]]*$//' > "$TMP/$name.out"
     if diff -u "$f" "$TMP/$name.out" > "$TMP/diff" 2>&1; then
       echo "ok run: doc/s/examples/$name.sp"
     else
