@@ -95,8 +95,8 @@ action pay_all(wallet: Wallet, orders: list of Order) -> money
 
 1. Mọi `invariant` và `prove` được **kiểm lúc chạy**: sai thì dừng `line N: invariant failed`, exit 63.
 2. Compiler **thử chứng minh** lúc compile và báo từng dòng: đã chứng minh hay chưa.
-3. Đề xuất: chưa chứng minh được là **lỗi compile** (giống cách đã chọn cho `requires` của Rux). Trước khi
-   Rux đủ sức (mục 5.3) thì mới chỉ báo cáo, chưa chặn.
+3. **Đã chốt (Nhân, 1/1/2027):** chưa chứng minh được là **lỗi compile**, giống `requires` của Rux. Trong
+   lúc Rux chưa đủ sức (mục 5.3) thì compiler mới chỉ báo cáo; bật lỗi sau bước 5.4 tương ứng.
 
 Bản AI transpile giữ chúng thành kiểm lúc chạy. Proof chỉ có ở đường Rux.
 
