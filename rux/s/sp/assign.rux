@@ -1,0 +1,106 @@
+# S emit: set of a whole value. Rux takes no record as a whole, so "set a = v" of a record, a variant
+# or a list binds v in a temporary and writes a field by field (the lists of a record item by item)
+use sp.store
+use sp.tables
+use sp.types
+use sp.expr
+use sp.values
+use sp.lists
+use sp.bounds
+
+# the place is a local or a field path of one, not a list item or a loop item; the value has its kind
+fn emit_whole(s: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  let v = store::nd_b_of(s)
+  let kd = types::kind_of(place)
+  var r = place
+  while r >= 0 && store::nd_kind(r) == store::K_DOT {
+    r = store::nd_a_of(r)
+  }
+  if r < 0 || store::nd_kind(r) != store::K_NAME || types::alias_src(store::nd_tok(r)) >= 0 {
+    expr::refuse_node(s)
+  }
+  if types::is_map(kd) == 1 || same_kind(kd, v) == 0 {
+    expr::refuse_node(s)
+  }
+  values::hoist(v)
+  if expr::marked(v) == 0 {
+    values::bind_temp(v)
+  }
+  bounds::max_walk(v)
+  lists::dst_set(3, place)
+  lists::src_set(0, v)
+  if store::nd_kind(kd) == store::K_TLIST {
+    lists::copy_all(kd)
+  } else if store::nd_kind(kd) == store::K_VARIANTS {
+    write_tag_fields(place, v, kd)
+  } else {
+    write_fields(kd)
+    lists::copy_all(kd)
+  }
+  bounds::check_write(place)
+  return 0
+}
+
+# 1 when the value v is a kd: the same record or variant type, or a list of the same items and size
+fn same_kind(kd: i64, v: i64) -> i64 {
+  if store::nd_kind(v) == store::K_LIST || store::nd_kind(v) == store::K_NEWLIST {
+    if store::nd_kind(kd) != store::K_TLIST {
+      return 0
+    }
+    # a literal takes the type of the place
+    store::nd_set_c(v, kd)
+    if store::nd_kind(v) == store::K_LIST {
+      return 1
+    }
+  }
+  let vk = types::kind_of(v)
+  if vk < 0 {
+    return 0
+  }
+  if vk == kd {
+    return 1
+  }
+  if store::nd_kind(kd) == store::K_TLIST && store::nd_kind(vk) == store::K_TLIST {
+    if types::list_cap(kd) == types::list_cap(vk) && types::tkind(types::list_elem(kd)) == types::tkind(types::list_elem(vk)) {
+      return 1
+    }
+  }
+  return 0
+}
+
+# dst.f = src.f for every field held in one i64, in record fields too
+fn write_fields(kd: i64) -> i64 {
+  var f = store::nd_a_of(kd)
+  while f >= 0 {
+    let ft = types::tkind(store::nd_a_of(f))
+    if types::is_word(ft) == 1 {
+      lists::copy_field(store::nd_tok(f))
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
+      lists::dst_push(store::nd_tok(f))
+      lists::src_push(store::nd_tok(f))
+      write_fields(ft)
+      lists::src_pop()
+      lists::dst_pop()
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_VARIANTS {
+      expr::refuse_node(f)
+    }
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# the tag of the variant, then every payload field
+fn write_tag_fields(place: i64, v: i64, kd: i64) -> i64 {
+  lists::copy_tag()
+  var c = store::nd_a_of(kd)
+  while c >= 0 {
+    var p = store::nd_a_of(c)
+    while p >= 0 {
+      lists::copy_payload(store::nd_tok(c), store::nd_tok(p))
+      p = store::nd_next(p)
+    }
+    c = store::nd_next(c)
+  }
+  return 0
+}
