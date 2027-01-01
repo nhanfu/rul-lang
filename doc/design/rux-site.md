@@ -1,6 +1,6 @@
 # Kế hoạch: trang giới thiệu Rux, và những gì backend wasm phải sửa cho nó
 
-Trạng thái: PLANNED (2026-12-28); W1 và W2 của backend wasm đã xong (2027-01-02, trên `claude/master-plan-next`). Chưa có trang nào được đăng. Mục N1 của `doc/design/master-plan.md`. Viết trên `develop` tại `2b9af35`.
+Trạng thái: PLANNED (2026-12-28); W1, W2 và W3 của backend wasm đã xong (2027-01-02, trên `claude/master-plan-next`). Chưa có trang nào được đăng. Mục N1 của `doc/design/master-plan.md`. Viết trên `develop` tại `2b9af35`.
 
 Yêu cầu của chủ dự án: một trang GitHub Pages giới thiệu Rux, ấn tượng như https://blood-lang.org/, có các tính năng mới của Rux; có thể phải sửa backend wasm.
 
@@ -54,7 +54,7 @@ Kiểm ngày 2026-12-28 trên `2b9af35`, máy có node 22:
 |---|---|---|---|
 | W1 | Sửa module lớn. XONG (kiểm 2027-01-02: `asm.wasm` cho ra byte giống `rux/build/asm` trên 167 file `.rul` của `rux/tests`) | ảnh của `asm.rux` dịch ra wasm phải được `WebAssembly.Module` nhận | `asm.wasm` chạy trên mọi `.rul` của `rux/tests` cho ra `.rl` giống byte với `rux/build/asm` |
 | W2 | SysStat (0x76). XONG (`rux.wasm` dịch chính `rux.rux` ra văn bản giống bản native, ca cuối của `check_wasm.sh`) | một ca gọi `sys_stat` | front end `rux` chạy được bằng wasm; mode, uid, gid khác native thì ghi rõ trong README, như các khác biệt đã ghi |
-| W3 | f64 (và `i64_sat`) | các ca f64 của `rux/golden` | cùng kết quả với native trên các ca f64 |
+| W3 | f64 (và `i64_sat`). XONG (20 ca `wp-tier0-f64` và các ca NaN, cast của `check_wasm.sh` cho cùng bit với native) | các ca f64 của `rux/golden` | cùng kết quả với native trên các ca f64 |
 | W4 | Host cho trình duyệt | `run.js` hôm nay chỉ chạy trong node. Viết `rux/wasm/web/host.js`: WASI tối thiểu trong trình duyệt, hệ file trong bộ nhớ (stdlib, file của người dùng), stdin là ô soạn code | cùng ca của `check_wasm` chạy trong một trình duyệt không đầu (headless) cho cùng kết quả |
 | W5 | Byte kết quả khi `main` trả về bình thường (khác biệt đã ghi trong README) | ca `cap STDIO` trả về bình thường | giống native |
 | W6 | Channel và task trên wasm: một thread, lịch tất định | ca channel của `rux/tests` | cùng kết quả với native. Dùng chung thiết kế với bộ lập lịch tất định X4 của `rux-test.md` |

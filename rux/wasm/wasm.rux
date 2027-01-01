@@ -16,6 +16,7 @@ cap STDIO|DIVERGE
 use w.defs
 use w.enc
 use w.rt
+use w.f64
 default @fg(0) @pol(l1)
 
 arena image: u8 slot 0 min 0 max 268435456 input
@@ -254,7 +255,8 @@ fn wg::scan() -> i64 {
         let sh = (l_k * 4)
         let nb = (hi >> sh)
         let nib = (nb & 15)
-        let isi64 = (nib == 2)
+        # an i64 or an f64 (its bits in an i64)
+        let isi64 = (nib == 2) || (nib == 1)
         let notok = !isi64
         if notok {
           wg::bad_sig(fid)
@@ -263,7 +265,8 @@ fn wg::scan() -> i64 {
       }
       let ret0 = (ret == 0)
       let ret2 = (ret == 2)
-      let retok = (ret0 || ret2)
+      let ret1 = (ret == 1)
+      let retok = (ret0 || ret1 || ret2)
       let retbad = !retok
       if retbad {
         wg::bad_sig(fid)
@@ -287,7 +290,7 @@ fn wg::scan() -> i64 {
         sys_exit(1)
       }
       ftab[f2] = lo
-      let isres = (ret == 2)
+      let isres = (ret == 2) || ret1
       let resv = i64(isres)
       ftab[f21] = resv
       let fid1 = (fid + 1)
@@ -317,7 +320,7 @@ fn wg::scan() -> i64 {
       let relem = (rw & 255)
       let e2 = (relem == 2)
       let e5 = (relem == 5)
-      let eok = (e2 || e5)
+      let eok = (e2 || e5 || relem == 1)
       let ok1 = (rolok && rlebad)
       let rok = (ok1 && eok)
       let rbad = !rok
@@ -800,6 +803,10 @@ fn wg::translate() -> i64 {
     l_lane = enc::b8(image, glob, msg, lnx)
     let lh8 = (l_lane >> 4)
     let isu8 = (lh8 == 5)
+    if wg::f64op(l_op, l_lane, l_i) == 1 {
+      l_hit = 1
+      l_op = -1
+    }
     let at0 = (l_depth == 0)
     let atn = (l_depth > 0)
     let isend = (l_op == 84)
@@ -1166,7 +1173,7 @@ fn wg::translate() -> i64 {
     let k9 = (l_op == 9)
     if k9 {
       l_hit = 1
-      let isi64c = (lh8 == 2)
+      let isi64c = (lh8 == 2) || (lh8 == 1)
       let isi64 = i64(isi64c)
       rt::cdload(modbuf, glob, msg, stab, l_a, l_b, l_rel, isi64)
     }
@@ -1624,6 +1631,93 @@ fn wg::stat_func() -> i64 {
   return 0
 }
 
+# f64op: the node is an f64 constant, an f64 operation, a compare of f64 or a cast from or to f64 (w/f64.rux);
+# 0: the node is none of these. Only the scalar lane f64x1.
+fn wg::f64op(op: i64, lane: i64, at: i64) -> i64 {
+  let isf = (lane >> 4) == 1
+  let node = enc::nbase(glob, msg, at)
+  let a = enc::b32(image, glob, msg, node + 8)
+  let b = enc::b32(image, glob, msg, node + 12)
+  let st = glob[G_START]
+  let rel = at - st
+  if op == 2 {
+    enc::emit(modbuf, glob, msg, 66)
+    enc::sleb(modbuf, glob, msg, a | (b << 32))
+    enc::lset(modbuf, glob, msg, rel)
+    return 1
+  }
+  let iscmp = op == 20 || op == 24 || op == 25
+  if iscmp || op == 41 {
+    let opf = (enc::b8(image, glob, msg, enc::nbase(glob, msg, st + a) + 1) >> 4) == 1
+    if iscmp {
+      if !opf {
+        return 0
+      }
+      var wc = 97
+      if op == 20 {
+        wc = 100
+      }
+      if op == 24 {
+        wc = 99
+      }
+      f64::cmp(modbuf, glob, msg, wc, a, b, rel)
+      return 1
+    }
+    if isf && !opf {
+      f64::of_int(modbuf, glob, msg, a, rel)
+      return 1
+    }
+    if !isf && opf {
+      let to = lane >> 4
+      if !(to == 2 || to == 5) {
+        wg::unsupported(op, at)
+      }
+      f64::to_int(modbuf, glob, msg, a, rel, to == 5)
+      return 1
+    }
+    if isf {
+      wg::unsupported(op, at)
+    }
+    return 0
+  }
+  if !isf {
+    return 0
+  }
+  let arith = op >= 16 && op <= 19
+  let other = (op >= 21 && op <= 23) || (op >= 26 && op <= 29)
+  if !(arith || other) {
+    return 0
+  }
+  if (lane & 15) != 1 {
+    wg::unsupported(op, at)
+  }
+  if arith {
+    f64::arith(modbuf, glob, msg, 160 + op - 16, a, b, rel)
+  }
+  if op == 21 {
+    f64::selz(modbuf, glob, msg, a, b, rel)
+  }
+  if op == 22 {
+    f64::pick(modbuf, glob, msg, 99, a, b, rel)
+  }
+  if op == 23 {
+    f64::pick(modbuf, glob, msg, 100, a, b, rel)
+  }
+  if op == 26 {
+    f64::abs(modbuf, glob, msg, a, rel)
+  }
+  if op == 27 {
+    f64::sqrt(modbuf, glob, msg, a, rel)
+  }
+  if op == 28 {
+    f64::round(modbuf, glob, msg, 156, a, rel)
+  }
+  if op == 29 {
+    f64::round(modbuf, glob, msg, 155, a, rel)
+  }
+  return 1
+}
+
 fn wg::refuse_f32(p0: i64, p1: i64) -> i64 {
   var i = 0
   loop {
@@ -1679,6 +1773,10 @@ entry fn wg::main() -> i64 {
   wg::refuse_f32(nbase, nc)
   wg::find_stat(nbase, nc)
   wg::scan()
+  # statements outside a function have no wasm function to go into
+  if nc > 0 && enc::b8(image, glob, msg, nbase) != 87 {
+    wg::unsupported(enc::b8(image, glob, msg, nbase), 0)
+  }
   glob[defs::G_TRAPFN] = glob[G_NFUNCS] + 8 + glob[G_XSH]
   wg::sections()
   enc::emit(modbuf, glob, msg, 10)

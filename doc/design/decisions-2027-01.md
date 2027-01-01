@@ -74,3 +74,5 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | X1: thu nhỏ | băng được viết lại thành giá trị trừ cận dưới sau mỗi lần sai, rồi bỏ số, giảm theo nửa và theo luỹ thừa của 2, tối đa 400 lần chạy | số nhỏ hơn trên băng là giá trị nhỏ hơn | thu nhỏ trên băng thô |
 | N1 W2: `stat` trên wasm | WASI không có bit quyền, uid, gid: mode giữ loại file thật, quyền cố định 644 (thư mục 755, link 777), uid và gid là 0 | chương trình chỉ cần loại file và kích thước; trả số giả theo máy chạy thì sai mà không ai thấy | trả -ENOSYS (mất luôn kích thước và loại file) |
 | N1 W2: module không dùng `stat` | giữ y nguyên từng byte, chỉ thêm hai import khi chương trình dùng `SysStat` | host cũ không có hai hàm đó vẫn chạy được module cũ | luôn thêm |
+| N1 W3: bit của NaN trên wasm | giống x86-64 từng bit (thêm vài lệnh sau mỗi phép f64) | cùng chương trình phải cho cùng kết quả trên mọi backend | để nguyên NaN của máy chạy wasm (khác nhau giữa x86 và ARM) |
+| N1 W3: chương trình không có hàm | backend wasm từ chối (`ERR unsupported opcode`) thay vì ghi ra module hỏng | lỗi phải nói rõ | gói phần thân vào một hàm |

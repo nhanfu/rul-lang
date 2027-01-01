@@ -1,0 +1,170 @@
+# rux/wasm/w/f64.rux: the f64 operations of wasm.rux. A value of type f64 lives in an i64 local as its bits,
+# as on the native backends; an operation reinterprets them. The results are those of the x86-64 backend, NaN
+# bits included: Min and Max give the second operand when the compare is false (minsd, maxsd), and an
+# operation that gives a NaN gives the first NaN operand with its quiet bit, or else the default NaN.
+
+use w.enc
+
+# the quiet bit of a NaN, the default NaN of x86-64, every bit but the sign
+const QUIET = 2251799813685248
+const DEFNAN = -2251799813685248
+const ABSBITS = 9223372036854775807
+
+# the bits of local `v` as an f64 on the stack
+fn f(modbuf: arena u8, glob: arena i64, msg: arena u8, v: i64) -> i64 {
+  enc::lget(modbuf, glob, msg, v)
+  enc::emit(modbuf, glob, msg, 191)
+  return 0
+}
+
+# f64 on the stack to its bits in local `rel`
+fn set(modbuf: arena u8, glob: arena i64, msg: arena u8, rel: i64) -> i64 {
+  enc::emit(modbuf, glob, msg, 189)
+  enc::lset(modbuf, glob, msg, rel)
+  return 0
+}
+
+# f64.const with the eight bytes of `bits`
+fn fconst(modbuf: arena u8, glob: arena i64, msg: arena u8, bits: i64) -> i64 {
+  enc::emit(modbuf, glob, msg, 68)
+  var i = 0
+  while i < 8 {
+    enc::emit(modbuf, glob, msg, (bits >> (i * 8)) & 255)
+    i += 1
+  }
+  return 0
+}
+
+# i32: local `v` holds a NaN
+fn isnan(modbuf: arena u8, glob: arena i64, msg: arena u8, v: i64) -> i64 {
+  f(modbuf, glob, msg, v)
+  f(modbuf, glob, msg, v)
+  enc::emit(modbuf, glob, msg, 98)
+  return 0
+}
+
+fn quiet(modbuf: arena u8, glob: arena i64, msg: arena u8, v: i64) -> i64 {
+  enc::lget(modbuf, glob, msg, v)
+  enc::i64c(modbuf, glob, msg, QUIET)
+  enc::emit(modbuf, glob, msg, 132)
+  return 0
+}
+
+# nanfix(a, b, rel): when the result in `rel` is a NaN, replace it with the NaN of x86-64. For one operand, b = a.
+fn nanfix(modbuf: arena u8, glob: arena i64, msg: arena u8, a: i64, b: i64, rel: i64) -> i64 {
+  quiet(modbuf, glob, msg, a)
+  quiet(modbuf, glob, msg, b)
+  enc::i64c(modbuf, glob, msg, DEFNAN)
+  isnan(modbuf, glob, msg, b)
+  enc::emit(modbuf, glob, msg, 27)
+  isnan(modbuf, glob, msg, a)
+  enc::emit(modbuf, glob, msg, 27)
+  enc::lget(modbuf, glob, msg, rel)
+  isnan(modbuf, glob, msg, rel)
+  enc::emit(modbuf, glob, msg, 27)
+  enc::lset(modbuf, glob, msg, rel)
+  return 0
+}
+
+# add, sub, mul, div: wop is the wasm opcode f64.add (160) to f64.div (163)
+fn arith(modbuf: arena u8, glob: arena i64, msg: arena u8, wop: i64, a: i64, b: i64, rel: i64) -> i64 {
+  f(modbuf, glob, msg, a)
+  f(modbuf, glob, msg, b)
+  enc::emit(modbuf, glob, msg, wop)
+  set(modbuf, glob, msg, rel)
+  nanfix(modbuf, glob, msg, a, b, rel)
+  return 0
+}
+
+fn sqrt(modbuf: arena u8, glob: arena i64, msg: arena u8, a: i64, rel: i64) -> i64 {
+  f(modbuf, glob, msg, a)
+  enc::emit(modbuf, glob, msg, 159)
+  set(modbuf, glob, msg, rel)
+  nanfix(modbuf, glob, msg, a, a, rel)
+  return 0
+}
+
+# floor (156) and ceil (155); a NaN operand stays, quiet
+fn round(modbuf: arena u8, glob: arena i64, msg: arena u8, wop: i64, a: i64, rel: i64) -> i64 {
+  f(modbuf, glob, msg, a)
+  enc::emit(modbuf, glob, msg, wop)
+  set(modbuf, glob, msg, rel)
+  nanfix(modbuf, glob, msg, a, a, rel)
+  return 0
+}
+
+# Min (wop f64.lt, 99) and Max (f64.gt, 100): the first operand when the compare holds, else the second
+fn pick(modbuf: arena u8, glob: arena i64, msg: arena u8, wop: i64, a: i64, b: i64, rel: i64) -> i64 {
+  enc::lget(modbuf, glob, msg, a)
+  enc::lget(modbuf, glob, msg, b)
+  f(modbuf, glob, msg, a)
+  f(modbuf, glob, msg, b)
+  enc::emit(modbuf, glob, msg, wop)
+  enc::emit(modbuf, glob, msg, 27)
+  enc::lset(modbuf, glob, msg, rel)
+  return 0
+}
+
+fn abs(modbuf: arena u8, glob: arena i64, msg: arena u8, a: i64, rel: i64) -> i64 {
+  enc::lget(modbuf, glob, msg, a)
+  enc::i64c(modbuf, glob, msg, ABSBITS)
+  enc::emit(modbuf, glob, msg, 131)
+  enc::lset(modbuf, glob, msg, rel)
+  return 0
+}
+
+# SelectZero: b when the mask a is not 0, else 0
+fn selz(modbuf: arena u8, glob: arena i64, msg: arena u8, a: i64, b: i64, rel: i64) -> i64 {
+  enc::lget(modbuf, glob, msg, b)
+  enc::i64c(modbuf, glob, msg, 0)
+  enc::lget(modbuf, glob, msg, a)
+  enc::i64c(modbuf, glob, msg, 0)
+  enc::emit(modbuf, glob, msg, 82)
+  enc::emit(modbuf, glob, msg, 27)
+  enc::lset(modbuf, glob, msg, rel)
+  return 0
+}
+
+# compare of two f64: f64.eq (97), f64.lt (99), f64.gt (100); false with a NaN
+fn cmp(modbuf: arena u8, glob: arena i64, msg: arena u8, wop: i64, a: i64, b: i64, rel: i64) -> i64 {
+  f(modbuf, glob, msg, a)
+  f(modbuf, glob, msg, b)
+  enc::emit(modbuf, glob, msg, wop)
+  enc::emit(modbuf, glob, msg, 173)
+  enc::lset(modbuf, glob, msg, rel)
+  return 0
+}
+
+# Cast from an integer to f64 (a u8 or a mask is never negative)
+fn of_int(modbuf: arena u8, glob: arena i64, msg: arena u8, a: i64, rel: i64) -> i64 {
+  enc::lget(modbuf, glob, msg, a)
+  enc::emit(modbuf, glob, msg, 185)
+  set(modbuf, glob, msg, rel)
+  return 0
+}
+
+# Cast from f64 to i64 or (to_u8) to u8: toward zero; a NaN or a value out of range is trap 73
+fn to_int(modbuf: arena u8, glob: arena i64, msg: arena u8, a: i64, rel: i64, to_u8: bool) -> i64 {
+  f(modbuf, glob, msg, a)
+  if to_u8 {
+    fconst(modbuf, glob, msg, -4616189618054758400)
+    enc::emit(modbuf, glob, msg, 100)
+  } else {
+    fconst(modbuf, glob, msg, -4332462841530417152)
+    enc::emit(modbuf, glob, msg, 102)
+  }
+  f(modbuf, glob, msg, a)
+  if to_u8 {
+    fconst(modbuf, glob, msg, 4643211215818981376)
+  } else {
+    fconst(modbuf, glob, msg, 4890909195324358656)
+  }
+  enc::emit(modbuf, glob, msg, 99)
+  enc::emit(modbuf, glob, msg, 113)
+  enc::emit(modbuf, glob, msg, 69)
+  enc::exit_if(modbuf, glob, msg, 73)
+  f(modbuf, glob, msg, a)
+  enc::emit(modbuf, glob, msg, 176)
+  enc::lset(modbuf, glob, msg, rel)
+  return 0
+}

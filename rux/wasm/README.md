@@ -111,7 +111,16 @@ host and the permissions 644 (755 for a directory, 777 for a link), and word 7 (
 With it the front end `rux.rux` runs as a wasm module and writes the same text of itself as the native
 one (the last case of `check_wasm.sh`).
 
-Not yet (remaining): sockets, channels, tasks, FFI, f64 and SIMD opcodes, c_export and shared libraries.
+W9 (done): f64, in `w/f64.rux`. A value is its bits in an i64 local, as on the native backends:
+ConstF64, Add, Sub, Mul, Div, Sqrt, Min, Max, Abs, Floor, Ceil, SelectZero, the three compares, Cast from
+an integer and to i64 or u8 (trap 73 on NaN or out of range), f64 regions, parameters and results. The
+bits are those of the x86-64 backend, NaN included (an operation that gives a NaN gives the first NaN
+operand, quiet, or else `0xFFF8000000000000`; Min and Max give the second operand when the compare is
+false). Only the scalar lane `f64x1`. Before this step a Cast between i64 and f64 was taken as a copy of
+the bits, so a program with f64 and no f64 constant got a wrong result instead of a refusal.
+
+Not yet (remaining): sockets, channels, tasks, FFI, f32, vector and column opcodes, c_export and shared
+libraries.
 
 ## Tests
 
@@ -152,6 +161,6 @@ remaining item. Writing to a growable region with SysWrite is not used by the te
 (recorded by `rux/golden/wasm/regen.sh` from `target/release/rul` only). Result: 50 same,
 0 different, 0 not ported.
 
-Not covered yet: the f64 and columnar opcodes; channels, tasks, sockets and FFI (not
+Not covered yet: the vector and columnar opcodes; channels, tasks, sockets and FFI (not
 in the wasm backend). There is no Rust oracle for wasm bytes, so the golden set compares behaviour
 (stdout, exit code, `rul run` result), not bytes.
