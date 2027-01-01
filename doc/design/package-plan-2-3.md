@@ -1,6 +1,6 @@
 # Package, giai đoạn 2 và 3: kế hoạch
 
-Trạng thái: PLANNED. Chưa có code. Nền là `package-config.md` (mục 0 và các quyết định 1 đến 9 ở mục 5) và
+Trạng thái: giai đoạn 2 (mục 1, L1 đến L3) đã làm (D-P124, 2027-01-02); giai đoạn 3 PLANNED. Nền là `package-config.md` (mục 0 và các quyết định 1 đến 9 ở mục 5) và
 `plan-history.md` 1.4. Giai đoạn 1 đã ở `develop` (gate `rux/check_package.sh`). Các quyết định ghi ở mục 4 là do trợ lý chọn
 thay chủ dự án trong đợt 2027-01-02 và đổi được.
 
@@ -23,8 +23,9 @@ files = ["package.toml", "greet.rux"]
 sha256 = ["<64 chữ số hex>", "<64 chữ số hex>"]
 ```
 
-`files` là mọi file mà compiler đọc trong thư mục của package (manifest, file chính, các module), theo thứ tự tên. Hai danh sách
-cùng độ dài.
+`files` là hai file mà compiler đọc trong thư mục của package: `package.toml`, rồi `NAME.rux` (giai đoạn 1 không cho package có
+nhiều file hơn). Package theo thứ tự trong `rux.toml`. Compiler kiểm bằng cách tạo lại cả văn bản rồi so từng byte, nên không ai
+sửa tay file này (một chú thích thêm vào cũng làm build từ chối). Một dependency khai báo mà chương trình không `use` vẫn được khoá.
 
 ### 1.2 Hành vi
 

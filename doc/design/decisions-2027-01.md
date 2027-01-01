@@ -67,3 +67,6 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | X2: `expect` trong `test ... cap(NONE)` | không tính quyền của phần chạy test (ghi báo cáo ra stderr) | nếu tính thì không test nào dùng được `cap(NONE)` | bắt ghi `cap(STDIO)` |
 | X2: `spawn`, `io_async` | thân worker tính vào giới hạn của hàm gọi | nếu không, một hàm `cap(TASK)` ghi file được qua worker | chỉ tính `TASK` |
 | D-PK1 đến D-PK5 | kế hoạch package giai đoạn 2 và 3 (`package-plan-2-3.md` mục 4) | xem tài liệu | xem tài liệu |
+| D-P124: kiểm `rux.lock` | tạo lại cả văn bản và so từng byte (không phân tích TOML của lock) | đơn giản, không có cách hiểu thứ hai của file | đọc và so từng khoá |
+| D-P124: lệnh | `rul lock main.rux` (gọi `ruxc --lock`) | chỉ một lệnh ghi lock | `ruxc` tự ghi khi chưa có |
+

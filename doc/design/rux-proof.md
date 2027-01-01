@@ -2877,3 +2877,9 @@ bytes with and without the clause. `pkg::pk_fncaps` walks the call edges and cap
 `PK_E`), now also filled when a function has the clause, with new edges at `spawn`, `group_async`, `io_async` and `io_concurrent`. A reached
 `__gpu_*` function needs `GPU_DISPATCH`. Tests: `rux/tests/rux/cap_fn*.rux`, `err_cap_fn*.rux`.
 
+## D-P124: `rux.lock` (2027-01-02)
+
+Package phase 2 (`package-plan-2-3.md`). `rx/sha.rux` is SHA-256; `mods::pk_lex` hashes the bytes of each `package.toml` and package file
+that is compiled, `rx/lock.rux` makes the text of the lock from them and refuses a build when `rux.lock` is there and differs.
+`rul lock` writes it. Tests: `rux/tests/package/lock/`, run by `check_package.sh`. The kernel and the verifier are unchanged.
+

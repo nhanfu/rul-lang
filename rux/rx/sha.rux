@@ -1,0 +1,114 @@
+# rux/rx/sha.rux: SHA-256 (FIPS 180-4) of a file in r_src, for `rux.lock` (rx/lock.rux, D-P124).
+
+use rx.defs
+
+data d0 {
+K_LK_K = "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
+K_LK_H = "6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19"
+}
+
+# hexv(c): the value of a hexadecimal digit of the constants
+fn hexv(c: i64) -> i64 {
+  if c < 58 {
+    return c - 48
+  }
+  return c - 87
+}
+
+# word(off, i): the i-th word of 8 hexadecimal digits of the text of d0 at off
+fn word(off: i64, i: i64) -> i64 {
+  var v = 0
+  var j = 0
+  loop {
+    break if !(j < 8)
+    v = (v << 4) | hexv(i64(d0[off + 8 * i + j]))
+    j = j + 1
+  }
+  return v
+}
+
+fn rotr(x: i64, n: i64) -> i64 {
+  return ((x >> n) | (x << (32 - n))) & 4294967295
+}
+
+# byte(i): byte i of the padded message of the file r_src[s..s+len] (FIPS 180-4: the file, 0x80, zeros, the length in bits)
+fn byte(r_src: arena u8, s: i64, len: i64, total: i64, i: i64) -> i64 {
+  if i < len {
+    return i64(r_src[s + i])
+  }
+  if i == len {
+    return 128
+  }
+  if total - 8 <= i {
+    return ((len * 8) >> (8 * (total - 1 - i))) & 255
+  }
+  return 0
+}
+
+# sha256(s, e, out): the SHA-256 of r_src[s..e] as 8 words in r_mod[out..out+8]; r_mod[LK_W..LK_W+64] is its scratch
+fn sha256(r_src: arena u8, r_mod: arena i64, s: i64, e: i64, out: i64) -> i64 {
+  let len = e - s
+  let total = ((len + 8) / 64 + 1) * 64
+  var i = 0
+  loop {
+    break if !(i < 8)
+    r_mod[out + i] = word("K_LK_H.off", i)
+    i = i + 1
+  }
+  var at = 0
+  loop {
+    break if !(at < total)
+    var t = 0
+    loop {
+      break if !(t < 64)
+      if t < 16 {
+        let p = at + 4 * t
+        r_mod[defs::LK_W + t] = (byte(r_src, s, len, total, p) << 24) | (byte(r_src, s, len, total, p + 1) << 16) | (byte(r_src, s, len, total, p + 2) << 8) | byte(r_src, s, len, total, p + 3)
+      } else {
+        let w15 = r_mod[defs::LK_W + t - 15]
+        let w2 = r_mod[defs::LK_W + t - 2]
+        let s0 = rotr(w15, 7) ^ rotr(w15, 18) ^ (w15 >> 3)
+        let s1 = rotr(w2, 17) ^ rotr(w2, 19) ^ (w2 >> 10)
+        r_mod[defs::LK_W + t] = (r_mod[defs::LK_W + t - 16] + s0 + r_mod[defs::LK_W + t - 7] + s1) & 4294967295
+      }
+      t = t + 1
+    }
+    var a = r_mod[out]
+    var b = r_mod[out + 1]
+    var c = r_mod[out + 2]
+    var d = r_mod[out + 3]
+    var ee = r_mod[out + 4]
+    var f = r_mod[out + 5]
+    var g = r_mod[out + 6]
+    var h = r_mod[out + 7]
+    t = 0
+    loop {
+      break if !(t < 64)
+      let big1 = rotr(ee, 6) ^ rotr(ee, 11) ^ rotr(ee, 25)
+      let ch = (ee & f) ^ ((ee ^ 4294967295) & g)
+      let t1 = (h + big1 + ch + word("K_LK_K.off", t) + r_mod[defs::LK_W + t]) & 4294967295
+      let big0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+      let maj = (a & b) ^ (a & c) ^ (b & c)
+      let t2 = (big0 + maj) & 4294967295
+      h = g
+      g = f
+      f = ee
+      ee = (d + t1) & 4294967295
+      d = c
+      c = b
+      b = a
+      a = (t1 + t2) & 4294967295
+      t = t + 1
+    }
+    r_mod[out] = (r_mod[out] + a) & 4294967295
+    r_mod[out + 1] = (r_mod[out + 1] + b) & 4294967295
+    r_mod[out + 2] = (r_mod[out + 2] + c) & 4294967295
+    r_mod[out + 3] = (r_mod[out + 3] + d) & 4294967295
+    r_mod[out + 4] = (r_mod[out + 4] + ee) & 4294967295
+    r_mod[out + 5] = (r_mod[out + 5] + f) & 4294967295
+    r_mod[out + 6] = (r_mod[out + 6] + g) & 4294967295
+    r_mod[out + 7] = (r_mod[out + 7] + h) & 4294967295
+    at = at + 64
+  }
+  return 0
+}

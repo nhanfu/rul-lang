@@ -98,7 +98,7 @@ else
 fi
 cat > "$O/ruxc" <<'SH'
 #!/bin/sh
-# ruxc [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--spirv=FILE] [--gpu=wgpu|vulkan] [--gpu-order=..] [--gpu-fail=..] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
+# ruxc [--lock] [--shared] [--no-kernel] [--dev] [--allow-unverified] [--wgsl=FILE] [--spirv=FILE] [--gpu=wgpu|vulkan] [--gpu-order=..] [--gpu-fail=..] [--ir] [--lib=DIR ...] prog.rul|prog.rux out: compile a Rul program (a .rux file goes through rux first) to an x86_64 Linux executable
 # (assemble, verify, generate code; stops at the first step that fails). --shared builds a shared
 # object from the export table, as `rul build --shared` does; without it the program is an executable.
 # --ir writes the verified image to out instead, for another backend (rux/wasm).
@@ -130,6 +130,7 @@ SPV=
 GPU=
 SIM=
 IR=
+LK=
 RA=
 L=
 NL='
@@ -245,11 +246,20 @@ while :; do
     --gpu-order=reverse|--gpu-order=interleave|--gpu-fail=noadapter|--gpu-fail=lost@[1-9]*|--gpu-fail=oom@[1-9]*) SIM="$SIM${SIM:+$NL}$1"; shift ;;
     --gpu-order=*|--gpu-fail=*) echo "ruxc: unknown $1 (--gpu-order=reverse|interleave, --gpu-fail=noadapter|lost@N|oom@N)" >&2; exit 1 ;;
     --ir) IR=1; shift ;;
+    --lock) LK=1; shift ;;
     --report-all) RA=1; shift ;;
     --lib=*) L="$L$NL$1"; shift ;;
     *) break ;;
   esac
 done
+# --lock prog.rux: write rux.lock next to the program, from its rux.toml and packages (rux/rx/lock.rux); nothing is built
+if [ -n "$LK" ]; then
+  case $1 in *.rux) ;; *) echo "ruxc: --lock: $1 is not a .rux program" >&2; exit 2 ;; esac
+  LT=$(dirname "$1")/rux.lock
+  if rux "$1" --lock < "$1" > "$LT.tmp.$$" && mv "$LT.tmp.$$" "$LT"; then exit 0; fi
+  rm -f "$LT.tmp.$$"
+  exit 1
+fi
 [ -z "$DEV" ] || echo "ruxc: warning: --dev: $1 is NOT PROVED: no obligations and no proof kernel; do not release this program" >&2
 if [ -n "$RA" ]; then
   case $1 in *.rux) ;; *) echo "ruxc: --report-all: $1 is not a .rux program: only a .rux program has proof obligations" >&2; exit 2 ;; esac

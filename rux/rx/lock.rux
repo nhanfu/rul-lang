@@ -1,0 +1,293 @@
+# rux/rx/lock.rux: `rux.lock` (doc/design/package-plan-2-3.md section 1, D-P124).
+#
+# The lock of a program with packages holds, for each dependency of rux.toml, its capabilities and the SHA-256 of the two files
+# that the compiler reads of it: package.toml and NAME.rux. The text is made from those files alone, so it is checked by making
+# it again and comparing the bytes: a program whose rux.lock is there must give exactly that text. `rux --lock` prints it
+# (`rul lock` writes it); a build never does.
+
+use rx.defs
+use rx.base
+use rx.mods
+use rx.pkg
+use rx.sha
+
+data d0 {
+K_LK_HEAD = "# written by `rul lock`\x0aversion = 1\x0a"
+K_LK_TABLE = "\x0a[package."
+K_LK_PATH = "]\x0apath = \x22"
+K_LK_CAPS = "\x22\x0acaps = ["
+K_LK_FILES = "]\x0afiles = [\x22package.toml\x22, \x22"
+K_LK_SHA = ".rux\x22]\x0asha256 = [\x22"
+K_LK_SEP = "\x22, \x22"
+K_LK_END = "\x22]\x0a"
+K_LK_NAMES = "NET_RING|STORAGE_DMA|GPU_DISPATCH|DIVERGE|FS_READ|FS_WRITE|NET|CLOCK|STDIO|TASK|FFI|"
+K_LK_FILE = "rux.lock"
+K_LK_E_READ = "rux.lock: the file cannot be read\x0a"
+K_LK_E_NOMAN = "rux: --lock: the program has no rux.toml in its folder\x0a"
+K_LK_E_HEAD = "rux.lock: the file does not match the packages of rux.toml; see the change and run `rul lock`\x0a"
+K_LK_E_PKG = "rux.lock: the package `"
+K_LK_E_TOML = "`: package.toml is not the file that was locked; see the change and run `rul lock`\x0a"
+K_LK_E_RUX = "`: its .rux file is not the file that was locked; see the change and run `rul lock`\x0a"
+K_LK_E_CAPS = "`: its capabilities are not the ones that were locked; see the change and run `rul lock`\x0a"
+K_LK_E_ENTRY = "`: the entry in rux.lock does not match; see the change and run `rul lock`\x0a"
+}
+
+# The text of the lock is made in r_body from position 0 (nothing of the program is written yet); each put returns the
+# position after what it wrote.
+fn put_text(r_body: arena u8, o: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    r_body[o + i] = u8(i64(d0[off + i]))
+    i = i + 1
+  }
+  return o + len
+}
+
+fn put_range(r_src: arena u8, r_body: arena u8, o: i64, s: i64, e: i64) -> i64 {
+  var i = s + 0
+  var p = o + 0
+  loop {
+    break if !(i < e)
+    r_body[p] = r_src[i]
+    p = p + 1
+    i = i + 1
+  }
+  return p
+}
+
+# put_caps(mask): the names of the capabilities of mask, quoted, in the order of their bits
+fn put_caps(r_body: arena u8, o: i64, mask: i64) -> i64 {
+  var p = o + 0
+  var i = 0
+  var bit = 0
+  var first = 1
+  loop {
+    break if !(i < "K_LK_NAMES.len")
+    var e = i + 0
+    loop {
+      break if !(e < "K_LK_NAMES.len" && i64(d0["K_LK_NAMES.off" + e]) != 124)
+      e = e + 1
+    }
+    if ((mask >> bit) & 1) == 1 {
+      if first == 0 {
+        r_body[p] = u8(44)
+        r_body[p + 1] = u8(32)
+        p = p + 2
+      }
+      first = 0
+      r_body[p] = u8(34)
+      p = put_text(r_body, p + 1, "K_LK_NAMES.off" + i, e - i)
+      r_body[p] = u8(34)
+      p = p + 1
+    }
+    bit = bit + 1
+    i = e + 1
+  }
+  return p
+}
+
+fn put_hash(r_body: arena u8, r_mod: arena i64, o: i64, h: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < 64)
+    let v = (r_mod[h + i / 8] >> (28 - 4 * (i % 8))) & 15
+    var c = v + 48
+    if 9 < v {
+      c = v + 87
+    }
+    r_body[o + i] = u8(c)
+    i = i + 1
+  }
+  return o + 64
+}
+
+# unit_of(kind, d): the unit of that kind of the dependency d, or -1
+fn unit_of(r_mod: arena i64, kind: i64, d: i64) -> i64 {
+  var u = 1
+  loop {
+    break if !(u < r_mod[defs::M_NU])
+    if r_mod[defs::MOD_U + 16 * u + defs::MU_KIND] == kind && r_mod[defs::MOD_U + 16 * u + defs::MU_DEP] == d {
+      return u
+    }
+    u = u + 1
+  }
+  return -1
+}
+
+# main_hash(d): the words of the hash of NAME.rux of the dependency d. A dependency that the program does not `use` is
+# read here, and only here.
+fn main_hash(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, d: i64) -> i64 {
+  let u = unit_of(r_mod, defs::UK_PACKAGE, d)
+  if 0 <= u {
+    return defs::LK_H + 8 * u
+  }
+  let nu = r_mod[defs::M_NU]
+  let end = r_mod[defs::M_END]
+  let tok = r_mod[defs::PK_T + 4 * d + 2]
+  let v = mods::pk_unit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, defs::UK_PACKAGE, d, tok)
+  let fd = mods::pk_open(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, v)
+  if fd < 0 || mods::read_src(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, fd) < 0 {
+    base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, tok, "K_LK_E_READ.off", "K_LK_E_READ.len")
+  }
+  sys_close(fd)
+  sha::sha256(r_src, r_mod, end, r_mod[defs::M_END], defs::LK_H + 8 * v)
+  r_mod[defs::M_END] = end
+  r_mod[defs::M_NU] = nu
+  return defs::LK_H + 8 * v
+}
+
+# make(): the text of the lock in r_body; its length
+fn make(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  var o = put_text(r_body, 0, "K_LK_HEAD.off", "K_LK_HEAD.len")
+  var d = 0
+  loop {
+    break if !(d < r_mod[defs::M_TN])
+    if r_mod[defs::PK_T + 4 * d + 1] == defs::PT_DEP {
+      let ns = base::pk_ns(r_src, r_toks, r_mod, d)
+      let ne = base::pk_ne(r_src, r_toks, r_mod, d)
+      let pv = base::pk_find(r_mod, d, defs::PI_PATH)
+      let um = unit_of(r_mod, defs::UK_MANIFEST, d)
+      let hm = main_hash(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, d)
+      o = put_text(r_body, o, "K_LK_TABLE.off", "K_LK_TABLE.len")
+      o = put_range(r_src, r_body, o, ns, ne)
+      o = put_text(r_body, o, "K_LK_PATH.off", "K_LK_PATH.len")
+      o = put_range(r_src, r_body, o, base::pk_s(r_src, r_toks, r_mod, pv), base::pk_e(r_src, r_toks, r_mod, pv))
+      o = put_text(r_body, o, "K_LK_CAPS.off", "K_LK_CAPS.len")
+      o = put_caps(r_body, o, pkg::pk_declared_dep(r_src, r_toks, r_mod, d))
+      o = put_text(r_body, o, "K_LK_FILES.off", "K_LK_FILES.len")
+      o = put_range(r_src, r_body, o, ns, ne)
+      o = put_text(r_body, o, "K_LK_SHA.off", "K_LK_SHA.len")
+      o = put_hash(r_body, r_mod, o, defs::LK_H + 8 * um)
+      o = put_text(r_body, o, "K_LK_SEP.off", "K_LK_SEP.len")
+      o = put_hash(r_body, r_mod, o, hm)
+      o = put_text(r_body, o, "K_LK_END.off", "K_LK_END.len")
+    }
+    d = d + 1
+  }
+  return o
+}
+
+fn say(r_text: arena u8, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    r_text[1024 + i] = u8(i64(d0[off + i]))
+    i = i + 1
+  }
+  sys_write(2, r_text, 1024, len)
+  return 0
+}
+
+# starts(at, off, len): 1 when r_body at position at begins with that text of d0
+fn starts(r_body: arena u8, at: i64, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < len)
+    if i64(r_body[at + i]) != i64(d0[off + i]) {
+      return 0
+    }
+    i = i + 1
+  }
+  return 1
+}
+
+# differs(n, at): the message for a rux.lock whose first byte that is not the expected one is at position at of the text
+# r_body[0..n], and stop
+fn differs(r_body: arena u8, r_text: arena u8, n: i64, at: i64) -> i64 {
+  # the last `[package.` line at or before at, and the start of the line of at
+  var table = -1
+  var line = 0
+  var i = 0
+  loop {
+    break if !(i <= at && i < n)
+    if i64(r_body[i]) == 10 && i < at {
+      line = i + 1
+    }
+    if i + "K_LK_TABLE.len" <= n && starts(r_body, i, "K_LK_TABLE.off", "K_LK_TABLE.len") == 1 {
+      table = i + "K_LK_TABLE.len"
+    }
+    i = i + 1
+  }
+  if table < 0 {
+    say(r_text, "K_LK_E_HEAD.off", "K_LK_E_HEAD.len")
+    sys_exit(1)
+  }
+  say(r_text, "K_LK_E_PKG.off", "K_LK_E_PKG.len")
+  var e = table + 0
+  loop {
+    break if !(e < n && i64(r_body[e]) != 93)
+    e = e + 1
+  }
+  sys_write(2, r_body, table, e - table)
+  # `sha256 = ["` is 11 bytes; the first hash and its quote end 11 + 65 bytes into the line
+  if line + 6 <= n && i64(r_body[line]) == 115 {
+    if at - line < 76 {
+      say(r_text, "K_LK_E_TOML.off", "K_LK_E_TOML.len")
+    } else {
+      say(r_text, "K_LK_E_RUX.off", "K_LK_E_RUX.len")
+    }
+  } else if line + 4 <= n && i64(r_body[line]) == 99 {
+    say(r_text, "K_LK_E_CAPS.off", "K_LK_E_CAPS.len")
+  } else {
+    say(r_text, "K_LK_E_ENTRY.off", "K_LK_E_ENTRY.len")
+  }
+  sys_exit(1)
+  return 0
+}
+
+# run(): after the units of the program are loaded. With `--lock`, print the text and stop; otherwise, when the folder of
+# the program has a rux.lock, refuse the build unless the file is exactly that text.
+fn run(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  let want = r_mod[defs::M_LOCK] == 1
+  if r_mod[defs::M_MAN] == 0 {
+    if want {
+      say(r_text, "K_LK_E_NOMAN.off", "K_LK_E_NOMAN.len")
+      sys_exit(1)
+    }
+    return 0
+  }
+  if want {
+    let n = make(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+    sys_write(1, r_body, 0, n)
+    sys_exit(0)
+  }
+  mods::path_dir(r_globals, r_text, r_path, r_mod, 0)
+  let from = r_mod[defs::M_PL]
+  var i = 0
+  loop {
+    break if !(i < "K_LK_FILE.len")
+    base::path_add(r_path, r_mod, i64(d0["K_LK_FILE.off" + i]))
+    i = i + 1
+  }
+  let z = defs::PTH_B + 0
+  let l = r_mod[defs::M_PL] - defs::PTH_B
+  let f = 0 + 0
+  let m = 0 + 0
+  let at = 0 - 100
+  let fd = sys_open_at(at, r_path, z, l, f, m)
+  # no such file: nothing is locked (a lock is optional for `path` dependencies, decision 3 of package-config.md)
+  if fd == -2 && mods::pk_lstat(r_path, r_mod, defs::PTH_B, r_mod[defs::M_PL]) < 0 {
+    return 0
+  }
+  let s0 = r_mod[defs::M_END]
+  if fd < 0 || mods::pk_islink(r_path, r_mod, from) == 1 || mods::read_src(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, fd) < 0 {
+    say(r_text, "K_LK_E_READ.off", "K_LK_E_READ.len")
+    sys_exit(1)
+  }
+  sys_close(fd)
+  let len = r_mod[defs::M_END] - s0
+  # the text of the file stays below M_END while `make` may read a dependency that the program does not use
+  let n = make(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod)
+  r_mod[defs::M_END] = s0
+  var k = 0
+  loop {
+    break if !(k < n && k < len)
+    break if r_body[k] != r_src[s0 + k]
+    k = k + 1
+  }
+  if k < n || k < len {
+    differs(r_body, r_text, n, k)
+  }
+  return 0
+}

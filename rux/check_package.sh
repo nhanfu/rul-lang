@@ -21,6 +21,12 @@ one() {
   timeout 20 "$W/exe" < /dev/null > "$W/out" 2> /dev/null; code=$?
   cmp -s "$W/out" "$1/main.out" || { echo "FAIL $2: the output of the program differs"; return 1; }
   [ "$code" = "$(cat "$1/main.code")" ] || { echo "FAIL $2: exit code $code"; return 1; }
+  # `ruxc --lock` writes the same bytes as the committed rux.lock (D-P124)
+  if [ -f "$1/rux.lock" ]; then
+    rm -rf "$W/lk"; cp -r "$1" "$W/lk"; rm "$W/lk/rux.lock"
+    (cd "$W/lk" && "$B/ruxc" --lock main.rux) > /dev/null 2>&1 && cmp -s "$W/lk/rux.lock" "$1/rux.lock" \
+      || { echo "FAIL $2: ruxc --lock does not write the rux.lock of the case"; return 1; }
+  fi
 }
 if [ "$1" = --case ]; then one "$T/$2" "$2" && echo "ok $2"; exit 0; fi
 if [ $# -gt 0 ]; then parts=$*; else parts=$(ls "$T"); fi
