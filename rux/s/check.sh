@@ -18,6 +18,9 @@
 #                       refuse_sum_text.sp: a sum of texts; refuse_invariant_*.sp: an invariant that calls a function,
 #                       a record with one in a list or as a field, a constructor that is not a let)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
+#                       (list_nested*.sp, list_variant*.sp, lists_of_lists*.sp, lol_*.sp: nested lists;
+#                       the refusals are tests/emit/refuse_row_add.sp, refuse_loop_set.sp,
+#                       refuse_lol_big.sp, refuse_nested_inv.sp, refuse_variant_in.sp)
 #                       (use_modules.sp: use io and use strings are accepted and run; the words example
 #                       doc/s/examples/words.sp is refused at its line, tests/emit/refuse_words.sp)
 #                       (error_names.sp: a try of an action that passes an error on to its caller, and a try of

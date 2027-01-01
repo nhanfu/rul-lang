@@ -21,6 +21,7 @@ use sp.maps
 use sp.lists
 use sp.bounds
 use sp.assign
+use sp.items
 
 # lp[0] is the number of loops around the statement being written, lp[1..31] their nodes, lp[32] the
 # number of print buffers, lp[48..63] the field path of a record copy from a try result
@@ -486,8 +487,8 @@ fn emit_set(s: i64) -> i64 {
     maps::put_map(s)
     return 0
   }
-  if is_item_place(place) == 1 {
-    return emit_item_write(s)
+  if items::is_item_place(place) == 1 {
+    return items::emit_item_write(s)
   }
   let whole = types::kind_of(place)
   if whole >= 0 && types::is_enum(whole) == 0 {
@@ -613,144 +614,6 @@ fn return_listed(v: i64, kd: i64) -> i64 {
   return 0
 }
 
-# 1 when the place is an item of a list, or a field of a record item: xs[i], xs[i].f
-fn is_item_place(place: i64) -> i64 {
-  var x = place
-  if x >= 0 && store::nd_kind(x) == store::K_DOT {
-    x = store::nd_a_of(x)
-  }
-  if x < 0 || store::nd_kind(x) != store::K_INDEX {
-    return 0
-  }
-  if types::is_map_name(store::nd_a_of(x)) == 1 && store::nd_kind(place) != store::K_DOT {
-    return 0
-  }
-  return 1
-}
-
-# set, increase and decrease of xs[i] or xs[i].f: the index is checked, then the array is written
-fn emit_item_write(s: i64) -> i64 {
-  let place = store::nd_a_of(s)
-  let x = store::nd_b_of(s)
-  var idx = place
-  var field = -1
-  if store::nd_kind(place) == store::K_DOT {
-    idx = store::nd_a_of(place)
-    field = store::nd_tok(place)
-  }
-  let base = store::nd_a_of(idx)
-  let key = store::nd_b_of(idx)
-  if types::is_map_name(base) == 1 {
-    return emit_entry_write(s, base, key, field)
-  }
-  let bk = types::kind_of(base)
-  var r = base
-  while r >= 0 && store::nd_kind(r) == store::K_DOT {
-    r = store::nd_a_of(r)
-  }
-  if bk < 0 || store::nd_kind(bk) != store::K_TLIST || r < 0 || store::nd_kind(r) != store::K_NAME || types::alias_src(store::nd_tok(r)) >= 0 {
-    expr::refuse_node(s)
-  }
-  var pk = types::tkind(types::list_elem(bk))
-  var money = types::tn_money(types::list_elem(bk))
-  if field >= 0 {
-    if pk < 0 || store::nd_kind(pk) != store::K_RECORD || types::field_of(pk, field) < 0 {
-      expr::refuse_node(s)
-    }
-    money = types::field_money(pk, field)
-    pk = types::tkind(store::nd_a_of(types::field_of(pk, field)))
-  }
-  if types::is_word(pk) == 0 || types::kind_of(x) != pk || expr::fits_money(money, x) == 0 {
-    expr::refuse_node(s)
-  }
-  if store::nd_kind(s) != store::K_SET && pk != types::KS {
-    expr::refuse_node(s)
-  }
-  values::hoist(key)
-  values::hoist(x)
-  values::index_check(s, base, key)
-  values::open_guard(tables::P_NIX, s, types::list_cap(bk))
-  write_slot(s, base, field)
-  store::o_piece(tables::P_EQ)
-  if store::nd_kind(s) == store::K_SET {
-    expr::emit_expr(x)
-  } else {
-    expr::checked_open(expr::step_fn(s), store::nd_line(s))
-    write_slot(s, base, field)
-    store::o_piece(tables::P_COMMA)
-    expr::emit_expr(x)
-    store::o_put(41)
-  }
-  store::o_nl()
-  store::o_piece(tables::P_RBRACE)
-  store::o_nl()
-  bounds::check_write(place)
-  return 0
-}
-
-# set, increase and decrease of m[k].f: the entry of k is found (a key that is not there stops), then
-# its field array is written
-fn emit_entry_write(s: i64, m: i64, key: i64, field: i64) -> i64 {
-  let x = store::nd_b_of(s)
-  let tm = types::kind_of(m)
-  let v = types::map_val(tm)
-  if types::is_word(v) == 1 || types::field_of(v, field) < 0 || values::map_arg_ok(key, types::map_key(tm)) == 0 {
-    expr::refuse_node(s)
-  }
-  let pk = types::tkind(store::nd_a_of(types::field_of(v, field)))
-  if types::is_word(pk) == 0 || types::kind_of(x) != pk || expr::fits_money(types::field_money(v, field), x) == 0 {
-    expr::refuse_node(s)
-  }
-  if store::nd_kind(s) != store::K_SET && pk != types::KS {
-    expr::refuse_node(s)
-  }
-  values::hoist(x)
-  values::map_find(s, m, key)
-  values::missing_stop(s)
-  values::open_guard(tables::P_NMF, s, types::MAP_CAP)
-  entry_field(s, m, field)
-  store::o_piece(tables::P_EQ)
-  if store::nd_kind(s) == store::K_SET {
-    expr::emit_expr(x)
-  } else {
-    expr::checked_open(expr::step_fn(s), store::nd_line(s))
-    entry_field(s, m, field)
-    store::o_piece(tables::P_COMMA)
-    expr::emit_expr(x)
-    store::o_put(41)
-  }
-  store::o_nl()
-  store::o_piece(tables::P_RBRACE)
-  store::o_nl()
-  bounds::check_write(store::nd_a_of(s))
-  return 0
-}
-
-# m.f[mf<s>]
-fn entry_field(s: i64, m: i64, field: i64) -> i64 {
-  expr::emit_expr(m)
-  store::o_put(46)
-  store::o_tok(field)
-  store::o_put(91)
-  store::o_piece(tables::P_NMF)
-  store::o_num(s)
-  store::o_put(93)
-  return 0
-}
-
-# base.a[ix<s>], or base.f[ix<s>] for a field of a record item
-fn write_slot(s: i64, base: i64, field: i64) -> i64 {
-  expr::emit_expr(base)
-  store::o_put(46)
-  if field < 0 {
-    store::o_put(97)
-  } else {
-    store::o_tok(field)
-  }
-  values::o_at(s)
-  return 0
-}
-
 fn emit_while(s: i64) -> i64 {
   let c = store::nd_a_of(s)
   if values::wants_hoist(c) > 0 || values::can_stop(c) == 1 {
@@ -802,7 +665,7 @@ fn emit_match(s: i64) -> i64 {
   if kd < 0 || store::nd_kind(kd) != store::K_VARIANTS {
     expr::refuse_node(s)
   }
-  if store::nd_kind(sc) != store::K_NAME {
+  if store::nd_kind(sc) != store::K_NAME || expr::alias_root(sc) >= 0 {
     values::hoist(sc)
     if expr::marked(sc) == 0 {
       values::bind_temp(sc)
@@ -838,88 +701,6 @@ fn emit_exit(s: i64) -> i64 {
     store::o_piece(tables::P_CONTINUE)
   }
   store::o_nl()
-  return 0
-}
-
-# add x to xs: an item past the end stops the program with its line (Full at a max, the limit
-# otherwise); the index is a local, so the proof sees both of its bounds. A record item is written
-# field by field from a temporary (the list is a struct of arrays)
-fn emit_add(s: i64) -> i64 {
-  let x = store::nd_a_of(s)
-  let place = store::nd_b_of(s)
-  let kd = types::kind_of(place)
-  if store::nd_c_of(s) >= 0 || kd < 0 || store::nd_kind(kd) != store::K_TLIST {
-    expr::refuse_node(s)
-  }
-  let et = types::tkind(types::list_elem(kd))
-  let rec = et >= 0 && store::nd_kind(et) == store::K_RECORD
-  if types::kind_of(x) != et || (types::is_word(et) == 0 && !rec) || expr::is_money(x) == 1 {
-    expr::refuse_node(s)
-  }
-  values::hoist(x)
-  if rec && expr::marked(x) == 0 {
-    values::bind_temp(x)
-  }
-  bounds::max_walk(x)
-  let cap = types::list_cap(kd)
-  store::o_piece(tables::P_VAR)
-  store::o_piece(tables::P_NAD)
-  store::o_num(s)
-  store::o_piece(tables::P_EQ)
-  expr::emit_expr(place)
-  store::o_put(46)
-  store::o_put(110)
-  store::o_nl()
-  values::open_guard(tables::P_NAD, s, cap)
-  if rec {
-    var f = store::nd_a_of(et)
-    while f >= 0 {
-      expr::emit_expr(place)
-      store::o_put(46)
-      store::o_tok(store::nd_tok(f))
-      store::o_put(91)
-      store::o_piece(tables::P_NAD)
-      store::o_num(s)
-      store::o_put(93)
-      store::o_piece(tables::P_EQ)
-      expr::emit_expr(x)
-      store::o_put(46)
-      store::o_tok(store::nd_tok(f))
-      store::o_nl()
-      f = store::nd_next(f)
-    }
-  } else {
-    expr::emit_expr(place)
-    store::o_put(46)
-    store::o_put(97)
-    store::o_put(91)
-    store::o_piece(tables::P_NAD)
-    store::o_num(s)
-    store::o_put(93)
-    store::o_piece(tables::P_EQ)
-    expr::emit_expr(x)
-    store::o_nl()
-  }
-  expr::emit_expr(place)
-  store::o_put(46)
-  store::o_put(110)
-  store::o_piece(tables::P_EQ)
-  store::o_piece(tables::P_NAD)
-  store::o_num(s)
-  store::o_piece(tables::P_PLUS)
-  store::o_put(49)
-  store::o_nl()
-  if types::list_has_max(kd) == 1 && actions::ctx_get(0) > 0 {
-    # in an action, a full list returns Full to the caller (its try takes it, or passes it on); an
-    # action with a list among its changes cannot return it (see has_list_change), so it is refused
-    store::o_piece(tables::P_ELSE)
-    store::o_nl()
-    actions::write_result(actions::ctx_get(0) - 1, actions::full_code(), store::nd_line(s), -1)
-    store::o_piece(tables::P_RBRACE)
-    store::o_nl()
-    return 0
-  }
-  values::close_guard(store::nd_line(s), cap, types::list_has_max(kd))
   return 0
 }
 
@@ -1175,6 +956,11 @@ fn emit_body(head: i64) -> i64 {
       store::o_piece(tables::P_OPEN)
       store::o_nl()
     }
+    if k == store::K_SET || k == store::K_INCR || k == store::K_DECR {
+      items::refuse_copy(store::nd_a_of(s), s)
+    } else if k == store::K_ADD || k == store::K_REMOVE {
+      items::refuse_copy(store::nd_b_of(s), s)
+    }
     if k == store::K_LET && is_try_let(s) == 1 {
       s = emit_let_try(s)
     } else if k == store::K_LET {
@@ -1218,15 +1004,15 @@ fn emit_body(head: i64) -> i64 {
       if store::nd_c_of(s) >= 0 {
         maps::add_map(s)
       } else {
-        emit_add(s)
+        items::emit_add(s)
       }
     } else if k == store::K_FOR {
       emit_for(s)
     } else if k == store::K_INCR || k == store::K_DECR {
       if maps::is_map_place(store::nd_a_of(s)) == 1 {
         maps::put_map(s)
-      } else if is_item_place(store::nd_a_of(s)) == 1 {
-        emit_item_write(s)
+      } else if items::is_item_place(store::nd_a_of(s)) == 1 {
+        items::emit_item_write(s)
       } else {
         steps::emit_step(s)
         bounds::check_write(store::nd_a_of(s))
@@ -1875,6 +1661,21 @@ fn refuse_item(it: i64) -> i64 {
   return 0
 }
 
+fn emit_main(it: i64) -> i64 {
+  types::lv_reset()
+  types::set_ret_money(0)
+  types::set_ret_kind(types::KS)
+  ca_set(0, 0)
+  store::o_piece(tables::P_MAIN)
+  store::o_nl()
+  emit_body(store::nd_a_of(it))
+  store::o_piece(tables::P_EXIT)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
 # money is refused where Rux has no money form: a list of money (the list is an array of ints) and a
 # variant payload of money (its case names are read as ints). A money constant is refused with its line
 fn money_scan() -> i64 {
@@ -1920,6 +1721,7 @@ fn emit_run(head: i64) -> i64 {
   store::o_piece(tables::P_PRELUDE)
   store::o_nl()
   structs::emit_all()
+  var main_at = -1
   var it = head
   while it >= 0 {
     let k = store::nd_kind(it)
@@ -1944,21 +1746,15 @@ fn emit_run(head: i64) -> i64 {
     } else if k == store::K_EXTERN {
       emit_extern(it)
     } else if k == store::K_MAIN {
-      types::lv_reset()
-      types::set_ret_money(0)
-      types::set_ret_kind(types::KS)
-      ca_set(0, 0)
-      store::o_piece(tables::P_MAIN)
-      store::o_nl()
-      emit_body(store::nd_a_of(it))
-      store::o_piece(tables::P_EXIT)
-      store::o_nl()
-      store::o_piece(tables::P_RBRACE)
-      store::o_nl()
+      # written last: Rux takes the last function as the entry
+      main_at = it
     } else {
       expr::refuse_node(it)
     }
     it = store::nd_next(it)
+  }
+  if main_at >= 0 {
+    emit_main(main_at)
   }
   text::emit_data()
   return 0

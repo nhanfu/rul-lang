@@ -13,6 +13,7 @@ use sp.read
 use sp.text
 use sp.lists
 use sp.invariant
+use sp.leaf
 
 # the path of field tokens of a copy (depth d is entry d)
 arena vp: i64 len 16
@@ -628,31 +629,47 @@ fn write_list_literal(kd: i64) -> i64 {
     store::o_piece(tables::P_LSTZERO)
     store::o_num(cap)
     store::o_piece(tables::P_ZEROEND)
+  } else if types::is_lol(kd) == 1 {
+    store::o_piece(tables::P_RLZOPEN)
+    store::o_piece(tables::P_COMMA)
+    store::o_piece(tables::P_RLEN)
+    store::o_piece(tables::P_RLZFLD)
+    store::o_num(cap)
+    store::o_piece(tables::P_RLARRC)
+    store::o_piece(tables::P_COMMA)
+    store::o_piece(tables::P_ARRA)
+    store::o_piece(tables::P_RLZFLD)
+    store::o_num(cap * types::list_cap(types::tkind(types::list_elem(kd))))
+    store::o_piece(tables::P_RLARRC)
+    store::o_piece(tables::P_RLCLOSE)
   } else {
     store::o_piece(tables::P_RLZOPEN)
-    var f = store::nd_a_of(types::tkind(types::list_elem(kd)))
-    while f >= 0 {
+    let et = types::tkind(types::list_elem(kd))
+    var k = 0
+    while k < leaf::count(et) {
       store::o_piece(tables::P_COMMA)
-      store::o_tok(store::nd_tok(f))
+      leaf::write(et, k, 0)
       store::o_piece(tables::P_RLZFLD)
       store::o_num(cap)
       store::o_piece(tables::P_RLARRC)
-      f = store::nd_next(f)
+      k += 1
     }
     store::o_piece(tables::P_RLCLOSE)
   }
   return 0
 }
 
-# one array of the items copied from n to t, at index lc<n>: t.f[lc] = n.f[lc]; f is a field token,
-# or -1 for the array a of a scalar list
-fn copy_array(t: i64, n: i64, f: i64) -> i64 {
+# one array of the items copied from n to t, at index lc<n>: t.f[lc] = n.f[lc]; f is leaf k of the
+# item type et, or the array a when k is -1
+fn copy_array(t: i64, n: i64, et: i64, k: i64) -> i64 {
   write_name(t, n)
   store::o_put(46)
-  if f < 0 {
+  if k == -2 {
+    store::o_piece(tables::P_RLEN)
+  } else if k < 0 {
     store::o_piece(tables::P_ARRA)
   } else {
-    store::o_tok(f)
+    leaf::write(et, k, 0)
   }
   store::o_put(91)
   store::o_piece(tables::P_NLC)
@@ -661,10 +678,12 @@ fn copy_array(t: i64, n: i64, f: i64) -> i64 {
   store::o_piece(tables::P_EQ)
   expr::emit_expr(n)
   store::o_put(46)
-  if f < 0 {
+  if k == -2 {
+    store::o_piece(tables::P_RLEN)
+  } else if k < 0 {
     store::o_piece(tables::P_ARRA)
   } else {
-    store::o_tok(f)
+    leaf::write(et, k, 0)
   }
   store::o_put(91)
   store::o_piece(tables::P_NLC)
@@ -729,13 +748,16 @@ fn bind_list(n: i64, kd: i64, t: i64) -> i64 {
     store::o_num(types::list_cap(kd))
     store::o_piece(tables::P_OPEN)
     store::o_nl()
-    if types::is_word(types::tkind(types::list_elem(kd))) == 1 {
-      copy_array(t, n, -1)
+    let et = types::tkind(types::list_elem(kd))
+    if types::is_word(et) == 1 {
+      copy_array(t, n, et, -1)
+    } else if types::is_lol(kd) == 1 {
+      copy_array(t, n, et, -2)
     } else {
-      var f = store::nd_a_of(types::tkind(types::list_elem(kd)))
-      while f >= 0 {
-        copy_array(t, n, store::nd_tok(f))
-        f = store::nd_next(f)
+      var k = 0
+      while k < leaf::count(et) {
+        copy_array(t, n, et, k)
+        k += 1
       }
     }
     store::o_piece(tables::P_NLC)
@@ -748,7 +770,38 @@ fn bind_list(n: i64, kd: i64, t: i64) -> i64 {
     store::o_nl()
     store::o_piece(tables::P_RBRACE)
     store::o_nl()
+    if types::is_lol(kd) == 1 {
+      copy_cells(t, n, types::list_cap(kd) * types::list_cap(et))
+    }
   }
+  return 0
+}
+
+# the cells of a list of lists copied from n to t, after its lengths
+fn copy_cells(t: i64, n: i64, cells: i64) -> i64 {
+  store::o_piece(tables::P_NLC)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_put(48)
+  store::o_nl()
+  store::o_piece(tables::P_WHILE)
+  store::o_piece(tables::P_NLC)
+  store::o_num(n)
+  store::o_piece(tables::P_LT)
+  store::o_num(cells)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  copy_array(t, n, -1, -1)
+  store::o_piece(tables::P_NLC)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NLC)
+  store::o_num(n)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
   return 0
 }
 
@@ -834,12 +887,11 @@ fn write_variant(n: i64, kd: i64) -> i64 {
   store::o_tok(store::nd_tok(kd))
   store::o_piece(tables::P_OPENS)
   store::o_piece(tables::P_TAGF)
+  var k = 0
   if tagv >= 0 {
     store::o_num(tagv)
   } else {
-    expr::emit_expr(n)
-    store::o_put(46)
-    store::o_piece(tables::P_TAG)
+    expr::emit_leaf(n, kd, 0)
   }
   var v = store::nd_a_of(kd)
   var vi = 0
@@ -851,15 +903,12 @@ fn write_variant(n: i64, kd: i64) -> i64 {
       store::o_put(95)
       store::o_tok(store::nd_tok(p))
       store::o_piece(tables::P_COLONSP)
+      k += 1
       if tagv == vi && args >= 0 {
         expr::emit_expr(args)
         args = store::nd_next(args)
       } else if tagv < 0 {
-        expr::emit_expr(n)
-        store::o_put(46)
-        store::o_tok(store::nd_tok(v))
-        store::o_put(95)
-        store::o_tok(store::nd_tok(p))
+        expr::emit_leaf(n, kd, k)
       } else {
         store::o_put(48)
       }
@@ -969,6 +1018,9 @@ fn write_ctor(n: i64, kd: i64) -> i64 {
 
 # Rec { f: place.f, ... }: the scalar fields of the place n, depth fields down from its root
 fn write_copy(n: i64, kd: i64, depth: i64) -> i64 {
+  if depth == 0 && leaf::is_flat(kd) == 1 {
+    return rebuild(kd, 0, n, 1)
+  }
   store::o_tok(store::nd_tok(kd))
   store::o_piece(tables::P_OPENS)
   var f = store::nd_a_of(kd)
@@ -1162,6 +1214,29 @@ fn open_item(name: i64, src: i64, n: i64) -> i64 {
     store::o_nl()
     types::lv_add(name, et)
     types::lv_set_bool(types::tn_bool(types::list_elem(types::kind_of(src))))
+    types::lv_set_copy()
+  } else if types::is_lol(types::kind_of(src)) == 1 {
+    # a row is a copy
+    store::o_piece(tables::P_LET)
+    store::o_tok(name)
+    store::o_piece(tables::P_EQ)
+    write_list_literal(et)
+    store::o_nl()
+    open_guard(tables::P_NFI, n, types::list_cap(types::kind_of(src)))
+    move_row(src, name, n, 1)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    types::lv_add(name, et)
+    types::lv_set_copy()
+  } else if store::nd_kind(et) == store::K_VARIANTS {
+    store::sv_set(38, src)
+    store::o_piece(tables::P_LET)
+    store::o_tok(name)
+    store::o_piece(tables::P_EQ)
+    rebuild(et, 0, n, 2)
+    store::o_nl()
+    types::lv_add(name, et)
+    types::lv_set_copy()
   } else {
     types::lv_add_alias(name, et, src, n)
   }
@@ -1214,7 +1289,18 @@ fn list_read(n: i64) -> i64 {
   index_check(n, base, key)
   let cap = types::list_cap(bk)
   let et = types::tkind(types::list_elem(bk))
-  if types::is_word(et) == 1 {
+  if types::is_lol(bk) == 1 {
+    store::o_piece(tables::P_LET)
+    store::o_piece(tables::P_NS)
+    store::o_num(n)
+    store::o_piece(tables::P_EQ)
+    write_list_literal(et)
+    store::o_nl()
+    open_guard(tables::P_NIX, n, cap)
+    move_row(base, n, n, 0)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  } else if types::is_word(et) == 1 {
     store::o_piece(tables::P_VAR)
     store::o_piece(tables::P_NS)
     store::o_num(n)
@@ -1238,31 +1324,238 @@ fn list_read(n: i64) -> i64 {
   return 0
 }
 
-# a record item: each field read inside the guard into s<n>_<field>, then the record s<n> of them
-fn read_record(n: i64, base: i64, et: i64, cap: i64) -> i64 {
-  var f = store::nd_a_of(et)
-  while f >= 0 {
-    store::o_piece(tables::P_VAR)
-    o_field_temp(n, store::nd_tok(f))
-    store::o_piece(tables::P_EQ0)
-    store::o_nl()
-    f = store::nd_next(f)
-  }
-  open_guard(tables::P_NIX, n, cap)
-  f = store::nd_a_of(et)
-  while f >= 0 {
-    o_field_temp(n, store::nd_tok(f))
-    store::o_piece(tables::P_EQ)
-    expr::emit_expr(base)
+# a row of the list of lists base, moved between it and another list, inside the caller's guard of
+# the row index. num names that index and the locals. mode 0: row ix<num> into s<num>; 1: row
+# fi<num> into the local named by the token other; 2: the list other into row ix<num>; 3: the list
+# other into row ad<num>
+fn move_row(base: i64, other: i64, num: i64, mode: i64) -> i64 {
+  let kd = types::kind_of(base)
+  let width = types::list_cap(types::tkind(types::list_elem(kd)))
+  let cells = types::list_cap(kd) * width
+  let out = mode < 2
+  if out {
+    row_side(other, num, mode)
     store::o_put(46)
-    store::o_tok(store::nd_tok(f))
-    o_at(n)
+    store::o_put(110)
+    store::o_piece(tables::P_EQ)
+    row_len(base, num, mode)
     store::o_nl()
-    f = store::nd_next(f)
+  } else {
+    row_len(base, num, mode)
+    store::o_piece(tables::P_EQ)
+    row_side(other, num, mode)
+    store::o_put(46)
+    store::o_put(110)
+    store::o_nl()
+  }
+  store::o_piece(tables::P_VAR)
+  o_local(tables::P_NRK, num)
+  store::o_piece(tables::P_EQ)
+  store::o_put(48)
+  store::o_nl()
+  store::o_piece(tables::P_WHILE)
+  o_local(tables::P_NRK, num)
+  store::o_piece(tables::P_LT)
+  store::o_num(width)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_LET)
+  o_local(tables::P_NRP, num)
+  store::o_piece(tables::P_EQ)
+  row_index(num, mode)
+  store::o_piece(tables::P_TIMES)
+  store::o_num(width)
+  store::o_piece(tables::P_PLUS)
+  o_local(tables::P_NRK, num)
+  store::o_nl()
+  open_guard(tables::P_NRP, num, cells)
+  if out {
+    row_side(other, num, mode)
+    store::o_put(46)
+    store::o_put(97)
+    store::o_put(91)
+    o_local(tables::P_NRK, num)
+    store::o_put(93)
+    store::o_piece(tables::P_EQ)
+    row_cell(base, num)
+    store::o_nl()
+  } else {
+    row_cell(base, num)
+    store::o_piece(tables::P_EQ)
+    row_side(other, num, mode)
+    store::o_put(46)
+    store::o_put(97)
+    store::o_put(91)
+    o_local(tables::P_NRK, num)
+    store::o_put(93)
+    store::o_nl()
   }
   store::o_piece(tables::P_RBRACE)
   store::o_nl()
-  return record_of_fields(n, et)
+  o_local(tables::P_NRK, num)
+  store::o_piece(tables::P_EQ)
+  o_local(tables::P_NRK, num)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+fn o_local(pre: i64, num: i64) -> i64 {
+  store::o_piece(pre)
+  store::o_num(num)
+  return 0
+}
+
+fn row_side(other: i64, num: i64, mode: i64) -> i64 {
+  if mode == 0 {
+    o_local(tables::P_NS, num)
+  } else if mode == 1 {
+    store::o_tok(other)
+  } else {
+    expr::emit_expr(other)
+  }
+  return 0
+}
+
+fn row_index(num: i64, mode: i64) -> i64 {
+  if mode == 1 {
+    o_local(tables::P_NFI, num)
+  } else if mode == 3 {
+    o_local(tables::P_NAD, num)
+  } else {
+    o_local(tables::P_NIX, num)
+  }
+  return 0
+}
+
+fn row_len(base: i64, num: i64, mode: i64) -> i64 {
+  expr::emit_expr(base)
+  store::o_put(46)
+  store::o_piece(tables::P_RLEN)
+  store::o_put(91)
+  row_index(num, mode)
+  store::o_put(93)
+  return 0
+}
+
+fn row_cell(base: i64, num: i64) -> i64 {
+  expr::emit_expr(base)
+  store::o_put(46)
+  store::o_put(97)
+  store::o_put(91)
+  o_local(tables::P_NRP, num)
+  store::o_put(93)
+  return 0
+}
+
+# a record or variant item: each leaf read inside the guard into s<n>_<k>, then the value s<n> of
+# them
+fn read_record(n: i64, base: i64, et: i64, cap: i64) -> i64 {
+  var k = 0
+  while k < leaf::count(et) {
+    store::o_piece(tables::P_VAR)
+    o_leaf_temp(n, k)
+    store::o_piece(tables::P_EQ0)
+    store::o_nl()
+    k += 1
+  }
+  open_guard(tables::P_NIX, n, cap)
+  k = 0
+  while k < leaf::count(et) {
+    o_leaf_temp(n, k)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(base)
+    store::o_put(46)
+    leaf::write(et, k, 0)
+    o_at(n)
+    store::o_nl()
+    k += 1
+  }
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_LET)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  rebuild(et, 0, n, 0)
+  store::o_nl()
+  return 0
+}
+
+fn o_leaf_temp(n: i64, k: i64) -> i64 {
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_put(95)
+  store::o_num(k)
+  return 0
+}
+
+# the value of leaf k for rebuild: mode 0 the temporary s<n>_<k>, 1 the leaf of the value n, 2 the
+# array of the list sv 38 at the index of loop n
+fn leaf_value(n: i64, k: i64, mode: i64) -> i64 {
+  if mode == 0 {
+    o_leaf_temp(n, k)
+  } else if mode == 1 {
+    expr::emit_leaf(n, types::kind_of(n), k)
+  } else {
+    let src = store::sv_get(38)
+    expr::emit_expr(src)
+    store::o_put(46)
+    leaf::write(types::tkind(types::list_elem(types::kind_of(src))), k, 0)
+    store::o_put(91)
+    store::o_piece(tables::P_NFI)
+    store::o_num(n)
+    store::o_put(93)
+  }
+  return 0
+}
+
+# the literal of a value of type t made of the leaves from base on (a field value must be a literal)
+fn rebuild(t: i64, base: i64, n: i64, mode: i64) -> i64 {
+  if types::is_word(t) == 1 {
+    return leaf_value(n, base, mode)
+  }
+  store::o_tok(store::nd_tok(t))
+  store::o_piece(tables::P_OPENS)
+  if store::nd_kind(t) == store::K_RECORD {
+    var b = base
+    var f = store::nd_a_of(t)
+    while f >= 0 {
+      let ft = types::tkind(store::nd_a_of(f))
+      store::o_tok(store::nd_tok(f))
+      store::o_piece(tables::P_COLONSP)
+      rebuild(ft, b, n, mode)
+      b += leaf::count(ft)
+      if store::nd_next(f) >= 0 {
+        store::o_piece(tables::P_COMMA)
+      }
+      f = store::nd_next(f)
+    }
+  } else {
+    store::o_piece(tables::P_TAGF)
+    leaf_value(n, base, mode)
+    var b = base + 1
+    var c = store::nd_a_of(t)
+    while c >= 0 {
+      var p = store::nd_a_of(c)
+      while p >= 0 {
+        store::o_piece(tables::P_COMMA)
+        store::o_tok(store::nd_tok(c))
+        store::o_put(95)
+        store::o_tok(store::nd_tok(p))
+        store::o_piece(tables::P_COLONSP)
+        leaf_value(n, b, mode)
+        b += 1
+        p = store::nd_next(p)
+      }
+      c = store::nd_next(c)
+    }
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
 }
 
 fn o_field_temp(n: i64, f: i64) -> i64 {

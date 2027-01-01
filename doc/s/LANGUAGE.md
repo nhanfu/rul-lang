@@ -121,7 +121,9 @@ block must end with `return` or `stop`; a text made past the pool's limits stops
   the right side only when needed; a condition is a `bool`, and a bool in a text is `true` or `false`;
   `any x in xs: expr`, `all x in xs: expr`, `sum expr for x in xs`, `a in b` (a key, an item, a part of a
   text) and `xs.from(i)`; `remove k from m` removes the key; `keys` and `values` keep the order the keys
-  were added; `for each ... in parallel` runs in order.
+  were added; `for each ... in parallel` runs in order; a list of lists holds words, 4096 at most, and
+  `xs[i]` read is a copy of the row; a `for each` variable that is a number, text, bool, variant or row
+  cannot be written yet (a record item can).
 - A record is copied on assignment. Only places listed in `changes` can be written by an action.
 - An action with `-> type` gives the value of its `return expr`; `let name = try call` takes that value.
   The `else` blocks of such a let must end with `return` or `stop`, so the name is set when the code

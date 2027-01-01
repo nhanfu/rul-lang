@@ -2,6 +2,7 @@
 # marked, and is written as the temporary's name: s<n> for a sum, t<n> for a record or list value.
 # A field of a record is written as obj.field after a check that the field exists.
 use sp.store
+use sp.leaf
 use sp.tables
 use sp.read
 use sp.check
@@ -72,6 +73,16 @@ fn inv_field(f: i64) -> i64 {
     d += 1
   }
   store::o_put(46)
+  if store::sv_get(store::S_INVITEM) >= 0 {
+    # a field of a record field of the item: its array is a__f
+    var k = 0
+    while k < store::sv_get(57) {
+      store::o_tok(store::sv_get(58 + k))
+      store::o_put(95)
+      store::o_put(95)
+      k += 1
+    }
+  }
   store::o_tok(t)
   if store::sv_get(store::S_INVITEM) >= 0 {
     store::o_put(91)
@@ -359,7 +370,7 @@ fn check_args(params: i64, args: i64, call: i64) -> i64 {
     # literal take the type of where they go)
     let lit = store::nd_kind(a) == store::K_NEWLIST || store::nd_kind(a) == store::K_LIST
     if !lit && pk >= 0 && ak >= 0 && store::nd_kind(pk) == store::K_TLIST && store::nd_kind(ak) == store::K_TLIST {
-      if types::list_cap(pk) != types::list_cap(ak) || types::tkind(types::list_elem(pk)) != types::tkind(types::list_elem(ak)) {
+      if types::same_list(pk, ak) == 0 {
         refuse_node(call)
       }
     }
@@ -679,25 +690,69 @@ fn emit_field(n: i64) -> i64 {
   return 0
 }
 
-# obj.ft: a for-each variable over a list of records is the item at its loop index, so its field
-# is list.ft[fe_i<n>] (a read and a write)
-fn emit_field_of(obj: i64, ft: i64) -> i64 {
-  var src = -1
-  if obj >= 0 && store::nd_kind(obj) == store::K_NAME && marked(obj) == 0 {
-    src = types::alias_src(store::nd_tok(obj))
+# the loop variable that the place n starts with, when n is a for-each variable over a list of
+# records or a field path of one; else -1
+fn alias_root(n: i64) -> i64 {
+  var x = n
+  while x >= 0 && store::nd_kind(x) == store::K_DOT && marked(x) == 0 {
+    x = store::nd_a_of(x)
   }
-  if src >= 0 {
-    emit_expr(src)
+  if x >= 0 && store::nd_kind(x) == store::K_NAME && marked(x) == 0 && types::alias_src(store::nd_tok(x)) >= 0 {
+    return x
+  }
+  return -1
+}
+
+# "a__b__" for the fields of the path n above its root
+fn chain(n: i64) -> i64 {
+  if store::nd_kind(n) == store::K_DOT {
+    chain(store::nd_a_of(n))
+    store::o_tok(store::nd_tok(n))
+    store::o_put(95)
+    store::o_put(95)
+  }
+  return 0
+}
+
+# [fe_i<n>] of the loop of the variable at the root r
+fn alias_at(r: i64) -> i64 {
+  store::o_put(91)
+  store::o_piece(tables::P_NFI)
+  store::o_num(types::alias_ix(store::nd_tok(r)))
+  store::o_put(93)
+  return 0
+}
+
+# obj.ft: a for-each variable over a list of records is the item at its loop index, so its field
+# is list.ft[fe_i<n>] (a read and a write), and a field of a record field is list.a__ft[fe_i<n>]
+fn emit_field_of(obj: i64, ft: i64) -> i64 {
+  let r = alias_root(obj)
+  if r >= 0 {
+    emit_expr(types::alias_src(store::nd_tok(r)))
     store::o_put(46)
+    chain(obj)
     store::o_tok(ft)
-    store::o_put(91)
-    store::o_piece(tables::P_NFI)
-    store::o_num(types::alias_ix(store::nd_tok(obj)))
-    store::o_put(93)
+    alias_at(r)
   } else {
     emit_expr(obj)
     store::o_put(46)
     store::o_tok(ft)
+  }
+  return 0
+}
+
+# leaf k (see leaf) of the struct value n of type t
+fn emit_leaf(n: i64, t: i64, k: i64) -> i64 {
+  let r = alias_root(n)
+  if r >= 0 {
+    emit_expr(types::alias_src(store::nd_tok(r)))
+    store::o_put(46)
+    chain(n)
+    leaf::write(t, k, 0)
+    alias_at(r)
+  } else {
+    emit_expr(n)
+    leaf::write(t, k, 1)
   }
   return 0
 }

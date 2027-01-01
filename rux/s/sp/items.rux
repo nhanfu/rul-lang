@@ -1,0 +1,548 @@
+# S emit: the writes into lists: add of an item, and set, increase and decrease of xs[i], of a field
+# path of it, or of a field of a map entry
+use sp.store
+use sp.tables
+use sp.types
+use sp.expr
+use sp.values
+use sp.actions
+use sp.bounds
+use sp.leaf
+
+# 1 when the place is an item of a list or a field of one: xs[i], xs[i].f, xs[i].f.g, or a field of a
+# map entry: m[k].f
+fn is_item_place(place: i64) -> i64 {
+  var x = place
+  while x >= 0 && store::nd_kind(x) == store::K_DOT {
+    x = store::nd_a_of(x)
+  }
+  if x < 0 || store::nd_kind(x) != store::K_INDEX {
+    return 0
+  }
+  if types::is_map_name(store::nd_a_of(x)) == 1 && (store::nd_kind(place) != store::K_DOT || store::nd_a_of(place) != x) {
+    return 0
+  }
+  return 1
+}
+
+# set, increase and decrease of xs[i] or of a field path of it: the index is checked, then the
+# array of that leaf is written
+fn emit_item_write(s: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  let x = store::nd_b_of(s)
+  if types::is_row(place) == 1 {
+    return set_row(s)
+  }
+  if store::nd_kind(place) == store::K_INDEX && types::is_row(store::nd_a_of(place)) == 1 {
+    return set_cell(s)
+  }
+  var idx = place
+  while idx >= 0 && store::nd_kind(idx) == store::K_DOT {
+    idx = store::nd_a_of(idx)
+  }
+  let base = store::nd_a_of(idx)
+  let key = store::nd_b_of(idx)
+  if types::is_map_name(base) == 1 {
+    return emit_entry_write(s, base, key, store::nd_tok(place))
+  }
+  let bk = types::kind_of(base)
+  var r = base
+  while r >= 0 && store::nd_kind(r) == store::K_DOT {
+    r = store::nd_a_of(r)
+  }
+  if bk < 0 || store::nd_kind(bk) != store::K_TLIST || r < 0 || store::nd_kind(r) != store::K_NAME || types::alias_src(store::nd_tok(r)) >= 0 {
+    expr::refuse_node(s)
+  }
+  let pk = path_type(place, bk)
+  if store::nd_kind(s) == store::K_SET && types::is_struct(pk) == 1 && leaf::is_flat(pk) == 1 {
+    return set_struct(s, bk, pk)
+  }
+  if types::is_word(pk) == 0 || types::kind_of(x) != pk || expr::fits_money(path_money(place, bk), x) == 0 {
+    expr::refuse_node(s)
+  }
+  if store::nd_kind(s) != store::K_SET && pk != types::KS {
+    expr::refuse_node(s)
+  }
+  values::hoist(key)
+  values::hoist(x)
+  values::index_check(s, base, key)
+  values::open_guard(tables::P_NIX, s, types::list_cap(bk))
+  write_slot(s, base, place)
+  store::o_piece(tables::P_EQ)
+  if store::nd_kind(s) == store::K_SET {
+    expr::emit_expr(x)
+  } else {
+    expr::checked_open(expr::step_fn(s), store::nd_line(s))
+    write_slot(s, base, place)
+    store::o_piece(tables::P_COMMA)
+    expr::emit_expr(x)
+    store::o_put(41)
+  }
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  bounds::check_write(place)
+  return 0
+}
+
+# set xs[i] = v, or a struct field of it: every leaf of v is written to its array
+fn set_struct(s: i64, bk: i64, pk: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  let x = store::nd_b_of(s)
+  var idx = place
+  while store::nd_kind(idx) == store::K_DOT {
+    idx = store::nd_a_of(idx)
+  }
+  let base = store::nd_a_of(idx)
+  let key = store::nd_b_of(idx)
+  if types::kind_of(x) != pk {
+    expr::refuse_node(s)
+  }
+  values::hoist(key)
+  values::hoist(x)
+  if expr::marked(x) == 0 {
+    values::bind_temp(x)
+  }
+  bounds::max_walk(x)
+  values::index_check(s, base, key)
+  values::open_guard(tables::P_NIX, s, types::list_cap(bk))
+  var k = 0
+  while k < leaf::count(pk) {
+    expr::emit_expr(base)
+    store::o_put(46)
+    if store::nd_kind(place) == store::K_DOT {
+      path_name(place)
+      store::o_put(95)
+      store::o_put(95)
+    }
+    leaf::write(pk, k, 0)
+    values::o_at(s)
+    store::o_piece(tables::P_EQ)
+    expr::emit_leaf(x, pk, k)
+    store::o_nl()
+    k += 1
+  }
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  bounds::check_write(place)
+  return 0
+}
+
+# the type of the place p, a field path of an item of the list type bk; -1 when a field is not there
+fn path_type(p: i64, bk: i64) -> i64 {
+  if store::nd_kind(p) != store::K_DOT {
+    return types::tkind(types::list_elem(bk))
+  }
+  let t = path_type(store::nd_a_of(p), bk)
+  if t < 0 || store::nd_kind(t) != store::K_RECORD {
+    return -1
+  }
+  let f = types::field_of(t, store::nd_tok(p))
+  if f < 0 {
+    return -1
+  }
+  return types::tkind(store::nd_a_of(f))
+}
+
+# 1 when that place is money (path_type found it)
+fn path_money(p: i64, bk: i64) -> i64 {
+  if store::nd_kind(p) != store::K_DOT {
+    return types::tn_money(types::list_elem(bk))
+  }
+  let t = path_type(store::nd_a_of(p), bk)
+  if t < 0 || store::nd_kind(t) != store::K_RECORD {
+    return 0
+  }
+  return types::field_money(t, store::nd_tok(p))
+}
+
+# the name of the array of the field path p of an item: a__b
+fn path_name(p: i64) -> i64 {
+  let o = store::nd_a_of(p)
+  if store::nd_kind(o) == store::K_DOT {
+    path_name(o)
+    store::o_put(95)
+    store::o_put(95)
+  }
+  store::o_tok(store::nd_tok(p))
+  return 0
+}
+
+# set, increase and decrease of m[k].f: the entry of k is found (a key that is not there stops), then
+# its field array is written
+fn emit_entry_write(s: i64, m: i64, key: i64, field: i64) -> i64 {
+  let x = store::nd_b_of(s)
+  let tm = types::kind_of(m)
+  let v = types::map_val(tm)
+  if types::is_word(v) == 1 || types::field_of(v, field) < 0 || values::map_arg_ok(key, types::map_key(tm)) == 0 {
+    expr::refuse_node(s)
+  }
+  let pk = types::tkind(store::nd_a_of(types::field_of(v, field)))
+  if types::is_word(pk) == 0 || types::kind_of(x) != pk || expr::fits_money(types::field_money(v, field), x) == 0 {
+    expr::refuse_node(s)
+  }
+  if store::nd_kind(s) != store::K_SET && pk != types::KS {
+    expr::refuse_node(s)
+  }
+  values::hoist(x)
+  values::map_find(s, m, key)
+  values::missing_stop(s)
+  values::open_guard(tables::P_NMF, s, types::MAP_CAP)
+  entry_field(s, m, field)
+  store::o_piece(tables::P_EQ)
+  if store::nd_kind(s) == store::K_SET {
+    expr::emit_expr(x)
+  } else {
+    expr::checked_open(expr::step_fn(s), store::nd_line(s))
+    entry_field(s, m, field)
+    store::o_piece(tables::P_COMMA)
+    expr::emit_expr(x)
+    store::o_put(41)
+  }
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  bounds::check_write(store::nd_a_of(s))
+  return 0
+}
+
+# m.f[mf<s>]
+fn entry_field(s: i64, m: i64, field: i64) -> i64 {
+  expr::emit_expr(m)
+  store::o_put(46)
+  store::o_tok(field)
+  store::o_put(91)
+  store::o_piece(tables::P_NMF)
+  store::o_num(s)
+  store::o_put(93)
+  return 0
+}
+
+# base.a[ix<s>], or base.a__b[ix<s>] for the field path of a record item at place
+fn write_slot(s: i64, base: i64, place: i64) -> i64 {
+  expr::emit_expr(base)
+  store::o_put(46)
+  if store::nd_kind(place) != store::K_DOT {
+    store::o_put(97)
+  } else {
+    path_name(place)
+  }
+  values::o_at(s)
+  return 0
+}
+
+# add x to xs: an item past the end stops the program with its line (Full at a max, the limit
+# otherwise); the index is a local, so the proof sees both of its bounds. A record or variant item is
+# written leaf by leaf from a temporary (the list is a struct of arrays, see leaf)
+fn emit_add(s: i64) -> i64 {
+  let x = store::nd_a_of(s)
+  let place = store::nd_b_of(s)
+  if types::is_row(place) == 1 {
+    return add_in_row(s)
+  }
+  let kd = types::kind_of(place)
+  if store::nd_c_of(s) >= 0 || kd < 0 || store::nd_kind(kd) != store::K_TLIST {
+    expr::refuse_node(s)
+  }
+  let et = types::tkind(types::list_elem(kd))
+  let rec = types::is_struct(et) == 1
+  let rows = types::is_lol(kd) == 1
+  if rows {
+    row_value(x, et)
+  } else if types::kind_of(x) != et || (types::is_word(et) == 0 && !rec) || expr::is_money(x) == 1 {
+    expr::refuse_node(s)
+  }
+  values::hoist(x)
+  if (rec || rows) && expr::marked(x) == 0 {
+    values::bind_temp(x)
+  }
+  bounds::max_walk(x)
+  let cap = types::list_cap(kd)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NAD)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(place)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_nl()
+  values::open_guard(tables::P_NAD, s, cap)
+  if rows {
+    values::move_row(place, x, s, 3)
+  } else if rec {
+    var k = 0
+    while k < leaf::count(et) {
+      expr::emit_expr(place)
+      store::o_put(46)
+      leaf::write(et, k, 0)
+      store::o_put(91)
+      store::o_piece(tables::P_NAD)
+      store::o_num(s)
+      store::o_put(93)
+      store::o_piece(tables::P_EQ)
+      expr::emit_leaf(x, et, k)
+      store::o_nl()
+      k += 1
+    }
+  } else {
+    expr::emit_expr(place)
+    store::o_put(46)
+    store::o_put(97)
+    store::o_put(91)
+    store::o_piece(tables::P_NAD)
+    store::o_num(s)
+    store::o_put(93)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(x)
+    store::o_nl()
+  }
+  expr::emit_expr(place)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NAD)
+  store::o_num(s)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  return close_add(s, kd)
+}
+
+# the end of an add: past the size of the list, Full or a stop
+fn close_add(s: i64, kd: i64) -> i64 {
+  let cap = types::list_cap(kd)
+  if types::list_has_max(kd) == 1 && actions::ctx_get(0) > 0 {
+    # in an action, a full list returns Full to the caller (its try takes it, or passes it on); an
+    # action with a list among its changes cannot return it (see has_list_change), so it is refused
+    store::o_piece(tables::P_ELSE)
+    store::o_nl()
+    actions::write_result(actions::ctx_get(0) - 1, actions::full_code(), store::nd_line(s), -1)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    return 0
+  }
+  values::close_guard(store::nd_line(s), cap, types::list_has_max(kd))
+  return 0
+}
+
+# the value v put in a row of type rt: a literal takes the row's type; else the types must agree
+fn row_value(v: i64, rt: i64) -> i64 {
+  if store::nd_kind(v) == store::K_LIST && store::nd_c_of(v) < 0 {
+    store::nd_set_c(v, rt)
+  }
+  if types::same_list(types::kind_of(v), rt) == 0 {
+    expr::refuse_node(v)
+  }
+  return 0
+}
+
+# an index of a list of lists is an int
+fn check_index(i: i64) -> i64 {
+  if types::kind_of(i) != types::KS || expr::is_money(i) == 1 {
+    expr::refuse_node(i)
+  }
+  return 0
+}
+
+# add x to xs[i]: the item goes at the end of row i
+fn add_in_row(s: i64) -> i64 {
+  let x = store::nd_a_of(s)
+  let place = store::nd_b_of(s)
+  let base = store::nd_a_of(place)
+  let key = store::nd_b_of(place)
+  let kd = types::kind_of(base)
+  let rt = types::tkind(types::list_elem(kd))
+  let et = types::tkind(types::list_elem(rt))
+  if store::nd_c_of(s) >= 0 || types::kind_of(x) != et || expr::is_money(x) == 1 {
+    expr::refuse_node(s)
+  }
+  check_index(key)
+  values::hoist(key)
+  values::hoist(x)
+  bounds::max_walk(x)
+  let width = types::list_cap(rt)
+  values::index_check(place, base, key)
+  values::open_guard(tables::P_NIX, place, types::list_cap(kd))
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NAD)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  o_len(base, place)
+  store::o_nl()
+  values::open_guard(tables::P_NAD, s, width)
+  store::o_piece(tables::P_LET)
+  store::o_piece(tables::P_NRP)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NIX)
+  store::o_num(place)
+  store::o_piece(tables::P_TIMES)
+  store::o_num(width)
+  store::o_piece(tables::P_PLUS)
+  store::o_piece(tables::P_NAD)
+  store::o_num(s)
+  store::o_nl()
+  values::open_guard(tables::P_NRP, s, types::list_cap(kd) * width)
+  o_cell(base, s)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(x)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  o_len(base, place)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NAD)
+  store::o_num(s)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  close_add(s, rt)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  bounds::check_write(base)
+  return 0
+}
+
+# base.len[ix<n>]
+fn o_len(base: i64, n: i64) -> i64 {
+  expr::emit_expr(base)
+  store::o_put(46)
+  store::o_piece(tables::P_RLEN)
+  values::o_at(n)
+  return 0
+}
+
+# base.a[rp<n>]
+fn o_cell(base: i64, n: i64) -> i64 {
+  expr::emit_expr(base)
+  store::o_put(46)
+  store::o_put(97)
+  store::o_put(91)
+  store::o_piece(tables::P_NRP)
+  store::o_num(n)
+  store::o_put(93)
+  return 0
+}
+
+# set xs[i] = row
+fn set_row(s: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  let v = store::nd_b_of(s)
+  let base = store::nd_a_of(place)
+  let key = store::nd_b_of(place)
+  let kd = types::kind_of(base)
+  if store::nd_kind(s) != store::K_SET {
+    expr::refuse_node(s)
+  }
+  row_value(v, types::tkind(types::list_elem(kd)))
+  check_index(key)
+  values::hoist(key)
+  values::hoist(v)
+  if expr::marked(v) == 0 {
+    values::bind_temp(v)
+  }
+  values::index_check(place, base, key)
+  values::open_guard(tables::P_NIX, place, types::list_cap(kd))
+  values::move_row(base, v, place, 2)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  bounds::check_write(base)
+  return 0
+}
+
+# set, increase and decrease of xs[i][j]: both indexes are checked
+fn set_cell(s: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  let v = store::nd_b_of(s)
+  let row = store::nd_a_of(place)
+  let j = store::nd_b_of(place)
+  let base = store::nd_a_of(row)
+  let i = store::nd_b_of(row)
+  let kd = types::kind_of(base)
+  let rt = types::tkind(types::list_elem(kd))
+  let et = types::tkind(types::list_elem(rt))
+  if types::kind_of(v) != et || expr::fits_money(types::tn_money(types::list_elem(rt)), v) == 0 {
+    expr::refuse_node(s)
+  }
+  if store::nd_kind(s) != store::K_SET && et != types::KS {
+    expr::refuse_node(s)
+  }
+  check_index(i)
+  check_index(j)
+  values::hoist(i)
+  values::hoist(j)
+  values::hoist(v)
+  let width = types::list_cap(rt)
+  values::index_check(row, base, i)
+  values::open_guard(tables::P_NIX, row, types::list_cap(kd))
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NIX)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(j)
+  store::o_nl()
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_NIX)
+  store::o_num(s)
+  store::o_piece(tables::P_LT)
+  store::o_put(48)
+  store::o_piece(tables::P_OR)
+  store::o_piece(tables::P_NIX)
+  store::o_num(s)
+  store::o_piece(tables::P_GE)
+  o_len(base, row)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_STOPIDX)
+  store::o_num(store::nd_line(s))
+  store::o_put(41)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  values::open_guard(tables::P_NIX, s, width)
+  store::o_piece(tables::P_LET)
+  store::o_piece(tables::P_NRP)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NIX)
+  store::o_num(row)
+  store::o_piece(tables::P_TIMES)
+  store::o_num(width)
+  store::o_piece(tables::P_PLUS)
+  store::o_piece(tables::P_NIX)
+  store::o_num(s)
+  store::o_nl()
+  values::open_guard(tables::P_NRP, s, types::list_cap(kd) * width)
+  o_cell(base, s)
+  store::o_piece(tables::P_EQ)
+  if store::nd_kind(s) == store::K_SET {
+    expr::emit_expr(v)
+  } else {
+    expr::checked_open(expr::step_fn(s), store::nd_line(s))
+    o_cell(base, s)
+    store::o_piece(tables::P_COMMA)
+    expr::emit_expr(v)
+    store::o_put(41)
+  }
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  bounds::check_write(base)
+  return 0
+}
+
+# a write through a loop variable that holds a copy would be lost: refused at the statement s
+fn refuse_copy(place: i64, s: i64) -> i64 {
+  var x = place
+  while x >= 0 && (store::nd_kind(x) == store::K_DOT || store::nd_kind(x) == store::K_INDEX) {
+    x = store::nd_a_of(x)
+  }
+  if x >= 0 && store::nd_kind(x) == store::K_NAME && types::alias_src(store::nd_tok(x)) == -2 {
+    expr::refuse_node(s)
+  }
+  return 0
+}

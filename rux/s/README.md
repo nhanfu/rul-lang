@@ -104,6 +104,9 @@ as `line N: note: list reserves 1024 items`.
   `money_const.sp`, `money_sum.sp`, `optional.sp`, `return_list.sp`, `set_record.sp`, `set_whole.sp`,
   `short_circuit.sp`, `text_for.sp`, `unnamed_errors.sp`, `limits.sp`, `list_in.sp`, `map_keys.sp`,
   `parallel.sp`, `remove_key.sp`, `map_field.sp`, `overflow_ok.sp`, `overflow_*.sp`, `div_zero.sp` and `rem_zero.sp`.
+- `tests/run/list_nested*.sp` (records inside list items, with their checks), `list_variant*.sp` (lists of
+  variants with a payload), `lists_of_lists*.sp` and `lol_*.sp` (lists of lists: reads, writes, full and
+  out of range), `function_after_main.sp`.
 - `tests/doc/`: the expected output (and input) of the examples of `doc/s/examples/` that build and run:
   `matrix`, `tokenizer`, `todo`, `transfer`, `inventory` (`gcd` is in `tests/emit/`).
 - `check.sh`: builds and runs everything above. A run example reads `NAME.stdin` as its input when that
@@ -116,7 +119,8 @@ as `line N: note: list reserves 1024 items`.
 - A list is `Lst<cap>` (`n` and the fixed array `a`). `add` checks the index, then writes it.
   `for each`, `sum`, `any` and `all` read the items by index with the count fixed when the loop starts.
   `xs[i]` checks the index against `n` and stops with `line N: index out of range` (exit 61).
-- `x in xs` is a loop that stops at the count; items are equal as `==` is (a list of records is refused).
+- `x in xs` is a loop that stops at the count; items are equal as `==` is (a list of records, of variants
+  with a payload or of lists is refused).
 - `for each ... in parallel` runs its passes in order, with `line N: note: ...` on stderr.
 - A `remove` from the list or map that an enclosing `for each` walks is refused: the items would move
   under the loop. (A call that removes from it inside the loop is not caught.)
@@ -131,8 +135,19 @@ as `line N: note: list reserves 1024 items`.
 - A record or list argument is bound to a temporary before the statement, and a sum is a loop
   that adds into `s<n>` before the statement that uses it.
 - `tune "..."` is kept as a `# tune` comment; the code is the reference.
-- A list of records is `Lst<cap>of<Rec> { n, f: [i64; cap], ... }`. `for each x` over it binds `x`
-  to the item at the loop index (`list.f[fe_i]`), so `set x.f = ...` writes the list.
+- A list of records or variants is `Lst<cap>of<T> { n, f: [i64; cap], ... }`, one array per leaf: a field
+  `a.b` of a record field is the array `a__b`; a variant is the array `tag` and one per payload field
+  (`A_x`). `for each x` over a list of records binds `x` to the item at the loop index (`list.f[fe_i]`),
+  so `set x.f = ...` writes the list. An item has no list or map in it, no field named `n`, and a record
+  inside it has no `invariant` (`check` on fields is tested).
+- A list of lists of words is `Lst<c1>ofLst<c2> { n, len: [c1], a: [c1 * c2] }`, at most 4096 items
+  (`c1 * c2`). A row read (`xs[i]`, a `for each` row) is a copy. Writes go to the list: `add row to xs`,
+  `add x to xs[i]`, `set xs[i] = row`, `set`, `increase` and `decrease` of `xs[i][j]`. A literal of lists
+  (`[[1], [2]]`) is refused.
+- A `for each` variable that holds a copy (a word, a variant, a row) cannot be written: `set`, `add`,
+  `increase`, `remove` or a changing call on it is refused, as the write would not reach the list.
+- The Rux compiler takes at most 64 regions and record values in one function. Each row or record item
+  read by index is one, so a very long function that reads many of them fails in Rux.
 - A variant is `struct T { tag: i64, A_x: i64, ... }`; `A` is `const T_A = 0`, and a payload field is
   `T.A_x` after the `tag` test of its case.
 - An action is `fn name(...) -> Out_name` with `Out_name { err, changed... }`. `reject` returns

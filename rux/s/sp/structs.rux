@@ -1,13 +1,18 @@
 # S emit: the Rux structs of the program. First one list struct per capacity used in the file
 # ("struct Lst8 { n: i64, a: [i64; 8] }"), then the records, each after the records its fields need
-# (a Rux struct must be declared before it is used). A list of records is a struct of arrays, one
-# array per scalar field ("struct Lst8of Line { n: i64, qty: [i64; 8] }"), written after its record.
-# A record that is a list item must have scalar fields only, and no field named n (the count).
-# A list of lists is refused. A list without max notes its reserved size on stderr.
+# (a Rux struct must be declared before it is used).
+# A list of records or variants is a struct of arrays, one array per leaf (see leaf) ("struct
+# Lst8of Line { n: i64, qty: [i64; 8] }"), written after its record. A list item has no list or map
+# in it, and no field named n (the count).
+# A list of lists of words is { n, len: [C1], a: [C1*C2] } ("Lst4ofLst3"), LOL_MAX items at most. A
+# list without max notes its reserved size on stderr.
 use sp.store
+use sp.leaf
 use sp.tables
 use sp.types
 use sp.invariant
+
+const LOL_MAX = 4096
 
 # sx[0]: the number of scalar capacities in sc; rx[0]: the number of list-of-record types in rl
 arena sx: i64 len 16
@@ -36,9 +41,13 @@ fn write_list_name(kd: i64) -> i64 {
   store::o_piece(tables::P_LST)
   store::o_num(types::list_cap(kd))
   let et = types::tkind(types::list_elem(kd))
-  if et >= 0 && store::nd_kind(et) == store::K_RECORD {
+  if types::is_struct(et) == 1 {
     store::o_piece(tables::P_OF)
     store::o_tok(store::nd_tok(et))
+  } else if et >= 0 && store::nd_kind(et) == store::K_TLIST {
+    store::o_piece(tables::P_OF)
+    store::o_piece(tables::P_LST)
+    store::o_num(types::list_cap(et))
   }
   return 0
 }
@@ -63,7 +72,7 @@ fn rl_find(kd: i64) -> i64 {
   var k = 0
   let et = types::tkind(types::list_elem(kd))
   while k < rx[0] {
-    if types::list_cap(rl[k & 63]) == types::list_cap(kd) && types::tkind(types::list_elem(rl[k & 63])) == et {
+    if types::same_list(rl[k & 63], kd) == 1 {
       return k
     }
     k += 1
@@ -80,6 +89,29 @@ fn check_item_record(d: i64) -> i64 {
     let ik = types::tkind(store::nd_a_of(f))
     if one || types::is_word(ik) == 0 {
       store::err_tok(store::nd_line(f), tables::M_UNSUP, t)
+    }
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# a struct can be a list item when all of it is leaves (see leaf): no list or map in it, no
+# invariant, and no field named n at the top (the count of the list)
+fn check_item(t: i64, top: i64) -> i64 {
+  if types::is_word(t) == 1 || store::nd_kind(t) == store::K_VARIANTS {
+    return 0
+  }
+  invariant::refuse_inv(t)
+  var f = store::nd_a_of(t)
+  while f >= 0 {
+    let tk = store::nd_tok(f)
+    let one = store::tk_end(tk) - store::tk_start(tk) == 1 && store::src_at(store::tk_start(tk)) == 110
+    let ft = types::tkind(store::nd_a_of(f))
+    if (top == 1 && one) || (types::is_word(ft) == 0 && types::is_struct(ft) == 0) {
+      store::err_tok(store::nd_line(f), tables::M_UNSUP, tk)
+    }
+    if types::is_struct(ft) == 1 {
+      check_item(ft, 0)
     }
     f = store::nd_next(f)
   }
@@ -181,9 +213,12 @@ fn scan_lists() -> i64 {
       let et = types::tkind(types::list_elem(i))
       if types::is_word(et) == 1 {
         cap_add(types::list_cap(i))
-      } else if et >= 0 && store::nd_kind(et) == store::K_RECORD {
-        invariant::refuse_inv(et)
-        check_item_record(et)
+      } else if types::is_struct(et) == 1 || types::is_lol(i) == 1 {
+        if types::is_lol(i) == 0 {
+          check_item(et, 1)
+        } else if types::list_cap(i) * types::list_cap(et) > LOL_MAX {
+          store::err_line(store::nd_line(i), tables::M_LOLBIG)
+        }
         if rl_find(i) < 0 && rx[0] < 64 {
           rl[rx[0] & 63] = i
           rw[rx[0] & 63] = 0
@@ -291,16 +326,35 @@ fn write_rlist(kd: i64) -> i64 {
   store::o_piece(tables::P_LSTDECL)
   store::o_num(cap)
   store::o_piece(tables::P_OF)
-  store::o_tok(store::nd_tok(et))
-  store::o_piece(tables::P_RLOPEN)
-  var f = store::nd_a_of(et)
-  while f >= 0 {
+  if types::is_lol(kd) == 1 {
+    let rc = types::list_cap(et)
+    store::o_piece(tables::P_LST)
+    store::o_num(rc)
+    store::o_piece(tables::P_RLOPEN)
     store::o_piece(tables::P_COMMA)
-    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_RLEN)
     store::o_piece(tables::P_RLFLD)
     store::o_num(cap)
     store::o_piece(tables::P_RLARRC)
-    f = store::nd_next(f)
+    store::o_piece(tables::P_COMMA)
+    store::o_piece(tables::P_ARRA)
+    store::o_piece(tables::P_RLFLD)
+    store::o_num(cap * rc)
+    store::o_piece(tables::P_RLARRC)
+    store::o_piece(tables::P_RLCLOSE)
+    store::o_nl()
+    return 0
+  }
+  store::o_tok(store::nd_tok(et))
+  store::o_piece(tables::P_RLOPEN)
+  var i = 0
+  while i < leaf::count(et) {
+    store::o_piece(tables::P_COMMA)
+    leaf::write(et, i, 0)
+    store::o_piece(tables::P_RLFLD)
+    store::o_num(cap)
+    store::o_piece(tables::P_RLARRC)
+    i += 1
   }
   store::o_piece(tables::P_RLCLOSE)
   store::o_nl()
@@ -460,8 +514,12 @@ fn emit_record(d: i64) -> i64 {
       emit_record(ft)
     } else if ft >= 0 && store::nd_kind(ft) == store::K_TLIST {
       let et = types::tkind(types::list_elem(ft))
-      if et >= 0 && store::nd_kind(et) == store::K_RECORD {
-        emit_record(et)
+      if types::is_struct(et) == 1 {
+        if store::nd_kind(et) == store::K_RECORD {
+          emit_record(et)
+        }
+        write_rlist(ft)
+      } else if types::is_lol(ft) == 1 {
         write_rlist(ft)
       }
     } else if ft == types::KU {

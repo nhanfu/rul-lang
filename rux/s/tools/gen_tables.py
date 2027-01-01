@@ -30,6 +30,7 @@ MSGS = [
  "an extern function takes only from, reject, timeout and ensure",
  "not in raises: ", "not an error of the callee: ",
  "too many error names or actions", "too many holes",
+ "a list of lists holds at most 4096 items (set max on both lists)",
 ]
 MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA", "UNEXPECTED",
  "NAME", "BADLIMIT", "BADENDPOINT", "MORE", "NONE", "SRCBIG", "TOKBIG", "LINEBIG", "NODEBIG",
@@ -37,7 +38,7 @@ MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA
  "OK", "OK_COMMA", "TOP_ITEMS", "UNKNOWN_TYPE", "USE_OF", "BEFORE_DEF",
  "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC", "PARA",
  "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY",
- "NOT_RAISED", "NOT_CALLEE", "ERRLIM", "HOLES_MANY"]
+ "NOT_RAISED", "NOT_CALLEE", "ERRLIM", "HOLES_MANY", "LOLBIG"]
 assert len(MSG_NAMES) == len(MSGS)
 # the words after the keywords are builtin names; names are checked against them
 
@@ -60,7 +61,7 @@ PIECES = [
  ("STOPUNH", "stop_unhandled("), ("NRV", "rv"), ("NRF", "rf"),
  ("NRK", "rk"), ("NRQ", "rq"), ("NRP", "rp"),
  ("OF", "of"), ("RLOPEN", " { n: i64"), ("RLZOPEN", " { n: 0"), ("RLFLD", ": [i64; "),
- ("RLZFLD", ": [0; "), ("RLARRC", "]"), ("RLCLOSE", " }"), ("ARRA", "a"),
+ ("RLZFLD", ": [0; "), ("RLARRC", "]"), ("RLEN", "len"), ("TIMES", " * "), ("RLCLOSE", " }"), ("ARRA", "a"),
  ("RETF", "ret: "), ("NRET", "ret"), ("STOPINV", "stop_invariant("),
  ("TXLIT", "tx_lit("), ("TXLEN", "tx_len("), ("TXREAD", "tx_read_all("), ("TXRLINE", "tx_read_line("),
  ("TXINT", "tx_int("), ("TXSPLIT", "tx_split("), ("TXJOIN", "tx_join("), ("TXLCNT", "tx_lcount("),
