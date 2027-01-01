@@ -107,7 +107,7 @@ Thử bằng `ruxc` trên `develop` (44dc958):
 | Cần | Kết quả |
 |---|---|
 | bất biến trên biến số, thân vòng lặp chạy thẳng | chứng minh được |
-| thân vòng lặp có `if` đổi một biến trong bất biến, kể cả `if c { n += 1 }` | **bị từ chối**: sau `if`, bộ chứng minh bỏ hết điều đã biết về biến bị gán (`rux-proof.md`, D-M5) |
+| thân vòng lặp có `if` đổi một biến trong bất biến, kể cả `if c { n += 1 }` | trên `develop` bị từ chối (D-M5); **đã sửa** trên nhánh `claude/rux-if-facts` (D-P120), chưa merge |
 | `forall` trong bất biến vòng lặp | chưa hỗ trợ |
 | `ensures` nói về mọi phần tử của mảng | chưa hỗ trợ |
 | tổng các phần tử từ đầu tới chỉ số `i` | bị từ chối (hàm spec trên arena chỉ nhận chỉ số hằng 0..16) |
@@ -121,7 +121,8 @@ Bất biến của record trong S hiện chỉ kiểm lúc chạy.
 Mỗi bước có một chương trình đúng phải chứng minh được và một chương trình sai phải bị từ chối.
 
 1. S: cú pháp `invariant`, `prove`, `done`, kiểm lúc chạy, và báo cáo "chưa chứng minh". Chưa cần sửa Rux.
-2. Rux: giữ được điều đã biết sau `if` (kiểm từng nhánh). Đây là chỗ chặn nhiều nhất.
+2. Rux: giữ được điều đã biết sau `if` (kiểm từng nhánh). Đã làm cho thân vòng lặp; `ensures` sau `if` ngoài vòng
+   lặp thì chưa.
 3. Rux: chứng minh với số lớn trong miền `i64`, kèm nghĩa vụ không tràn.
 4. Rux: `forall` trong bất biến và trên mảng, rồi `old`.
 5. Rux: tổng theo chỉ số biến. Khó nhất: gate `ok_ledger_n` cho việc tương tự đã thử nhiều đợt và còn mở.
