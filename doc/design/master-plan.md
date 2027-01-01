@@ -22,7 +22,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Data-dependent cost (T6) | `cost-t6.md` | NOT STARTED | its plan document |
 | Sorting and join examples | `examples/sort`, `examples/join` | DONE | none |
 | Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1 to Q6 DONE; Q7, Q8 put off by the owner; Q9 see N5 | none until the owner asks for Q7, Q8 |
-| Allocation errors and `try` (N5) | `error-handling.md` 12 | E10 to E15 decided (the recommendations); Q9a `try` DONE; Q9b `strpool` and the deque part of Q9c BUILT on `claude/master-plan-next` | owner merges; `bytes` of Q9c needs a decision (a `switch` at about 800 calls, or keep the old behaviour under a second name) ; then Q9d |
+| Allocation errors and `try` (N5) | `error-handling.md` 12 | E10 to E15 decided (the recommendations); Q9a `try` DONE; Q9b `strpool` and the deque part of Q9c DONE on `develop` (2027-01-01) | `bytes` of Q9c needs a decision (a `switch` at about 800 calls, or keep the old behaviour under a second name); then Q9d |
 | Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | DONE on `develop` (`claude/chore` merged 2026-12-29): `@bound` and `@depth` proved, 78 closed without DIVERGE, `mem N`, `trap NN:` on every backend, the trap table (P4) | 75, 76, 77 have no obligation yet |
 | Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | DONE on `develop` | none |
 | Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates and docs | `chore-plan.md` | DONE on `develop` (CI dropped, ArrowIPC deferred by the owner, 2026-12-28) | open: growth laws of `pow2`, `ilog2`; D-CH7 (O2) put off |
@@ -35,7 +35,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 and `claude/blood-rest` (UI, libraries, refined types, `@derive(Json)`, typed holes) DONE on `develop` | see that document |
 | N1. Intro site and wasm fixes | `rux-site.md` | PLANNED | D-S1, D-S2; W1, W4 |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
-| N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | A1, A5, A6, B1 to B3 DONE on `develop`; A2, A3 (`x64 --map`, `rul prof`) BUILT on `claude/master-plan-next`; B4 and C (speed) NOT STARTED; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | owner merges; C1 front end hot spots, C2 register allocation |
+| N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | A1, A5, A6, B1 to B3 DONE on `develop`; A2, A3 (`x64 --map`, `rul prof`) DONE on `develop` (2027-01-01); B4 and C (speed) NOT STARTED; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | C1 front end hot spots, C2 register allocation |
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |
 | N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | PLANNED (future) | L0 any time; D-L1 to D-L6 |
 | N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | the rename is DONE on `develop`; `ArrowIPC` deferred; lanes PLANNED | A0; D-R, D-V, D-AW |
