@@ -107,7 +107,7 @@ Thử bằng `ruxc` trên `develop` (44dc958):
 | Cần | Kết quả |
 |---|---|
 | bất biến trên biến số, thân vòng lặp chạy thẳng | chứng minh được |
-| thân vòng lặp có `if` đổi một biến trong bất biến, kể cả `if c { n += 1 }` | trên `develop` bị từ chối (D-M5); **đã sửa** trên nhánh `claude/rux-if-facts` (D-P120), chưa merge |
+| thân vòng lặp có `if` đổi một biến trong bất biến, kể cả `if c { n += 1 }` | trước đây bị từ chối (D-M5); **đã sửa** (D-P120), đã vào `develop` ở `5f3953bc` |
 | `forall` trong bất biến vòng lặp | chưa hỗ trợ |
 | `ensures` nói về mọi phần tử của mảng | chưa hỗ trợ |
 | tổng các phần tử từ đầu tới chỉ số `i` | bị từ chối (hàm spec trên arena chỉ nhận chỉ số hằng 0..16) |
