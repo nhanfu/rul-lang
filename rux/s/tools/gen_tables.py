@@ -92,11 +92,11 @@ def spans(parts):
 def gen_fn(name, starts, ends):
     lines = [f"fn {name}start(k: i64) -> i64 {{"]
     for k, s in enumerate(starts):
-        lines.append(f"  if k == {k} {{\n    return {s}\n  }}")
+        lines.append(f"  if k == {k} {{ return {s} }}")
     lines.append("  return 0\n}\n")
     lines.append(f"fn {name}end(k: i64) -> i64 {{")
     for k, e in enumerate(ends):
-        lines.append(f"  if k == {k} {{\n    return {e}\n  }}")
+        lines.append(f"  if k == {k} {{ return {e} }}")
     lines.append("  return 0\n}\n")
     return "\n".join(lines)
 
