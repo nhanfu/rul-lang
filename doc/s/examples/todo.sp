@@ -14,7 +14,8 @@ function parse(line: text) -> Command?
     if words[0] == "add"
         return Add(strings.join(words.from(1), " "))
     if words[0] == "done" and count(words) == 2
-        return Done(int(words[1]))
+        let id = int(words[1]) else return none
+        return Done(id)
     if words[0] == "show"
         return Show
     if words[0] == "quit"
@@ -43,7 +44,8 @@ action finish(tasks: list of Task, id: int)
 main
     let tasks = []
     while true
-        let command = parse(io.read_line()) else
+        let line = io.read_line() else stop
+        let command = parse(line) else
             io.print("unknown command")
             skip
         match command

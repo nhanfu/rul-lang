@@ -161,6 +161,26 @@ for f in "$HERE"/tests/run/*.sp; do
   fi
 done
 
+# doc/s/examples that emit: built with the proof on and run; tests/doc/NAME.stdin is the input,
+# tests/doc/NAME.expect the output and exit code
+for f in "$HERE"/tests/doc/*.expect; do
+  name=$(basename "$f" .expect)
+  if timeout 10 "$TMP/sp" emit < "$ROOT/doc/s/examples/$name.sp" > "$TMP/$name.rux" 2> "$TMP/$name.err" \
+     && RUL_LANG="$ROOT" "$RUXC" "$TMP/$name.rux" "$TMP/$name.bin" > "$TMP/$name.log" 2>&1; then
+    input=/dev/null
+    [ -f "${f%.expect}.stdin" ] && input="${f%.expect}.stdin"
+    { timeout 10 "$TMP/$name.bin" < "$input" 2>&1; echo "rc=$?"; } | sed 's/[[:space:]]*$//' > "$TMP/$name.out"
+    if diff -u "$f" "$TMP/$name.out" > "$TMP/diff" 2>&1; then
+      echo "ok run: doc/s/examples/$name.sp"
+    else
+      echo "FAIL run: doc/s/examples/$name.sp"; cat "$TMP/diff"; fails=$((fails + 1))
+    fi
+  else
+    echo "FAIL run: doc/s/examples/$name.sp does not emit or build"; cat "$TMP/$name.err" "$TMP/$name.log" 2>/dev/null
+    fails=$((fails + 1))
+  fi
+done
+
 # run example of the text pool (inline): strings.char_at makes one text per pass, and the 1025th
 # stops the program with the line of the call (exit 60); the pool's limit is 1024 texts
 cat > "$TMP/arena.sp" <<'EOF'

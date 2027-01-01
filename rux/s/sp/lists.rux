@@ -21,7 +21,7 @@ fn holds_list(kd: i64) -> i64 {
   if kd < 0 {
     return 0
   }
-  if store::nd_kind(kd) == store::K_TLIST {
+  if store::nd_kind(kd) == store::K_TLIST || store::nd_kind(kd) == store::K_TMAP {
     return 1
   }
   if store::nd_kind(kd) != store::K_RECORD {
@@ -151,13 +151,18 @@ fn write_src() -> i64 {
   return 0
 }
 
-# ".n" or ".a" or ".f" of a list, f a field token; -1 is the item array a, -2 the count n
+# ".n" or ".a" or ".f" of a list or map: f a field token, -1 the items a, -2 the count n, -3 the keys k,
+# -4 the values v
 fn member(f: i64) -> i64 {
   store::o_put(46)
   if f == -2 {
     store::o_put(110)
   } else if f == -1 {
     store::o_put(97)
+  } else if f == -3 {
+    store::o_put(107)
+  } else if f == -4 {
+    store::o_put(118)
   } else {
     store::o_tok(f)
   }
@@ -185,8 +190,8 @@ fn copy_slot(n: i64, f: i64) -> i64 {
   return 0
 }
 
-# the list at dst takes the count and the items of the list at src (of kind kd), by an index lk<n>
-fn copy_list(kd: i64) -> i64 {
+# "dst.n = src.n", "var lk<n> = 0" and "while lk<n> < cap {"; returns n
+fn copy_open(cap: i64) -> i64 {
   let n = ls[7] + 1
   ls[7] = n
   write_dst()
@@ -204,19 +209,13 @@ fn copy_list(kd: i64) -> i64 {
   store::o_piece(tables::P_NLK)
   store::o_num(n)
   store::o_piece(tables::P_LT)
-  store::o_num(types::list_cap(kd))
+  store::o_num(cap)
   store::o_piece(tables::P_OPEN)
   store::o_nl()
-  let et = types::tkind(types::list_elem(kd))
-  if types::is_word(et) == 1 {
-    copy_slot(n, -1)
-  } else {
-    var f = store::nd_a_of(et)
-    while f >= 0 {
-      copy_slot(n, store::nd_tok(f))
-      f = store::nd_next(f)
-    }
-  }
+  return n
+}
+
+fn copy_close(n: i64) -> i64 {
   store::o_piece(tables::P_NLK)
   store::o_num(n)
   store::o_piece(tables::P_EQ)
@@ -230,6 +229,40 @@ fn copy_list(kd: i64) -> i64 {
   return 0
 }
 
+# the arrays of the items of type et: a, or one per field of a record
+fn copy_items(n: i64, et: i64) -> i64 {
+  if types::is_word(et) == 1 {
+    copy_slot(n, -1)
+  } else {
+    var f = store::nd_a_of(et)
+    while f >= 0 {
+      copy_slot(n, store::nd_tok(f))
+      f = store::nd_next(f)
+    }
+  }
+  return 0
+}
+
+# the list at dst takes the count and the items of the list at src (of kind kd)
+fn copy_list(kd: i64) -> i64 {
+  let n = copy_open(types::list_cap(kd))
+  copy_items(n, types::tkind(types::list_elem(kd)))
+  return copy_close(n)
+}
+
+# the same for a map: its keys k, then its values v or a field each
+fn copy_map(kd: i64) -> i64 {
+  let n = copy_open(types::MAP_CAP)
+  copy_slot(n, -3)
+  let v = types::map_val(kd)
+  if types::is_word(v) == 1 {
+    copy_slot(n, -4)
+  } else {
+    copy_items(n, v)
+  }
+  return copy_close(n)
+}
+
 # every list of the value of kind kd at dst is copied from the same path of src
 fn copy_all(kd: i64) -> i64 {
   if kd < 0 {
@@ -237,6 +270,9 @@ fn copy_all(kd: i64) -> i64 {
   }
   if store::nd_kind(kd) == store::K_TLIST {
     return copy_list(kd)
+  }
+  if store::nd_kind(kd) == store::K_TMAP {
+    return copy_map(kd)
   }
   if store::nd_kind(kd) != store::K_RECORD {
     return 0

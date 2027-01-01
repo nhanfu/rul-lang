@@ -1,3 +1,4 @@
+# the errors an extern gives are its reject lines, Timeout and Unavailable; a try may name the others
 extern function labs(x: int) -> int
     from c "libc.so.6"
 

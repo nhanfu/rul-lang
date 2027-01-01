@@ -23,6 +23,8 @@ fn write_type(kd: i64) -> i64 {
     store::o_piece(tables::P_TYI64)
   } else if types::is_struct(kd) == 1 {
     store::o_tok(store::nd_tok(kd))
+  } else if types::is_map(kd) == 1 {
+    write_map_name(kd)
   } else {
     write_list_name(kd)
   }
@@ -82,6 +84,82 @@ fn check_item_record(d: i64) -> i64 {
     f = store::nd_next(f)
   }
   return 0
+}
+
+# Map1024 for values held in one i64, Map1024of<Rec> for records (a struct of arrays)
+fn write_map_name(tm: i64) -> i64 {
+  store::o_piece(tables::P_NMAP)
+  let v = types::map_val(tm)
+  if types::is_word(v) == 0 {
+    store::o_piece(tables::P_OF)
+    store::o_tok(store::nd_tok(v))
+  }
+  return 0
+}
+
+# an empty map: its name, then { n: 0, k: [0; 1024], v: [0; 1024] } or a field per record field
+fn write_map_literal(tm: i64) -> i64 {
+  write_map_name(tm)
+  store::o_piece(tables::P_MAPZERO)
+  let v = types::map_val(tm)
+  if types::is_word(v) == 1 {
+    store::o_piece(tables::P_MAPZV)
+  } else {
+    var f = store::nd_a_of(v)
+    while f >= 0 {
+      store::o_piece(tables::P_COMMA)
+      store::o_tok(store::nd_tok(f))
+      store::o_piece(tables::P_MAPZF)
+      f = store::nd_next(f)
+    }
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
+}
+
+# the map struct of each record used as a map value, once, after the records
+fn write_map_structs() -> i64 {
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_TMAP && types::map_ok(i) == 1 {
+      let v = types::map_val(i)
+      if types::is_word(v) == 0 && map_first(i) == 1 {
+        invariant::refuse_inv(v)
+        check_item_record(v)
+        store::o_piece(tables::P_STRUCT)
+        write_map_name(i)
+        store::o_piece(tables::P_MAPDECLO)
+        var f = store::nd_a_of(v)
+        while f >= 0 {
+          let t = store::nd_tok(f)
+          if store::tk_end(t) - store::tk_start(t) == 1 && store::src_at(store::tk_start(t)) == 107 {
+            store::err_tok(store::nd_line(f), tables::M_UNSUP, t)
+          }
+          store::o_piece(tables::P_COMMA)
+          store::o_tok(t)
+          store::o_piece(tables::P_MAPDECLF)
+          f = store::nd_next(f)
+        }
+        store::o_piece(tables::P_CLOSES)
+        store::o_nl()
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+# 1 when no map type before node i has the same record value
+fn map_first(i: i64) -> i64 {
+  var j = 0
+  while j < i {
+    if store::nd_kind(j) == store::K_TMAP && types::map_ok(j) == 1 && types::map_val(j) == types::map_val(i) {
+      return 0
+    }
+    j += 1
+  }
+  return 1
 }
 
 # every list type of the file: a scalar item gives a list struct, a record item a struct of arrays
@@ -292,7 +370,7 @@ fn emit_record(d: i64) -> i64 {
     }
     let ft = types::tkind(store::nd_a_of(f))
     # a text field is a handle (an i64); a list of text stays a list of handles (see README)
-    if ft == types::KTL {
+    if ft == types::KTL || types::is_map(ft) == 1 {
       store::err_tok(store::nd_line(f), tables::M_UNSUP, store::nd_tok(f))
     } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
       invariant::refuse_inv(ft)
@@ -353,5 +431,6 @@ fn emit_all() -> i64 {
     write_rlist(rl[q & 63])
     q += 1
   }
+  write_map_structs()
   return 0
 }

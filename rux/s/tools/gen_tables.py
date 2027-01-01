@@ -28,7 +28,7 @@ MSGS = [
  "wrong number of fields in ", "note: list reserves ", " items", "list of records is not supported yet",
  "an extern function needs one from line", "from needs c, process or rux", "expected a quoted name",
  "an extern function takes only from, reject, timeout and ensure",
- "not in raises: ", "not an error of the callee: ", "not checked with an extern in the file: ",
+ "not in raises: ", "not an error of the callee: ",
  "too many error names or actions", "too many holes",
 ]
 MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA", "UNEXPECTED",
@@ -37,7 +37,7 @@ MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA
  "OK", "OK_COMMA", "TOP_ITEMS", "UNKNOWN_TYPE", "USE_OF", "BEFORE_DEF",
  "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC",
  "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY",
- "NOT_RAISED", "NOT_CALLEE", "EXT_ELSE", "ERRLIM", "HOLES_MANY"]
+ "NOT_RAISED", "NOT_CALLEE", "ERRLIM", "HOLES_MANY"]
 assert len(MSG_NAMES) == len(MSGS)
 # the words after the keywords are builtin names; names are checked against them
 
@@ -75,7 +75,8 @@ PIECES = [
  ("EXTERN", "extern "), ("EXTFN", " fn "), ("EXITF", "sys_exit("), ("TOI64", "i64("), ("NAMEPR", "pr_"), ("NAMETX", "tx_"),
  ("NAMERQ", "(q: i64, tag: i64) -> i64 {~var r = q"), ("NAMERT", "(line: i64, tag: i64) -> i64 {"),
  ("LINEV", "line"), ("NLK", "lk"), ("NOUT", "out"), ("NIX", "ix"),
- ("STOPIDX", "stop_index("), ("CONTAINS", "tx_contains("), ("TXLGET", "tx_lget("), ("TXLFROM", "tx_lfrom("), ("OR", " ^^ "), ("STOPCHK", "stop_check("), ("GT", " > "), ("RQSET", "r = pr_byte(r, "), ("NRNAME", "r"),
+ ("STOPIDX", "stop_index("), ("CONTAINS", "tx_contains("), ("TXLGET", "tx_lget("), ("TXLFROM", "tx_lfrom("), ("OR", " ^^ "), ("STOPCHK", "stop_check("), ("NMAP", "Map1024"), ("MAPZERO", " { n: 0, k: [0; 1024]"), ("MAPZV", ", v: [0; 1024]"),
+ ("MAPZF", ": [0; 1024]"), ("MAPDECLO", " { n: i64, k: [i64; 1024]"), ("MAPDECLF", ": [i64; 1024]"), ("TXEQ1", " == 1"), ("GT", " > "), ("RQSET", "r = pr_byte(r, "), ("NRNAME", "r"),
  ("HL_LINE", "line"), ("HL_SIG", "signature"), ("HL_EXP", "expected"), ("HL_PROMPT", "prompt"),
  ("HL_NULL", "null"), ("HL_SEP", ": "), ("HL_LIST", "list of "), ("HL_MAP", "map of "),
  ("HL_TO", " to "), ("HL_MAX", " max "),
