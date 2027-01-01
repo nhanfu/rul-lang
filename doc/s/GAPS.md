@@ -15,8 +15,9 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 
 1. **Money literal.** `2.50` is a `money` value (inventory.sp). Status: **fixed (spec, reader, compiler)**:
    a literal is its cents; `+`, `-`, the comparisons, `money * int`, `sum`, printing, money locals, constants,
-   parameters, fields and function and action results are emitted. Refused with their line: money times money,
-   `/`, `%`, a plain int next to money (except `0`), a list or map of money (rux/s/README.md, "Money").
+   parameters, fields and function and action results are emitted. `money / int` is emitted (cut toward zero).
+   Refused with their line: money times money,
+   `%`, a plain int next to money (except `0`), a list or map of money (rux/s/README.md, "Money").
 
 2. **`else if`.** Status: **fixed (spec, reader, names, compiler)**. Emitted as a nested else block, so
    the condition is tested only after the branches before it failed (jobqueue.sp, run test `elseif`).

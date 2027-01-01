@@ -21,8 +21,11 @@
 #                       (list_nested*.sp, list_variant*.sp, lists_of_lists*.sp, lol_*.sp: nested lists;
 #                       the refusals are tests/emit/refuse_row_add.sp, refuse_loop_set.sp,
 #                       refuse_lol_big.sp, refuse_nested_inv.sp, refuse_variant_in.sp)
-#                       (use_modules.sp: use io and use strings are accepted and run; the words example
-#                       doc/s/examples/words.sp is refused at its line, tests/emit/refuse_words.sp)
+#                       (use_modules.sp: use io and use strings are accepted and run)
+#                       (lines_*.sp: io.lines; limits_default.sp; opt_args.sp: read_line and int(t) as
+#                       arguments; process.sp, rux_extern.sp: extern from process (tests/run/echo.py) and
+#                       rux (tests/run/ext/); shop_core.sp: the core of shop.sp with its fills;
+#                       money_div.sp; text_utf8.sp)
 #                       (error_names.sp: a try of an action that passes an error on to its caller, and a try of
 #                       a raising function with require ... else; the else names are checked by tests/names/
 #                       require_not_raised.sp, try_not_callee.sp, error_names_ok.sp and try_extern.sp)
@@ -130,6 +133,8 @@ for f in "$HERE"/tests/holes/*.sp; do
   check "holes $(basename "$f")" "${f%.sp}.expect" "$f" holes
 done
 check "holes library.sp" "$HERE/tests/holes/library.expect" "$HERE/examples/library.sp" holes
+# an ai do hole is listed with the places it may write
+check "holes shop.sp" "$HERE/tests/holes/shop.expect" "$ROOT/doc/s/examples/shop.sp" holes
 
 for f in "$HERE"/tests/emit/refuse_*.sp; do
   check "emit refuses $(basename "$f")" "${f%.sp}.expect" "$f" emit

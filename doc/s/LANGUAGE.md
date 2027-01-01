@@ -17,6 +17,7 @@ A file with no `ai` is meant to be compiled and run without any AI.
     main
     limits                        lines:  Type.field max N [bytes]  |  default (text|list|map) max N
     rewrite name / role Name / allow Name to name [if expr] / every ... / endpoint VERB /path runs call
+    fill "text of a hole"          the code written for the `ai` or `ai do` hole with that text, indented below
 
 ## Calling other languages
 
@@ -135,11 +136,14 @@ block must end with `return` or `stop`; a text made past the pool's limits stops
   The caller must handle them with `try`, or they pass to its caller (see Standard library for stops).
   No exceptions, no null.
 - Integer overflow stops the program. So does an index outside a list (`xs[i]`, `text.char_at`) and a map
-  key that is not there (`stock[sku]`); the message names the line, as for overflow.
+  key that is not there (`stock[sku]`); the message names the line, as for overflow. `increase` of a
+  missing key in a map of ints makes the key instead, starting at the amount.
+- `money / int` is money, cut toward zero to whole cents. Money is not multiplied or divided by money.
 - `ai` decides a result. `tune` never does: the code generated from the statements is the reference.
   The AI's version of a tuned unit is kept only if it gives the same results, errors and writes as the
   reference on the tests and on random inputs, is proved like any code, and measures better.
   Otherwise the reference is used and the compiler says so. Tests can miss a difference.
   A unit with `tune` may not have a `hint` that asks for another result. Without an AI it builds as written.
 - `ai` is filled at compile time and the result kept; a model is never called at run time.
-  An unfilled hole is a compile error.
+  An unfilled hole is a compile error. A fill is a `fill "text"` block at the top level, checked and
+  compiled like the code around the hole; a fill of `ai do` writes only its locals and the hole's `changes`.

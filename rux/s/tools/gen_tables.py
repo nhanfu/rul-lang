@@ -93,7 +93,7 @@ PIECES = [
  ("MAPZF", ": [0; 1024]"), ("MAPDECLO", " { n: i64, k: [i64; 1024]"), ("MAPDECLF", ": [i64; 1024]"), ("TXEQ1", " == 1"), ("GT", " > "), ("RQSET", "r = pr_byte(r, "), ("NRNAME", "r"),
  ("HL_LINE", "line"), ("HL_SIG", "signature"), ("HL_EXP", "expected"), ("HL_PROMPT", "prompt"),
  ("HL_NULL", "null"), ("HL_SEP", ": "), ("HL_LIST", "list of "), ("HL_MAP", "map of "),
- ("HL_TO", " to "), ("HL_MAX", " max "),
+ ("HL_TO", " to "), ("HL_MAX", " max "), ("HL_STMTS", "statements"), ("HL_CHANGES", "changes"),
 ]
 
 def esc(s):
