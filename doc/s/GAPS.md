@@ -70,8 +70,8 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 11. **Standard library.** Signatures are in LANGUAGE (`strings.*`, `io.*`, `count`, `keys`, `values`,
     `int(t) -> int?`, `io.read_line() -> text?`). Status: **fixed (spec, names: the modules are
     builtins, compiler: emit)** for the `strings` calls, `io.print`, `io.read_all`, `count`, `int(t)` and
-    `io.read_line()` as the value of a `let ... else`, and `keys(m)` and `values(m)` in a `for each`.
-    Open: `keys(m)` and `values(m)` as values, `io.lines`, and an optional with no `else` (refused).
+    `io.read_line()` as the value of a `let ... else`, and `keys(m)` and `values(m)`.
+    Open: `io.lines` and an optional with no `else` (refused).
 
 12. **String interpolation and escapes.** `{expr}` in a text; `\"`, `\\`, `\{`; a quote inside `{ }` starts
     a nested text; `#` in a text is not a comment. Status: **fixed (spec, reader, names, compiler)** for

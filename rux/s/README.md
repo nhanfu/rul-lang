@@ -102,7 +102,8 @@ as `line N: note: list reserves 1024 items`.
   `bool_print.sp`, `bools.sp`, `enum_const.sp`, `enums.sp`, `field_checks.sp`, `let_record_list.sp`,
   `lists_index.sp`, `map_and.sp`, `map_copy.sp`, `map_while.sp`, `maps_params.sp`, `maps_records.sp`,
   `money_const.sp`, `money_sum.sp`, `optional.sp`, `return_list.sp`, `set_record.sp`, `set_whole.sp`,
-  `short_circuit.sp`, `text_for.sp`, `unnamed_errors.sp`.
+  `short_circuit.sp`, `text_for.sp`, `unnamed_errors.sp`, `limits.sp`, `list_in.sp`, `map_keys.sp`,
+  `parallel.sp`, `remove_key.sp`.
 - `tests/doc/`: the expected output (and input) of the examples of `doc/s/examples/` that build and run:
   `matrix`, `tokenizer`, `todo`, `transfer`, `inventory` (`gcd` is in `tests/emit/`).
 - `check.sh`: builds and runs everything above. A run example reads `NAME.stdin` as its input when that
@@ -115,6 +116,10 @@ as `line N: note: list reserves 1024 items`.
 - A list is `Lst<cap>` (`n` and the fixed array `a`). `add` checks the index, then writes it.
   `for each`, `sum`, `any` and `all` read the items by index with the count fixed when the loop starts.
   `xs[i]` checks the index against `n` and stops with `line N: index out of range` (exit 61).
+- `x in xs` is a loop that stops at the count; items are equal as `==` is (a list of records is refused).
+- `for each ... in parallel` runs its passes in order, with `line N: note: ...` on stderr.
+- A `remove` from the list or map that an enclosing `for each` walks is refused: the items would move
+  under the loop. (A call that removes from it inside the loop is not caught.)
 - `and` and `or` run their right side only when the left side asks for it. A `while` condition that needs
   a temporary (a sum, a read) is written as `while 1 == 1 { ...; if !(cond) { break } }`.
 - A condition must be a bool: an int, a text or a variant as a condition is refused. A bool prints as
@@ -289,8 +294,9 @@ Its map of text keys is written.
 A map is `map of K to V`. `K` is an int or a text; `V` is an int, a bool, a text, a record or a variant with
 no payload. Written: the empty map `let m = map of K to V`; `add x to m at k` (the value of key `k` becomes
 `x`: a new key is appended, a key that is there is changed); `m[k]`; `set m[k] = x`, `increase` and `decrease`
-of `m[k]` or of a field `m[k].f`; `k in m`; `count(m)`; `for each k in keys(m)` and `for each v in values(m)`,
-in the order the keys were added (a record `v` writes the map); a map as a parameter, a result, a changed
+of `m[k]` or of a field `m[k].f`; `remove k from m` (a key that is not there changes nothing); `k in m`;
+`count(m)`; `for each k in keys(m)` and `for each v in values(m)`, in the order the keys were added (a
+record `v` writes the map); `keys(m)` and `values(m)` as values, a new list with the entries at that moment; a map as a parameter, a result, a changed
 parameter of an action, and a copy `let n = m`.
 
 - A map is a struct of arrays (`n`, the keys, and one array per value field). It holds 1024 keys. The 1025th
@@ -300,8 +306,7 @@ parameter of an action, and a copy `let n = m`.
 - A read on the right of `and` or `or` runs only when the left side asks for it, so `k in m and m[k] > 0` is
   safe.
 - A key that is a text is compared by its bytes.
-- Refused: a map as a field of a record, a map of maps or of lists, a map of money, `keys(m)` and `values(m)`
-  as values (only in `for each`), and `remove` from a map.
+- Refused: a map as a field of a record, a map of maps or of lists, and a map of money.
 
 ## Extern functions
 
@@ -390,16 +395,17 @@ Refused with their line:
 - types: `float`, a list of lists, a list of variants that have a payload, a record with a list field as the
   item of a list, a map as a record field, a map of maps, lists or money, `max` on an int field or on a type;
 - statements and expressions: `let ... else` of anything that is not optional, `try` of a `T?` function,
-  `int(t)` inside an expression, `remove` of a record or from a map, `for each ... in parallel`, `keys(m)` and
-  `values(m)` outside `for each`, `x in` a list, `==` and `!=` of records, lists, maps and variants with a
-  payload, order and `+` of texts, `ensure` in a nested block or a function, `old` of a record;
+  `int(t)` inside an expression, `remove` of a record, `x in` a list of records, `==` and `!=` of records,
+  lists, maps and variants with a payload, order and `+` of texts, `ensure` in a nested block or a function,
+  `old` of a record;
 - libraries and top level: `io.lines(path)`, `extern` from `rux` or `process` (see "Extern functions"),
-  `limits`, `endpoint`, `role`, `allow`, `rewrite`, `every`;
+  a `default` line in `limits` (the `Type.field max N` lines are written), `endpoint`, `role`, `allow`,
+  `rewrite`, `every`;
 - `ai "..."` and `ai do` (see "AI holes").
 
 Of the examples in `doc/s/examples/`, `gcd`, `matrix`, `tokenizer`, `todo`, `transfer` and `inventory` build
 with the proof on and run. `jobqueue` and `risk` wait for `extern` from `rux` and `process`, `shop` for the
-endpoint and role wiring, `library` for `ai` holes and `limits`, and `words` for `io.lines`.
+endpoint and role wiring, `library` for `ai` holes and `default` limits, and `words` for `io.lines`.
 
 The name checks are flow-insensitive (locals are collected per body, so a `reject` after a `try` that may
 write is refused) and skip unknown names when a `use ... from` line is present.

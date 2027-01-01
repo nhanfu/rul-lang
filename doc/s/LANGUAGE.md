@@ -65,7 +65,7 @@ language yet (`float` has no literal).
     for each x in expr [where expr] [in parallel]
     if expr / else                  match expr  with arms:  case Variant(a, b)
     else if expr                    on one line, same indentation as the first if; only the first true branch runs
-    require expr [else none|Name]   reject Name if expr
+    require expr [else none|Name]   reject Name if expr      (no else: an unnamed error)
     try call                        followed by  else Name  blocks, or  else <statement>
     return expr
     ai do "..." [using names] [changes places]      reject names it may raise go on indented lines
@@ -114,6 +114,14 @@ block must end with `return` or `stop`; a text made past the pool's limits stops
   `try` writes them back, and each record written that way is checked then. An action is all or nothing, so
   it may break the invariant between its own writes. If it does not hold, the program stops with
   `line N: invariant failed`, N the line of the invariant (exit 63).
+- What the Rux compiler does where the draft above does not say (rux/s/README.md; not yet decided for the
+  language): `check expr` on a field (`value` is the field) stops the program when it does not hold, as
+  `invariant` does; a function `-> T?` returns a value or `none` and is taken by `let x = f(...) else`;
+  `require` or `ensure` with no `else` gives an unnamed error that a plain `else` takes; `and` and `or` take
+  the right side only when needed; a condition is a `bool`, and a bool in a text is `true` or `false`;
+  `any x in xs: expr`, `all x in xs: expr`, `sum expr for x in xs`, `a in b` (a key, an item, a part of a
+  text) and `xs.from(i)`; `remove k from m` removes the key; `keys` and `values` keep the order the keys
+  were added; `for each ... in parallel` runs in order.
 - A record is copied on assignment. Only places listed in `changes` can be written by an action.
 - An action with `-> type` gives the value of its `return expr`; `let name = try call` takes that value.
   The `else` blocks of such a let must end with `return` or `stop`, so the name is set when the code
