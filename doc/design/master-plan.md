@@ -21,25 +21,25 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Cost coverage; `cost_min` for straight code, branches, calls, fixed loops | `cost-coverage.md`, `cost-clauses.md` | DONE | the other lower bounds: `sort/ok_selection`, heap sort, bottom-up merge sort |
 | Data-dependent cost (T6) | `cost-t6.md` | NOT STARTED | its plan document |
 | Sorting and join examples | `examples/sort`, `examples/join` | DONE | none |
-| Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1 to Q6 DONE; Q7, Q8 put off by the owner, Q9 PLANNED | next phase |
-| Allocation errors and `try` (N5) | `error-handling.md` 12 | PLANNED | E10 to E15; then Q9a, Q9b |
-| Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | BUILT on `claude/chore`: `@bound` and `@depth` proved, 78 closed without DIVERGE, `mem N`, `trap NN:` on every backend, the trap table (P4) | owner reviews and merges; 75, 76, 77 have no obligation yet |
-| Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | BUILT on `claude/chore` | owner merges |
-| Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates and docs | `chore-plan.md` | BUILT on `claude/chore` (CI dropped, ArrowIPC deferred by the owner, 2026-12-28) | owner reviews and merges; open: growth laws of `pow2`, `ilog2`; D-CH7 (O2) put off |
+| Errors as values (`SysResult`) | `error-handling.md` | P1 to P3, R7', Q1 to Q6 DONE; Q7, Q8 put off by the owner; Q9 see N5 | none until the owner asks for Q7, Q8 |
+| Allocation errors and `try` (N5) | `error-handling.md` 12 | E10 to E15 decided (the recommendations); Q9a `try` DONE; Q9b `strpool` and the deque part of Q9c BUILT on `claude/master-plan-next` | owner merges; `bytes` of Q9c needs a decision (a `switch` at about 800 calls, or keep the old behaviour under a second name) ; then Q9d |
+| Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | DONE on `develop` (`claude/chore` merged 2026-12-29): `@bound` and `@depth` proved, 78 closed without DIVERGE, `mem N`, `trap NN:` on every backend, the trap table (P4) | 75, 76, 77 have no obligation yet |
+| Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | DONE on `develop` | none |
+| Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates and docs | `chore-plan.md` | DONE on `develop` (CI dropped, ArrowIPC deferred by the owner, 2026-12-28) | open: growth laws of `pow2`, `ilog2`; D-CH7 (O2) put off |
 | Editor support | `tooling-plan.md` | E0 to E2 DONE; E3 to E7 PLANNED; not published until the licence is decided (U5, T8) | E3 |
 | Package manifest | `package-config.md` | phase 1 DONE; phases 2 and 3 PLANNED (decisions taken, `plan-history.md` 1.4) | write `package-plan-2-3.md` |
 | Cross-checker (Python, Lean) | `crosskernel-and-cost.md`, `crosskernel-lean.md` | DONE (P0 to P5) | none |
-| Math library | `math-library.md` | DONE; of the four needs of the proof tools three are BUILT on `claude/chore`, the fourth partly | growth laws of `pow2`, `ilog2` |
+| Math library | `math-library.md` | DONE; of the four needs of the proof tools three are DONE, the fourth partly | growth laws of `pow2`, `ilog2` |
 | Allocator, the other plan | `rux-allocator.md` on branch `rux-allocator-zig017` | kept unmerged as a reference (U4) | use it when allocator phase 3 is planned |
 | Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1 to X4 PLANNED | X1 |
-| Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 DONE; more (UI, libraries, refined types, `@derive(Json)`, typed holes) BUILT on `claude/blood-rest`, also merged into `claude/chore` | owner merges |
+| Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 and `claude/blood-rest` (UI, libraries, refined types, `@derive(Json)`, typed holes) DONE on `develop` | see that document |
 | N1. Intro site and wasm fixes | `rux-site.md` | PLANNED | D-S1, D-S2; W1, W4 |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
-| N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | PLANNED; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | D-C1; A1 to A6, B1, B2 |
+| N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | A1, A5, A6, B1 to B3 DONE on `develop`; A2, A3 (`x64 --map`, `rul prof`) BUILT on `claude/master-plan-next`; B4 and C (speed) NOT STARTED; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | owner merges; C1 front end hot spots, C2 register allocation |
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |
 | N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | PLANNED (future) | L0 any time; D-L1 to D-L6 |
-| N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | the rename is BUILT on `claude/rename-arena`, also merged into `claude/chore`; `ArrowIPC` deferred; lanes PLANNED | owner merges; A0; D-R, D-V, D-AW |
-| N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md`, `gpu-rux.md` | BUILT in part on `claude/gpu-wgsl`: kernel syntax, CPU simulator, WGSL, wgpu host through a C bridge, `gpu_sum`, workgroup memory and `gpu_barrier`, `gpu struct` with one layout for CPU and WGSL, SPIR-V run directly on Vulkan | a run on a real GPU; after N7 V1 and N5 Q9a: real `f32` lanes, `try`; D-G3 to D-G12 |
+| N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | the rename is DONE on `develop`; `ArrowIPC` deferred; lanes PLANNED | A0; D-R, D-V, D-AW |
+| N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md`, `gpu-rux.md` | DONE in part on `develop`: kernel syntax, CPU simulator, WGSL, wgpu host through a C bridge, `gpu_sum`, workgroup memory and `gpu_barrier`, `gpu struct` with one layout for CPU and WGSL, SPIR-V run directly on Vulkan | a run on a real GPU; after N7 V1: real `f32` lanes; D-G3 to D-G12 |
 
 ## Colours
 

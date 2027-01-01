@@ -45,3 +45,7 @@ Gates for the files of section 2.2. They are needed for every phase of the split
 | check_oblig_cache | the cache of proof results | C.3 |
 
 C.3 is the table "Counts that must not change" in `crosskernel-and-cost.md`. Its numbers are from an earlier head, and these gates were not run for this document. Before phase 0, run every gate of this table once on the head of that day, and write the counts here.
+
+### 3.2 Run on branch `claude/master-plan-next` (2027-01-01)
+
+`sh rux/check_all.sh --all` on Linux x86_64. Not passing for want of a tool in that environment: `check_arena`, `check_arena_grow` and the Lean part of `check_math` (`lake`), the `extension` part of `check_editor` (the VS Code binary), `check_prof` (`perf`). Nothing was run on Windows, macOS or AArch64.
