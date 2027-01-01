@@ -419,9 +419,9 @@ does not check names, so a file that fails `sp` can still be listed.
 - A fill of `ai do` writes only its own locals and the places of the hole's `changes`.
 - A fill of an `ai` expression is one `return e` line, or statements that end in `return` when the hole is
   itself a `return ai "..."`.
-- `emit` still refuses a hole with no fill, with its line (`tests/emit/refuse_ai_return.sp`). Nothing here
-  calls a model: an AI (or a person) writes the fill from the `sp holes` output. `doc/s/examples/library.fill`
-  and `shop.fill` are examples.
+- `emit` still refuses a hole with no fill, with its line (`tests/emit/refuse_ai_return.sp`). The compiler
+  calls no model: an AI (or a person) writes the fill from the `sp holes` output, and `rux/sai/spc.py` asks
+  one for it. `doc/s/examples/library.fill` and `shop.fill` are examples.
 
 ## Reading a file
 
