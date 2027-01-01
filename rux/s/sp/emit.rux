@@ -21,7 +21,7 @@ use sp.maps
 use sp.lists
 
 # lp[0] is the number of loops around the statement being written, lp[1..31] their nodes, lp[32] the
-# number of print buffers, lp[48..63] the field path of a record copy from a try result
+# number of print buffers, lp[39..47] the field path of a max test, lp[48..63] the field path of a record copy from a try result
 arena lp: i64 len 64
 
 # io.print(text): one print buffer pq<q>, the pieces of the text, the newline, and the flush. The
@@ -260,6 +260,10 @@ fn emit_let(s: i64) -> i64 {
     lists::dst_set(0, store::nd_tok(s))
     lists::fill(val, kd)
     types::lv_add(store::nd_tok(s), kd)
+    if types::is_ctor(val) == 1 {
+      max_root(kd, store::nd_tok(s), 0, store::nd_line(s))
+    }
+    max_walk(val)
     invariant::check_let(kd, store::nd_tok(s))
   } else {
     values::bind_list(val, kd, store::nd_tok(s))
@@ -351,6 +355,7 @@ fn emit_set(s: i64) -> i64 {
       expr::refuse_node(s)
     }
     values::hoist(store::nd_b_of(s))
+    max_set(s)
     expr::emit_expr(place)
     store::o_piece(tables::P_EQ)
     expr::emit_expr(store::nd_b_of(s))
@@ -367,6 +372,7 @@ fn emit_set(s: i64) -> i64 {
   store::o_piece(tables::P_EQ)
   expr::emit_expr(store::nd_b_of(s))
   store::o_nl()
+  check_write(place)
   return 0
 }
 
@@ -395,6 +401,17 @@ fn emit_return(s: i64) -> i64 {
     return 0
   }
   values::hoist(v)
+  max_walk(v)
+  # a record built here with a check or a max is bound first, so it is tested before it is returned
+  if types::is_ctor(v) == 1 && actions::ctx_get(1) == 1 && (invariant::has_checks(kd) == 1 || values::has_max(kd) == 1) {
+    values::bind_temp(v)
+    max_walk(v)
+    store::o_piece(tables::P_RET)
+    store::o_piece(tables::P_NT)
+    store::o_num(v)
+    store::o_nl()
+    return 0
+  }
   if types::is_struct(kd) == 1 && lists::holds_list(kd) == 1 && actions::ctx_get(1) == 1 {
     return return_listed(v, kd)
   }
@@ -449,6 +466,149 @@ fn return_listed(v: i64, kd: i64) -> i64 {
   store::o_piece(tables::P_NT)
   store::o_num(v)
   store::o_nl()
+  return 0
+}
+
+# outside an action a write is checked at once (an action's writes are checked when its caller
+# keeps them, see actions and invariant)
+fn check_write(place: i64) -> i64 {
+  if actions::ctx_get(0) == 0 {
+    invariant::check_after(place)
+  }
+  return 0
+}
+
+# a text longer than its max: an action rejects with Full, main and functions stop
+fn max_fail(line: i64) -> i64 {
+  if actions::ctx_get(0) > 0 {
+    actions::ret_clear()
+    actions::write_result(actions::ctx_get(0) - 1, actions::full_code(), line, -1)
+  } else {
+    store::o_piece(tables::P_STOPFULL)
+    store::o_num(line)
+    store::o_put(41)
+    store::o_nl()
+  }
+  return 0
+}
+
+# "if tx_len(value) > max {" for the text field f
+fn max_open(f: i64) -> i64 {
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_TXLEN)
+  return f
+}
+
+fn max_close(f: i64, line: i64) -> i64 {
+  store::o_put(41)
+  store::o_piece(tables::P_GT)
+  store::o_num(store::num_of_tok(store::nd_tok(store::nd_a_of(f))))
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  max_fail(line)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# 1 when field f is a text with a max
+fn max_field(f: i64) -> i64 {
+  let tn = store::nd_a_of(f)
+  if store::nd_kind(tn) == store::K_TMAX && types::tkind(tn) == types::KT {
+    return 1
+  }
+  return 0
+}
+
+# every text max of the record of kind kd at root (a token, or the temporary node when temp is 1),
+# in record fields too; path is lp[40..47], lp[39] its depth
+fn max_root(kd: i64, root: i64, temp: i64, line: i64) -> i64 {
+  if values::has_max(kd) == 0 {
+    return 0
+  }
+  var f = store::nd_a_of(kd)
+  while f >= 0 {
+    let ft = types::tkind(store::nd_a_of(f))
+    if max_field(f) == 1 {
+      max_open(f)
+      max_path(root, temp, store::nd_tok(f))
+      max_close(f, line)
+    } else if values::has_max(ft) == 1 && lp[39] < 7 {
+      lp[(40 + lp[39]) & 63] = store::nd_tok(f)
+      lp[39] = lp[39] + 1
+      max_root(ft, root, temp, line)
+      lp[39] = lp[39] - 1
+    }
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+fn max_path(root: i64, temp: i64, last: i64) -> i64 {
+  if temp == 1 {
+    store::o_piece(tables::P_NT)
+    store::o_num(root)
+  } else {
+    store::o_tok(root)
+  }
+  var d = 0
+  while d < lp[39] {
+    store::o_put(46)
+    store::o_tok(lp[(40 + d) & 63])
+    d += 1
+  }
+  store::o_put(46)
+  store::o_tok(last)
+  return 0
+}
+
+# the records built for the expression n (temporaries) are tested against their text maxes
+fn max_walk(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_CALL && types::is_ctor(n) == 1 && expr::marked(n) == 1 {
+    max_root(types::kind_of(n), n, 1, store::nd_line(n))
+    return 0
+  }
+  if k == store::K_CALL {
+    var a = store::nd_b_of(n)
+    while a >= 0 {
+      max_walk(a)
+      a = store::nd_next(a)
+    }
+  } else if k == store::K_LIST {
+    var e = store::nd_a_of(n)
+    while e >= 0 {
+      max_walk(e)
+      e = store::nd_next(e)
+    }
+  } else if k == store::K_BIN {
+    max_walk(store::nd_a_of(n))
+    max_walk(store::nd_b_of(n))
+  } else if k == store::K_NOT || k == store::K_DOT {
+    max_walk(store::nd_a_of(n))
+  }
+  return 0
+}
+
+# set x.f = t with a text max on f: tested before the write
+fn max_set(s: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  if store::nd_kind(place) != store::K_DOT {
+    return 0
+  }
+  let obj = types::kind_of(store::nd_a_of(place))
+  if obj < 0 || store::nd_kind(obj) != store::K_RECORD {
+    return 0
+  }
+  let f = types::field_of(obj, store::nd_tok(place))
+  if f >= 0 && max_field(f) == 1 {
+    max_open(f)
+    expr::emit_expr(store::nd_b_of(s))
+    max_close(f, store::nd_line(s))
+  }
   return 0
 }
 
@@ -521,6 +681,7 @@ fn emit_item_write(s: i64) -> i64 {
   store::o_nl()
   store::o_piece(tables::P_RBRACE)
   store::o_nl()
+  check_write(place)
   return 0
 }
 
@@ -646,6 +807,7 @@ fn emit_add(s: i64) -> i64 {
   if rec && expr::marked(x) == 0 {
     values::bind_temp(x)
   }
+  max_walk(x)
   let cap = types::list_cap(kd)
   store::o_piece(tables::P_VAR)
   store::o_piece(tables::P_NAD)
@@ -902,6 +1064,7 @@ fn emit_body(head: i64) -> i64 {
       expr::refuse_node(s)
     } else if k == store::K_CALLSTMT {
       values::hoist(store::nd_a_of(s))
+      max_walk(store::nd_a_of(s))
       emit_call_stmt(s)
     } else if k == store::K_CHANGES || (k == store::K_OTHER && store::tok_is(store::nd_tok(s), tables::W_ENSURE) == 0) {
       # changes names the places an action may write (checked by names); note and hint are for the
@@ -932,6 +1095,7 @@ fn emit_body(head: i64) -> i64 {
         emit_item_write(s)
       } else {
         steps::emit_step(s)
+        check_write(store::nd_a_of(s))
       }
     } else if k == store::K_REMOVE {
       steps::emit_remove(s)
@@ -958,7 +1122,7 @@ fn emit_function(it: i64) -> i64 {
   var rt = types::KS
   if !isact {
     rt = types::tkind(store::nd_b_of(it))
-    if rt == types::KU || rt == types::KTL {
+    if rt == types::KU || rt == types::KTL || store::nd_kind(store::nd_b_of(it)) == store::K_TMAX {
       expr::refuse_node(it)
     }
   }
@@ -983,7 +1147,7 @@ fn emit_function(it: i64) -> i64 {
   var first = 1
   while p >= 0 {
     let pt = types::tkind(store::nd_a_of(p))
-    if pt == types::KU {
+    if pt == types::KU || store::nd_kind(store::nd_a_of(p)) == store::K_TMAX {
       expr::refuse_node(p)
     }
     if first == 0 {
@@ -1178,6 +1342,7 @@ fn emit_try_at(s: i64, first: i64) -> i64 {
     if types::is_word(ak) == 0 && expr::marked(a) == 0 {
       values::bind_temp(a)
     }
+    max_walk(a)
     a = store::nd_next(a)
   }
   store::o_piece(tables::P_LET)
