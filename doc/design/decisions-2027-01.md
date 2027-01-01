@@ -1,0 +1,59 @@
+# Các quyết định làm thay chủ dự án (từ 2027-01-02)
+
+Chủ dự án viết ngày 2027-01-02: "Làm hết plan đi, đừng hỏi lại, chỗ nào cần quyết định thì quyết giúp tôi, tôi cho phép, miễn là ghi lại quyết định đó". Tài liệu này ghi các quyết định đó: quyết gì, vì sao, cách khác. Chủ dự án đổi được bất kỳ dòng nào. "Theo đề xuất" nghĩa là lấy đúng đề xuất đã viết trong tài liệu của mục đó, ở đó có đủ phương án.
+
+Một quyết định ở đây là hướng thiết kế, không có nghĩa phần đó đã làm. Trạng thái làm được ghi ở `master-plan.md`.
+
+## 1. Không quyết thay
+
+Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chúng tốn tiền, đưa thứ gì ra công khai, ràng buộc pháp lý, hoặc là việc của người khác.
+
+| Việc | Trạng thái |
+|---|---|
+| Gộp vào `develop` | chờ lời của chủ dự án; công việc nằm trên nhánh `claude/master-plan-next` |
+| Đăng site (N1 P4), đăng extension, gửi code lên upstream Linux (D-L5) | không đăng, không gửi |
+| Giấy phép của extension (T8) | chưa chọn; extension vẫn không phát hành (U5). Đề xuất khi cần: Apache-2.0 OR MIT như repo |
+| Thuê GPU hay TPU trên cloud (D-G9) | không thuê |
+| Tạo repo mới cho code port (D-O5, D-L4) | chưa tạo; cần khi N4 hoặc N6 bắt đầu |
+
+## 2. Lỗi, crash và chứng minh
+
+| Mã | Quyết định | Vì sao | Cách khác |
+|---|---|---|---|
+| Q7, Q8 của `error-handling.md` | vẫn hoãn | chủ dự án đã hoãn; chưa chương trình nào cần payload khác `i64` hay dạng ngắn thứ hai ngoài `try` | làm ngay |
+| 75 (chương trình bị chặn), 77 (lỗi channel trong runtime) | giữ là kiểm lúc chạy, ghi "chưa kiểm chứng" | chứng minh không deadlock cần phân tích toàn chương trình mà bộ sinh nghĩa vụ chưa có; giả vờ chứng minh thì nguy hiểm hơn | phân tích thứ tự channel riêng, một dự án riêng |
+| `--dev`, `SIGTERM`, `fsync` | theo D-CH3: giữ nguyên | chưa chương trình nào cần | làm `SIGTERM` trước |
+| D-C1 | đo và đếm nghĩa vụ trước, tối ưu sau (theo đề xuất) | "đúng trước, tối ưu sau" | tối ưu ngay |
+| D-C2 đến D-C5 | theo đề xuất của `compiler-perf-safety.md` mục 7 | đề xuất đã đủ chặt: so hành vi thay cho so byte, fuzz Tier 0 với native | giữ golden theo byte |
+
+## 3. Bộ nhớ, lane, Arrow (N7)
+
+| Mã | Quyết định | Vì sao | Cách khác |
+|---|---|---|---|
+| D-R1 đến D-R4 | đã xong trên `develop` với `StrPool<T>` | đã quyết trước đây | |
+| D-V1 đến D-V4 | theo đề xuất: 64 byte; chứng minh không tràn cộng `wrapping_`/`sat_`; `i64`, `i32`, `f32` trước; `f16` chỉ lưu | không âm thầm sai; một quy tắc cho mọi kiểu | quấn số mặc định |
+| D-AW1 đến D-AW4 | theo đề xuất: bản 1 như mục 4.2; module `arrow`; compiler sinh một cột cho mỗi trường; xoá `StrPool` sau khi A4 đạt, giữ luật cấm tham chiếu cũ | chỉ số cột chứng minh được khi compiler sinh cột | bảng mô tả đọc lúc chạy |
+
+## 4. Site, skill, viết lại thư viện, kernel (N1, N2, N4, N6)
+
+| Mã | Quyết định | Vì sao | Cách khác |
+|---|---|---|---|
+| D-S1 đến D-S4 | theo đề xuất: GitHub Pages; demo build sẵn trước, biên dịch trong trình duyệt sau | chạy được mà không cần wasm của cả compiler | playground ngay |
+| D-RA1 đến D-RA4 | theo đề xuất: nguồn đầu tiên là C; thêm tham số buffer cho `@c_export` | sqlite không port từng hàm được nếu thiếu | Rust trước |
+| D-O1 đến D-O4, D-O6, D-O7 | theo đề xuất: pilot zlib; chỉ unit nóng của sqlite; sau N3 C2; đích GPU là kernel | số đo trước C2 chủ yếu cho thấy backend chưa cấp phát thanh ghi | bắt đầu thẳng sqlite |
+| D-L1, D-L2, D-L3, D-L6 | theo đề xuất: CRC trước; module `.ko`; một bản LTS ghim commit; atomic và ngắt chỉ khi cần | nhỏ nhất và so được từng bit | nối tĩnh |
+
+## 5. GPU (N8)
+
+| Mã | Quyết định | Vì sao | Cách khác |
+|---|---|---|---|
+| D-G1 đến D-G4, D-G6 đến D-G8, D-G10 đến D-G12 | theo đề xuất của `gpu.md` mục 12 | các lựa chọn giữ chép dữ liệu tường minh và ISA nhỏ | xem từng dòng ở đó |
+| D-G5 | gate dùng bộ giả lập và Vulkan phần mềm | không có GPU thật trong môi trường chạy gate | chờ máy có GPU |
+
+## 6. Package
+
+| Mã | Quyết định | Vì sao | Cách khác |
+|---|---|---|---|
+| câu 7 của `package-config.md` | phần runtime nằm cùng file `rux.toml` (theo đề xuất) | một file, một lần xem xét quyền | file riêng |
+
+## 7. Quyết định trong lúc làm
