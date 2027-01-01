@@ -26,6 +26,7 @@
 #                       arguments; process.sp, rux_extern.sp: extern from process (tests/run/echo.py) and
 #                       rux (tests/run/ext/); shop_core.sp: the core of shop.sp with its fills;
 #                       money_div.sp; text_utf8.sp)
+#   tests/app/          tools/app.py: its refusals, and shop.sp as a server answering shop.req
 #                       (error_names.sp: a try of an action that passes an error on to its caller, and a try of
 #                       a raising function with require ... else; the else names are checked by tests/names/
 #                       require_not_raised.sp, try_not_callee.sp, error_names_ok.sp and try_extern.sp)
@@ -259,6 +260,22 @@ if timeout 10 "$TMP/sp" emit < "$TMP/textlist.sp" > "$TMP/textlist.rux" 2> "$TMP
 else
   echo "FAIL run: text field in a list of text does not emit or build"; cat "$TMP/textlist.err" "$TMP/textlist.log" 2>/dev/null
   fails=$((fails + 1))
+fi
+
+# the app layer: tools/app.py builds shop.sp as the trial server; tests/app/shop.req is sent to it
+for f in "$HERE"/tests/app/refuse_*.sp; do
+  { (cd "$HERE/tests/app" && timeout 60 python3 ../../tools/app.py "$(basename "$f")" 2>&1); echo "rc=$?"; } > "$TMP/app.out"
+  if diff -u "${f%.sp}.expect" "$TMP/app.out" > "$TMP/diff" 2>&1; then
+    echo "ok app refuses $(basename "$f")"
+  else
+    echo "FAIL app refuses $(basename "$f")"; cat "$TMP/diff"; fails=$((fails + 1))
+  fi
+done
+timeout 600 python3 "$HERE/tests/app/serve.py" "$ROOT/doc/s/examples/shop.sp" "$HERE/tests/app/shop.req" > "$TMP/shop_server.out" 2>&1
+if diff -u "$HERE/tests/app/shop.expect" "$TMP/shop_server.out" > "$TMP/diff" 2>&1; then
+  echo "ok app: shop.sp serves its endpoints (roles, login, limit, errors)"
+else
+  echo "FAIL app: shop server"; cat "$TMP/diff"; fails=$((fails + 1))
 fi
 
 if [ "$fails" -eq 0 ]; then

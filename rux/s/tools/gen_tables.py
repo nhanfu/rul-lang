@@ -5,7 +5,8 @@ Run from anywhere: python3 rux/s/tools/gen_tables.py. check.sh fails when the fi
 Each table is one data block; W_*/M_*/O_* are the indexes; wstart/wend (and m*/o*) give the
 byte range of entry k. Output pieces may use '~' for a newline, '^' for '|' and '`' for a double quote.
 """
-import os, sys
+import os
+import re, sys
 
 WORDS = """use from const type record public function action extern main limits default rewrite role
 allow to if every endpoint with changes note hint let else add at remove while stop skip for each in
@@ -34,6 +35,7 @@ MSGS = [
  "a fill must match the text of exactly one hole",
  "a fill of ai do writes only what its changes line names",
  "unexpected indented line",
+ "the emitted program is larger than 1 MiB",
 ]
 MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA", "UNEXPECTED",
  "NAME", "BADLIMIT", "BADENDPOINT", "MORE", "NONE", "SRCBIG", "TOKBIG", "LINEBIG", "NODEBIG",
@@ -41,7 +43,7 @@ MSG_NAMES = ["LINE", "COLON", "EXPECTED", "GOT", "UNKNOWN_KW", "BADCHAR", "EXTRA
  "OK", "OK_COMMA", "TOP_ITEMS", "UNKNOWN_TYPE", "USE_OF", "BEFORE_DEF",
  "TUNE_POS", "TUNE_TEXT", "NOFIELD", "ARITY", "RESERVE", "ITEMS", "LISTREC", "PARA",
  "EXTERN_FROM", "FROM_KIND", "QUOTED", "EXTERN_ONLY",
- "NOT_RAISED", "NOT_CALLEE", "ERRLIM", "HOLES_MANY", "LOLBIG", "FILL_HOLE", "FILL_WRITE", "INDENT"]
+ "NOT_RAISED", "NOT_CALLEE", "ERRLIM", "HOLES_MANY", "LOLBIG", "FILL_HOLE", "FILL_WRITE", "INDENT", "OUT_FULL"]
 assert len(MSG_NAMES) == len(MSGS)
 # the words after the keywords are builtin names; names are checked against them
 
@@ -78,6 +80,7 @@ PIECES = [
  ("CAPPLAIN", "cap STDIO^DIVERGE"), ("CAPFFI", "cap STDIO^DIVERGE^FFI"),
  ("CAPFILE", "^FS_READ"), ("LINES", open(os.path.join(os.path.dirname(__file__), "lines.txt")).read()),
  ("PROC", open(os.path.join(os.path.dirname(__file__), "proc.txt")).read()),
+ ("SRVPRE", "srv_"),
  ("PJBEGIN", "pj_begin()"), ("PJB", "pj_b("), ("PJC", "pj_c("), ("PJNUM", "pj_num("), ("PJMONEY", "pj_money("),
  ("PJBOOL", "pj_bool("), ("PJSTR", "pj_str("), ("PJRUN", "pj_run("), ("PJSTART", "pj_start()"),
  ("PJEND", "pj_end()"), ("PJINT", "pj_int()"), ("PJCENTS", "pj_cents()"), ("PJBOOLV", "pj_boolv()"),
@@ -95,6 +98,21 @@ PIECES = [
  ("HL_NULL", "null"), ("HL_SEP", ": "), ("HL_LIST", "list of "), ("HL_MAP", "map of "),
  ("HL_TO", " to "), ("HL_MAX", " max "), ("HL_STMTS", "statements"), ("HL_CHANGES", "changes"),
 ]
+
+def server_piece():
+    """tools/server.rux.in as one piece: @put("text") becomes the appends of its bytes."""
+    out = []
+    for line in open(os.path.join(os.path.dirname(__file__), "server.rux.in")).read().split("\n"):
+        m = re.match(r'(\s*)@put\("(.*)"\)$', line)
+        if m:
+            data = m.group(2).encode().decode("unicode_escape")
+            out += [f"{m.group(1)}q = srv_b(q, {b})" for b in data.encode()]
+        else:
+            if line.lstrip().startswith("#"):
+                continue
+            assert not set("~^`") & set(line), line
+            out.append(line.replace("|", "^").replace('"', "`"))
+    return "~".join(out)
 
 def esc(s):
     assert '"' not in s and "\n" not in s, s
@@ -150,6 +168,7 @@ def main():
         out.append(f"const M_{n} = {i}")
     out.append("")
     # output pieces, joined by '|'
+    PIECES.append(("SERVER", server_piece()))
     otext = "|".join(p for _, p in PIECES)
     ostarts, oends = [], []
     pos = 0
