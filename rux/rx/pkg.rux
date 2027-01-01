@@ -89,6 +89,11 @@ K_PK_KEY = "this key does not belong in this table of the manifest:"
 K_PK_TYPE = "the value of this key has another type:"
 K_PK_WORD = "this value is not one of those the key can have:"
 K_PK_CAPN = "this is not the name of a capability:"
+K_CF_OVER = "the `cap(..)` of a function does not allow what it calls:"
+K_CF_VIA = " is needed by "
+K_CF_TO = " -> "
+K_CF_RT = "__rux_which"
+K_CF_GPU = "__gpu_"
 K_PK_DUP = "the manifest has this twice:"
 K_PK_MISS = "a key is missing in this table of the manifest:"
 K_PK_NOROOT = "the manifest has no table `[permissions.root]`"
@@ -1111,6 +1116,169 @@ fn pk_unused(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: aren
       pk_warn(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, c, "K_PK_UNUSED.off", "K_PK_UNUSED.len")
     }
     i = i + 1
+  }
+  return 0
+}
+
+# pk_chain(g): the names of the functions from the start of the walk to g, with ` -> ` between them
+fn pk_chain(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_mod: arena i64, g: i64, n: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i <= n)
+    var x = g
+    var k = n
+    loop {
+      break if !(i < k)
+      x = r_mod[defs::PK_CW + x]
+      k = k - 1
+    }
+    if 0 < i {
+      base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_CF_TO.off", "K_CF_TO.len")
+    }
+    base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, r_funs[(x << 4) + defs::FN_TOK])
+    i = i + 1
+  }
+  return 0
+}
+
+# pk_fnfail(f, g, bit): the function f has a `cap(..)` without the capability `bit`, which g, reached from f, needs. The
+# message points at the first call of the chain.
+fn pk_fnfail(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, f: i64, g: i64, bit: i64) -> i64 {
+  var n = 0
+  var x = g
+  var first = f
+  loop {
+    break if x == f || !(n < r_globals[defs::G_NFN])
+    first = x
+    x = r_mod[defs::PK_CW + x]
+    n = n + 1
+  }
+  var at = r_funs[(f << 4) + defs::FN_TOK]
+  if first != f {
+    var t = at + 1
+    let name = r_funs[(first << 4) + defs::FN_TOK]
+    loop {
+      break if r_toks[(t << 2) + defs::TK_KIND] == defs::T_EOF
+      if r_toks[(t << 2) + defs::TK_KIND] == defs::T_IDENT && base::tkeqt(r_src, r_toks, name, t) == 1 {
+        at = t
+        break
+      }
+      t = t + 1
+    }
+  }
+  pk_open_msg(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, at, 0, "K_CF_OVER.off", "K_CF_OVER.len")
+  pk_putw(r_hdr, r_body, r_globals, r_text, r_ob, "K_PK_CAPS.off", bit)
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_CF_VIA.off", "K_CF_VIA.len")
+  pk_chain(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_mod, g, n)
+  pk_close_msg(r_hdr, r_body, r_globals, r_text, r_ob)
+  sys_exit(1)
+  return 0
+}
+
+# pk_fnwalk(f, rt): PK_V = 1 for f and what it calls, at any depth, and PK_CW the caller of each. The unit rt (the run
+# time of `test` blocks, which reports a failed expect) is not walked into.
+fn pk_fnwalk(r_globals: arena i64, r_toks: arena i64, r_funs: arena i64, r_mod: arena i64, f: i64, rt: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < r_globals[defs::G_NFN])
+    r_mod[PK_V + i] = i64(i == f)
+    i = i + 1
+  }
+  var more = 1
+  loop {
+    break if more == 0
+    more = 0
+    i = 0
+    loop {
+      break if !(i < r_mod[defs::M_EN])
+      let c = r_mod[defs::PK_E + 2 * i]
+      let to = r_mod[defs::PK_E + 2 * i + 1] / 2
+      if r_mod[PK_V + c] == 1 && r_mod[PK_V + to] == 0 {
+        if rt == 0 || (r_toks[(r_funs[(to << 4) + defs::FN_TOK] << 2) + defs::TK_POS] >> 44) != rt {
+          r_mod[PK_V + to] = 1
+          r_mod[defs::PK_CW + to] = c
+          more = 1
+        }
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+# pk_named(t, off, len): 1 when the name at token t starts with the text of d0 at off; also when the name has been
+# moved to the pool of names of a program with modules
+fn pk_named(r_src: arena u8, r_toks: arena i64, r_mod: arena i64, t: i64, off: i64, len: i64) -> i64 {
+  let s = base::mod_s(r_src, r_toks, r_mod, t)
+  if base::mod_e(r_src, r_toks, r_mod, t) - s < len {
+    return 0
+  }
+  var k = 0
+  loop {
+    break if !(k < len)
+    if i64(r_src[s + k]) != i64(d0[off + k]) {
+      return 0
+    }
+    k = k + 1
+  }
+  return 1
+}
+
+# D-P123 (X2, rux-test.md section 9.1): `cap(..)` on a function is an upper limit on what it and everything it calls may
+# need. Only a check: nothing is written.
+fn pk_fncaps(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  var rt = 0
+  var f = 0
+  if r_mod[defs::M_TEST] == 1 {
+    loop {
+      break if !(f < r_globals[defs::G_NFN])
+      let t = r_funs[(f << 4) + defs::FN_TOK]
+      if pk_named(r_src, r_toks, r_mod, t, "K_CF_RT.off", "K_CF_RT.len") == 1 {
+        rt = r_toks[(t << 2) + defs::TK_POS] >> 44
+      }
+      f = f + 1
+    }
+  }
+  f = 0
+  loop {
+    break if !(f < r_globals[defs::G_NFN])
+    let have = r_mod[defs::PK_CL + f] - 1
+    if 0 <= have {
+      pk_fnwalk(r_globals, r_toks, r_funs, r_mod, f, rt)
+      var g = 0
+      loop {
+        break if !(g < r_globals[defs::G_NFN])
+        if r_mod[PK_V + g] == 1 {
+          var need = r_mod[defs::PK_N + g]
+          # a call of the GPU (gpu_run, gpu_sum, ..) is written as a call of a function `__gpu_..` (rx/gpu.rux), and needs
+          # no builtin of its own: the program line asks for GPU_DISPATCH by the kernels. Here the function does.
+          if pk_named(r_src, r_toks, r_mod, r_funs[(g << 4) + defs::FN_TOK], "K_CF_GPU.off", "K_CF_GPU.len") == 1 {
+            need = need | 4
+          }
+          let miss = need & (have ^ (-1))
+          if miss != 0 {
+            pk_fnfail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, g, pk_low(miss))
+          }
+          var i = 0
+          loop {
+            break if !(i < r_mod[defs::M_PMN])
+            if ((r_mod[defs::PK_A + g] >> i) & 1) == 1 && (r_mod[defs::M_PM + i] & have) == 0 {
+              pk_fnfail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, g, pk_low(pref_bit(r_mod[defs::M_PM + i])))
+            }
+            i = i + 1
+          }
+        }
+        g = g + 1
+      }
+      if (have & 8) == 0 {
+        let c = pk_cycle(r_globals, r_mod)
+        if 0 <= c {
+          pk_fnwalk(r_globals, r_toks, r_funs, r_mod, f, rt)
+          pk_fnfail(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, c, 3)
+        }
+      }
+    }
+    f = f + 1
   }
   return 0
 }

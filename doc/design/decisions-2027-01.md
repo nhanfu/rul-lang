@@ -62,3 +62,8 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 |---|---|---|---|
 | Q9d: `try` khi nhận arena | không cho: sau `Err` arena đã bị bỏ, hàm không được trả về khi arena bị bỏ, nên chương trình viết `switch` | tự `new(r, 0)` trên nhánh lỗi có thể trap 74 đúng lúc hệ thống hết bộ nhớ, ngược với yêu cầu lỗi phải là giá trị | tự cấp lại arena; thêm hiệu ứng "hàm có thể trả về với arena đã bỏ" (đổi luật ở mọi nơi gọi) |
 | D-P122: giới hạn của chứng minh | nâng 4 lần: 64 → 256 ô đọc, 32 → 128 lần ghi (cả kernel tin cậy, bộ sinh, bộ kiểm chéo); sửa luôn chỗ hai bảng của kernel đè lên nhau | chương trình thật vượt 32 lần ghi là mất chứng minh; 4 lần giống đợt nâng trước | bỏ giới hạn cứng (phải đổi cấu trúc dữ liệu của kernel) |
+| D-P123 (X2): cú pháp `cap(..)` | `cap(A\|B)` hoặc `cap(A, B)`, tên quyền như dòng `cap` của chương trình; chỉ kiểm, không sinh mã | một khái niệm một tên; mọi chương trình cho cùng byte | mệnh đề `needs` riêng |
+| X2: hàm không ai gọi | vẫn bị kiểm | giới hạn là lời hứa của chữ ký, không phụ thuộc ai gọi | bỏ qua như kiểm tra quyền của chương trình (D-R3) |
+| X2: `expect` trong `test ... cap(NONE)` | không tính quyền của phần chạy test (ghi báo cáo ra stderr) | nếu tính thì không test nào dùng được `cap(NONE)` | bắt ghi `cap(STDIO)` |
+| X2: `spawn`, `io_async` | thân worker tính vào giới hạn của hàm gọi | nếu không, một hàm `cap(TASK)` ghi file được qua worker | chỉ tính `TASK` |
+

@@ -2868,3 +2868,12 @@ accepted wrongly, since a shared slot is declared twice. Test: `format/rapps_gho
 
 Tests: `proof_many_cells_stores.rux` (60 functions that store twice and read the first value back: refused by the old generator), `format/cells_257`,
 `format/stores_129`.
+
+## D-P123: `cap(..)` on a function and a test (X2, 2027-01-02)
+
+`fn f(..) -> T cap(A|B)` and `test "name" cap(NONE) { .. }` limit the capabilities that the function and everything it calls may need
+(`rux-test.md` section 9.1). A check of `rux` only: the verifier, the kernel and the certificates are the same, and a program gives the same
+bytes with and without the clause. `pkg::pk_fncaps` walks the call edges and capability tables that the package check has (`PK_N`, `PK_A`,
+`PK_E`), now also filled when a function has the clause, with new edges at `spawn`, `group_async`, `io_async` and `io_concurrent`. A reached
+`__gpu_*` function needs `GPU_DISPATCH`. Tests: `rux/tests/rux/cap_fn*.rux`, `err_cap_fn*.rux`.
+

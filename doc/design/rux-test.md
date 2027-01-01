@@ -376,6 +376,8 @@ test "checksum of zero" cap(NONE) { expect_eq(checksum(0), 7) }
 - Lợi cho test: `test ... cap(NONE)` bảo đảm test không đọc đĩa, không mở mạng, không xem đồng hồ, kể cả qua hàm thư viện ba tầng sâu. Một module ghi `cap(...)` cho mọi hàm công khai thì người dùng đọc chữ ký là biết nó làm gì, như `needs` của Blood.
 - Tên: dùng lại từ `cap` và đúng các tên quyền đã có (`STDIO`, `FS_READ`, `FS_WRITE`, `NET`, `CLOCK`, `FFI`, `DIVERGE`, ...), để một khái niệm có một tên (T13).
 
+**Đã làm (D-P123, 2027-01-02).** Cú pháp: `cap(NONE)`, `cap(FS_READ|STDIO)` (dấu `,` cũng được) trong phần đầu của `fn`, và sau tên của `test`. Một mặt phẳng duy nhất: kiểm trong `rx/pkg.rux` (`pk_fncaps`), dùng lại bảng quyền và cạnh gọi mà kiểm tra package đã có. Đường gọi được theo: lời gọi thường, hàm trả record, coroutine, bảng hàm, `spawn`, `io_async`, `io_concurrent`, `group_async`, `impl` của trait. Một hàm không ai gọi vẫn được kiểm. Vòng đệ quy và vòng lặp không có chặn cần `DIVERGE`; lời gọi GPU cần `GPU_DISPATCH`. Những gì chính `expect` cần (ghi báo cáo lỗi) không tính vào giới hạn của test. Lỗi chỉ vào lời gọi đầu tiên của chuỗi và in cả chuỗi: `STDIO is needed by top -> mid -> raw`.
+
 ### 9.2 `Io.sim`: cài đặt giả của I/O, chọn bằng giá trị
 
 Thay vì `provide`, test truyền một `Io` khác:
