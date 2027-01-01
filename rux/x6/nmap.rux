@@ -1,0 +1,165 @@
+# rux/x6/nmap.rux: the node map of the x86_64 backend (`x64 --map=PATH`, N3 step A2).
+#
+# With --map the backend writes, next to the executable, one line per node of the .rl image with the
+# address range its machine code has, and one line per named piece of the code that no node owns:
+#   nodemap 1
+#   text 0x00400000 0x00401234           the bytes of the executable's code (vaddr): from the entry point on
+#   runtime - 0x... 0x...                the process start (pe::start): runtime routines and their messages (data)
+#   prologue - 0x... 0x...               the main prologue of a program without functions
+#   node <index> 0x... 0x...             the code of node <index> of the image
+#   epilogue - 0x... 0x...               the main epilogue
+# The ranges tile the text bytes in order: each one starts where the previous one ends. The node index
+# is the position of the node in the image, so `asm --lines` gives its .rul line (line index + 1).
+# The map is written from the marks of the driver (x64.rux): nothing is written in the code when the
+# flag is off. The flag switches off the optimizing generator (its instructions do not belong to one
+# node each), so a program with --map runs the node by node generator.
+# Regions: r_map (i64, 2 words per mark: position, label), r_mapt (the text), r_mapp (the file path).
+
+use x6.defs
+use x6.base
+
+# labels of the marks: a node's label is its index (>= 0)
+const M_ENTRY = -1
+const M_PRO = -2
+const M_EPI = -3
+const M_END = -4
+
+data d_nm {
+K_NM_HDR = "nodemap 1\x0a"
+K_NM_TEXT = "text "
+K_NM_NODE = "node "
+K_NM_ENTRY = "runtime - "
+K_NM_PRO = "prologue - "
+K_NM_EPI = "epilogue - "
+K_NM_HEX = "0123456789abcdef"
+K_NM_OPEN = "ERR --map: cannot write the node map file\x0a"
+K_NM_REFUSE = "ERR --map needs an executable of the node by node generator (no --shared, no Windows target, no columnar program)\x0a"
+}
+
+# mark(label): record the current code position with a label; the end of a mark is the next mark's position
+fn mark(r_globals: arena i64, r_map: arena i64, label: i64) -> i64 {
+  let n = r_globals[defs::G_MAPN]
+  let k = 2 * n
+  if !(k + 2 <= len(r_map)) {
+    grow(r_map, 65536)
+  }
+  r_map[k] = base::pos(r_globals)
+  r_map[k + 1] = label
+  r_globals[defs::G_MAPN] = n + 1
+  return 0
+}
+
+# refuse(): the flag asks for something this backend does not map (exit 2, as the other usage errors)
+fn refuse(r_globals: arena i64, r_err: arena u8) -> i64 {
+  estr(r_globals, r_err, "K_NM_REFUSE.off", "K_NM_REFUSE.len")
+  base::die(r_globals, r_err)
+  return 0
+}
+
+# tstr(off, len): append constant text of this module to the map text (the bytes of the constant data group)
+fn tstr(r_globals: arena i64, r_mapt: arena u8, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == len
+    put(r_globals, r_mapt, i64(d_nm[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# estr(off, len): the same for an error message (region r_err, read by base::die)
+fn estr(r_globals: arena i64, r_err: arena u8, off: i64, len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if i == len
+    base::mputc(r_globals, r_err, i64(d_nm[off + i]))
+    i = i + 1
+  }
+  return 0
+}
+
+# put(r_globals, r_mapt, c): append one byte of the text
+fn put(r_globals: arena i64, r_mapt: arena u8, c: i64) -> i64 {
+  let p = r_globals[defs::G_MAPTL]
+  if !(p < len(r_mapt)) {
+    grow(r_mapt, 65536)
+  }
+  r_mapt[p] = truncate_u8(c)
+  r_globals[defs::G_MAPTL] = p + 1
+  return 0
+}
+
+# hex8(v): `0x` and the 8 low hex digits of v
+fn hex8(r_globals: arena i64, r_mapt: arena u8, v: i64) -> i64 {
+  var i = 7
+  put(r_globals, r_mapt, 48)
+  put(r_globals, r_mapt, 120)
+  loop {
+    break if i < 0
+    put(r_globals, r_mapt, i64(d_nm[((v >> (i << 2)) & 15) + K_NM_HEX.off]))
+    i = i - 1
+  }
+  return 0
+}
+
+# dec(v): v in decimal (v >= 0)
+fn dec(r_globals: arena i64, r_mapt: arena u8, v: i64) -> i64 {
+  var d = 1
+  loop {
+    break if v / d < 10
+    d = d * 10
+  }
+  loop {
+    put(r_globals, r_mapt, (v / d) % 10 + 48)
+    break if d == 1
+    d = d / 10
+  }
+  return 0
+}
+
+# write(r_globals, r_map, r_mapt, r_mapp): the map text of the marks into the file named by r_mapp (G_MAPLEN bytes);
+# a file that cannot be opened is an error (exit 2)
+fn write(r_globals: arena i64, r_map: arena i64, r_mapt: arena u8, r_mapp: arena u8, r_err: arena u8) -> i64 {
+  var k = 0
+  let n = r_globals[defs::G_MAPN]
+  let plen = r_globals[defs::G_MAPLEN]
+  let t0 = r_map[0]
+  let tend = r_map[2 * (n - 1)]
+  r_globals[defs::G_MAPTL] = 0
+  tstr(r_globals, r_mapt, "K_NM_HDR.off", "K_NM_HDR.len")
+  tstr(r_globals, r_mapt, "K_NM_TEXT.off", "K_NM_TEXT.len")
+  hex8(r_globals, r_mapt, defs::ELF_BASE + t0)
+  put(r_globals, r_mapt, 32)
+  hex8(r_globals, r_mapt, defs::ELF_BASE + tend)
+  put(r_globals, r_mapt, 10)
+  loop {
+    break if k == n - 1
+    let lab = r_map[2 * k + 1]
+    let s = r_map[2 * k]
+    let e = r_map[2 * k + 2]
+    if lab == M_ENTRY {
+      tstr(r_globals, r_mapt, "K_NM_ENTRY.off", "K_NM_ENTRY.len")
+    } else if lab == M_PRO {
+      tstr(r_globals, r_mapt, "K_NM_PRO.off", "K_NM_PRO.len")
+    } else if lab == M_EPI {
+      tstr(r_globals, r_mapt, "K_NM_EPI.off", "K_NM_EPI.len")
+    } else {
+      tstr(r_globals, r_mapt, "K_NM_NODE.off", "K_NM_NODE.len")
+      dec(r_globals, r_mapt, lab)
+      put(r_globals, r_mapt, 32)
+    }
+    hex8(r_globals, r_mapt, defs::ELF_BASE + s)
+    put(r_globals, r_mapt, 32)
+    hex8(r_globals, r_mapt, defs::ELF_BASE + e)
+    put(r_globals, r_mapt, 10)
+    k = k + 1
+  }
+  let fd = sys_open_at(AT_FDCWD, r_mapp, 0, plen, O_WRONLY | O_CREAT | O_TRUNC, 420)
+  if fd < 0 {
+    estr(r_globals, r_err, "K_NM_OPEN.off", "K_NM_OPEN.len")
+    base::die(r_globals, r_err)
+  }
+  sys_write(fd, r_mapt, 0, r_globals[defs::G_MAPTL])
+  sys_close(fd)
+  return 0
+}
