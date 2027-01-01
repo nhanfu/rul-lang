@@ -1,7 +1,8 @@
 # SQLite rút gọn, viết bằng S. Theo mã nguồn sqlite/sqlite 3.56.0 (thư mục src/).
-# Phạm vi: CREATE/DROP TABLE, CREATE/DROP INDEX, INSERT, UPDATE, DELETE, SELECT một bảng,
+# Phạm vi: CREATE/DROP TABLE, CREATE/DROP INDEX, INSERT, UPDATE, DELETE, SELECT (join, GROUP BY,
+# HAVING, DISTINCT, ORDER BY, LIMIT),
 # biểu thức, ràng buộc NOT NULL / UNIQUE / CHECK, BEGIN / COMMIT / ROLLBACK, rollback journal.
-# Không có: join, ORDER BY, GROUP BY, subquery, view, trigger, khoá ngoại, WAL, VACUUM.
+# Không có: subquery, UNION, window function, view, trigger, khoá ngoại, WAL, VACUUM.
 # Đây là bản để review, chưa chạy được.
 #
 # Cách đọc:
@@ -10,7 +11,7 @@
 #   extern              việc của hệ điều hành (đọc ghi file, khoá, số ngẫu nhiên)
 #
 # Mục lục: 1 giá trị, 2 biểu thức, 3 tách từ và phân tích, 4 bảng, index và ràng buộc,
-#          5 mã hoá bản ghi, 6 pager và transaction, 7 B-tree, 8 câu lệnh, 9 VDBE, 10 main.
+#          5 mã hoá bản ghi, 6 pager và transaction, 7 B-tree, 8 SELECT, 9 câu lệnh, 10 VDBE, 11 main.
 
 use io
 use strings
@@ -249,11 +250,40 @@ type Assign = record
     column: text
     value: Expr
 
-type Stmt = CreateTable(name: text, columns: list of ColumnDef, checks: list of Expr) | CreateIndex(name: text, table: text, columns: list of text, unique: bool) | DropTable(name: text) | DropIndex(name: text) | Insert(table: text, rows: list of list of Value, how: OnConflict) | Update(table: text, sets: list of Assign, filter: Expr, how: OnConflict) | Delete(table: text, filter: Expr) | Select(table: text, columns: list of text, filter: Expr) | Begin(mode: LockMode) | Commit | Rollback
+type JoinKind = Inner | LeftOuter | CrossJoin
+
+# Một bảng trong FROM. Bảng đầu tiên là Inner.
+type Source = record
+    table: text
+    alias: text
+    kind: JoinKind
+    on: Expr                            # không viết ON thì Literal(Int(1))
+
+type ResultColumn = record
+    expr: Expr
+    name: text
+
+type OrderTerm = record
+    expr: Expr
+    descending: bool
+    nulls_last: bool                    # mặc định: ASC thì Null đứng đầu, DESC thì đứng cuối
+
+type Query = record
+    distinct: bool
+    columns: list of ResultColumn
+    sources: list of Source
+    filter: Expr
+    group_by: list of Expr
+    having: Expr
+    order_by: list of OrderTerm
+    limit: int                          # số âm là không giới hạn
+    offset: int
+
+type Stmt = CreateTable(name: text, columns: list of ColumnDef, checks: list of Expr) | CreateIndex(name: text, table: text, columns: list of text, unique: bool) | DropTable(name: text) | DropIndex(name: text) | Insert(table: text, rows: list of list of Value, how: OnConflict) | Update(table: text, sets: list of Assign, filter: Expr, how: OnConflict) | Delete(table: text, filter: Expr) | Select(query: Query) | Begin(mode: LockMode) | Commit | Rollback
 
 # parse.y là văn phạm LALR hơn 2.000 dòng. S không viết được văn phạm nên để AI.
 function parse(tokens: list of Token) -> Stmt?
-    return ai "cây lệnh của tập con CREATE/DROP TABLE, CREATE [UNIQUE] INDEX, DROP INDEX, INSERT [OR ...] VALUES, UPDATE [OR ...] SET [WHERE], DELETE FROM [WHERE], SELECT cột FROM bảng [WHERE], BEGIN, COMMIT, ROLLBACK; độ ưu tiên toán tử theo parse.y; CHECK của cột và bảng vào checks; không có WHERE thì filter là Literal(Int(1)); sai cú pháp thì none" using tokens
+    return ai "cây lệnh của tập con CREATE/DROP TABLE, CREATE [UNIQUE] INDEX, DROP INDEX, INSERT [OR ...] VALUES, UPDATE [OR ...] SET [WHERE], DELETE FROM [WHERE], SELECT [DISTINCT] ... FROM ... [INNER|LEFT|CROSS] JOIN ... ON, WHERE, GROUP BY, HAVING, ORDER BY [ASC|DESC] [NULLS FIRST|LAST], LIMIT [OFFSET] (USING và NATURAL đổi thành ON; không có thì filter, on, having là Literal(Int(1)), limit là -1, offset là 0), BEGIN, COMMIT, ROLLBACK; độ ưu tiên toán tử theo parse.y; CHECK của cột và bảng vào checks; không có WHERE thì filter là Literal(Int(1)); sai cú pháp thì none" using tokens
 
 
 # ================= 4. Bảng, index và ràng buộc (build.c, insert.c, update.c, delete.c) =================
@@ -856,7 +886,262 @@ action btree_drop(pager: Pager, root: int)
     ai do "như sqlite3BtreeDropTable: xoá cây rồi trả trang gốc về freelist" using pager, root changes pager
 
 
-# ================= 8. Câu lệnh (main.c, vdbeaux.c: autocommit và savepoint) =================
+# ================= 8. SELECT (select.c, resolve.c, func.c) =================
+
+# Kết quả trung gian: tên cột đầy đủ "bí_danh.cột" và các hàng.
+type Relation = record
+    columns: list of ColumnDef
+    rows: list of Row
+
+# Thêm bí danh vào tên cột, và một cột rowid ẩn cho mỗi bảng.
+function qualified(columns: list of ColumnDef, alias: text) -> list of ColumnDef
+    let out = list of ColumnDef
+    for each c in columns
+        let renamed = c
+        set renamed.name = "{alias}.{c.name}"
+        add renamed to out
+    add ColumnDef("{alias}.rowid", "INTEGER", false, false, false, Null, Binary) to out
+    return out
+
+function scan(db: Database, source: Source) -> Relation
+    let table = db.tables[source.table]
+    let out = Relation(qualified(table.columns, source.alias), list of Row)
+    for each id in ascending(keys(table.rows))
+        let row = table.rows[id]
+        let cells = row.values
+        add Int(id) to cells
+        add Row(id, cells) to out.rows
+    return out
+
+function glue(a: Row, b: Row) -> Row
+    let cells = a.values
+    for each v in b.values
+        add v to cells
+    return Row(0, cells)
+
+function null_row(width: int) -> Row
+    let cells = list of Value
+    while count(cells) < width
+        add Null to cells
+    return Row(0, cells)
+
+# Vòng lặp lồng. ON quyết định hàng nào khớp; LEFT JOIN giữ hàng trái không khớp, bên phải toàn Null.
+function join(left: Relation, right: Relation, kind: JoinKind, on: Expr) -> Relation
+    tune "bảng trong có index khớp điều kiện ON thì tra index thay vì quét; chọn thứ tự bảng như where.c (chỉ inner join được đổi thứ tự)"
+    let columns = left.columns
+    for each c in right.columns
+        add c to columns
+    let out = Relation(columns, list of Row)
+    for each a in left.rows
+        let matched = false
+        for each b in right.rows
+            let joined = glue(a, b)
+            if truth(eval(on, columns, joined)) == Yes
+                add joined to out.rows
+                set matched = true
+        if kind == LeftOuter and not matched
+            add glue(a, null_row(count(right.columns))) to out.rows
+    return out
+
+# Bắt đầu từ một hàng rỗng, nên SELECT không có FROM cũng ra một hàng.
+function from_clause(db: Database, sources: list of Source) -> Relation
+    let out = Relation(list of ColumnDef, [Row(0, list of Value)])
+    for each source in sources
+        set out = join(out, scan(db, source), source.kind, source.on)
+    return out
+
+# min và max hai đối số trở lên là hàm thường, không phải hàm gộp.
+function is_aggregate(e: Expr) -> bool
+    return ai "true khi e có lời gọi count, sum, total, avg, group_concat, hoặc min, max với đúng một đối số" using e
+
+function extreme(name: text, present: list of Value, collation: Collation) -> Value
+    let best = present[0]
+    for each v in present
+        let order = compare(v, best, collation)
+        if (name == "min" and order < 0) or (name == "max" and order > 0)
+            set best = v
+    return best
+
+# func.c. Null bị bỏ qua. sum của rỗng là Null, total của rỗng là 0.0.
+# count(*) đếm mọi hàng: đầu vào là Int(1) cho mỗi hàng. Chưa có count(DISTINCT x).
+function aggregate(name: text, inputs: list of Value, collation: Collation) -> Value
+    let present = list of Value
+    for each v in inputs
+        if v != Null
+            add v to present
+    if name == "count"
+        return Int(count(present))
+    if name == "total"
+        return ai "tổng kiểu float, rỗng thì 0.0" using present
+    if count(present) == 0
+        return Null
+    if name == "min" or name == "max"
+        return extreme(name, present, collation)
+    return ai "sum: toàn số nguyên thì cộng chính xác, vừa i64 thì Int, vượt thì Real; có số thực thì Real (sumStep, sumFinalize). avg: Real. group_concat: nối bằng dấu phẩy" using name, present
+
+function with_aggregates(e: Expr, columns: list of ColumnDef, rows: list of Row) -> Expr
+    return ai "e sau khi thay mỗi lời gọi hàm gộp bằng Literal(aggregate(...)), đối số tính bằng eval trên từng hàng của rows" using e, columns, rows
+
+type Group = record
+    key: list of Value
+    rows: list of Row
+
+function find_group(groups: list of Group, key: list of Value) -> int
+    return ai "vị trí nhóm có key bằng key (theo compare với collation của biểu thức, Null bằng Null), không có thì -1" using groups, key
+
+function make_groups(input: Relation, group_by: list of Expr) -> list of Group
+    let groups = list of Group
+    if count(group_by) == 0
+        add Group(list of Value, input.rows) to groups     # đúng một nhóm, kể cả khi không có hàng: count(*) = 0
+        return groups
+    for each row in input.rows
+        let key = list of Value
+        for each e in group_by
+            add eval(e, input.columns, row) to key
+        let at = find_group(groups, key)
+        if at < 0
+            add Group(key, [row]) to groups
+        else
+            add row to groups[at].rows
+    return groups
+
+# Cột không nằm trong hàm gộp lấy từ một hàng của nhóm.
+function representative(query: Query, columns: list of ColumnDef, rows: list of Row) -> Row
+    if count(rows) == 0
+        return null_row(count(columns))
+    return ai "nếu câu lệnh có đúng một min() hoặc max() thì hàng đạt giá trị đó, không thì một hàng bất kỳ của nhóm" using query, columns, rows
+
+type OutputRow = record
+    cells: list of Value
+    sort_key: list of Value
+
+function project(query: Query, columns: list of ColumnDef, row: Row) -> OutputRow
+    let cells = list of Value
+    for each r in query.columns
+        add eval(r.expr, columns, row) to cells
+    let sort_key = list of Value
+    for each t in query.order_by
+        add eval(t.expr, columns, row) to sort_key
+    return OutputRow(cells, sort_key)
+
+# Câu lệnh của một nhóm: mọi hàm gộp đã thành giá trị.
+function for_group(query: Query, columns: list of ColumnDef, rows: list of Row) -> Query
+    let out = query
+    for each r in out.columns
+        set r.expr = with_aggregates(r.expr, columns, rows)
+    for each t in out.order_by
+        set t.expr = with_aggregates(t.expr, columns, rows)
+    set out.having = with_aggregates(out.having, columns, rows)
+    return out
+
+function grouped(query: Query, input: Relation) -> list of OutputRow
+    let out = list of OutputRow
+    for each g in make_groups(input, query.group_by)
+        let row = representative(query, input.columns, g.rows)
+        let ready = for_group(query, input.columns, g.rows)
+        if truth(eval(ready.having, input.columns, row)) == Yes
+            add project(ready, input.columns, row) to out
+    return out
+
+# Âm nghĩa là a đứng trước b. NULLS FIRST/LAST không bị DESC đảo lại.
+function order_of(a: OutputRow, b: OutputRow, terms: list of OrderTerm) -> int
+    let i = 0
+    while i < count(terms)
+        let t = terms[i]
+        let x = a.sort_key[i]
+        let y = b.sort_key[i]
+        if x == Null and y != Null
+            if t.nulls_last
+                return 1
+            return 0 - 1
+        if y == Null and x != Null
+            if t.nulls_last
+                return 0 - 1
+            return 1
+        let order = compare(x, y, term_collation(t.expr))
+        if order != 0
+            if t.descending
+                return 0 - order
+            return order
+        increase i by 1
+    return 0
+
+function term_collation(e: Expr) -> Collation
+    return ai "collation của cột nếu e là cột, không thì Binary" using e
+
+function sorted_rows(rows: list of OutputRow, terms: list of OrderTerm) -> list of OutputRow
+    tune "thứ tự index đã đúng ORDER BY thì khỏi sắp; có LIMIT thì chỉ giữ số hàng cần (sorter của select.c)"
+    return ai "sắp rows ổn định theo order_of" using rows, terms
+
+function distinct_rows(rows: list of OutputRow) -> list of OutputRow
+    return ai "bỏ hàng có cells bằng một hàng đứng trước (theo collation của cột, Null bằng Null)" using rows
+
+# offset âm coi như 0, limit âm là lấy hết.
+function window(rows: list of OutputRow, limit: int, offset: int) -> list of OutputRow
+    let out = list of OutputRow
+    let i = 0
+    for each r in rows
+        if i >= offset and (limit < 0 or count(out) < limit)
+            add r to out
+        increase i by 1
+    return out
+
+function render(cells: list of Value) -> text
+    return ai "các giá trị nối bằng |, Null in ra rỗng, như shell sqlite3" using cells
+
+# sqlite3Select: FROM, WHERE, GROUP BY và hàm gộp, HAVING, cột kết quả, DISTINCT, ORDER BY, LIMIT.
+function select_rows(db: Database, query: Query) -> list of text
+    let joined = from_clause(db, query.sources)
+    let kept = Relation(joined.columns, list of Row)
+    for each row in joined.rows
+        if truth(eval(query.filter, joined.columns, row)) == Yes
+            add row to kept.rows
+    let out = list of OutputRow
+    if count(query.group_by) > 0 or is_aggregate(query.having) or any r in query.columns: is_aggregate(r.expr)
+        set out = grouped(query, kept)
+    else
+        for each row in kept.rows
+            add project(query, kept.columns, row) to out
+    if query.distinct
+        set out = distinct_rows(out)
+    if count(query.order_by) > 0
+        set out = sorted_rows(out, query.order_by)
+    let lines = list of text
+    for each r in window(out, query.limit, query.offset)
+        add render(r.cells) to lines
+    return lines
+
+# resolve.c: kiểm tên một lần, rồi viết lại mọi tên cột thành "bí_danh.cột".
+action prepare_query(db: Database, query: Query) -> Query
+    reject NoSuchTable    if any source in query.sources: not (source.table in db.tables)
+    reject NoSuchColumn   if unknown_names(db, query)
+    reject Ambiguous      if ambiguous_names(db, query)
+    reject MisusedAggregate if misplaced_aggregate(query)
+    return qualified_query(db, query)
+
+function unknown_names(db: Database, query: Query) -> bool
+    return ai "true khi có tên cột không thuộc bảng nào trong FROM (bí danh cột kết quả dùng ở ORDER BY, GROUP BY, HAVING thì hợp lệ), hoặc ORDER BY số thứ tự vượt số cột" using db, query
+
+function ambiguous_names(db: Database, query: Query) -> bool
+    return ai "true khi có tên cột không ghi bảng mà khớp từ hai bảng trở lên" using db, query
+
+function misplaced_aggregate(query: Query) -> bool
+    return ai "true khi hàm gộp nằm trong WHERE, ON, GROUP BY, lồng trong hàm gộp khác, hoặc chỉ có ở ORDER BY của câu không gộp" using query
+
+function qualified_query(db: Database, query: Query) -> Query
+    return ai "query với mọi tên cột thành bí_danh.cột, * và bảng.* mở ra hết cột (bỏ rowid ẩn), ORDER BY và GROUP BY số thứ tự hoặc bí danh thay bằng biểu thức của cột kết quả" using db, query
+
+action run_select(c: Connection, query: Query) -> list of text
+    changes c.pager
+    let ready = try prepare_query(c.db, query)
+    if c.pager.state == Open
+        try begin_read(c.pager)            # (13) đọc thì phải giữ khoá SHARED
+    let lines = select_rows(c.db, ready)
+    if c.autocommit
+        try end_read(c.pager)
+    return lines
+
+# ================= 9. Câu lệnh (main.c, vdbeaux.c: autocommit và savepoint) =================
 
 type Connection = record
     db: Database
@@ -1090,20 +1375,6 @@ action run_delete(c: Connection, name: text, filter: Expr) -> text
     try save_rows(c, before, table, targets)
     return "ok"
 
-action run_select(c: Connection, name: text, columns: list of text, filter: Expr) -> list of text
-    changes c.pager
-    reject NoSuchTable if not (name in c.db.tables)
-    let table = c.db.tables[name]
-    reject NoSuchColumn if not resolve_names(filter, table.columns)
-    if c.pager.state == Open
-        try begin_read(c.pager)            # (13) đọc thì phải giữ khoá SHARED
-    let out = list of text
-    for each id in matching_rowids(table, filter)
-        add render(table.columns, columns, table.rows[id]) to out
-    if c.autocommit
-        try end_read(c.pager)
-    return out
-
 action run(c: Connection, stmt: Stmt) -> list of text
     changes c
     let out = list of text
@@ -1126,8 +1397,8 @@ action run(c: Connection, stmt: Stmt) -> list of text
         case Delete(table, filter)
             let deleted = try run_delete(c, table, filter)
             set status = deleted
-        case Select(table, columns, filter)
-            let found = try run_select(c, table, columns, filter)
+        case Select(query)
+            let found = try run_select(c, query)
             set out = found
         case Begin(mode)
             try begin_txn(c, mode)
@@ -1139,12 +1410,8 @@ action run(c: Connection, stmt: Stmt) -> list of text
         add status to out
     return out
 
-function render(columns: list of ColumnDef, wanted: list of text, row: Row) -> text
-    return ai "các cột được chọn của hàng (* là tất cả), nối bằng |, Null in ra rỗng, như shell sqlite3" using columns, wanted, row
-
-
-# ================= 9. VDBE (vdbe.c): cách SQLite thật chạy câu lệnh =================
-# Mục 8 chạy thẳng cây lệnh. SQLite thật dịch ra bytecode rồi mới chạy; đây là
+# ================= 10. VDBE (vdbe.c): cách SQLite thật chạy câu lệnh =================
+# Mục 9 chạy thẳng cây lệnh. SQLite thật dịch ra bytecode rồi mới chạy; đây là
 # phần đó cho SELECT, để so xem S tả máy ảo có dễ đọc không.
 
 type Opcode = OpTransaction | OpOpenRead | OpSeekRowid | OpRewind | OpColumn | OpResultRow | OpNext | OpHalt
@@ -1186,7 +1453,7 @@ function step(program: list of Instr, table: Table) -> list of text
     return ai "chạy từng lệnh từ pc = 0 như sqlite3VdbeExec cho tám opcode này, mỗi ResultRow thêm một dòng; OpHalt thì dừng" using program, table
 
 
-# ================= 10. main =================
+# ================= 11. main =================
 
 main
     let db = Database(map of text to Table, 0)
