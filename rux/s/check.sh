@@ -14,8 +14,8 @@
 #                       without else, nested or of the wrong kind), and gcd.sp built with the proof on
 #                       and run (21); refuse_require_*.sp, refuse_raises_call.sp: require without
 #                       else, require outside a raising function, a call of one in an expression
-#                       (the refusals are their line; refuse_add_full_list.sp: add at a max in an action
-#                       that changes a list; refuse_invariant_*.sp: an invariant that calls a function,
+#                       (the refusals are their line; refuse_cond_int.sp: an int as a condition;
+#                       refuse_sum_text.sp: a sum of texts; refuse_invariant_*.sp: an invariant that calls a function,
 #                       a record with one in a list or as a field, a constructor that is not a let)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
 #                       (use_modules.sp: use io and use strings are accepted and run; the words example
@@ -39,16 +39,13 @@
 #                       map.sp: maps of int keys (add ... at, m[k], set, increase, decrease, k in m,
 #                       count, a map of bools), built with the proof on and run; map_missing.sp: a key
 #                       not in the map stops with its line, exit 61; map_full.sp: the 1025th key stops
-#                       with its line, exit 60; the map refusals are tests/emit/refuse_map_*.sp (a text
-#                       key, a money value, a parameter, a copy, a field, a for each, a read in a while
-#                       or in and/or, a text key read);
+#                       with its line, exit 60; the map refusals are tests/emit/refuse_map_*.sp (a money
+#                       value, a field, a for each, a read of a text key);
 #                       text.sp: io.print of text literals with the escapes \" \\ \{, a bare }, #, {expr}
 #                       parts (int, money, a call) and a text literal inside { } written in place, and
 #                       an empty text; refuse_text_escape.sp (an escape other than the three),
-#                       refuse_text_value.sp (a text value in a let), refuse_text_strings.sp (a call of
-#                       the strings module in a { } part), refuse_text_char_at.sp and refuse_text_slice.sp
-#                       (strings.char_at and strings.slice in a { } part), refuse_text_equal.sp (text
-#                       equality in an if) are refused with their line; text_while.sp: a while loop that
+#                       refuse_text_strings.sp (a call of the strings module in a { } part) are refused
+#                       with their line; text_while.sp: a while loop that
 #                       prints text literals with int, call and text-literal parts, and no text value;
 #                       text_io.sp (stdin is text_io.stdin, read as the run's input, /dev/null when there is
 #                       none): text values from literals, io.read_line and io.read_all with else and int with
@@ -64,6 +61,11 @@
 #                       (extern_c.sp: from c functions with int parameters and results, a call from main and
 #                       from a function; the refusals of from rux, from process and reject are
 #                       tests/emit/refuse_extern*.sp, each with its line)
+#                       (the later forms: add_full_list, bool_bind, bool_print, bools, enum_const, enums,
+#                       field_checks, let_record_list, lists_index, map_and, map_copy, map_while,
+#                       maps_params, maps_records, money_const, money_sum, optional, return_list,
+#                       set_record, set_whole, short_circuit, text_for, unnamed_errors)
+#   tests/doc/*.expect  doc/s/examples/NAME.sp emitted, built with the proof on and run (input NAME.stdin)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)

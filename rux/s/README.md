@@ -41,8 +41,12 @@ as `line N: note: list reserves 1024 items`.
 - `sp/values.rux`: records and lists as values (copies, construction, list binding), the hoisting of
   temporaries and sums before a statement, and the index guards that the Rux proof needs.
 - `sp/emit.rux`: statements, functions, and the program (`emit_run`).
-- `sp/maps.rux`: maps of int keys as locals: `let` (the empty map), `add ... at`, and `set`, `increase`,
-  `decrease` of an entry. The reads (`m[k]`, `k in m`) are in `sp/values.rux` (`map_read`, `map_in`); see "Maps".
+- `sp/maps.rux`: maps: `let` (the empty map), `add ... at`, and `set`, `increase`, `decrease` of an entry.
+  The reads (`m[k]`, `k in m`) are in `sp/values.rux` (`map_read`, `map_in`); see "Maps".
+- `sp/lists.rux`: the copies, field by field, of the lists and maps held in a value; the fill of a list
+  literal; the type of a list literal with no type of its own (from what it is given to or added to).
+- `sp/assign.rux`: `set` of a whole record, variant or list.
+- `sp/bounds.rux`: the check of a field after a write outside an action, and `text max N`.
 - `sp/text.rux`: the bytes of the text literals of a program (`tlb`), escape decoding, and the data
   block `txdata` written after the program (`emit_data`); `has_parts` (a literal with a `{ }` part) and
   `escape_ok`. See "Text values" below. The text values with parts are built in `sp/values.rux` (`text_build`).
@@ -56,8 +60,8 @@ as `line N: note: list reserves 1024 items`.
 - `examples/`: the v1 examples (`gcd.sp`, `library.sp`, `shop.sp`).
 - `tests/syntax/`: error and ok cases; `.expect` from `parse.py` (`38` and `42` are ok-only forms).
 - `tests/names/`: names, writes and `tune` placement cases.
-- `tests/emit/`: refusals with their line (`refuse_require_noelse`, `refuse_require_plain`,
-  `refuse_raises_call`, `refuse_add_full_list`, `refuse_invariant_call`, `refuse_invariant_list`,
+- `tests/emit/`: refusals with their line (`refuse_require_plain`,
+  `refuse_raises_call`, `refuse_cond_int`, `refuse_sum_text`, `refuse_invariant_call`, `refuse_invariant_list`,
   `refuse_invariant_field`, `refuse_invariant_arg`, among them); `gcd_run.expect`. The extern refusals:
   `refuse_extern.sp` (`from process`), `refuse_extern_rux.sp` (`from rux`), `refuse_extern_reject.sp`
   (`reject` on a `from c` function).
@@ -78,9 +82,9 @@ as `line N: note: list reserves 1024 items`.
   construction with `count(items)`, an action that breaks lo <= hi between two writes and ends with it
   true), `invariant_let_fail.sp` (a construction that breaks it: stop with its line, exit 63),
   `invariant_write_fail.sp` (an action's write that breaks it, found by the caller's `try`: exit 63).
-- `tests/emit/refuse_money_*.sp`: money refusals with their line (`mul`, `int`, `list`, `const`, `arg`, `set`).
-- `tests/emit/refuse_text_*.sp`: text refusals with their line (`escape`, `strings`, `cmp_int`, `field`, `for`,
-  `int`, `list_param`, `lit_escape`, `read_line`, `return`, `set`, `arg`).
+- `tests/emit/refuse_money_*.sp`: money refusals with their line (`mul`, `int`, `list`, `arg`, `set`, `sum`).
+- `tests/emit/refuse_text_*.sp`: text refusals with their line (`escape`, `strings`, `cmp_int`,
+  `int`, `lit_escape`, `read_line`, `return`, `set`, `arg`).
 - `tests/run/text_while.sp`: a while loop that prints text literals with int, call and text-literal parts
   (no text value is used).
 - `tests/run/text_io.sp` reads its input from `text_io.stdin`; `tests/run/text_full.sp` fills the text pool
@@ -94,6 +98,13 @@ as `line N: note: list reserves 1024 items`.
   `line N: limit 1024 reached`, exit 60); `tests/emit/refuse_map_*.sp`: map refusals with their line.
 - `tests/run/use_modules.sp`: `use io` and `use strings` in one program (accepted, run). `tests/emit/refuse_words.sp`:
   the words example, refused at its line (see "The words example").
+- `tests/run/` also has, for the forms added after the text values: `add_full_list.sp`, `bool_bind.sp`,
+  `bool_print.sp`, `bools.sp`, `enum_const.sp`, `enums.sp`, `field_checks.sp`, `let_record_list.sp`,
+  `lists_index.sp`, `map_and.sp`, `map_copy.sp`, `map_while.sp`, `maps_params.sp`, `maps_records.sp`,
+  `money_const.sp`, `money_sum.sp`, `optional.sp`, `return_list.sp`, `set_record.sp`, `set_whole.sp`,
+  `short_circuit.sp`, `text_for.sp`, `unnamed_errors.sp`.
+- `tests/doc/`: the expected output (and input) of the examples of `doc/s/examples/` that build and run:
+  `matrix`, `tokenizer`, `todo`, `transfer`, `inventory` (`gcd` is in `tests/emit/`).
 - `check.sh`: builds and runs everything above. A run example reads `NAME.stdin` as its input when that
   file exists, and `/dev/null` otherwise.
 
@@ -102,7 +113,12 @@ as `line N: note: list reserves 1024 items`.
 - A record is a `struct`. A record value bound with `let` or passed on is a copy: a literal that
   reads the scalar fields of its source (Rux moves records, so a copy is never a move).
 - A list is `Lst<cap>` (`n` and the fixed array `a`). `add` checks the index, then writes it.
-  `for each` and `sum` read the items by index with the count fixed when the loop starts.
+  `for each`, `sum`, `any` and `all` read the items by index with the count fixed when the loop starts.
+  `xs[i]` checks the index against `n` and stops with `line N: index out of range` (exit 61).
+- `and` and `or` run their right side only when the left side asks for it. A `while` condition that needs
+  a temporary (a sum, a read) is written as `while 1 == 1 { ...; if !(cond) { break } }`.
+- A condition must be a bool: an int, a text or a variant as a condition is refused. A bool prints as
+  `true` or `false`. A `return` in `main` is the exit code.
 - A record or list argument is bound to a temporary before the statement, and a sum is a loop
   that adds into `s<n>` before the statement that uses it.
 - `tune "..."` is kept as a `# tune` comment; the code is the reference.
@@ -187,124 +203,51 @@ fixed-size and is never freed, so a program that makes too many texts stops with
 - The prover needs both bounds of an index in a branch on a local (`let k = ...; if k >= 0 &&
   k < 8`), and it does not take `@bound` for a loop whose count it cannot see.
 
-## What Rux cannot express here
+## Fixed sizes and refusals
 
-Each of these is refused with its line; nothing is written for the program then.
-
-Rux has no string type and no heap, so a text is a (start, length) pair into one byte arena the program owns:
-the text pool, where handle h has its bytes at `txs[h]` for `txn[h]` bytes in `txb` (see "Text values"). The arena
-is fixed. These are the limits of that design, not of the emitter:
+Rux has no string type and no heap, so every list, map and text has a fixed size, and a text is a handle into
+one byte pool the program owns (see "Text values"). These are the limits of that design:
 
 - A text made past the pool's size (1024 texts, 16384 bytes, 256 lists, 4096 list items) stops the program
-  (exit 60). The sizes are fixed by the arenas; there is no growth.
-- A text is never freed, so a loop that makes texts uses one handle per pass until the pool is full.
-- `strings.length` counts bytes, not characters: Rux has no UTF-8 decoding here.
-- An optional (`int(t)`, `io.read_line()`) is unwrapped only by `let x = ... else`. A test of none in an
-  `if` is not written; a text can be tested for none by its handle (-1), an int needs a flag. That is a
-  design choice, not a Rux limit.
-- A map with a text key is refused with its line (`refuse_map_text.sp`). A text is a handle, so a key lookup
-  needs text equality, which the emitter does not write yet (`refuse_text_equal.sp`). Rux can express the
-  comparison; see "Maps".
+  (exit 60). A text is never freed, so a loop that makes texts uses one handle per pass.
+- A list without max holds 1024 items and a map holds 1024 keys. Going past stops the program (exit 60).
+- `strings.length`, `char_at` and `slice` count bytes, not characters.
+- A function or `main` holds at most 64 locals in one scope (Rux).
+- A record that is in a list or is the value of a map cannot have a field named `n` (nor `k` for a map):
+  its arrays are fields of the same struct. The record is refused at that field.
 
-These are not written yet (the emitter refuses them; Rux itself would accept them):
+A form with no code is refused with its line and nothing is written. The refused forms are listed in
+"Not yet". Some rules of the ones that are written:
 
-- A text in a record field (`s: text`, `tests/emit/refuse_text_field.sp`): an i64 field would hold the
-  handle, but the record copy and constructor code do not handle a text field yet.
-- A list of text as a parameter, a field, or a `let` of `list of text` (`refuse_text_list_param.sp`): a
-  `Lst` item is an i64, so a list of handles would fit; the list code does not handle a text item yet.
-- `for each` over a list of text (`refuse_text_for.sp`).
-- Text order (`t < u`) and text in arithmetic (`t + 1`). Equality is written (see Text); a text compared with an
-  int is refused (`refuse_text_cmp_int.sp`).
-- `set` of an int place from a text (`refuse_text_set.sp`), and a text passed to an int parameter or returned
-  from an int function (`refuse_text_arg.sp`, `refuse_text_return.sp`).
-- A text result of an action (`-> text`) and `let x = try` of one: the action result is an int or a record.
-- An `int(t)` or `io.read_line()` that is not the value of a `let ... else` (`refuse_text_int.sp`,
-  `refuse_text_read_line.sp`).
-- `list of text` as a `let` gives the message `list of records is not supported yet`: the message is the
-  one the emitter uses for every list whose items are not ints or records.
-
-- A record field that holds a record is not a value in Rux (`r.f` must name one of its fields). A
-  `let x = try` of a record result therefore copies it field by field. A field that holds a list would
-  need a loop to copy, which is not written, so such a record is refused at the field (`xs:` in
-  `tests/emit/refuse_let_record_list.sp`).
-- Rux has one field per name in a struct. The value of an action is the field `ret`, so a changed
-  parameter named `ret` is refused (`tests/emit/refuse_ret_changed.sp`).
-- An action that changes a list (`changes xs` with `xs: list of ...`) and adds at a max is refused
-  with the line of the `add` (`tests/emit/refuse_add_full_list.sp`). Its `Out_` struct holds the list as a
-  field, and Rux takes a field value only as a literal, not a struct copy, so the `Full` return cannot be
-  written. Every return of such an action has the same problem: a list in `changes` does not build yet
-  (a plain action with `add` to a changed list, max or not, fails in the Rux build with the same
-  message). `add` to a list that is local to the action, or a changed scalar or record, is written.
-- `add` in a function is refused with its line (`write in a function`): a function changes nothing
-  its caller can take back, so an add to a list it was given would be lost. Only actions write.
-- A Rux function must return on every path. An int action that ends without `return` gets an unreached
-  `return 0` (as an int function does); a record action that does is refused.
-- `ensure` without `else Name` is refused with its line. Its failure has no name, so there is no
-  error code to return. A made-up code would match no `else` block of a caller, and the error would
-  pass up with no name in the spec.
-- `ensure` inside a nested block (an `if`, a loop) is refused with its line. Each test is placed at
-  every return of the action, so a line that runs only on one path would be tested on the others too.
-  Only the top level of the action body is tested.
-- `ensure` in a function is refused with its line. A function has no error to return, and the spec
-  gives `ensure` only to actions.
-- `require` without `else Name` is refused with its line: its failure has no name, so there is no error
-  code to return (the same reason as `ensure` without `else`).
-- `require` in a function without `raises` is refused with its line: such a function has no error to
-  return. A `require` in `main` is refused for the same reason.
-- A call of a function that raises is refused with its line when it is not a `try`: an error is a value
-  of the call's own result, not an int, so it cannot sit in an expression (a `return`, an argument, a
-  `while` or `for each ... where` condition, a `print`). Rux has no exception that such an expression
-  could raise, and a `while` condition is re-evaluated on every pass, so the `try` cannot be hoisted out
-  of it without changing when the call is made. The spec's `try` is a statement; write the call as
-  `let x = try f(...)` before the expression.
-- `try` of a function that does not raise is refused with its line (there is no error to take).
-- `old x` is taken only where `x` is a field path of a parameter with an int or bool value (see
-  `tests/emit/refuse_old_record.sp`). The snapshot is one value written at the start; a record or list
-  would need a copy field by field, and a list copy needs a loop that is not written. `old` anywhere
-  else (a `reject`, a `set`, a function) is refused, since it has no snapshot to read.
-- An `ensure` expression may name only the parameters of its action, `true` and `false`. A local is
-  declared after the start of the body, so a test at an early return would name a variable that is not
-  there yet; a constant is not checked here, so it is refused too (the names are not looked up).
-
-- An `invariant` is checked after a record variable is bound by `let` (a construction, a copy or a call
-  result), and after an action's writes are committed: the caller's `try` writes the changed arguments back
-  only when the action returns no error, and each record written that way is checked then. An action is all
-  or nothing, so the invariant may be broken between the writes inside it (`tests/run/invariant.sp`, `shift`).
-  The stop is `line N: invariant failed` with the line of the invariant, exit 63.
-- An invariant may name the fields of its record, `true`, `false`, the operators, `not`, numbers, and
-  `count(list field)`. Anything else is refused with the line of the invariant, since the check is written
-  with each field read from the record variable and nothing else is written that way:
-  - a call (`invariant valid(lo)`, `tests/emit/refuse_invariant_call.sp`): a function takes its arguments by
-    value, and a record argument would move the variable being checked;
-  - a field path (`inner.x`) or an index (`xs[0]`): the emitter writes the fields of the record's own
-    variable only; a path has no form there yet, so it is refused (this is a gap, not a Rux limit).
-- A record with an invariant cannot be an item of a list (`tests/emit/refuse_invariant_list.sp`): a list of
-  records is a struct of arrays, one array per field (Rux arrays hold scalars only), so there is no record
-  value to check. It cannot be a field of another record either (`tests/emit/refuse_invariant_field.sp`):
-  a record field that holds a record is not a value in Rux (see above), so its check has no name.
-- A constructor of such a record that is not the value of a `let` is refused with its line
-  (`tests/emit/refuse_invariant_arg.sp`, an argument of a call): the value has no name to check, and a
-  temporary would be moved into the call.
-- An action cannot change a record with a list field (its write-back is refused, as for any changed list),
-  so an invariant on such a record is checked at its `let` only (`tests/run/invariant.sp`, `Bag`).
-- A text in a record field, and a list of text as a parameter, a field or a `let`: a text is a handle, which
-  would fit an i64, but these forms are not written yet (see below). A text that is a `let`, a parameter, a
-  result or an argument is written (see Text).
+- A raising function is called only by `try` (`let x = try f(...)` or a try statement): its error is a value
+  of the call's result, so it cannot sit in an expression or a condition. `try` of a function that does not
+  raise is refused.
+- A function with a result `T?` gives a value or `none`: `return value`, `return none`, and
+  `require expr else none`. Its caller takes it with `let x = f(...) else <block>` only, and the block ends
+  with `return` or `stop` (or `skip` in a loop). `int(t)` and `io.read_line()` are taken the same way.
+- `require` and `ensure` with no `else Name` give an unnamed error: a plain `else` of a try takes it, and
+  with none it passes to the caller (in `main` it stops, exit 62). An unnamed `require` still needs a
+  function that raises, or an action.
+- `add` into a list at its max, and a text longer than its `max`, are `Full` in an action and stop the
+  program elsewhere (exit 60).
+- `check expr` on a field (`value` is the field) is a rule like `invariant`: it is tested when the record is
+  built and when a write to it is kept, and a false one stops with `line N: check failed` (exit 63). It is
+  not a `reject`.
+- A function changes nothing its caller can see, so `add` to a parameter of a function is refused.
+- `ensure` is written at the top level of an action only. `old x` takes a field path of a parameter with an
+  int or bool value; an `ensure` may name only the parameters of its action, `true` and `false`.
+- An `invariant` is checked after a record variable is bound by `let`, and when the writes of an action are
+  kept (the caller's `try`); a write outside an action is checked at once. It stops with
+  `line N: invariant failed` (exit 63). It may name the fields of its record, `true`, `false`, the operators,
+  numbers and `count(list field)`; a call, a field path or an index in it is refused.
+- A record with an invariant cannot be an item of a list or a value of a map (their arrays hold scalars
+  only, so there is no record value to check), nor a field of another record.
 
 ### The words example (doc/s/examples/words.sp)
 
-`use io` and `use strings` are accepted: the module calls are written where they are used, and
-`tests/run/use_modules.sp` runs a program with both lines. `words.sp` is still refused, at its
-`function` line (`line 4: not supported yet: function`, `tests/emit/refuse_words.sp`). Rux cannot express
-what the function needs, so this is a refusal, not a gap to fill with a workaround:
-
-- a result of `map of text to int`, and `increase counts[word] by 1` on a text key: a map is a local only,
-  and a map with text keys is refused (see "Maps"; the lookup needs text equality, which is not written);
-- `io.lines(path)` with a file path: the runtime reads only stdin (`io.read_all`, `io.read_line`), into the
-  fixed 16384-byte text arena, so a file of several GB cannot be read here. There is no file open in the
-  emitted program.
-
-The emitter stops at the first of these, the function's line; the other two are refused in the same function.
+`words.sp` is refused at its `for each w in io.lines(path)` line (`tests/emit/refuse_words.sp`): the runtime
+reads only stdin (`io.read_all`, `io.read_line`) into the fixed text pool, so a file cannot be read here.
+Its map of text keys is written.
 
 ## Text
 
@@ -329,6 +272,9 @@ The emitter stops at the first of these, the function's line; the other two are 
   texts; a text compared with an int is refused with its line (`refuse_text_cmp_int.sp`).
 - `strings.join(parts, sep)` of a list from `strings.split`, with `sep` a text value or a literal with a part
   (`tests/run/text_join.sp`).
+- Also written: text in a record field, variant payload or map, a list of text as a parameter, field, result
+  or local, `for each` over one, `a in b` for two texts (a part of), `parts.from(i)` (the items of a list
+  from index i on), and `sep`-joined parts of it. `set`, and `==` on variants with no payload, are written.
 - Refused with the line, and nothing written: an escape other than `\"`, `\\`, `\{` (`\n` and any other letter are
   not in the language; the reader only reads a backslash as escaping the next character;
   `refuse_text_escape.sp`, `refuse_text_lit_escape.sp`); `int(t)` and `io.read_line()` outside a `let ... else`
@@ -337,40 +283,25 @@ The emitter stops at the first of these, the function's line; the other two are 
 - A full arena stops the program with its line and exit 60: 1024 texts (`tests/run/text_full_let.sp`), 16384 bytes
   (`tests/run/text_full_bytes.sp`), 256 lists. The run example in `check.sh` makes `strings.char_at` texts in a loop
   until the pool is full.
-- Open: a `bool` in a `{ }` part does not compile. The emitter keeps no bool kind (`types` has `KS` for an
-  int and a bool alike), so `let b = x > 1` followed by `io.print("{b}")` gives a Rux type error at `pr_num`
-  (the same for a key test, `let b = k in m`). A bool would need its own form (`true`/`false`, which the
-  spec does not name yet). No test prints a bool; `map.sp` prints counts of the keys instead.
 
 ## Maps
 
-A map is `map of K to V` as a local. Written: `K` an int and `V` an int or a bool (`map of int to int`,
-`map of int to bool`); the empty map `let m = map of int to int`; `add x to m at k` (the value of key `k` becomes
-`x`: a new key is appended, a key that is there is changed); `m[k]` as a value; `set m[k] = x`, `increase m[k] by x`
-and `decrease m[k] by x`; `k in m` (a bool: a key test, no stop); `count(m)`, the number of keys.
+A map is `map of K to V`. `K` is an int or a text; `V` is an int, a bool, a text, a record or a variant with
+no payload. Written: the empty map `let m = map of K to V`; `add x to m at k` (the value of key `k` becomes
+`x`: a new key is appended, a key that is there is changed); `m[k]`; `set m[k] = x`, `increase` and `decrease`
+of `m[k]` or of a field `m[k].f`; `k in m`; `count(m)`; `for each k in keys(m)` and `for each v in values(m)`,
+in the order the keys were added (a record `v` writes the map); a map as a parameter, a result, a changed
+parameter of an action, and a copy `let n = m`.
 
-- A map is a struct `Map1024 { n, k: [i64; 1024], v: [i64; 1024] }` (the count, the keys, the values), written once
-  per program. A map reserves 1024 keys (no note on stderr, unlike a list). The 1025th new key stops the
-  program with `line N: limit 1024 reached`, exit 60.
-- A read of a key that is not in the map stops the program with `line N: missing key`, exit 61. `set`,
-  `increase` and `decrease` of a missing key stop the same way; `add` is the way to make a key.
-- A read is computed before its statement, so a key that is not there would stop even when the statement's
-  test would have failed. So a map read on the right of `and` or `or` is refused with its line
-  (`tests/emit/refuse_map_and.sp`); test the key in one statement and read it in the next (`if k in m`, then
-  `m[k]` in the body). A read in a `while` condition is refused too (`refuse_map_while.sp`): its temporary would be
-  computed once. `count(m)` is not a read and is fine in a `while`.
-- A map is a local only. Refused with its line: a map as a parameter or a result (`refuse_map_param.sp`), a map
-  field of a record (`refuse_map_field.sp`), a copy `let n = m` (`refuse_map_copy.sp`), `for each` over a map,
-  `keys(m)`, `values(m)`, `remove` from a map, and a map of money (`refuse_map_money.sp`). Passing a map to an
-  action, or changing one, would need the copy and write-back of a whole map, which is not written.
-- A key is an int expression. A bool key is written as 0 or 1 (no refusal).
-
-**Text keys are refused with their line** (`tests/emit/refuse_map_text.sp`, and a read `m["a"]` in
-`refuse_map_text_read.sp`). Rux can compare two texts in a loop (`tx_byte` reads their bytes), so this is not
-a limit of the language. The reason is that a text is a handle into the text pool, and two handles with the
-same bytes are different handles (every literal makes a new one). A lookup by key needs the bytes of each key
-compared, which is text equality, and the emitter refuses that too (`refuse_text_equal.sp`). Text keys wait for
-text equality; they are not written in this version.
+- A map is a struct of arrays (`n`, the keys, and one array per value field). It holds 1024 keys. The 1025th
+  new key stops the program with `line N: limit 1024 reached`, exit 60.
+- A read, `set`, `increase` or `decrease` of a key that is not in the map stops with `line N: missing key`,
+  exit 61. `add` is the way to make a key.
+- A read on the right of `and` or `or` runs only when the left side asks for it, so `k in m and m[k] > 0` is
+  safe.
+- A key that is a text is compared by its bytes.
+- Refused: a map as a field of a record, a map of maps or of lists, a map of money, `keys(m)` and `values(m)`
+  as values (only in `for each`), and `remove` from a map.
 
 ## Extern functions
 
@@ -396,21 +327,14 @@ text equality; they are not written in this version.
 
 ## Money
 
-- Written: a literal with two places, `+`, `-`, `==`, `!=`, `<`, `<=`, `>`, `>=` between money values,
-  money locals, parameters, record fields and function results, `set`, `increase` and `decrease` of a
-  money place, printing with `{expr}`, and an invariant on a money field.
-- A plain integer next to money is refused with its line, except the literal `0` (zero is zero money).
-  `price + 5` would be read as five cents, and the spec gives no unit for a bare int in money. Write
-  `0.05` for five cents. The same goes for an int argument, `set`, `increase` and `return` of the other kind.
-- `*`, `/`, `%` and `not` of money are refused with their line. A product of two amounts has no unit.
-  `money * int` is exact in cents and is not written yet (a scope cut, not a Rux limit). `money / x` needs
-  a rounding rule that the spec does not give.
-- A list of money is refused with the line of its declaration: a list is an array of ints, and the sum,
-  `add` and `for each` of it would need the money kind. `add` or `remove` of a money value is refused.
-- A variant payload of money is refused at the variant (a case name read as an int would print as one).
-- A money constant (`const FEE = 2.50`) is refused with its line: the constant is not written as money yet.
-- An action with a money result (`-> money`) is refused with its line (`tests/emit/refuse_return_money.sp`).
-  Its result is the field `ret` of `Out_name`, and that is not written yet. A function may return money.
+- Written: a literal with two places, `+`, `-`, the comparisons, `money * int` and `int * money`, money
+  locals, constants, parameters, record fields, results of functions and actions, `sum` of money, `set`,
+  `increase` and `decrease` of a money place, printing with `{expr}`, and an invariant or check on a money field.
+- A plain integer next to money in `+`, `-` or a comparison is refused with its line, except the literal `0`.
+  `price + 5` would be read as five cents, and the spec gives no unit for a bare int in money. Write `0.05`.
+  The same goes for an int argument, `set`, `increase` and `return` of the other kind.
+- Refused: money times money and `/`, `%` of money (no unit, and no rounding rule in the spec), a list of
+  money, a map of money, and a money payload of a variant.
 
 ## Error names
 
@@ -461,16 +385,21 @@ keeps the program from being built with a hole in it. `tests/emit/refuse_ai_retu
 
 ## Not yet
 
-A list of variants or of lists, a list field in a record that is copied, `set` of a whole record
-or list, `check` and `max` on fields and types, `remove` of a record, maps as parameters, results and fields,
-maps with text keys (see "Maps"), `let ...
-else`, `for each ... in parallel`, `float`, `ai` forms, `endpoint`,
-`limits`, and `rewrite`/`role`/`allow`. Money is written as above; text is written as values (see Text), but a text in a record
-field and a list of text are not yet; `float` is not. The reader reads these forms and the emitter refuses them with
-their line: `extern` other than `from c` with int parameters (see Extern functions), `ensure` without `else` or in a
-nested block or a function (see above), `old` outside an `ensure` or of a record, a money constant,
-a money result of an action, a list or variant result of an action, and a text in a record field or a list of text (see Text). The names pass
-checks the `{ }` parts of a text as expressions, and the `else Name` of a try and of a `require` (see "Error names"). A `reject` in a function, a `return` in an action with no `-> type`, and a `let = try` of an action with no `-> type`
-are refused. The name checks are flow-insensitive (locals are
-collected per body, so a `reject` after a `try` that may write is refused) and skip unknown names
-when a `use ... from` line is present.
+Refused with their line:
+
+- types: `float`, a list of lists, a list of variants that have a payload, a record with a list field as the
+  item of a list, a map as a record field, a map of maps, lists or money, `max` on an int field or on a type;
+- statements and expressions: `let ... else` of anything that is not optional, `try` of a `T?` function,
+  `int(t)` inside an expression, `remove` of a record or from a map, `for each ... in parallel`, `keys(m)` and
+  `values(m)` outside `for each`, `x in` a list, `==` and `!=` of records, lists, maps and variants with a
+  payload, order and `+` of texts, `ensure` in a nested block or a function, `old` of a record;
+- libraries and top level: `io.lines(path)`, `extern` from `rux` or `process` (see "Extern functions"),
+  `limits`, `endpoint`, `role`, `allow`, `rewrite`, `every`;
+- `ai "..."` and `ai do` (see "AI holes").
+
+Of the examples in `doc/s/examples/`, `gcd`, `matrix`, `tokenizer`, `todo`, `transfer` and `inventory` build
+with the proof on and run. `jobqueue` and `risk` wait for `extern` from `rux` and `process`, `shop` for the
+endpoint and role wiring, `library` for `ai` holes and `limits`, and `words` for `io.lines`.
+
+The name checks are flow-insensitive (locals are collected per body, so a `reject` after a `try` that may
+write is refused) and skip unknown names when a `use ... from` line is present.
