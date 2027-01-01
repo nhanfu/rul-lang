@@ -289,11 +289,15 @@ fn emit_let_opt(s: i64) -> i64 {
   if last < 0 || ends_flow(last) == 0 {
     expr::refuse_node(s)
   }
+  if f >= 0 && store::nd_kind(f) == store::K_NAME && types::is_opt(types::fn_index(store::nd_tok(f))) == 1 {
+    return emit_let_fn(s, val, types::fn_index(store::nd_tok(f)))
+  }
   if f >= 0 && store::nd_kind(f) == store::K_NAME && store::tok_is(store::nd_tok(f), tables::W_INT) == 1 {
     let arg = store::nd_b_of(val)
     if arg < 0 || store::nd_next(arg) >= 0 || types::kind_of(arg) != types::KT {
       expr::refuse_node(s)
     }
+    values::hoist(arg)
     store::o_piece(tables::P_VAR)
     store::o_tok(store::nd_tok(s))
     store::o_piece(tables::P_EQ)
@@ -336,6 +340,127 @@ fn emit_let_opt(s: i64) -> i64 {
     return 0
   }
   expr::refuse_node(s)
+  return 0
+}
+
+# let x = f(args) else BLOCK, for a function f of result T?: BLOCK runs when f gave none, and x is
+# the value after it
+fn emit_let_fn(s: i64, val: i64, d: i64) -> i64 {
+  if values::arg_count(store::nd_b_of(val)) != values::arg_count(store::nd_a_of(d)) {
+    store::err_tok(store::nd_line(s), tables::M_ARITY, store::nd_tok(d))
+  }
+  expr::check_args(store::nd_a_of(d), store::nd_b_of(val), s)
+  emit_call_rr(s, val)
+  store::o_piece(tables::P_IF)
+  err_is(s, actions::none_code())
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  emit_body(store::nd_b_of(s))
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  bind_ret(s, s, actions::ret_kind(d), types::tn_money(actions::rtype_of(d)))
+  return 0
+}
+
+# "let rr<s> = f(args)", the record and list arguments bound first
+fn emit_call_rr(s: i64, call: i64) -> i64 {
+  var a = store::nd_b_of(call)
+  while a >= 0 {
+    values::hoist(a)
+    let ak = types::kind_of(a)
+    if types::is_word(ak) == 0 && expr::marked(a) == 0 {
+      values::bind_temp(a)
+    }
+    max_walk(a)
+    a = store::nd_next(a)
+  }
+  store::o_piece(tables::P_LET)
+  store::o_piece(tables::P_NRR)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_tok(store::nd_tok(store::nd_a_of(call)))
+  store::o_put(40)
+  a = store::nd_b_of(call)
+  while a >= 0 {
+    expr::emit_expr(a)
+    if store::nd_next(a) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    a = store::nd_next(a)
+  }
+  store::o_put(41)
+  store::o_nl()
+  return 0
+}
+
+# the name of let l takes rr<t>.ret of kind rk (money when money is 1)
+fn bind_ret(l: i64, t: i64, rk: i64, money: i64) -> i64 {
+  if types::is_word(rk) == 1 {
+    store::o_piece(tables::P_VAR)
+    store::o_tok(store::nd_tok(l))
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_NRR)
+    store::o_num(t)
+    store::o_put(46)
+    store::o_piece(tables::P_NRET)
+  } else if store::nd_kind(rk) == store::K_VARIANTS {
+    store::o_piece(tables::P_LET)
+    store::o_tok(store::nd_tok(l))
+    store::o_piece(tables::P_EQ)
+    write_rr_variant(t, rk)
+  } else {
+    store::o_piece(tables::P_LET)
+    store::o_tok(store::nd_tok(l))
+    store::o_piece(tables::P_EQ)
+    write_rr_copy(t, rk, 0)
+  }
+  store::o_nl()
+  types::lv_add(store::nd_tok(l), rk)
+  types::lv_set_money(money)
+  if lists::holds_list(rk) == 1 {
+    lists::dst_set(0, store::nd_tok(l))
+    lists::src_set(1, t)
+    lists::copy_all(rk)
+  }
+  invariant::check_let(rk, store::nd_tok(l))
+  return 0
+}
+
+# T { tag: rr<s>.ret.tag, Ctor_field: rr<s>.ret.Ctor_field, ... }
+fn write_rr_variant(s: i64, kd: i64) -> i64 {
+  store::o_tok(store::nd_tok(kd))
+  store::o_piece(tables::P_OPENS)
+  store::o_piece(tables::P_TAGF)
+  o_rr_ret(s)
+  store::o_put(46)
+  store::o_piece(tables::P_TAG)
+  var v = store::nd_a_of(kd)
+  while v >= 0 {
+    var p = store::nd_a_of(v)
+    while p >= 0 {
+      store::o_piece(tables::P_COMMA)
+      store::o_tok(store::nd_tok(v))
+      store::o_put(95)
+      store::o_tok(store::nd_tok(p))
+      store::o_piece(tables::P_COLONSP)
+      o_rr_ret(s)
+      store::o_put(46)
+      store::o_tok(store::nd_tok(v))
+      store::o_put(95)
+      store::o_tok(store::nd_tok(p))
+      p = store::nd_next(p)
+    }
+    v = store::nd_next(v)
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
+}
+
+fn o_rr_ret(s: i64) -> i64 {
+  store::o_piece(tables::P_NRR)
+  store::o_num(s)
+  store::o_put(46)
+  store::o_piece(tables::P_NRET)
   return 0
 }
 
@@ -1062,6 +1187,9 @@ fn emit_body(head: i64) -> i64 {
       s = emit_if_chain(s)
     } else if k == store::K_ELSE {
       expr::refuse_node(s)
+    } else if k == store::K_CALLSTMT && is_action_call(s) == 1 {
+      # a call of an action with no try: an error passes to the caller, or stops
+      emit_try_at(s, -1)
     } else if k == store::K_CALLSTMT {
       values::hoist(store::nd_a_of(s))
       max_walk(store::nd_a_of(s))
@@ -1126,16 +1254,10 @@ fn emit_function(it: i64) -> i64 {
       expr::refuse_node(it)
     }
   }
-  if isact && types::tkind(actions::rtype_of(it)) == types::KT {
-    expr::refuse_node(it)
-  }
   types::set_ret_kind(rt)
   types::lv_reset()
-  # money is an i64 of cents: a function may return it, an action's result is refused (see README)
+  # money is an i64 of cents: a function or action may return it
   types::set_ret_money(types::tn_money(actions::rtype_of(it)))
-  if isact && types::tn_money(actions::rtype_of(it)) == 1 {
-    expr::refuse_node(it)
-  }
   if isact {
     actions::write_out_struct(it)
   }
@@ -1235,6 +1357,23 @@ fn ca_set(a: i64, f: i64) -> i64 {
   return 0
 }
 
+# 1 when the call statement s calls an action or a function that raises
+fn is_action_call(s: i64) -> i64 {
+  let c = store::nd_a_of(s)
+  if c < 0 || store::nd_kind(c) != store::K_CALL {
+    return 0
+  }
+  let f = store::nd_a_of(c)
+  if f < 0 || store::nd_kind(f) != store::K_NAME {
+    return 0
+  }
+  let d = types::try_index(store::nd_tok(f))
+  if d >= 0 && types::is_opt(d) == 0 {
+    return 1
+  }
+  return 0
+}
+
 # reject Name if cond: when cond holds, the action returns the code of Name (see actions)
 fn emit_reject(s: i64) -> i64 {
   let c = store::nd_a_of(s)
@@ -1274,7 +1413,19 @@ fn emit_require(s: i64) -> i64 {
   store::o_piece(tables::P_OPEN)
   store::o_nl()
   actions::ret_clear()
-  actions::write_result(actions::ctx_get(0) - 1, actions::err_code(store::nd_tok(store::nd_b_of(s))), store::nd_line(s), -1)
+  # a function T? fails with none only; any other takes a name
+  let name = store::nd_tok(store::nd_b_of(s))
+  var code = actions::err_code(name)
+  let opt = types::is_opt(actions::ctx_get(0) - 1)
+  if store::tok_is(name, tables::W_NONE) == 1 {
+    code = actions::none_code()
+    if opt == 0 {
+      expr::refuse_node(s)
+    }
+  } else if opt == 1 {
+    expr::refuse_node(s)
+  }
+  actions::write_result(actions::ctx_get(0) - 1, code, store::nd_line(s), -1)
   store::o_piece(tables::P_RBRACE)
   store::o_nl()
   return 0
@@ -1321,7 +1472,7 @@ fn emit_try_at(s: i64, first: i64) -> i64 {
   }
   let f = store::nd_a_of(call)
   let d = types::try_index(store::nd_tok(f))
-  if d < 0 {
+  if d < 0 || types::is_opt(d) == 1 {
     expr::refuse_node(s)
   }
   let line = store::nd_line(s)
@@ -1494,12 +1645,19 @@ fn emit_action_return(s: i64) -> i64 {
   if actions::has_ret(a) == 0 || v < 0 {
     expr::refuse_node(s)
   }
+  # return none: a function T? with no value
+  if store::nd_kind(v) == store::K_NAME && store::tok_is(store::nd_tok(v), tables::W_NONE) == 1 {
+    if types::is_opt(a) == 0 {
+      expr::refuse_node(s)
+    }
+    actions::ret_clear()
+    actions::write_result(a, actions::none_code(), store::nd_line(s), -1)
+    return 0
+  }
   let rk = actions::ret_kind(a)
   let kd = types::kind_of(v)
-  # an int value for an int result, and the same record for a record result
-  let ints = (kd == types::KS) && (rk == types::KS)
-  let recs = rk != types::KS && kd == rk
-  if rk == types::KU || kd == types::KU || (!ints && !recs) {
+  # a value of the result's kind (money only where the result is money)
+  if rk == types::KU || kd != rk || (kd == types::KS && expr::fits_money(types::ret_money(), v) == 0) {
     expr::refuse_node(s)
   }
   values::hoist(v)
@@ -1573,9 +1731,6 @@ fn emit_let_try(l: i64) -> i64 {
     expr::refuse_node(l)
   }
   let rk = actions::ret_kind(d)
-  if rk == types::KT || rk == types::KTL {
-    expr::refuse_node(l)
-  }
   var lastn = l
   var e = store::nd_next(l)
   while e >= 0 && store::nd_kind(e) == store::K_ELSE {
@@ -1593,28 +1748,7 @@ fn emit_let_try(l: i64) -> i64 {
     e = store::nd_next(e)
   }
   emit_try_at(t, store::nd_next(l))
-  if rk == types::KS || types::is_enum(rk) == 1 {
-    store::o_piece(tables::P_VAR)
-    store::o_tok(store::nd_tok(l))
-    store::o_piece(tables::P_EQ)
-    store::o_piece(tables::P_NRR)
-    store::o_num(t)
-    store::o_put(46)
-    store::o_piece(tables::P_NRET)
-  } else {
-    store::o_piece(tables::P_LET)
-    store::o_tok(store::nd_tok(l))
-    store::o_piece(tables::P_EQ)
-    write_rr_copy(t, rk, 0)
-  }
-  store::o_nl()
-  if lists::holds_list(rk) == 1 {
-    lists::dst_set(0, store::nd_tok(l))
-    lists::src_set(1, t)
-    lists::copy_all(rk)
-  }
-  types::lv_add(store::nd_tok(l), rk)
-  invariant::check_let(rk, store::nd_tok(l))
+  bind_ret(l, t, rk, types::tn_money(actions::rtype_of(d)))
   return lastn
 }
 
