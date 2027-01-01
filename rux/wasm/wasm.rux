@@ -43,6 +43,10 @@ const G_CDBASE = 21
 const G_NSEG = 22
 const G_TBLLO = 23
 const G_TBLCNT = 24
+# 2 when the program uses SysStat: two more imports and two more types come before the functions of the program
+const G_XSH = 26
+# the node index of the last CallArg (G_PA2 and G_PA3 hold its words)
+const G_PAAT = 27
 
 const K_ERR_OP = 0
 const K_ERR_OP_LEN = 23
@@ -96,6 +100,13 @@ const K_E_IMG = 1340
 const K_E_IMG_LEN = 51
 const K_E_NEG = 1391
 const K_E_NEG_LEN = 65
+const K_PFS = 1456
+const K_PFS_LEN = 17
+const K_FFS = 1473
+const K_FFS_LEN = 15
+# the stat function, assembled by statfn.py
+const K_STAT = 1488
+const K_STAT_LEN = 473
 
 data wdata {
   D_ERR_OP = "ERR unsupported opcode "
@@ -131,6 +142,9 @@ data wdata {
   D_E_MOD = "ERR input too large for the wasm backend: the module passes its buffer\x0a"
   D_E_IMG = "ERR the input image ends before one of its records\x0a"
   D_E_NEG = "ERR input out of range for the wasm backend: a count is negative\x0a"
+  D_PFS = "path_filestat_get"
+  D_FFS = "fd_filestat_get"
+  D_STAT = hex "d70301027e2005047f20034200520440426a0f0b2000420353044042770f0b200042800859044042770f0b200042087e42107ca72903002107200750044042770f0b2007a74190c000100905200342ff7d834200520440426a0f0b2002500440427e0f0b2002428020590440425c0f0b42002106034020012006a76a2d0000450440426a0f0b200642017c22062002530d000b420321072000429c7f5220012d0000412f477104402000420053044042770f0b20004203530440426c0f0b200042800859044042770f0b200042087e42107ca72903002107200750044042770f0b0b2007a720035020012002a74190c00010080b220504404190c10020056a2d0000ad427f7e0f0b20044190c000290320370300200442ffc30242ed830342ed830342a4830242ed83014290c30042b0c30142a4234190c0002d00104101461b4190c0002d00104102461b4190c0002d00104103461b4190c0002d00104104461b4190c0002d00104105461b4190c0002d00104106461b4190c0002d00104107461b37030820044190c000290330428094ebdc038037031020044190c000290330428094ebdc038237031820044190c00029030837032020044190c00029030037032820044190c0002903183703302004420037033842000b"
 }
 
 fn wg::mstr(p0: i64, p1: i64) -> i64 {
@@ -453,7 +467,8 @@ fn wg::sections() -> i64 {
   enc::emit(modbuf, glob, msg, 1)
   l_sp = enc::lebslot(modbuf, glob, msg)
   l_st = glob[defs::G_MODLEN]
-  let tcount = (l_n + 6)
+  let xsh = glob[G_XSH]
+  let tcount = (l_n + 6 + xsh)
   enc::uleb(modbuf, glob, msg, tcount)
   enc::emit(modbuf, glob, msg, 96)
   enc::uleb(modbuf, glob, msg, 4)
@@ -498,6 +513,9 @@ fn wg::sections() -> i64 {
   enc::emit(modbuf, glob, msg, 127)
   enc::uleb(modbuf, glob, msg, 1)
   enc::emit(modbuf, glob, msg, 127)
+  if xsh > 0 {
+    wg::stat_types()
+  }
   l_i = 0
   loop {
     let more = (l_i < l_n)
@@ -559,7 +577,7 @@ fn wg::sections() -> i64 {
   enc::emit(modbuf, glob, msg, 2)
   l_sp = enc::lebslot(modbuf, glob, msg)
   l_st = glob[defs::G_MODLEN]
-  enc::uleb(modbuf, glob, msg, 8)
+  enc::uleb(modbuf, glob, msg, 8 + xsh)
   wg::name(K_WASI, K_WASI_LEN)
   wg::name(K_FDW, K_FDW_LEN)
   enc::emit(modbuf, glob, msg, 0)
@@ -592,24 +610,37 @@ fn wg::sections() -> i64 {
   wg::name(K_FC, K_FC_LEN)
   enc::emit(modbuf, glob, msg, 0)
   enc::uleb(modbuf, glob, msg, 5)
+  if xsh > 0 {
+    wg::name(K_WASI, K_WASI_LEN)
+    wg::name(K_PFS, K_PFS_LEN)
+    enc::emit(modbuf, glob, msg, 0)
+    enc::uleb(modbuf, glob, msg, 6)
+    wg::name(K_WASI, K_WASI_LEN)
+    wg::name(K_FFS, K_FFS_LEN)
+    enc::emit(modbuf, glob, msg, 0)
+    enc::uleb(modbuf, glob, msg, 2)
+  }
   let iend = glob[defs::G_MODLEN]
   let isz = (iend - l_st)
   enc::patch(modbuf, glob, msg, l_sp, isz)
   enc::emit(modbuf, glob, msg, 3)
   l_sp = enc::lebslot(modbuf, glob, msg)
   l_st = glob[defs::G_MODLEN]
-  enc::uleb(modbuf, glob, msg, l_n + 1)
+  enc::uleb(modbuf, glob, msg, l_n + 1 + (xsh >> 1))
   l_i = 0
   loop {
     let more2 = (l_i < l_n)
     let stop2 = !more2
     break if stop2
-    let ti = (l_i + 6)
+    let ti = (l_i + 6 + xsh)
     enc::uleb(modbuf, glob, msg, ti)
     l_i = (l_i + 1)
   }
   # the trap function has the type of proc_exit
   enc::uleb(modbuf, glob, msg, 1)
+  if xsh > 0 {
+    enc::uleb(modbuf, glob, msg, 7)
+  }
   let fend = glob[defs::G_MODLEN]
   let fsz = (fend - l_st)
   enc::patch(modbuf, glob, msg, l_sp, fsz)
@@ -646,7 +677,7 @@ fn wg::sections() -> i64 {
   wg::name(K_MAIN, K_MAIN_LEN)
   enc::emit(modbuf, glob, msg, 0)
   let ent = glob[G_OUT]
-  let eidx = (ent + 8)
+  let eidx = (ent + 8 + xsh)
   enc::uleb(modbuf, glob, msg, eidx)
   wg::name(K_MEMORY, K_MEMORY_LEN)
   enc::emit(modbuf, glob, msg, 2)
@@ -677,7 +708,7 @@ fn wg::sections() -> i64 {
       let xeoff = (l_i * 4)
       let xep = (xebase + xeoff)
       let xef = enc::b32(image, glob, msg, xep)
-      let xef8 = (xef + 8)
+      let xef8 = (xef + 8 + glob[G_XSH])
       enc::uleb(modbuf, glob, msg, xef8)
       l_i = (l_i + 1)
     }
@@ -1095,7 +1126,7 @@ fn wg::translate() -> i64 {
         enc::lget(modbuf, glob, msg, cpa3)
       }
       enc::emit(modbuf, glob, msg, 16)
-      let cfi = (l_a + 8)
+      let cfi = (l_a + 8 + glob[G_XSH])
       enc::uleb(modbuf, glob, msg, cfi)
       let crn = (crt == 1)
       if crn {
@@ -1107,6 +1138,7 @@ fn wg::translate() -> i64 {
       l_hit = 1
       glob[G_PA2] = l_a
       glob[G_PA3] = l_b
+      glob[G_PAAT] = l_i
     }
     let k29 = (l_op == 41)
     if k29 {
@@ -1205,6 +1237,19 @@ fn wg::translate() -> i64 {
       let oa_p2 = glob[G_PA2]
       let oa_p3 = glob[G_PA3]
       rt::sys_openat(modbuf, glob, msg, rtab, l_a, l_b, oa_p2, oa_p3)
+      enc::lset(modbuf, glob, msg, l_rel)
+    }
+    if l_op == 118 {
+      l_hit = 1
+      # the CallArg with the path and the flags is the node before
+      let has = glob[G_PAAT] == l_i - 1
+      var pa = -1
+      var pb = 65535
+      if has {
+        pa = glob[G_PA2]
+        pb = glob[G_PA3]
+      }
+      rt::sys_stat(modbuf, glob, msg, rtab, l_a, l_b, pa, pb)
       enc::lset(modbuf, glob, msg, l_rel)
     }
     let k115 = (l_op == 115)
@@ -1495,7 +1540,7 @@ fn wg::calli(p0: i64, p1: i64, p2: i64) -> i64 {
   }
   let nar = ftab[f0x2]
   let crt = ftab[f0r]
-  let typ = (f0 + 6)
+  let typ = (f0 + 6 + glob[G_XSH])
   let ca0 = (p1 & 65535)
   let ca1 = (p1 >> 16)
   let cg0 = (nar > 0)
@@ -1524,6 +1569,57 @@ fn wg::calli(p0: i64, p1: i64, p2: i64) -> i64 {
   let crn = (crt == 1)
   if crn {
     enc::lset(modbuf, glob, msg, p2)
+  }
+  return 0
+}
+
+# find_stat: a program with SysStat gets the two imports, the two types and the function of stat
+fn wg::find_stat(p0: i64, p1: i64) -> i64 {
+  glob[G_XSH] = 0
+  glob[G_PAAT] = -2
+  var i = 0
+  loop {
+    break if i >= p1
+    if enc::b8(image, glob, msg, p0 + i * 16) == 118 {
+      glob[G_XSH] = 2
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# type 6: path_filestat_get, (i32, i32, i32, i32, i32) -> i32; type 7: the stat function,
+# (i64, i32, i64, i64, i32, i32) -> i64
+fn wg::stat_types() -> i64 {
+  enc::emit(modbuf, glob, msg, 96)
+  enc::uleb(modbuf, glob, msg, 5)
+  var i = 0
+  loop {
+    break if i == 5
+    enc::emit(modbuf, glob, msg, 127)
+    i = i + 1
+  }
+  enc::uleb(modbuf, glob, msg, 1)
+  enc::emit(modbuf, glob, msg, 127)
+  enc::emit(modbuf, glob, msg, 96)
+  enc::uleb(modbuf, glob, msg, 6)
+  enc::emit(modbuf, glob, msg, 126)
+  enc::emit(modbuf, glob, msg, 127)
+  enc::emit(modbuf, glob, msg, 126)
+  enc::emit(modbuf, glob, msg, 126)
+  enc::emit(modbuf, glob, msg, 127)
+  enc::emit(modbuf, glob, msg, 127)
+  enc::uleb(modbuf, glob, msg, 1)
+  enc::emit(modbuf, glob, msg, 126)
+  return 0
+}
+
+fn wg::stat_func() -> i64 {
+  var i = 0
+  loop {
+    break if i == K_STAT_LEN
+    enc::emit(modbuf, glob, msg, i64(wdata[K_STAT + i]))
+    i = i + 1
   }
   return 0
 }
@@ -1581,17 +1677,21 @@ entry fn wg::main() -> i64 {
   # the regions start after the trap lines, at a multiple of 8
   glob[G_MEMEND] = (defs::TRAPMSG + K_TRAPS_LEN + 7) & -8
   wg::refuse_f32(nbase, nc)
+  wg::find_stat(nbase, nc)
   wg::scan()
-  glob[defs::G_TRAPFN] = glob[G_NFUNCS] + 8
+  glob[defs::G_TRAPFN] = glob[G_NFUNCS] + 8 + glob[G_XSH]
   wg::sections()
   enc::emit(modbuf, glob, msg, 10)
   let csp = enc::lebslot(modbuf, glob, msg)
   glob[G_CSIZE] = csp
   let cst = glob[defs::G_MODLEN]
   let nf = glob[G_NFUNCS]
-  enc::uleb(modbuf, glob, msg, nf + 1)
+  enc::uleb(modbuf, glob, msg, nf + 1 + (glob[G_XSH] >> 1))
   wg::translate()
   rt::trap_func(modbuf, glob, msg)
+  if glob[G_XSH] > 0 {
+    wg::stat_func()
+  }
   let nf2 = glob[G_NFUNC]
   let same = (nf2 == nf)
   let diff = !same

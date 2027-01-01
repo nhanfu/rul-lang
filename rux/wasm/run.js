@@ -21,6 +21,20 @@ const E = { OK: 0, BADF: 8, EXIST: 20, INVAL: 28, IO: 29, ISDIR: 31, NOENT: 44, 
 const errnoOf = (e) => ({ ENOENT: E.NOENT, EACCES: E.ACCES, EEXIST: E.EXIST, EISDIR: E.ISDIR,
   ENOTDIR: E.NOTDIR, EBADF: E.BADF, EINVAL: E.INVAL, EPERM: E.PERM })[e && e.code] || E.IO;
 
+// the WASI preview1 filestat struct: dev, ino, filetype, nlink, size, atim, mtim, ctim (64 bytes)
+const putStat = (buf, s) => {
+  const type = s.isBlockDevice() ? 1 : s.isCharacterDevice() ? 2 : s.isDirectory() ? 3 : s.isFile() ? 4
+    : s.isSocket() ? 6 : s.isSymbolicLink() ? 7 : 0;
+  dv().setBigUint64(buf, BigInt.asUintN(64, s.dev), true);
+  dv().setBigUint64(buf + 8, BigInt.asUintN(64, s.ino), true);
+  dv().setBigUint64(buf + 16, BigInt(type), true);
+  dv().setBigUint64(buf + 24, s.nlink, true);
+  dv().setBigUint64(buf + 32, s.size, true);
+  dv().setBigUint64(buf + 40, s.atimeNs, true);
+  dv().setBigUint64(buf + 48, s.mtimeNs, true);
+  dv().setBigUint64(buf + 56, s.ctimeNs, true);
+};
+
 // WASI fd -> node fd; the numbers handed out start at 4 (3 is the preopen)
 const files = new Map();
 let nextFd = 4;
@@ -79,6 +93,26 @@ const wasi = {
       const wfd = nextFd++;
       files.set(wfd, nfd);
       dv().setUint32(fdOutPtr, wfd, true);
+      return E.OK;
+    } catch (e) {
+      return errnoOf(e);
+    }
+  },
+  path_filestat_get: (dirfd, lookup, pathPtr, pathLen, buf) => {
+    if (dirfd !== 3) return E.BADF;
+    const path = Buffer.from(memory.buffer, pathPtr, pathLen).toString('latin1');
+    try {
+      putStat(buf, (lookup & 1) ? fs.statSync(path, { bigint: true }) : fs.lstatSync(path, { bigint: true }));
+      return E.OK;
+    } catch (e) {
+      return errnoOf(e);
+    }
+  },
+  fd_filestat_get: (fd, buf) => {
+    const nfd = files.get(fd);
+    if (nfd === undefined) return E.BADF;
+    try {
+      putStat(buf, fs.fstatSync(nfd, { bigint: true }));
       return E.OK;
     } catch (e) {
       return errnoOf(e);

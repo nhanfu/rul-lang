@@ -73,7 +73,7 @@ placed past the end of memory with `memory.grow` at each SysArgv call.
 Known deviations: `path_open` has no mode argument, so files created by the program get the harness
 default mode (0o666 and the umask) instead of the mode the program passes. Absolute paths are refused by
 the WASI preopen (ENOTCAPABLE, reported as -1), where the reference opens them. Clock values differ (not
-comparable). Not yet: SysStat (0x76).
+comparable). SysStat (0x76) is W8.
 
 W5 (WP-wasm2 group 3, done): growable regions. RegionNew (0x60) sets the length and zeroes the region,
 RegionGrow (0x61) adds to the length and zeroes the new elements; both trap with exit 74 outside the
@@ -102,9 +102,16 @@ bytes into the destination with `memory.copy`, gives the destination the source'
 source length to 0. The verifier requires the destination min_len 0 and the source max_len no larger than
 the destination's, so the copy always fits.
 
-Not yet (remaining): SysStat (0x76). The reference returns the file mode, uid and gid; WASI preview1
-exposes neither (`fd_filestat_get` gives only the file type), so a WASI version would report different
-values. Also not done: sockets, channels, tasks, FFI, f64 and SIMD opcodes, c_export and shared libraries.
+W8 (done): SysStat (0x76), both forms, through `path_filestat_get` and `fd_filestat_get`. A module that
+uses it imports the two (indices 8 and 9, so Rul function `f` is wasm function `f + 10`), has two more
+types before the types of the program, and has one more function after `trap`: the stat function, whose
+bytes `statfn.py` assembles into the string `D_STAT`. A module without SysStat is the same as before.
+Deviations, because WASI preview1 has no permission bits, uid or gid: the mode has the file type of the
+host and the permissions 644 (755 for a directory, 777 for a link), and word 7 (`uid << 32 | gid`) is 0.
+With it the front end `rux.rux` runs as a wasm module and writes the same text of itself as the native
+one (the last case of `check_wasm.sh`).
+
+Not yet (remaining): sockets, channels, tasks, FFI, f64 and SIMD opcodes, c_export and shared libraries.
 
 ## Tests
 
@@ -145,6 +152,6 @@ remaining item. Writing to a growable region with SysWrite is not used by the te
 (recorded by `rux/golden/wasm/regen.sh` from `target/release/rul` only). Result: 50 same,
 0 different, 0 not ported.
 
-Not covered yet: `SysStat` (0x76); the f64 and columnar opcodes; channels, tasks, sockets and FFI (not
+Not covered yet: the f64 and columnar opcodes; channels, tasks, sockets and FFI (not
 in the wasm backend). There is no Rust oracle for wasm bytes, so the golden set compares behaviour
 (stdout, exit code, `rul run` result), not bytes.

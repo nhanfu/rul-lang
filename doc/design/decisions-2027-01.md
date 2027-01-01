@@ -72,3 +72,5 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | D-P125 (X1): `gen_int` chỉ trong thân `test` | hàm phụ nhận `g: Gen` hoãn lại | build thường vẫn biên dịch hàm phụ, cần một kiểu `Gen` trong ngôn ngữ; chưa cần cho test đầu tiên | thêm kiểu có sẵn |
 | X1: seed mặc định | cố định là 1, đổi bằng `--seed` | chạy lại cho cùng kết quả (tiêu chí của X1), CI lặp lại được | seed theo giờ |
 | X1: thu nhỏ | băng được viết lại thành giá trị trừ cận dưới sau mỗi lần sai, rồi bỏ số, giảm theo nửa và theo luỹ thừa của 2, tối đa 400 lần chạy | số nhỏ hơn trên băng là giá trị nhỏ hơn | thu nhỏ trên băng thô |
+| N1 W2: `stat` trên wasm | WASI không có bit quyền, uid, gid: mode giữ loại file thật, quyền cố định 644 (thư mục 755, link 777), uid và gid là 0 | chương trình chỉ cần loại file và kích thước; trả số giả theo máy chạy thì sai mà không ai thấy | trả -ENOSYS (mất luôn kích thước và loại file) |
+| N1 W2: module không dùng `stat` | giữ y nguyên từng byte, chỉ thêm hai import khi chương trình dùng `SysStat` | host cũ không có hai hàm đó vẫn chạy được module cũ | luôn thêm |

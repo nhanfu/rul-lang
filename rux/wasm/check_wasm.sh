@@ -57,7 +57,7 @@ for t in "$S"/tests/*.rul; do
       if [ -n "$want" ] && [ "$want" = "$got" ]; then same=$((same+1))
       else diff=$((diff+1)); echo "DIFF $name: oracle=$want node=$got $(head -n 1 "$d/nerr")"; fi ;;
     *)
-      "$NODE" "$S/run.js" "$d/p.wasm" -- $args < "$stdin" > "$d/node.out" 2> "$d/nerr"; got=$?
+      (cd "$d" && "$NODE" "$S/run.js" p.wasm -- $args < "$stdin" > node.out 2> nerr); got=$?
       want=$(cat "$G/$name.exit")
       # a trap (70 to 77) says on stderr which one it is, with the line that the native binary writes when it
       # keeps the run-time checks (x64 --checks; without it x86-64 code has none)
@@ -72,5 +72,11 @@ for t in "$S"/tests/*.rul; do
       else diff=$((diff+1)); echo "DIFF $name: oracle exit=$want node exit=$got"; fi ;;
   esac
 done
+# the front end itself as a wasm module: it must write the same text of itself as the native front end
+(cd "$R/rux" && "$B/rux" rux.rux "--lib=$R/stdlib" < rux.rux > "$T/rux.rul" 2>/dev/null) && "$B/asm" < "$T/rux.rul" > "$T/rux.rl" \
+  && "$B/vfy" < "$T/rux.rl" > "$T/rux.vrl" 2> "$T/err" && "$T/wasmbe" < "$T/rux.vrl" > "$T/rux.wasm" 2> "$T/err" \
+  && (cd "$R/rux" && "$NODE" "$S/run.js" "$T/rux.wasm" -- rux.rux "--lib=$R/stdlib" < rux.rux > "$T/self.rul" 2>/dev/null) \
+  && cmp -s "$T/rux.rul" "$T/self.rul" && same=$((same+1)) \
+  || { diff=$((diff+1)); echo "DIFF rux.wasm: the front end as wasm: $(head -n 1 "$T/err" 2>/dev/null)"; }
 echo "programs: $same same, $diff different, $np not ported; $traps traps with their line"
 [ $diff -eq 0 ]
