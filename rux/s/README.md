@@ -103,7 +103,7 @@ as `line N: note: list reserves 1024 items`.
   `lists_index.sp`, `map_and.sp`, `map_copy.sp`, `map_while.sp`, `maps_params.sp`, `maps_records.sp`,
   `money_const.sp`, `money_sum.sp`, `optional.sp`, `return_list.sp`, `set_record.sp`, `set_whole.sp`,
   `short_circuit.sp`, `text_for.sp`, `unnamed_errors.sp`, `limits.sp`, `list_in.sp`, `map_keys.sp`,
-  `parallel.sp`, `remove_key.sp`.
+  `parallel.sp`, `remove_key.sp`, `map_field.sp`, `overflow_ok.sp` and `overflow_*.sp`.
 - `tests/doc/`: the expected output (and input) of the examples of `doc/s/examples/` that build and run:
   `matrix`, `tokenizer`, `todo`, `transfer`, `inventory` (`gcd` is in `tests/emit/`).
 - `check.sh`: builds and runs everything above. A run example reads `NAME.stdin` as its input when that
@@ -120,6 +120,10 @@ as `line N: note: list reserves 1024 items`.
 - `for each ... in parallel` runs its passes in order, with `line N: note: ...` on stderr.
 - A `remove` from the list or map that an enclosing `for each` walks is refused: the items would move
   under the loop. (A call that removes from it inside the loop is not caught.)
+- `+`, `-`, `*`, `sum`, `increase` and `decrease` of ints and money are calls (`add_s`, `sub_s`, `mul_s`)
+  that stop with `line N: integer overflow` (exit 59) when the result leaves i64; so does the least int
+  divided by -1. A constant is a Rux constant expression: Rux refuses an overflow in it when it builds,
+  and takes no `/` or `%` there.
 - `and` and `or` run their right side only when the left side asks for it. A `while` condition that needs
   a temporary (a sum, a read) is written as `while 1 == 1 { ...; if !(cond) { break } }`.
 - A condition must be a bool: an int, a text or a variant as a condition is refused. A bool prints as
@@ -291,7 +295,7 @@ Its map of text keys is written.
 
 ## Maps
 
-A map is `map of K to V`. `K` is an int or a text; `V` is an int, a bool, a text, a record or a variant with
+A map is `map of K to V`, as a local, a parameter, a result or a record field. `K` is an int or a text; `V` is an int, a bool, a text, a record or a variant with
 no payload. Written: the empty map `let m = map of K to V`; `add x to m at k` (the value of key `k` becomes
 `x`: a new key is appended, a key that is there is changed); `m[k]`; `set m[k] = x`, `increase` and `decrease`
 of `m[k]` or of a field `m[k].f`; `remove k from m` (a key that is not there changes nothing); `k in m`;
@@ -306,7 +310,8 @@ parameter of an action, and a copy `let n = m`.
 - A read on the right of `and` or `or` runs only when the left side asks for it, so `k in m and m[k] > 0` is
   safe.
 - A key that is a text is compared by its bytes.
-- Refused: a map as a field of a record, a map of maps or of lists, and a map of money.
+- Refused: a map of maps or of lists, a map of money, and a record with a map field as the item of a list or
+  the value of a map.
 
 ## Extern functions
 
@@ -393,7 +398,7 @@ keeps the program from being built with a hole in it. `tests/emit/refuse_ai_retu
 Refused with their line:
 
 - types: `float`, a list of lists, a list of variants that have a payload, a record with a list field as the
-  item of a list, a map as a record field, a map of maps, lists or money, `max` on an int field or on a type;
+  item of a list or with a record or map field as one, a map of maps, lists or money, `max` on an int field or on a type;
 - statements and expressions: `let ... else` of anything that is not optional, `try` of a `T?` function,
   `int(t)` inside an expression, `remove` of a record, `x in` a list of records, `==` and `!=` of records,
   lists, maps and variants with a payload, order and `+` of texts, `ensure` in a nested block or a function,
