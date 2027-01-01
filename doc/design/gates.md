@@ -48,4 +48,4 @@ C.3 is the table "Counts that must not change" in `crosskernel-and-cost.md`. Its
 
 ### 3.2 Run on branch `claude/master-plan-next` (2027-01-01)
 
-`sh rux/check_all.sh --all` on Linux x86_64. Not passing for want of a tool in that environment: `check_arena`, `check_arena_grow` and the Lean part of `check_math` (`lake`), the `extension` part of `check_editor` (the VS Code binary), `check_prof` (`perf`). Nothing was run on Windows, macOS or AArch64.
+`sh rux/check_all.sh --all` on Linux x86_64. Not passing for want of a tool in that environment: `check_arena`, `check_arena_grow` and the Lean part of `check_math` (`lake`), the `extension` part of `check_editor` (the VS Code binary). `check_prof` runs nothing and says PENDING where `perf` is not installed. Nothing was run on Windows, macOS or AArch64.
