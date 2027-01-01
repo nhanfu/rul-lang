@@ -534,14 +534,19 @@ fn deinit(p: StringMap<i64>) -> i64
 
 ```
 fn clear(q: Bytes<u8>) -> i64
-fn push(q: Bytes<u8>, c: u8) -> i64
+fn put(q: Bytes<u8>, c: u8) -> i64
 fn at(q: Bytes<u8>, i: i64) -> u8
 fn set(q: Bytes<u8>, i: i64, c: u8) -> i64
-fn push_int(q: Bytes<u8>, v: i64) -> i64
+fn put_int(q: Bytes<u8>, v: i64) -> i64
+fn push(q: Bytes<u8>, c: u8) -> SysResult
+fn push_fit(q: Bytes<u8>, c: u8) -> i64 requires 0 <= q.len && q.len < 4096
+fn used(q: Bytes<u8>) -> SysResult
+fn push_int(q: Bytes<u8>, v: i64) -> SysResult
+fn push_word(q: Bytes<u8>, w: i64, n: i64) -> SysResult
 fn append(q: Bytes<u8>, p: Bytes<u8>) -> i64
 fn eql(q: Bytes<u8>, p: Bytes<u8>) -> i64
 fn word(q: Bytes<u8>, i: i64) -> i64
-fn push_word(q: Bytes<u8>, w: i64, n: i64) -> i64
+fn put_word(q: Bytes<u8>, w: i64, n: i64) -> i64
 fn index_of(q: Bytes<u8>, from: i64, end: i64, c: i64) -> i64
 fn last_index_of(q: Bytes<u8>, from: i64, end: i64, c: i64) -> i64
 fn append_part(q: Bytes<u8>, p: Bytes<u8>, from: i64, end: i64) -> i64

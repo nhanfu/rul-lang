@@ -45,7 +45,7 @@ Still without sized types: channel elements, record fields (`i64` or `u8`) and g
 
 `Bytes` is too small for a source file. The preprocessor should keep file text and output in its own `u8` arenas
 that grow, and use `Bytes` only for one identifier or one path. An identifier or a path over 4096 bytes must be
-reported as an error, not cut: `bytes::push` returns 0 and drops the byte when the buffer is full.
+reported as an error, not cut: `bytes::put` returns 0 and drops the byte when the buffer is full (`bytes::push` gives `Err(ENOMEM)`).
 
 ## Language points that shape the program
 
