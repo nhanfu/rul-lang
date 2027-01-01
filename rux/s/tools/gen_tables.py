@@ -75,7 +75,7 @@ PIECES = [
  ("EXTERN", "extern "), ("EXTFN", " fn "), ("EXITF", "sys_exit("), ("TOI64", "i64("), ("NAMEPR", "pr_"), ("NAMETX", "tx_"),
  ("NAMERQ", "(q: i64, tag: i64) -> i64 {~var r = q"), ("NAMERT", "(line: i64, tag: i64) -> i64 {"),
  ("LINEV", "line"), ("NLK", "lk"), ("NOUT", "out"), ("NIX", "ix"),
- ("STOPIDX", "stop_index("), ("CONTAINS", "tx_contains("), ("TXLGET", "tx_lget("), ("TXLFROM", "tx_lfrom("), ("OR", " ^^ "), ("STOPCHK", "stop_check("), ("BOOLF", " = pr_bool("), ("TXBOOL", "tx_bool("), ("NMAP", "Map1024"), ("MAPZERO", " { n: 0, k: [0; 1024]"), ("MAPZV", ", v: [0; 1024]"),
+ ("STOPIDX", "stop_index("), ("CONTAINS", "tx_contains("), ("TXLGET", "tx_lget("), ("TXLHAS", "tx_lhas("), ("TXLFROM", "tx_lfrom("), ("OR", " ^^ "), ("STOPCHK", "stop_check("), ("BOOLF", " = pr_bool("), ("TXBOOL", "tx_bool("), ("NMAP", "Map1024"), ("MAPZERO", " { n: 0, k: [0; 1024]"), ("MAPZV", ", v: [0; 1024]"),
  ("MAPZF", ": [0; 1024]"), ("MAPDECLO", " { n: i64, k: [i64; 1024]"), ("MAPDECLF", ": [i64; 1024]"), ("TXEQ1", " == 1"), ("GT", " > "), ("RQSET", "r = pr_byte(r, "), ("NRNAME", "r"),
  ("HL_LINE", "line"), ("HL_SIG", "signature"), ("HL_EXP", "expected"), ("HL_PROMPT", "prompt"),
  ("HL_NULL", "null"), ("HL_SEP", ": "), ("HL_LIST", "list of "), ("HL_MAP", "map of "),
