@@ -483,3 +483,7 @@ core also as `tests/run/shop_core.sp`.
 
 The name checks are flow-insensitive (locals are collected per body, so a `reject` after a `try` that may
 write is refused) and skip unknown names when a `use ... from` line is present.
+
+**Items per file.** The name pass takes 512 actions, functions and externs (it was 64), and passes the errors
+of callees on until nothing changes. The error names of a file are still at most 61
+(`tests/names/many_items.sp`, `many_items_bad.sp`).
