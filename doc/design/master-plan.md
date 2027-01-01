@@ -27,11 +27,11 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | DONE on `develop` | none |
 | Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates and docs | `chore-plan.md` | DONE on `develop` (CI dropped, ArrowIPC deferred by the owner, 2026-12-28) | open: growth laws of `pow2`, `ilog2`; D-CH7 (O2) put off |
 | Editor support | `tooling-plan.md` | E0 to E2 DONE; E3 to E7 PLANNED; not published until the licence is decided (U5, T8) | E3 |
-| Package manifest | `package-config.md` | phase 1 DONE; phases 2 and 3 PLANNED (decisions taken, `plan-history.md` 1.4) | write `package-plan-2-3.md` |
+| Package manifest | `package-config.md`, `package-plan-2-3.md` | phase 1 DONE; phases 2 and 3 PLANNED (plan written 2027-01-02) | L1: SHA-256 in the compiler |
 | Cross-checker (Python, Lean) | `crosskernel-and-cost.md`, `crosskernel-lean.md` | DONE (P0 to P5) | none |
 | Math library | `math-library.md` | DONE; of the four needs of the proof tools three are DONE, the fourth partly | growth laws of `pow2`, `ilog2` |
 | Allocator, the other plan | `rux-allocator.md` on branch `rux-allocator-zig017` | kept unmerged as a reference (U4) | use it when allocator phase 3 is planned |
-| Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1 to X4 PLANNED | X1 |
+| Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X2 DONE (on `claude/master-plan-next`); X1, X3, X4 PLANNED | X1 |
 | Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 and `claude/blood-rest` (UI, libraries, refined types, `@derive(Json)`, typed holes) DONE on `develop` | see that document |
 | N1. Intro site and wasm fixes | `rux-site.md` | PLANNED | D-S1, D-S2; W1, W4 |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |

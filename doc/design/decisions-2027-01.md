@@ -66,4 +66,4 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | X2: hàm không ai gọi | vẫn bị kiểm | giới hạn là lời hứa của chữ ký, không phụ thuộc ai gọi | bỏ qua như kiểm tra quyền của chương trình (D-R3) |
 | X2: `expect` trong `test ... cap(NONE)` | không tính quyền của phần chạy test (ghi báo cáo ra stderr) | nếu tính thì không test nào dùng được `cap(NONE)` | bắt ghi `cap(STDIO)` |
 | X2: `spawn`, `io_async` | thân worker tính vào giới hạn của hàm gọi | nếu không, một hàm `cap(TASK)` ghi file được qua worker | chỉ tính `TASK` |
-
+| D-PK1 đến D-PK5 | kế hoạch package giai đoạn 2 và 3 (`package-plan-2-3.md` mục 4) | xem tài liệu | xem tài liệu |
