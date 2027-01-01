@@ -762,14 +762,14 @@ The file is over a limit when one of these is passed. "Message" is the text of t
 | absolute value of every integer of the file | 2^24 = 16777216 | `number out of range` |
 | terms with a name in one LIN | 15 `[Q6]` | `more than 15 terms in one linear form` |
 | hyps of an obligation | 64 | `more than 64 hyp lines in one obligation` |
-| obligations | 4096 | `more than 4096 obligations` |
+| obligations | 16384 | `more than 16384 obligations` |
 | `spec` lines (and as many `src` lines) | 8 `[Q27]` | `more than 8 spec functions` |
 | `app` lines | 256 `[Q27]` | `more than 256 apps` |
 | `mono` lines | 64 `[Q27]` | `more than 64 monomials` |
 | `cell` lines | 64 `[Q27]` | `more than 64 cells` `[F8]` |
 | `store` lines | 32 `[Q27]` | `more than 32 stores` `[F8]` |
-| `rapp` lines | 32 `[Q27]` | `more than 32 rapps` `[F8]` |
-| certificate numbers of the whole file | 270336 = 4096 * 66 | `more than 270336 certificate coefficients` |
+| `rapp` lines | 128 `[Q27]` | `more than 128 rapps` `[F8]` |
+| certificate numbers of the whole file | 1081344 = 16384 * 66 | `more than 1081344 certificate coefficients` |
 | entries of the sum of one R16 | 1024 `[Q26]` | `the sum of rule R16 has more than 1024 terms`, with the line of the rule `[F2]` |
 
 These bounds give refused (or malformed for the first one), not "over a limit":
@@ -1469,7 +1469,7 @@ The 65th `cell` line and the 33rd `store` line gave the text for a malformed lin
 'rule R5'", although there are twelve rules.
 
 Corrected: `more than 64 cells`, `more than 32 stores`, `more than 32 rapps`, and `expected a rule: R1 to R5, R9, or R11 to R16`. The limit is tested before the rest of the line, as for `app`
-and `mono`. Tests: `cells_65`, `stores_33`, `rapps_33`, `rule_unknown`.
+and `mono`. Tests: `cells_65`, `stores_33`, `rapps_129`, `rule_unknown`.
 
 ### Refusals of true claims that are not faults
 
