@@ -190,9 +190,11 @@ fn grow<T>(p: StrPool<T>, r: i64, need: i64) -> i64 requires 1 <= r && r <= 1024
 fn reserve<T>(p: StrPool<T>, s: Text<T>, need: i64) -> i64 requires 0 <= need && need <= 65537 ensures 0 - 1 <= result && result <= 1023
 fn len<T>(p: StrPool<T>, s: Text<T>) -> i64 ensures 0 <= result && result <= 65536
 fn at<T>(p: StrPool<T>, s: Text<T>, i: i64) -> i64
-fn push<T>(p: StrPool<T>, s: Text<T>, c: u8) -> i64
+fn put<T>(p: StrPool<T>, s: Text<T>, c: u8) -> i64
+fn push<T>(p: StrPool<T>, s: Text<T>, c: u8) -> SysResult
 fn clear<T>(p: StrPool<T>, s: Text<T>) -> i64
-fn copy<T>(p: StrPool<T>, to: Text<T>, from: Text<T>) -> i64
+fn put_copy<T>(p: StrPool<T>, to: Text<T>, from: Text<T>) -> i64
+fn copy<T>(p: StrPool<T>, to: Text<T>, from: Text<T>) -> SysResult
 fn same<T>(p: StrPool<T>, r: i64, k: i64) -> i64 requires 1 <= r && r <= 1024 && 1 <= k && k <= 1024
 fn eq<T>(p: StrPool<T>, a: Text<T>, b: Text<T>) -> i64
 fn swap<T>(p: StrPool<T>, a: Text<T>, b: Text<T>) -> i64

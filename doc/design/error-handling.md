@@ -257,8 +257,8 @@ Decided while building, all on the strict side:
   Under R7' (plan) these are allowed when the path read `e` first.
 - A loop at the end of the `Err` arm is refused, also when it never ends by itself.
 - `sys_exit` or a `noreturn` call before the `switch` is allowed (the open point of section 10).
-- An entry, exported, imported, `pure`, `spec`, worker, `coro`, kernel or generic function cannot have the result `SysResult`, and it cannot be in a function table or
-  implement a trait.
+- An entry, exported, imported, `pure`, `spec`, worker, `coro` or kernel function cannot have the result `SysResult`, and it cannot be in a function table or
+  implement a trait. A generic function can (since Q9b, 2026-12-30).
 - Such a function takes no `ensures`. It may have `requires`.
 - A function that ends with the `switch` still needs a `return` after it, as after an `if` whose two branches return.
 - No file, program or module, can declare an item (`fn`, `enum`, `struct`, `trait`, `const`, `arena` and the others) with the name `SysResult` or `res_open_at`.
