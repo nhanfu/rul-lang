@@ -21,12 +21,13 @@ arena ch_s: i64 len 256
 arena ch_e: i64 len 256
 arena pm_s: i64 len 256
 arena pm_e: i64 len 256
-arena cs: i64 len 8192
+arena cs: i64 len 65536
 
 # cs: 0 globals, 1 locals, 2 changes, 3 library flag, 4 wrote flag, 5 function (1) or action (2),
 # 7 error names in the universe, 10 the function being checked (-1 for none), 11 the first item,
-# 14 1 when a record field is a text with a max; 16..79 the tokens of the error names (universe index k
-# at 16 + k: 0 is Full, which has no token); 128 + c * 64 + k is 1 when action or function c gives error k
+# 14 1 when a record field is a text with a max, 15 1 when the last round of err_items added a bit;
+# 16..79 the tokens of the error names (universe index k at 16 + k: 0 is Full, which has no token);
+# 128 + c * 64 + k is 1 when action, function or extern c (c < 512) gives error k
 
 # a global (item name), tokens are kept by their span
 fn global_add(t: i64) -> i64 {
@@ -662,12 +663,12 @@ fn err_name_add(t: i64, line: i64) -> i64 {
 }
 
 fn bit_set(c: i64, k: i64) -> i64 {
-  cs[(128 + (c & 63) * 64 + (k & 63)) & 8191] = 1
+  cs[(128 + (c & 511) * 64 + (k & 63)) & 65535] = 1
   return 0
 }
 
 fn bit_get(c: i64, k: i64) -> i64 {
-  return cs[(128 + (c & 63) * 64 + (k & 63)) & 8191]
+  return cs[(128 + (c & 511) * 64 + (k & 63)) & 65535]
 }
 
 # the index (in file order) of the action or function named by t, or -1
@@ -757,8 +758,9 @@ fn err_try(t: i64, c: i64) -> i64 {
   if j >= 0 {
     var k = 0
     while k < 64 {
-      if bit_get(j, k) == 1 {
+      if bit_get(j, k) == 1 && bit_get(c, k) == 0 {
         bit_set(c, k)
+        cs[15] = 1
       }
       k += 1
     }
@@ -830,7 +832,7 @@ fn err_items(head: i64, mode: i64) -> i64 {
     }
     let k = store::nd_kind(x)
     if k == store::K_ACTION || k == store::K_FUNCTION || k == store::K_EXTERN {
-      if c >= 64 {
+      if c >= 512 {
         store::err_line(store::nd_line(x), tables::M_ERRLIM)
       }
       if k == store::K_EXTERN {
@@ -883,8 +885,11 @@ fn run_checks(head: i64) -> i64 {
   cs[14] = has_text_max()
   err_items(head, 0)
   err_items(head, 1)
+  # pass the errors of callees on until nothing changes: a chain takes one round a link
   var rnd = 0
-  while rnd < 64 {
+  cs[15] = 1
+  while cs[15] == 1 && rnd < 512 {
+    cs[15] = 0
     err_items(head, 2)
     rnd += 1
   }
