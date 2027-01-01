@@ -190,6 +190,264 @@ fn ob_switch(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: aren
   return 0
 }
 
+# D-P120: a loop body with an invariant and an `if` that has statements after it and assigns a variable. The merged
+# state after the `if` has no fact about that variable (D-M5), so the invariant may not be shown from it. The
+# body is walked a second time, once for each path through its `if`s, and the facts at the end of each path are kept
+# (the paths of D-P100). The kernel still checks the merged obligation first in the generator (ob_emit, pt_try): the paths
+# are used only for a part that the merged facts do not show. OB_PTH: [0] the open `if`s; [1..8] step, eq, fit, hrow,
+# urow, the frame, the token and the body of the loop; from 16: for each open `if` the statement after it, the number of
+# variables and the level (0: a statement of the loop body).
+const OB_PTH = 29834970
+const PTH_MAX = 16
+
+# pth_pure(e): e holds only integers, names and operators (no read of a region, no call)
+fn pth_pure(r_ast: arena i64, e: i64) -> i64 {
+  let k = r_ast[(e << 3) + defs::A_KIND]
+  if k == defs::E_INT || k == defs::E_IDENT {
+    return 1
+  }
+  if k == defs::E_UN {
+    return pth_pure(r_ast, r_ast[(e << 3) + defs::A_A])
+  }
+  if k == defs::E_BIN {
+    return pth_pure(r_ast, r_ast[(e << 3) + defs::A_A]) & pth_pure(r_ast, r_ast[(e << 3) + defs::A_B])
+  }
+  return 0
+}
+
+# pth_sets(first): a statement of the block, or of an `if` in it, assigns a variable
+fn pth_sets(r_ast: arena i64, first: i64) -> i64 {
+  var s = first
+  loop {
+    break if s == 0
+    let k = r_ast[(s << 3) + defs::A_KIND]
+    if k == defs::S_ASSIGN {
+      if r_ast[(r_ast[(s << 3) + defs::A_A] << 3) + defs::A_KIND] == defs::E_IDENT {
+        return 1
+      }
+    }
+    if k == defs::S_IF {
+      if (pth_sets(r_ast, r_ast[(s << 3) + defs::A_B]) | pth_sets(r_ast, r_ast[(s << 3) + defs::A_C])) == 1 {
+        return 1
+      }
+    }
+    s = r_ast[(s << 3) + defs::A_NEXT]
+  }
+  return 0
+}
+
+# pth_ifs(first): the number of `if`s in the block; PTH_MAX when it has a statement the walk does not take
+fn pth_ifs(r_ast: arena i64, first: i64) -> i64 {
+  var s = first
+  var n = 0
+  loop {
+    break if s == 0
+    let k = r_ast[(s << 3) + defs::A_KIND]
+    if k == defs::S_WHILE || k == defs::S_LOOP || k == defs::S_SWITCH || k == defs::S_ARM || k == defs::S_LEASE || k == defs::S_BREAK || k == defs::S_CONT {
+      return PTH_MAX
+    }
+    if k == defs::S_IF {
+      n = n + 1 + pth_ifs(r_ast, r_ast[(s << 3) + defs::A_B]) + pth_ifs(r_ast, r_ast[(s << 3) + defs::A_C])
+    }
+    if PTH_MAX <= n {
+      return PTH_MAX
+    }
+    s = r_ast[(s << 3) + defs::A_NEXT]
+  }
+  return n
+}
+
+# pth_mid(first): an `if` that has statements after it in its block assigns a variable
+fn pth_mid(r_ast: arena i64, first: i64) -> i64 {
+  var s = first
+  loop {
+    break if s == 0
+    let next = r_ast[(s << 3) + defs::A_NEXT]
+    if r_ast[(s << 3) + defs::A_KIND] == defs::S_IF {
+      let a = r_ast[(s << 3) + defs::A_B]
+      let b = r_ast[(s << 3) + defs::A_C]
+      if next != 0 && (pth_sets(r_ast, a) | pth_sets(r_ast, b)) == 1 {
+        return 1
+      }
+      if (pth_mid(r_ast, a) | pth_mid(r_ast, b)) == 1 {
+        return 1
+      }
+    }
+    s = next
+  }
+  return 0
+}
+
+# pth_pre(s), pth_post(s): the counter facts that the walk of the body adds around a statement of the loop body (D-P62)
+fn pth_pre(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, s: i64) -> i64 {
+  if s != r_ob[OB_PTH + 1] {
+    return 0
+  }
+  let hrow = r_ob[OB_PTH + 4]
+  let urow = r_ob[OB_PTH + 5]
+  r_globals[defs::G_OBTAG] = 2
+  ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, hrow)
+  r_globals[defs::G_OBTAG] = 3
+  if r_ob[OB_PTH + 2] == 1 {
+    let fr = r_ob[OB_PTH + 6]
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[OB_PTH + 3])
+    if defs::OB_LFR <= fr && fr < defs::OB_LFR + 512 {
+      ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, r_ob[defs::OB_LUP + (fr - defs::OB_LFR) / 8])
+    }
+  } else {
+    ob1::ob_fact(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, urow)
+  }
+  return 0
+}
+
+fn pth_post(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, s: i64) -> i64 {
+  if r_ob[OB_PTH + 2] != 1 || s != r_ob[OB_PTH + 8] {
+    return 0
+  }
+  let fr = r_ob[OB_PTH + 6]
+  let t = r_ob[OB_PTH + 7]
+  let urow = r_ob[OB_PTH + 5]
+  r_globals[defs::G_OBTAG] = 2
+  if obc::ob_prem(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, urow, ob6::ob_site(t, 1), 19) == 1 {
+    let past = ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, urow, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), -1)
+    if defs::OB_LFR <= fr && fr < defs::OB_LFR + 512 {
+      r_ob[defs::OB_LUP + (fr - defs::OB_LFR) / 8] = past
+    }
+    ob4::ob_ssa(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, past)
+  }
+  return 0
+}
+
+# pth_next(): the end of a block of the walk: go on with the statements after the innermost open `if`, or keep the path
+fn pth_next(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64) -> i64 {
+  let d = r_ob[OB_PTH]
+  if !(0 < d && d <= PTH_MAX) {
+    ob6::pt_save(r_globals, r_ob, 0)
+    return 0
+  }
+  let next = r_ob[OB_PTH + 13 + 3 * d]
+  let nv = r_ob[OB_PTH + 14 + 3 * d]
+  let lvl = r_ob[OB_PTH + 15 + 3 * d]
+  r_ob[OB_PTH] = d - 1
+  # the statements after the `if` may declare names in the places of the arm's variables: keep those
+  let cur = r_globals[defs::G_OBNV]
+  let held = ob7::ob_vars_hold(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, nv)
+  r_globals[defs::G_OBNV] = nv
+  pth_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, next, lvl)
+  ob7::ob_vars_back(r_globals, r_ob, held, nv, cur)
+  r_globals[defs::G_OBNV] = cur
+  r_ob[OB_PTH] = d
+  r_ob[OB_PTH + 13 + 3 * d] = next
+  r_ob[OB_PTH + 14 + 3 * d] = nv
+  r_ob[OB_PTH + 15 + 3 * d] = lvl
+  return 0
+}
+
+# pth_arm(s, neg, lvl): one arm of the `if` s, then all that follows it; the state is put back for the other arm
+fn pth_arm(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, s: i64, neg: i64, lvl: i64) -> i64 {
+  let c = r_ast[(s << 3) + defs::A_A]
+  let nf = r_globals[defs::G_OBNF]
+  let nv = r_globals[defs::G_OBNV]
+  let sn = ob7::ob_snap_save(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+  var first = r_ast[(s << 3) + defs::A_B]
+  r_globals[defs::G_OBTAG] = 3
+  if neg == 0 {
+    obc::ob_cond(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, 0, 1, 1)
+    ob7::ob_sharpen(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, 0, 0)
+  } else {
+    first = r_ast[(s << 3) + defs::A_C]
+    obc::ob_cond(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, 1, 0, 1)
+    ob7::ob_sharpen(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, c, 1, 0)
+  }
+  let wm = r_globals[defs::G_OBWR]
+  r_globals[defs::G_OBWR] = 0
+  pth_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, first, lvl)
+  let w = r_globals[defs::G_OBWR]
+  ob4::ob_cell_clear_mask(r_globals, r_ob, w)
+  r_globals[defs::G_OBWR] = wm | w
+  r_globals[defs::G_OBNF] = nf
+  r_globals[defs::G_OBNV] = nv
+  ob7::ob_snap_restore(r_globals, r_ob, sn)
+  return 0
+}
+
+# pth_walk(first, lvl): the statements of a block on one path. Every path that reaches the end of the loop body is kept;
+# a path that returns or stops is not.
+fn pth_walk(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, first: i64, lvl: i64) -> i64 {
+  var s = first
+  loop {
+    break if s == 0
+    let k = r_ast[(s << 3) + defs::A_KIND]
+    let next = r_ast[(s << 3) + defs::A_NEXT]
+    if lvl == 0 {
+      pth_pre(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s)
+    }
+    if k == defs::S_IF {
+      let d = r_ob[OB_PTH]
+      if !(0 <= d && d < PTH_MAX) {
+        # a path would be lost: keep none
+        r_ob[defs::G_PTX] = 1
+        return 0
+      }
+      r_ob[OB_PTH + 16 + 3 * d] = next
+      r_ob[OB_PTH + 17 + 3 * d] = r_globals[defs::G_OBNV]
+      r_ob[OB_PTH + 18 + 3 * d] = lvl
+      r_ob[OB_PTH] = d + 1
+      pth_arm(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s, 0, 1)
+      pth_arm(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s, 1, 1)
+      r_ob[OB_PTH] = d
+      return 0
+    }
+    r_ob[G_PTL] = 0
+    ob_stmt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s)
+    if lvl == 0 {
+      pth_post(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s)
+    }
+    if k == defs::S_RET || (k == defs::S_EXPR && r_ast[(s << 3) + defs::A_B] == 1) {
+      return 0
+    }
+    s = next
+  }
+  return pth_next(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod)
+}
+
+# pth_paths(nf, sh, ptn): walk the body again from its head (the facts below nf, the symbols saved at sh) and keep one
+# state for each path; the state at the end of the first walk is put back. The paths start at ptn.
+fn pth_paths(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, nf: i64, sh: i64, ptn: i64) -> i64 {
+  r_ob[defs::G_PTN] = ptn
+  r_ob[defs::G_PTB] = ptn
+  r_ob[defs::G_PTX] = 0
+  let own = ob6::pt_save(r_globals, r_ob, 1)
+  if r_ob[defs::G_PTX] == 1 {
+    return 0
+  }
+  r_ob[defs::G_PTB] = r_ob[defs::G_PTN]
+  let tag = r_globals[defs::G_OBTAG]
+  let fr = r_ob[OB_PTH + 6]
+  let body = r_ob[OB_PTH + 8]
+  r_globals[defs::G_OBNF] = nf
+  ob7::ob_snap_restore(r_globals, r_ob, sh)
+  var lup = -1
+  if defs::OB_LFR <= fr && fr < defs::OB_LFR + 512 {
+    r_globals[defs::G_OBNV] = r_ob[fr + defs::LFR_NV]
+    lup = r_ob[defs::OB_LUP + (fr - defs::OB_LFR) / 8]
+  }
+  let wm = r_globals[defs::G_OBWR]
+  r_globals[defs::G_OBWR] = 0
+  ob4::ob_cell_clear(r_globals, r_ob)
+  r_ob[OB_PTH] = 0
+  pth_walk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, body, 0)
+  if defs::OB_LFR <= fr && fr < defs::OB_LFR + 512 {
+    r_ob[defs::OB_LUP + (fr - defs::OB_LFR) / 8] = lup
+  }
+  let w = r_globals[defs::G_OBWR]
+  r_globals[defs::G_OBWR] = wm | w
+  ob4::ob_cell_clear(r_globals, r_ob)
+  ob6::pt_load(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, own)
+  r_globals[defs::G_OBTAG] = tag
+  return 0
+}
+
 # ob_stmt(s): one statement (D-M5). Loops: the invariant is checked on entry and after the body, then assumed.
 fn ob_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, s: i64) -> i64 {
   let k = r_ast[(s << 3) + defs::A_KIND]
@@ -501,6 +759,28 @@ fn ob_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena 
     let ptx = r_ob[defs::G_PTX]
     r_ob[defs::G_PTB] = ptn
     r_ob[defs::G_PTX] = 0
+    # D-P120: paths of a body with an `if` that has statements after it (not with a cost clause, a list iterator, a
+    # length that may change, or an invariant that reads a region or calls)
+    var split = 0
+    if inv != 0 && it == 0 && rz == 0 && r_ob[defs::OB_CMC + r_globals[defs::G_OBCF]] == 0 {
+      let ie = r_ast[(inv << 3) + defs::A_A]
+      if pth_pure(r_ast, ie) == 1 && pth_ifs(r_ast, body) <= 6 {
+        split = pth_mid(r_ast, body)
+      }
+    }
+    let pnf = r_globals[defs::G_OBNF]
+    var psh = -1
+    if split == 1 {
+      psh = ob7::ob_snap_save(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod)
+      r_ob[OB_PTH + 1] = step
+      r_ob[OB_PTH + 2] = eq
+      r_ob[OB_PTH + 3] = fit
+      r_ob[OB_PTH + 4] = hrow
+      r_ob[OB_PTH + 5] = urow
+      r_ob[OB_PTH + 6] = fr
+      r_ob[OB_PTH + 7] = t
+      r_ob[OB_PTH + 8] = body
+    }
     var bs = body
     loop {
       break if bs == 0
@@ -531,6 +811,9 @@ fn ob_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena 
     if ob8::ob_ends_ret(r_ast, body) != 0 {
       # the end of the body is not reached, so it is no way back to the test
       r_ob[lb + defs::LB_N] = -1
+    }
+    if split == 1 {
+      pth_paths(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, pnf, psh, ptn)
     }
     if ob8::ob_ends_ret(r_ast, body) < 2 {
       ob8::ob_back(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, fr, t, 1)
