@@ -600,10 +600,11 @@ fn front<T>(p: Deque<T>) -> T
 fn back<T>(p: Deque<T>) -> T
 fn open_back<T>(p: Deque<T>) -> i64
 fn open_front<T>(p: Deque<T>) -> i64
-fn push_back<T>(p: Deque<T>, x: T) -> i64
-fn push_front<T>(p: Deque<T>, x: T) -> i64
-fn push_back_item<T>(p: Deque<T>) -> i64
-fn push_front_item<T>(p: Deque<T>) -> i64
+fn grown<T>(p: Deque<T>) -> SysResult
+fn push_back<T>(p: Deque<T>, x: T) -> SysResult
+fn push_front<T>(p: Deque<T>, x: T) -> SysResult
+fn push_back_item<T>(p: Deque<T>) -> SysResult
+fn push_front_item<T>(p: Deque<T>) -> SysResult
 fn pop_front<T>(p: Deque<T>) -> i64
 fn pop_back<T>(p: Deque<T>) -> i64
 fn clear<T>(p: Deque<T>) -> i64
