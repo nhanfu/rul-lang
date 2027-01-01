@@ -114,7 +114,7 @@ fn is_money(n: i64) -> i64 {
     if inv_active() == 1 {
       return types::name_field_money(inv_root(), t)
     }
-    return 0
+    return is_money(types::const_value(t))
   }
   if k == store::K_DOT {
     let obj = types::kind_of(store::nd_a_of(n))
@@ -135,7 +135,7 @@ fn is_money(n: i64) -> i64 {
   }
   if k == store::K_BIN {
     let id = store::tk_id_of(store::nd_tok(n))
-    if id == tables::T_PLUS || id == tables::T_MINUS {
+    if id == tables::T_PLUS || id == tables::T_MINUS || id == tables::T_STAR {
       if is_money(store::nd_a_of(n)) == 1 || is_money(store::nd_b_of(n)) == 1 {
         return 1
       }
@@ -178,6 +178,13 @@ fn money_bin_refused(n: i64) -> i64 {
     return 0
   }
   let id = store::tk_id_of(store::nd_tok(n))
+  # money times a count is money
+  if id == tables::T_STAR {
+    if is_money(a) != is_money(b) && types::kind_of(a) == types::KS && types::kind_of(b) == types::KS {
+      return 0
+    }
+    return 1
+  }
   if id != tables::T_PLUS && id != tables::T_MINUS && id != tables::T_EQ && id != tables::T_NE && id != tables::T_LT && id != tables::T_LE && id != tables::T_GT && id != tables::T_GE {
     return 1
   }
@@ -229,7 +236,7 @@ fn marked(n: i64) -> i64 {
 # the name of the temporary of node n
 fn o_temp(n: i64) -> i64 {
   let k = store::nd_kind(n)
-  if k == store::K_SUM || k == store::K_INDEX || k == store::K_BIN {
+  if k == store::K_SUM || k == store::K_INDEX || k == store::K_BIN || k == store::K_QUANT {
     store::o_piece(tables::P_NS)
   } else {
     store::o_piece(tables::P_NT)
@@ -344,6 +351,9 @@ fn emit_name(n: i64) -> i64 {
     store::o_tok(store::nd_tok(types::ctor_decl(types::ctor_index(t))))
     store::o_put(95)
     store::o_tok(t)
+  } else if types::lv_find(t) < 0 && types::const_value(t) >= 0 && types::kind_of(n) == types::KT {
+    # a text constant is its literal
+    emit_lit(types::const_value(t))
   } else if types::alias_src(t) >= 0 || types::ctor_index(t) >= 0 {
     refuse_node(n)
   } else {
@@ -357,6 +367,19 @@ fn emit_bin(n: i64) -> i64 {
   let id = store::tk_id_of(op)
   if text_eq_node(n) == 1 {
     emit_text_eq(n, id)
+    return 0
+  }
+  if id == tables::W_IN && types::kind_of(store::nd_a_of(n)) == types::KT && types::kind_of(store::nd_b_of(n)) == types::KT {
+    # t in u: u has the text t in it
+    store::o_put(40)
+    store::o_piece(tables::P_CONTAINS)
+    emit_expr(store::nd_b_of(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(store::nd_a_of(n))
+    store::o_put(41)
+    store::o_piece(tables::P_EQEQ)
+    store::o_put(49)
+    store::o_put(41)
     return 0
   }
   text_refuse(store::nd_a_of(n))
@@ -554,13 +577,26 @@ fn emit_lit(n: i64) -> i64 {
 # strings.length, strings.split, strings.join and io.read_all: a call of a module function
 fn emit_lib(n: i64, f: i64) -> i64 {
   let obj = store::nd_a_of(f)
-  if obj < 0 || store::nd_kind(obj) != store::K_NAME {
+  if obj < 0 || (store::nd_kind(obj) != store::K_NAME && types::kind_of(obj) != types::KTL) {
     refuse_node(n)
   }
   let m = store::nd_tok(f)
   let a1 = store::nd_b_of(n)
   let a2 = if_next(a1)
   let a3 = if_next(a2)
+  if store::tok_is(m, tables::W_FROM) == 1 && types::kind_of(obj) == types::KTL {
+    if a1 < 0 || a2 >= 0 || types::kind_of(a1) != types::KS {
+      refuse_node(n)
+    }
+    store::o_piece(tables::P_TXLFROM)
+    store::o_num(store::nd_line(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(obj)
+    store::o_piece(tables::P_COMMA)
+    emit_expr(a1)
+    store::o_put(41)
+    return 0
+  }
   if store::tok_is(store::nd_tok(obj), tables::W_STRINGS) == 1 && store::tok_is(m, tables::W_LENGTH) == 1 {
     if a1 < 0 || a2 >= 0 || types::kind_of(a1) != types::KT {
       refuse_node(n)

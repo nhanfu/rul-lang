@@ -18,12 +18,11 @@ use sp.variants
 use sp.actions
 use sp.invariant
 use sp.maps
+use sp.lists
 
-arena cs: i64 len 8
-# the loops around the statement being written: lp[0] is their number, lp[1..] their nodes
-arena lp: i64 len 32
-# the field path of a record copy from a try result (write_rr_copy)
-arena rpath: i64 len 16
+# lp[0] is the number of loops around the statement being written, lp[1..31] their nodes, lp[32] the
+# number of print buffers, lp[48..63] the field path of a record copy from a try result
+arena lp: i64 len 64
 
 # io.print(text): one print buffer pq<q>, the pieces of the text, the newline, and the flush. The
 # pieces are the text's bytes, with the escapes \" \\ \{ and a bare } as itself; a { } part is an
@@ -34,8 +33,8 @@ fn emit_print(call: i64, arg: i64) -> i64 {
     expr::refuse_node(call)
     return 0
   }
-  let q = cs[0] + 1
-  cs[0] = q
+  let q = lp[32] + 1
+  lp[32] = q
   store::o_piece(tables::P_INDENT)
   store::o_piece(tables::P_VARPQ)
   store::o_num(q)
@@ -258,6 +257,8 @@ fn emit_let(s: i64) -> i64 {
     values::write_value(val, kd)
     expr::let_set(0)
     store::o_nl()
+    lists::dst_set(0, store::nd_tok(s))
+    lists::fill(val, kd)
     types::lv_add(store::nd_tok(s), kd)
     invariant::check_let(kd, store::nd_tok(s))
   } else {
@@ -341,6 +342,9 @@ fn emit_set(s: i64) -> i64 {
     maps::put_map(s)
     return 0
   }
+  if is_item_place(place) == 1 {
+    return emit_item_write(s)
+  }
   # a text place (a text local or field) takes a text value: the handle is copied
   if types::kind_of(place) == types::KT {
     if types::kind_of(store::nd_b_of(s)) != types::KT {
@@ -391,6 +395,9 @@ fn emit_return(s: i64) -> i64 {
     return 0
   }
   values::hoist(v)
+  if types::is_struct(kd) == 1 && lists::holds_list(kd) == 1 && actions::ctx_get(1) == 1 {
+    return return_listed(v, kd)
+  }
   if types::is_struct(kd) == 0 && kd != types::KS && types::is_enum(kd) == 0 {
     values::bind_temp(v)
   }
@@ -419,6 +426,117 @@ fn emit_return(s: i64) -> i64 {
 
 # while c: a condition that needs statements first (a read, a test over items, an and that must not
 # run its right side) is computed at the top of each pass: "while 1 == 1 { ...; if !(c) { break }"
+# return of a record that holds lists: a local or a call is returned as it is, anything else is bound
+# first, since its lists are copied after the binding
+fn return_listed(v: i64, kd: i64) -> i64 {
+  let k = store::nd_kind(v)
+  if k == store::K_CALL && types::is_ctor(v) == 0 && expr::marked(v) == 0 {
+    store::o_piece(tables::P_RET)
+    expr::emit_expr(v)
+    store::o_nl()
+    return 0
+  }
+  if k == store::K_NAME && types::alias_src(store::nd_tok(v)) < 0 {
+    store::o_piece(tables::P_RET)
+    store::o_tok(store::nd_tok(v))
+    store::o_nl()
+    return 0
+  }
+  if expr::marked(v) == 0 {
+    values::bind_temp(v)
+  }
+  store::o_piece(tables::P_RET)
+  store::o_piece(tables::P_NT)
+  store::o_num(v)
+  store::o_nl()
+  return 0
+}
+
+# 1 when the place is an item of a list, or a field of a record item: xs[i], xs[i].f
+fn is_item_place(place: i64) -> i64 {
+  var x = place
+  if x >= 0 && store::nd_kind(x) == store::K_DOT {
+    x = store::nd_a_of(x)
+  }
+  if x < 0 || store::nd_kind(x) != store::K_INDEX || types::is_map_name(store::nd_a_of(x)) == 1 {
+    return 0
+  }
+  return 1
+}
+
+# set, increase and decrease of xs[i] or xs[i].f: the index is checked, then the array is written
+fn emit_item_write(s: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  let x = store::nd_b_of(s)
+  var idx = place
+  var field = -1
+  if store::nd_kind(place) == store::K_DOT {
+    idx = store::nd_a_of(place)
+    field = store::nd_tok(place)
+  }
+  let base = store::nd_a_of(idx)
+  let key = store::nd_b_of(idx)
+  let bk = types::kind_of(base)
+  var r = base
+  while r >= 0 && store::nd_kind(r) == store::K_DOT {
+    r = store::nd_a_of(r)
+  }
+  if bk < 0 || store::nd_kind(bk) != store::K_TLIST || r < 0 || store::nd_kind(r) != store::K_NAME || types::alias_src(store::nd_tok(r)) >= 0 {
+    expr::refuse_node(s)
+  }
+  var pk = types::tkind(types::list_elem(bk))
+  var money = types::tn_money(types::list_elem(bk))
+  if field >= 0 {
+    if pk < 0 || store::nd_kind(pk) != store::K_RECORD || types::field_of(pk, field) < 0 {
+      expr::refuse_node(s)
+    }
+    money = types::field_money(pk, field)
+    pk = types::tkind(store::nd_a_of(types::field_of(pk, field)))
+  }
+  if types::is_word(pk) == 0 || types::kind_of(x) != pk || expr::fits_money(money, x) == 0 {
+    expr::refuse_node(s)
+  }
+  if store::nd_kind(s) != store::K_SET && pk != types::KS {
+    expr::refuse_node(s)
+  }
+  values::hoist(key)
+  values::hoist(x)
+  values::index_check(s, base, key)
+  values::open_guard(tables::P_NIX, s, types::list_cap(bk))
+  write_slot(s, base, field)
+  store::o_piece(tables::P_EQ)
+  if store::nd_kind(s) == store::K_SET {
+    expr::emit_expr(x)
+  } else {
+    write_slot(s, base, field)
+    if store::nd_kind(s) == store::K_INCR {
+      store::o_piece(tables::P_PLUS)
+    } else {
+      store::o_piece(tables::P_MINUS)
+    }
+    store::o_put(40)
+    expr::emit_expr(x)
+    store::o_put(41)
+  }
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# base.a[ix<s>], or base.f[ix<s>] for a field of a record item
+fn write_slot(s: i64, base: i64, field: i64) -> i64 {
+  expr::emit_expr(base)
+  store::o_put(46)
+  if field < 0 {
+    store::o_put(97)
+  } else {
+    store::o_tok(field)
+  }
+  values::o_at(s)
+  return 0
+}
+
 fn emit_while(s: i64) -> i64 {
   let c = store::nd_a_of(s)
   if values::wants_hoist(c) > 0 || values::can_stop(c) == 1 {
@@ -579,9 +697,6 @@ fn emit_add(s: i64) -> i64 {
   if types::list_has_max(kd) == 1 && actions::ctx_get(0) > 0 {
     # in an action, a full list returns Full to the caller (its try takes it, or passes it on); an
     # action with a list among its changes cannot return it (see has_list_change), so it is refused
-    if actions::has_list_change(actions::ctx_get(0) - 1) == 1 {
-      expr::refuse_node(s)
-    }
     store::o_piece(tables::P_ELSE)
     store::o_nl()
     actions::write_result(actions::ctx_get(0) - 1, actions::full_code(), store::nd_line(s), -1)
@@ -590,6 +705,69 @@ fn emit_add(s: i64) -> i64 {
     return 0
   }
   values::close_guard(store::nd_line(s), cap, types::list_has_max(kd))
+  return 0
+}
+
+# for each x in parts (a list of texts): fe_n<s> items, read by tx_lget
+fn for_texts(s: i64) -> i64 {
+  let src = store::nd_a_of(s)
+  let w = store::nd_b_of(s)
+  values::hoist(src)
+  if expr::marked(src) == 0 && store::nd_kind(src) != store::K_NAME {
+    store::o_piece(tables::P_VAR)
+    store::o_piece(tables::P_NT)
+    store::o_num(src)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(src)
+    store::o_nl()
+    expr::mark(src)
+  }
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NFI)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ0)
+  store::o_nl()
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NFN)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_TXLCNT)
+  expr::emit_expr(src)
+  store::o_put(41)
+  store::o_nl()
+  store::o_piece(tables::P_WHILE)
+  store::o_piece(tables::P_NFI)
+  store::o_num(s)
+  store::o_piece(tables::P_LT)
+  store::o_piece(tables::P_NFN)
+  store::o_num(s)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_VAR)
+  store::o_tok(store::nd_tok(s))
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_TXLGET)
+  store::o_num(store::nd_line(s))
+  store::o_piece(tables::P_COMMA)
+  expr::emit_expr(src)
+  store::o_piece(tables::P_COMMA)
+  store::o_piece(tables::P_NFI)
+  store::o_num(s)
+  store::o_put(41)
+  store::o_nl()
+  types::lv_add(store::nd_tok(s), types::KT)
+  loop_push(s)
+  if w >= 0 {
+    values::hoist(w)
+    values::open_cond(w, 1)
+    emit_body(store::nd_c_of(s))
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  } else {
+    emit_body(store::nd_c_of(s))
+  }
+  loop_pop()
+  values::close_items(s)
   return 0
 }
 
@@ -602,6 +780,9 @@ fn emit_for(s: i64) -> i64 {
     expr::refuse_node(s)
   }
   let ks = types::kind_of(src)
+  if ks == types::KTL {
+    return for_texts(s)
+  }
   if ks < 0 || store::nd_kind(ks) != store::K_TLIST {
     expr::refuse_node(s)
   }
@@ -676,10 +857,31 @@ fn is_else_if(e: i64) -> i64 {
   return 1
 }
 
+# 1 when the statement kind k declares no name that a later line reads: it is written in its own
+# block, so its temporaries leave the scope (a Rux function holds 64 locals in scope at most)
+fn own_block(k: i64) -> i64 {
+  if k == store::K_CALLSTMT || k == store::K_ADD || k == store::K_SET || k == store::K_INCR || k == store::K_DECR || k == store::K_REMOVE {
+    return 1
+  }
+  if k == store::K_FOR || k == store::K_TRY || k == store::K_MATCH || k == store::K_IF || k == store::K_REJECT || k == store::K_REQUIRE {
+    return 1
+  }
+  return 0
+}
+
 fn emit_body(head: i64) -> i64 {
   var s = head
   while s >= 0 {
     let k = store::nd_kind(s)
+    let block = own_block(k)
+    if block == 1 {
+      store::o_piece(tables::P_IF)
+      store::o_put(49)
+      store::o_piece(tables::P_EQEQ)
+      store::o_put(49)
+      store::o_piece(tables::P_OPEN)
+      store::o_nl()
+    }
     if k == store::K_LET && is_try_let(s) == 1 {
       s = emit_let_try(s)
     } else if k == store::K_LET {
@@ -726,6 +928,8 @@ fn emit_body(head: i64) -> i64 {
     } else if k == store::K_INCR || k == store::K_DECR {
       if maps::is_map_place(store::nd_a_of(s)) == 1 {
         maps::put_map(s)
+      } else if is_item_place(store::nd_a_of(s)) == 1 {
+        emit_item_write(s)
       } else {
         steps::emit_step(s)
       }
@@ -737,6 +941,10 @@ fn emit_body(head: i64) -> i64 {
       emit_match(s)
     } else {
       expr::refuse_node(s)
+    }
+    if block == 1 {
+      store::o_piece(tables::P_RBRACE)
+      store::o_nl()
     }
     s = store::nd_next(s)
   }
@@ -1163,14 +1371,16 @@ fn write_rr_copy(s: i64, kd: i64, depth: i64) -> i64 {
       var p = 0
       while p < depth {
         store::o_put(46)
-        store::o_tok(rpath[p & 15])
+        store::o_tok(lp[48 + (p & 15)])
         p += 1
       }
       store::o_put(46)
       store::o_tok(store::nd_tok(f))
     } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
-      rpath[depth & 15] = store::nd_tok(f)
+      lp[48 + (depth & 15)] = store::nd_tok(f)
       write_rr_copy(s, ft, depth + 1)
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_TLIST {
+      values::write_list_literal(ft)
     } else {
       expr::refuse_node(f)
     }
@@ -1233,6 +1443,11 @@ fn emit_let_try(l: i64) -> i64 {
     write_rr_copy(t, rk, 0)
   }
   store::o_nl()
+  if lists::holds_list(rk) == 1 {
+    lists::dst_set(0, store::nd_tok(l))
+    lists::src_set(1, t)
+    lists::copy_all(rk)
+  }
   types::lv_add(store::nd_tok(l), rk)
   invariant::check_let(rk, store::nd_tok(l))
   return lastn
@@ -1378,6 +1593,7 @@ fn money_scan() -> i64 {
 
 fn emit_run(head: i64) -> i64 {
   types::register(head)
+  lists::infer(head)
   check_items(head)
   actions::scan_errors(head)
   money_scan()
@@ -1398,14 +1614,14 @@ fn emit_run(head: i64) -> i64 {
     } else if k == store::K_RECORD || k == store::K_VARIANTS {
       store::o_nl()
     } else if k == store::K_CONSTD {
-      if expr::is_money(store::nd_a_of(it)) == 1 {
-        expr::refuse_node(it)
+      # a text constant is written where it is used (expr::emit_name)
+      if store::nd_kind(store::nd_a_of(it)) != store::K_TEXT {
+        store::o_piece(tables::P_CONST)
+        store::o_tok(store::nd_tok(it))
+        store::o_piece(tables::P_EQ)
+        expr::emit_expr(store::nd_a_of(it))
+        store::o_nl()
       }
-      store::o_piece(tables::P_CONST)
-      store::o_tok(store::nd_tok(it))
-      store::o_piece(tables::P_EQ)
-      expr::emit_expr(store::nd_a_of(it))
-      store::o_nl()
     } else if k == store::K_FUNCTION || k == store::K_ACTION {
       emit_function(it)
     } else if k == store::K_EXTERN {

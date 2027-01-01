@@ -29,13 +29,11 @@ arena lv_al: i64 len 512
 arena lv_ix: i64 len 512
 # 0 records, 1 functions, 2 locals
 arena tc: i64 len 16
-# the variant types (their declarations), and every constructor: its K_VARIANT node, its type, its tag
-arena vg: i64 len 32
-arena cg: i64 len 64
-arena cd: i64 len 64
-arena ct: i64 len 64
-# the actions of the file (their declarations)
-arena ag: i64 len 32
+# vt: [0..31] the variant types (their declarations), [32..63] the actions of the file, then every
+# constructor: [64..127] its K_VARIANT node, [128..191] its type, [192..255] its tag
+arena vt: i64 len 256
+# the constants of the file (their declarations); their number is at 64
+arena kg: i64 len 65
 
 # the records and functions of the file; head is its first item
 fn register(head: i64) -> i64 {
@@ -45,6 +43,7 @@ fn register(head: i64) -> i64 {
   tc[3] = 0
   tc[4] = 0
   tc[5] = 0
+  kg[64] = 0
   var it = head
   while it >= 0 {
     var x = it
@@ -62,23 +61,26 @@ fn register(head: i64) -> i64 {
       fg[n & 255] = x
       tc[1] = n + 1
     } else if k == store::K_VARIANTS && tc[3] < 32 {
-      vg[tc[3] & 31] = x
+      vt[tc[3] & 31] = x
       tc[3] = tc[3] + 1
     } else if k == store::K_ACTION && tc[5] < 32 {
-      ag[tc[5] & 31] = x
+      vt[32 + (tc[5] & 31)] = x
       tc[5] = tc[5] + 1
+    } else if k == store::K_CONSTD && kg[64] < 64 {
+      kg[kg[64] & 63] = x
+      kg[64] = kg[64] + 1
     }
     it = store::nd_next(it)
   }
   # the constructors of every variant type, numbered from 0 in their order
   var d = 0
   while d < tc[3] {
-    var v = store::nd_a_of(vg[d & 31])
+    var v = store::nd_a_of(vt[d & 31])
     var tag = 0
     while v >= 0 && tc[4] < 64 {
-      cg[tc[4] & 63] = v
-      cd[tc[4] & 63] = vg[d & 31]
-      ct[tc[4] & 63] = tag
+      vt[64 + (tc[4] & 63)] = v
+      vt[128 + (tc[4] & 63)] = vt[d & 31]
+      vt[192 + (tc[4] & 63)] = tag
       tc[4] = tc[4] + 1
       tag += 1
       v = store::nd_next(v)
@@ -88,12 +90,24 @@ fn register(head: i64) -> i64 {
   return 0
 }
 
+# the value of the constant named by token t, or -1
+fn const_value(t: i64) -> i64 {
+  var k = 0
+  while k < kg[64] {
+    if tok_same(store::nd_tok(kg[k & 63]), t) == 1 {
+      return store::nd_a_of(kg[k & 63])
+    }
+    k += 1
+  }
+  return -1
+}
+
 # the declaration of the action named by token t, or -1
 fn action_index(t: i64) -> i64 {
   var k = 0
   while k < tc[5] {
-    if tok_same(store::nd_tok(ag[k & 31]), t) == 1 {
-      return ag[k & 31]
+    if tok_same(store::nd_tok(vt[32 + (k & 31)]), t) == 1 {
+      return vt[32 + (k & 31)]
     }
     k += 1
   }
@@ -122,8 +136,8 @@ fn try_index(t: i64) -> i64 {
 fn var_index(t: i64) -> i64 {
   var k = 0
   while k < tc[3] {
-    if tok_same(store::nd_tok(vg[k & 31]), t) == 1 {
-      return vg[k & 31]
+    if tok_same(store::nd_tok(vt[k & 31]), t) == 1 {
+      return vt[k & 31]
     }
     k += 1
   }
@@ -135,14 +149,14 @@ fn nvar() -> i64 {
 }
 
 fn var_at(k: i64) -> i64 {
-  return vg[k & 31]
+  return vt[k & 31]
 }
 
 # the constructor named by token t (its index in cg), or -1
 fn ctor_index(t: i64) -> i64 {
   var k = 0
   while k < tc[4] {
-    if tok_same(store::nd_tok(cg[k & 63]), t) == 1 {
+    if tok_same(store::nd_tok(vt[64 + (k & 63)]), t) == 1 {
       return k
     }
     k += 1
@@ -151,15 +165,15 @@ fn ctor_index(t: i64) -> i64 {
 }
 
 fn ctor_node(k: i64) -> i64 {
-  return cg[k & 63]
+  return vt[64 + (k & 63)]
 }
 
 fn ctor_decl(k: i64) -> i64 {
-  return cd[k & 63]
+  return vt[128 + (k & 63)]
 }
 
 fn ctor_tag(k: i64) -> i64 {
-  return ct[k & 63]
+  return vt[192 + (k & 63)]
 }
 
 # the number of payload fields of a constructor node
@@ -389,6 +403,10 @@ fn kind_of(n: i64) -> i64 {
       }
       return KU
     }
+    let cv = const_value(t)
+    if cv >= 0 && store::nd_kind(cv) != store::K_NAME {
+      return kind_of(cv)
+    }
     return KS
   }
   if k == store::K_DOT {
@@ -445,7 +463,21 @@ fn kind_of(n: i64) -> i64 {
     if is_map_name(store::nd_a_of(n)) == 1 {
       return KS
     }
+    let bk = kind_of(store::nd_a_of(n))
+    if bk == KTL {
+      return KT
+    }
+    if bk >= 0 && store::nd_kind(bk) == store::K_TLIST {
+      return tkind(list_elem(bk))
+    }
     return KU
+  }
+  if k == store::K_LIST {
+    # the list type found for the literal before the emit (lists::infer)
+    return store::nd_c_of(n)
+  }
+  if k == store::K_QUANT {
+    return KS
   }
   if k == store::K_NEWLIST {
     # a list of text is a list of handles (Lst<cap> of i64, as a list of int): the list type is its kind
@@ -467,6 +499,10 @@ fn kind_of(n: i64) -> i64 {
 # io.read_line and int are optional: they are written only as the value of a let with else (emit)
 fn lib_kind(f: i64) -> i64 {
   let obj = store::nd_a_of(f)
+  # parts.from(i): the items of a list of texts from i on
+  if store::tok_is(store::nd_tok(f), tables::W_FROM) == 1 && kind_of(obj) == KTL {
+    return KTL
+  }
   if obj < 0 || store::nd_kind(obj) != store::K_NAME {
     return KU
   }

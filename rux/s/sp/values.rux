@@ -11,6 +11,7 @@ use sp.expr
 use sp.structs
 use sp.read
 use sp.text
+use sp.lists
 
 # the path of field tokens of a copy (depth d is entry d)
 arena vp: i64 len 16
@@ -22,7 +23,7 @@ fn wants_hoist(n: i64) -> i64 {
     return 0
   }
   let k = store::nd_kind(n)
-  if k == store::K_SUM {
+  if k == store::K_SUM || k == store::K_QUANT || k == store::K_LIST {
     return 1
   }
   # a map read stops the program and a key test is a temporary: neither can be held in a while condition
@@ -64,7 +65,7 @@ fn can_stop(n: i64) -> i64 {
     return 0
   }
   let k = store::nd_kind(n)
-  if k == store::K_CALL || k == store::K_INDEX || k == store::K_SUM || k == store::K_QUANT {
+  if k == store::K_CALL || k == store::K_INDEX || k == store::K_SUM || k == store::K_QUANT || k == store::K_LIST {
     return 1
   }
   if k == store::K_TEXT {
@@ -481,10 +482,25 @@ fn hoist(n: i64) -> i64 {
     return 0
   }
   let k = store::nd_kind(n)
-  if k == store::K_BIN && store::tk_id_of(store::nd_tok(n)) == tables::W_IN {
+  if k == store::K_BIN && store::tk_id_of(store::nd_tok(n)) == tables::W_IN && types::is_map_name(store::nd_b_of(n)) == 1 {
     map_in(n)
   } else if k == store::K_INDEX {
-    map_read(n)
+    if types::is_map_name(store::nd_a_of(n)) == 1 {
+      map_read(n)
+    } else {
+      list_read(n)
+    }
+  } else if k == store::K_QUANT {
+    emit_quant(n)
+  } else if k == store::K_LIST {
+    var e = store::nd_a_of(n)
+    while e >= 0 {
+      hoist(e)
+      if types::is_struct(types::kind_of(e)) == 1 {
+        bind_temp(e)
+      }
+      e = store::nd_next(e)
+    }
   } else if is_short(n) == 1 {
     short_circuit(n)
   } else if k == store::K_BIN {
@@ -594,6 +610,15 @@ fn bind_list(n: i64, kd: i64, t: i64) -> i64 {
   if k == store::K_NEWLIST {
     write_list_literal(kd)
     store::o_nl()
+  } else if k == store::K_LIST {
+    write_list_literal(kd)
+    store::o_nl()
+    if t >= 0 {
+      lists::dst_set(0, t)
+    } else {
+      lists::dst_set(1, n)
+    }
+    lists::fill_literal(n, kd)
   } else if k == store::K_CALL {
     expr::emit_expr(n)
     store::o_nl()
@@ -663,6 +688,8 @@ fn bind_temp(n: i64) -> i64 {
     store::o_piece(tables::P_EQ)
     write_value(n, kd)
     store::o_nl()
+    lists::dst_set(1, n)
+    lists::fill(n, kd)
   } else {
     bind_list(n, kd, -1)
   }
@@ -819,7 +846,8 @@ fn write_ctor(n: i64, kd: i64) -> i64 {
       expr::emit_expr(a)
     } else if ft >= 0 && types::is_struct(ft) == 1 {
       write_record(a, ft)
-    } else if store::nd_kind(a) == store::K_NEWLIST {
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_TLIST && types::kind_of(a) >= 0 && store::nd_kind(types::kind_of(a)) == store::K_TLIST {
+      # the items are copied after the binding (lists::fill)
       write_list_literal(ft)
     } else {
       store::err_tok(store::nd_line(a), tables::M_UNSUP, store::nd_tok(f))
@@ -858,6 +886,8 @@ fn write_copy(n: i64, kd: i64, depth: i64) -> i64 {
     } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
       vp[depth & 15] = store::nd_tok(f)
       write_copy(n, ft, depth + 1)
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_TLIST {
+      write_list_literal(ft)
     } else {
       store::err_tok(store::nd_line(n), tables::M_UNSUP, store::nd_tok(f))
     }
@@ -1020,5 +1050,223 @@ fn open_item(name: i64, src: i64, n: i64) -> i64 {
   } else {
     types::lv_add_alias(name, et, src, n)
   }
+  return 0
+}
+
+# 1 when n is a value that a list index or a test over items can walk without a temporary
+fn is_place(n: i64) -> i64 {
+  let k = store::nd_kind(n)
+  if k == store::K_NAME || k == store::K_DOT || expr::marked(n) == 1 {
+    return 1
+  }
+  return 0
+}
+
+# xs[i] on a list (not a map): the index is checked against the count, then the item is the temporary
+# s<n> (a record item is rebuilt from the arrays). An index outside the list stops with the line
+fn list_read(n: i64) -> i64 {
+  let base = store::nd_a_of(n)
+  let key = store::nd_b_of(n)
+  let line = store::nd_line(n)
+  let bk = types::kind_of(base)
+  if bk != types::KTL && (bk < 0 || store::nd_kind(bk) != store::K_TLIST) {
+    expr::refuse_node(n)
+  }
+  hoist(base)
+  if is_place(base) == 0 && bk != types::KTL {
+    bind_temp(base)
+  }
+  hoist(key)
+  if types::kind_of(key) != types::KS || expr::is_money(key) == 1 {
+    expr::refuse_node(n)
+  }
+  if bk == types::KTL {
+    store::o_piece(tables::P_VAR)
+    store::o_piece(tables::P_NS)
+    store::o_num(n)
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_TXLGET)
+    store::o_num(line)
+    store::o_piece(tables::P_COMMA)
+    expr::emit_expr(base)
+    store::o_piece(tables::P_COMMA)
+    expr::emit_expr(key)
+    store::o_put(41)
+    store::o_nl()
+    expr::mark(n)
+    return 0
+  }
+  index_check(n, base, key)
+  let cap = types::list_cap(bk)
+  let et = types::tkind(types::list_elem(bk))
+  if types::is_word(et) == 1 {
+    store::o_piece(tables::P_VAR)
+    store::o_piece(tables::P_NS)
+    store::o_num(n)
+    store::o_piece(tables::P_EQ0)
+    store::o_nl()
+    open_guard(tables::P_NIX, n, cap)
+    store::o_piece(tables::P_NS)
+    store::o_num(n)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(base)
+    store::o_put(46)
+    store::o_put(97)
+    o_at(n)
+    store::o_nl()
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  } else {
+    read_record(n, base, et, cap)
+  }
+  expr::mark(n)
+  return 0
+}
+
+# a record item: each field read inside the guard into s<n>_<field>, then the record s<n> of them
+fn read_record(n: i64, base: i64, et: i64, cap: i64) -> i64 {
+  var f = store::nd_a_of(et)
+  while f >= 0 {
+    store::o_piece(tables::P_VAR)
+    o_field_temp(n, store::nd_tok(f))
+    store::o_piece(tables::P_EQ0)
+    store::o_nl()
+    f = store::nd_next(f)
+  }
+  open_guard(tables::P_NIX, n, cap)
+  f = store::nd_a_of(et)
+  while f >= 0 {
+    o_field_temp(n, store::nd_tok(f))
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(base)
+    store::o_put(46)
+    store::o_tok(store::nd_tok(f))
+    o_at(n)
+    store::o_nl()
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_LET)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_tok(store::nd_tok(et))
+  store::o_piece(tables::P_OPENS)
+  f = store::nd_a_of(et)
+  while f >= 0 {
+    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_COLONSP)
+    o_field_temp(n, store::nd_tok(f))
+    if store::nd_next(f) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_CLOSES)
+  store::o_nl()
+  return 0
+}
+
+fn o_field_temp(n: i64, f: i64) -> i64 {
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_put(95)
+  store::o_tok(f)
+  return 0
+}
+
+# "var ix<n> = key" and a stop when it is outside the count of base. The access itself is written
+# inside a guard of both bounds of ix<n> (open_guard), which the proof needs
+fn index_check(n: i64, base: i64, key: i64) -> i64 {
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NIX)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(key)
+  store::o_nl()
+  store::o_piece(tables::P_IF)
+  o_ix(n)
+  store::o_piece(tables::P_LT)
+  store::o_put(48)
+  store::o_piece(tables::P_OR)
+  o_ix(n)
+  store::o_piece(tables::P_GE)
+  expr::emit_expr(base)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_STOPIDX)
+  store::o_num(store::nd_line(n))
+  store::o_put(41)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+fn o_ix(n: i64) -> i64 {
+  store::o_piece(tables::P_NIX)
+  store::o_num(n)
+  return 0
+}
+
+# [ix<n>]
+fn o_at(n: i64) -> i64 {
+  store::o_put(91)
+  o_ix(n)
+  store::o_put(93)
+  return 0
+}
+
+# any x in xs: body (s<n> is 1 when body holds for an item) and all x in xs: body (1 when it holds
+# for every item)
+fn emit_quant(n: i64) -> i64 {
+  let src = store::nd_a_of(n)
+  let body = store::nd_b_of(n)
+  let v = store::nd_tok(n)
+  let all = store::nd_c_of(n) == 1
+  let ks = types::kind_of(src)
+  if ks < 0 || store::nd_kind(ks) != store::K_TLIST {
+    expr::refuse_node(n)
+  }
+  hoist(src)
+  if is_place(src) == 0 {
+    bind_temp(src)
+  }
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  if all {
+    store::o_put(49)
+  } else {
+    store::o_put(48)
+  }
+  store::o_nl()
+  open_items(src, n)
+  open_guard(tables::P_NFI, n, types::list_cap(ks))
+  open_item(v, src, n)
+  hoist(body)
+  if all {
+    open_cond(body, 0)
+  } else {
+    open_cond(body, 1)
+  }
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  if all {
+    store::o_put(48)
+  } else {
+    store::o_put(49)
+  }
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  close_guard(store::nd_line(n), types::list_cap(ks), 0)
+  close_items(n)
+  expr::mark(n)
   return 0
 }

@@ -1,4 +1,4 @@
-# a for each over a list of text is not written: refused with its line
+# for each over a list of text
 use io
 
 main

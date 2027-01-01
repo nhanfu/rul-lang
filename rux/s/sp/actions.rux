@@ -9,23 +9,19 @@ use sp.expr
 use sp.types
 use sp.values
 use sp.structs
+use sp.lists
 
-# ca[0]: the action being written plus 1 (0 outside an action); ca[1]: 1 inside a function
-arena ca: i64 len 4
-# the error names of the file (token ids); the code of a name is its index plus 1
-arena ec: i64 len 64
-arena ex: i64 len 4
-# the changed parameters of the action last asked for (its param nodes), and their number
-arena cl: i64 len 16
-arena cn: i64 len 4
-# the field path of a write back, and the synthetic names of a result
-arena wp: i64 len 16
-arena sy: i64 len 16
-# the value of the return being written: wx[4] 1 when wx[5] is its node, 0 for a zero value (wx is
-# shared with the write back below: Rux allows 64 regions)
+# one arena for the state (a program has 64 regions at most): am[0] the action being written plus 1
+# (0 outside an action), am[1] 1 inside a function, am[4] the number of error names, am[5] the number
+# of changed parameters, am[8..15] the write back context (see wb_top), am[16..31] the changed
+# parameters of the action last asked for, am[32..47] the field path of a write back, am[48..63] the
+# synthetic names of a result, am[64..127] the error names of the file (token ids; the code of a name
+# is its index plus 1)
+arena am: i64 len 128
+# the value of the return being written: am[12] 1 when am[13] is its node, 0 for a zero value
 
 fn ctx_get(k: i64) -> i64 {
-  return ca[k & 3]
+  return am[k & 3]
 }
 
 # 1 when a is written as an action: an action, or a function with raises (it returns Out_<name>
@@ -57,12 +53,12 @@ fn rtype_of(a: i64) -> i64 {
 }
 
 fn ctx_set(k: i64, v: i64) -> i64 {
-  ca[k & 3] = v
+  am[k & 3] = v
   return v
 }
 
 fn changed_at(k: i64) -> i64 {
-  return cl[k & 15]
+  return am[16 + (k & 15)]
 }
 
 # Full: the error of an add at a max inside an action. It is declared nowhere, so it has a fixed
@@ -82,28 +78,13 @@ fn is_full_tok(t: i64) -> i64 {
   return 0
 }
 
-# 1 when action a has a changed parameter that is a list: its Out_ struct would hold the list as a
-# field value, which Rux does not take (a field value must be a literal), so a return of Full cannot be written
-fn has_list_change(a: i64) -> i64 {
-  let n = changed_list(a)
-  var k = 0
-  while k < n {
-    let kd = types::tkind(store::nd_a_of(cl[k & 15]))
-    if kd >= 0 && store::nd_kind(kd) == store::K_TLIST {
-      return 1
-    }
-    k += 1
-  }
-  return 0
-}
-
 fn err_code(t: i64) -> i64 {
   if is_full_tok(t) == 1 {
     return full_code()
   }
   var k = 0
-  while k < ex[0] {
-    if store::same_span(store::tk_start(ec[k & 63]), store::tk_end(ec[k & 63]), store::tk_start(t), store::tk_end(t)) == 1 {
+  while k < am[4] {
+    if store::same_span(store::tk_start(am[64 + (k & 63)]), store::tk_end(am[64 + (k & 63)]), store::tk_start(t), store::tk_end(t)) == 1 {
       return k + 1
     }
     k += 1
@@ -112,16 +93,16 @@ fn err_code(t: i64) -> i64 {
 }
 
 fn add_err(t: i64) -> i64 {
-  if err_code(t) < 0 && ex[0] < 64 {
-    ec[ex[0] & 63] = t
-    ex[0] = ex[0] + 1
+  if err_code(t) < 0 && am[4] < 64 {
+    am[64 + (am[4] & 63)] = t
+    am[4] = am[4] + 1
   }
   return 0
 }
 
 # every error name of the file: a reject, and the name of an else block (see scan_block)
 fn scan_errors(head: i64) -> i64 {
-  ex[0] = 0
+  am[4] = 0
   var it = head
   while it >= 0 {
     let k = store::nd_kind(it)
@@ -174,15 +155,15 @@ fn param_of(a: i64, t: i64) -> i64 {
 
 fn add_changed(p: i64) -> i64 {
   var k = 0
-  while k < cn[0] {
-    if cl[k & 15] == p {
+  while k < am[5] {
+    if am[16 + (k & 15)] == p {
       return 0
     }
     k += 1
   }
-  if cn[0] < 16 {
-    cl[cn[0] & 15] = p
-    cn[0] = cn[0] + 1
+  if am[5] < 16 {
+    am[16 + (am[5] & 15)] = p
+    am[5] = am[5] + 1
   }
   return 0
 }
@@ -190,7 +171,7 @@ fn add_changed(p: i64) -> i64 {
 # the changed parameters of action a, in cl; the count is returned. A change that names no
 # parameter of a is refused with its line
 fn changed_list(a: i64) -> i64 {
-  cn[0] = 0
+  am[5] = 0
   var s = body_of(a)
   while s >= 0 {
     if store::nd_kind(s) == store::K_CHANGES {
@@ -206,7 +187,7 @@ fn changed_list(a: i64) -> i64 {
     }
     s = store::nd_next(s)
   }
-  return cn[0]
+  return am[5]
 }
 
 # 1 when the changes of action a name the root token t
@@ -250,13 +231,13 @@ fn ret_kind(a: i64) -> i64 {
 
 # the next return writes v as its value (ret_clear after it)
 fn ret_value(v: i64) -> i64 {
-  wx[4] = 1
-  wx[5] = v
+  am[12] = 1
+  am[13] = v
   return 0
 }
 
 fn ret_clear() -> i64 {
-  wx[4] = 0
+  am[12] = 0
   return 0
 }
 
@@ -306,12 +287,12 @@ fn write_zero(kd: i64) -> i64 {
 # the ret field: the value of the return being written, or a zero value
 fn write_ret_value(a: i64) -> i64 {
   let rk = ret_kind(a)
-  if wx[4] == 0 {
+  if am[12] == 0 {
     write_zero(rk)
   } else if rk == types::KS {
-    expr::emit_expr(wx[5])
+    expr::emit_expr(am[13])
   } else {
-    values::write_value(wx[5], rk)
+    values::write_value(am[13], rk)
   }
   return 0
 }
@@ -335,7 +316,7 @@ fn write_out_struct(a: i64) -> i64 {
   }
   var k = 0
   while k < n {
-    let p = cl[k & 15]
+    let p = am[16 + (k & 15)]
     if has_ret(a) == 1 && is_ret_name(store::nd_tok(p)) == 1 {
       expr::refuse_node(p)
     }
@@ -356,22 +337,43 @@ fn write_out_name(a: i64) -> i64 {
   return 0
 }
 
+# 1 when the result struct of action a holds a list: its value, or a changed parameter
+fn listed_result(a: i64, n: i64) -> i64 {
+  if has_ret(a) == 1 && lists::holds_list(ret_kind(a)) == 1 {
+    return 1
+  }
+  var k = 0
+  while k < n {
+    if lists::holds_list(types::tkind(store::nd_a_of(am[16 + (k & 15)]))) == 1 {
+      return 1
+    }
+    k += 1
+  }
+  return 0
+}
+
 # return Out_a { err: code, p: value, ... } with the changed parameters as they are now. code is an
-# error code, or -2 to pass on the err of the try rr<s> (see emit_try)
+# error code, or -2 to pass on the err of the try rr<s> (see emit_try). A result that holds a list is
+# bound first (out<o>, its lists empty), its lists are copied, and it is returned
 fn write_result(a: i64, code: i64, line: i64, s: i64) -> i64 {
   let n = changed_list(a)
   var k = 0
   while k < n {
-    let p = cl[k & 15]
-    let syn = store::nd_new(store::K_NAME, line, store::nd_tok(p))
-    sy[k & 15] = syn
-    let kd = types::tkind(store::nd_a_of(p))
-    if kd >= 0 && store::nd_kind(kd) == store::K_TLIST {
-      values::bind_temp(syn)
-    }
+    let p = am[16 + (k & 15)]
+    am[48 + (k & 15)] = store::nd_new(store::K_NAME, line, store::nd_tok(p))
     k += 1
   }
-  store::o_piece(tables::P_RET)
+  let listed = listed_result(a, n)
+  var o = -1
+  if listed == 1 {
+    o = store::nd_new(store::K_NAME, line, -1)
+    store::o_piece(tables::P_LET)
+    store::o_piece(tables::P_NOUT)
+    store::o_num(o)
+    store::o_piece(tables::P_EQ)
+  } else {
+    store::o_piece(tables::P_RET)
+  }
   write_out_name(a)
   store::o_piece(tables::P_OPENS)
   store::o_piece(tables::P_ERRF)
@@ -390,7 +392,7 @@ fn write_result(a: i64, code: i64, line: i64, s: i64) -> i64 {
   }
   k = 0
   while k < n {
-    let p = cl[k & 15]
+    let p = am[16 + (k & 15)]
     let kd = types::tkind(store::nd_a_of(p))
     if kd == types::KU {
       expr::refuse_node(s)
@@ -398,14 +400,45 @@ fn write_result(a: i64, code: i64, line: i64, s: i64) -> i64 {
     store::o_piece(tables::P_COMMA)
     store::o_tok(store::nd_tok(p))
     store::o_piece(tables::P_COLONSP)
-    if types::is_word(kd) == 1 || store::nd_kind(kd) == store::K_TLIST {
-      expr::emit_expr(sy[k & 15])
+    if types::is_word(kd) == 1 {
+      expr::emit_expr(am[48 + (k & 15)])
+    } else if store::nd_kind(kd) == store::K_TLIST {
+      values::write_list_literal(kd)
     } else {
-      values::write_value(sy[k & 15], kd)
+      values::write_value(am[48 + (k & 15)], kd)
     }
     k += 1
   }
   store::o_piece(tables::P_CLOSES)
+  store::o_nl()
+  if listed == 1 {
+    fill_result(a, n, o)
+  }
+  return 0
+}
+
+# the lists of the result out<o> of action a, then its return
+fn fill_result(a: i64, n: i64, o: i64) -> i64 {
+  if has_ret(a) == 1 && am[12] == 1 && lists::holds_list(ret_kind(a)) == 1 {
+    lists::dst_set(2, o)
+    lists::dst_push(-3)
+    lists::fill(am[13], ret_kind(a))
+  }
+  var k = 0
+  while k < n {
+    let p = am[16 + (k & 15)]
+    let kd = types::tkind(store::nd_a_of(p))
+    if lists::holds_list(kd) == 1 {
+      lists::dst_set(2, o)
+      lists::dst_push(store::nd_tok(p))
+      lists::src_set(0, am[48 + (k & 15)])
+      lists::copy_all(kd)
+    }
+    k += 1
+  }
+  store::o_piece(tables::P_RET)
+  store::o_piece(tables::P_NOUT)
+  store::o_num(o)
   store::o_nl()
   return 0
 }
@@ -436,39 +469,38 @@ fn check_place(n: i64, line: i64) -> i64 {
   return 0
 }
 
-# the context of a write back: wx[0] the try node, wx[1] the changed parameter token, wx[2] the depth
-# of the value (its record fields), and wp the field path of the depth
-arena wx: i64 len 8
+# the context of a write back: am[8] the try node, am[9] the changed parameter token, am[10] the depth
+# of the value (its record fields), and am[32..] the field path of the depth
 
 # dst = rr<s>.src, field by field, for the changed argument dst of a try whose result is rr<s>
 fn wb_top(dst: i64, s: i64, src: i64, kd: i64) -> i64 {
-  wx[0] = s
-  wx[1] = src
-  wx[2] = 0
+  am[8] = s
+  am[9] = src
+  am[10] = 0
   return wb_value(dst, kd, 0)
 }
 
 # "dst.path.leaf = rr<s>.src.path.leaf" for one scalar; leaf -2: the value itself (a scalar), -1: the
 # tag of a variant, else a field token (or Ctor_field from leaf and leaf2)
 fn wb_leaf(dst: i64, leaf: i64, leaf2: i64) -> i64 {
-  let depth = wx[2]
+  let depth = am[10]
   emit_place(dst)
   var d = 0
   while d < depth {
     store::o_put(46)
-    store::o_tok(wp[d & 15])
+    store::o_tok(am[32 + (d & 15)])
     d += 1
   }
   wb_suffix(leaf, leaf2)
   store::o_piece(tables::P_EQ)
   store::o_piece(tables::P_NRR)
-  store::o_num(wx[0])
+  store::o_num(am[8])
   store::o_put(46)
-  store::o_tok(wx[1])
+  store::o_tok(am[9])
   d = 0
   while d < depth {
     store::o_put(46)
-    store::o_tok(wp[d & 15])
+    store::o_tok(am[32 + (d & 15)])
     d += 1
   }
   wb_suffix(leaf, leaf2)
@@ -497,7 +529,7 @@ fn wb_suffix(leaf: i64, leaf2: i64) -> i64 {
 
 # the write back of a value of kind kd at depth (a scalar, a variant, a record, or a list)
 fn wb_value(dst: i64, kd: i64, depth: i64) -> i64 {
-  wx[2] = depth
+  am[10] = depth
   if types::is_word(kd) == 1 {
     wb_leaf(dst, -2, -1)
     return 0
@@ -508,7 +540,7 @@ fn wb_value(dst: i64, kd: i64, depth: i64) -> i64 {
     while v >= 0 {
       var p = store::nd_a_of(v)
       while p >= 0 {
-        wx[2] = depth
+        am[10] = depth
         wb_leaf(dst, store::nd_tok(v), store::nd_tok(p))
         p = store::nd_next(p)
       }
@@ -517,18 +549,20 @@ fn wb_value(dst: i64, kd: i64, depth: i64) -> i64 {
     return 0
   }
   if store::nd_kind(kd) == store::K_TLIST {
-    wb_list(dst, kd)
+    wb_lists(dst, kd, depth, -1)
     return 0
   }
   var f = store::nd_a_of(kd)
   while f >= 0 {
     let ft = types::tkind(store::nd_a_of(f))
     if types::is_word(ft) == 1 {
-      wx[2] = depth
+      am[10] = depth
       wb_leaf(dst, store::nd_tok(f), -1)
     } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD && depth < 8 {
-      wp[depth & 15] = store::nd_tok(f)
+      am[32 + (depth & 15)] = store::nd_tok(f)
       wb_value(dst, ft, depth + 1)
+    } else if ft >= 0 && store::nd_kind(ft) == store::K_TLIST {
+      wb_lists(dst, ft, depth, store::nd_tok(f))
     } else {
       store::err_tok(store::nd_line(f), tables::M_UNSUP, store::nd_tok(f))
     }
@@ -537,88 +571,22 @@ fn wb_value(dst: i64, kd: i64, depth: i64) -> i64 {
   return 0
 }
 
-# a list (at the top of a changed argument): its count, then every item by index with the loop
-# index wi<s>; the items of a list of records are written field by field
-fn wb_list(dst: i64, kd: i64) -> i64 {
-  let s = wx[0]
-  let cap = types::list_cap(kd)
-  wx[2] = 0
-  emit_place(dst)
-  store::o_put(46)
-  store::o_piece(tables::P_NCNT)
-  store::o_piece(tables::P_EQ)
-  store::o_piece(tables::P_NRR)
-  store::o_num(s)
-  store::o_put(46)
-  store::o_tok(wx[1])
-  store::o_put(46)
-  store::o_piece(tables::P_NCNT)
-  store::o_nl()
-  store::o_piece(tables::P_VAR)
-  store::o_piece(tables::P_NWI)
-  store::o_num(s)
-  store::o_piece(tables::P_EQ0)
-  store::o_nl()
-  store::o_piece(tables::P_WHILE)
-  store::o_piece(tables::P_NWI)
-  store::o_num(s)
-  store::o_piece(tables::P_LT)
-  store::o_num(cap)
-  store::o_piece(tables::P_OPEN)
-  store::o_nl()
-  let et = types::tkind(types::list_elem(kd))
-  if types::is_word(et) == 1 {
-    wb_item(dst, -1)
-  } else {
-    var f = store::nd_a_of(et)
-    while f >= 0 {
-      wb_item(dst, store::nd_tok(f))
-      f = store::nd_next(f)
-    }
+# the write back of a list at depth (field f of the record there, or the value itself when f < 0)
+fn wb_lists(dst: i64, kd: i64, depth: i64, f: i64) -> i64 {
+  lists::dst_set(3, dst)
+  lists::src_set(2, am[8])
+  lists::src_field(am[9])
+  var d = 0
+  while d < depth {
+    lists::dst_push(am[32 + (d & 15)])
+    lists::src_push(am[32 + (d & 15)])
+    d += 1
   }
-  store::o_piece(tables::P_NWI)
-  store::o_num(s)
-  store::o_piece(tables::P_EQ)
-  store::o_piece(tables::P_NWI)
-  store::o_num(s)
-  store::o_piece(tables::P_PLUS)
-  store::o_put(49)
-  store::o_nl()
-  store::o_piece(tables::P_RBRACE)
-  store::o_nl()
-  return 0
-}
-
-# dst.arr[wi<s>] = rr<s>.src.arr[wi<s>]; arr is a field token, or -1 for the array a of a scalar list
-fn wb_item(dst: i64, arr: i64) -> i64 {
-  let s = wx[0]
-  emit_place(dst)
-  store::o_put(46)
-  if arr < 0 {
-    store::o_piece(tables::P_ARRA)
-  } else {
-    store::o_tok(arr)
+  if f >= 0 {
+    lists::dst_push(f)
+    lists::src_push(f)
   }
-  store::o_put(91)
-  store::o_piece(tables::P_NWI)
-  store::o_num(s)
-  store::o_put(93)
-  store::o_piece(tables::P_EQ)
-  store::o_piece(tables::P_NRR)
-  store::o_num(s)
-  store::o_put(46)
-  store::o_tok(wx[1])
-  store::o_put(46)
-  if arr < 0 {
-    store::o_piece(tables::P_ARRA)
-  } else {
-    store::o_tok(arr)
-  }
-  store::o_put(91)
-  store::o_piece(tables::P_NWI)
-  store::o_num(s)
-  store::o_put(93)
-  store::o_nl()
+  lists::copy_all(kd)
   return 0
 }
 
