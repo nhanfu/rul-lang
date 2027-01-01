@@ -766,8 +766,8 @@ The file is over a limit when one of these is passed. "Message" is the text of t
 | `spec` lines (and as many `src` lines) | 8 `[Q27]` | `more than 8 spec functions` |
 | `app` lines | 256 `[Q27]` | `more than 256 apps` |
 | `mono` lines | 64 `[Q27]` | `more than 64 monomials` |
-| `cell` lines | 64 `[Q27]` | `more than 64 cells` `[F8]` |
-| `store` lines | 32 `[Q27]` | `more than 32 stores` `[F8]` |
+| `cell` lines | 256 `[Q27]` | `more than 256 cells` `[F8]` |
+| `store` lines | 128 `[Q27]` | `more than 128 stores` `[F8]` |
 | `rapp` lines | 128 `[Q27]` | `more than 128 rapps` `[F8]` |
 | certificate numbers of the whole file | 1081344 = 16384 * 66 | `more than 1081344 certificate coefficients` |
 | entries of the sum of one R16 | 1024 `[Q26]` | `the sum of rule R16 has more than 1024 terms`, with the line of the rule `[F2]` |
@@ -793,7 +793,7 @@ Remarks:
   each obligation `[F3]`.
 - The limits on file text apply to numbers in the file. Whether a computed form that is only compared (HI - 1 - VAR, -LIN - 1) can pass a limit is not a question: a form
   that passes one cannot be equal to a form in the file.
-- The generator has its own smaller limits (13 or 24 selected facts, 64 cells, 48 region sums). They are not limits of the format.
+- The generator has its own smaller limits (13 or 24 selected facts, 256 cells, 48 region sums). They are not limits of the format.
 
 ## 10. Examples
 
@@ -1469,7 +1469,7 @@ The 65th `cell` line and the 33rd `store` line gave the text for a malformed lin
 'rule R5'", although there are twelve rules.
 
 Corrected: `more than 64 cells`, `more than 32 stores`, `more than 32 rapps`, and `expected a rule: R1 to R5, R9, or R11 to R16`. The limit is tested before the rest of the line, as for `app`
-and `mono`. Tests: `cells_65`, `stores_33`, `rapps_129`, `rule_unknown`.
+and `mono`. Tests: `cells_257`, `stores_129`, `rapps_129`, `rule_unknown`. D-P122: the limits are 256 cells and 128 stores since 2027-01-02.
 
 ### Refusals of true claims that are not faults
 

@@ -2854,5 +2854,17 @@ Now a second table (`ob5::rf_atom`, 1024 entries, a ring) names a read past the 
 line is printed for it, so no frame rule speaks of it and the kernel is unchanged. A write still makes a new version: `err_requires_field_many_cells.rux`
 (a call, a store, another arena) is refused, `requires_field_many_cells.rux` is accepted.
 
-Still limits of a whole program, not changed: past 64 cells or 32 stores, what a store wrote is not followed to a later read (the read is a value of its
-own), so a proof that needs the written value can be refused.
+Still limits of a whole program at the time of D-P121: past 64 cells or 32 stores, what a store wrote is not followed to a later read (the read is a value of its
+own), so a proof that needs the written value can be refused. D-P122 raises both.
+
+## D-P122: 256 cells and 128 stores (2027-01-02)
+
+The kernel, the generator and the second checker now take 256 `cell` lines and 128 `store` lines (before: 64 and 32). Four times, as the run that raised the
+other limits did. Cost: 1792 more words in `r_ob`, 4096 more in the kernel's `r_spec`, and longer linear searches in a program that uses the room.
+
+In `r_spec` the four tables of declarations now have no slot in common. With 128 `rapp` lines the table of `rapp` records (2752 to 3263) ran over the ghost
+table (2944 to 3199): a file with more than 48 `rapp` lines and an `ilog2` or `min` line was refused as "one name has two declarations". It was never
+accepted wrongly, since a shared slot is declared twice. Test: `format/rapps_ghost`.
+
+Tests: `proof_many_cells_stores.rux` (60 functions that store twice and read the first value back: refused by the old generator), `format/cells_257`,
+`format/stores_129`.

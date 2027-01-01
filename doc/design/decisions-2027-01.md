@@ -61,3 +61,4 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | Mã | Quyết định | Vì sao | Cách khác |
 |---|---|---|---|
 | Q9d: `try` khi nhận arena | không cho: sau `Err` arena đã bị bỏ, hàm không được trả về khi arena bị bỏ, nên chương trình viết `switch` | tự `new(r, 0)` trên nhánh lỗi có thể trap 74 đúng lúc hệ thống hết bộ nhớ, ngược với yêu cầu lỗi phải là giá trị | tự cấp lại arena; thêm hiệu ứng "hàm có thể trả về với arena đã bỏ" (đổi luật ở mọi nơi gọi) |
+| D-P122: giới hạn của chứng minh | nâng 4 lần: 64 → 256 ô đọc, 32 → 128 lần ghi (cả kernel tin cậy, bộ sinh, bộ kiểm chéo); sửa luôn chỗ hai bảng của kernel đè lên nhau | chương trình thật vượt 32 lần ghi là mất chứng minh; 4 lần giống đợt nâng trước | bỏ giới hạn cứng (phải đổi cấu trúc dữ liệu của kernel) |
