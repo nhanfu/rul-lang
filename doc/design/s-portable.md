@@ -62,7 +62,71 @@ Chữ tiếng Việt: trước khi Rux đếm theo ký tự, test so sánh chỉ
 khác bản Rux ở `length`, `char_at`, `slice` với chữ có dấu. `LANGUAGE.md` nên thêm exit 59 cho tràn số và
 chia 0.
 
-## 5. Việc cần làm
+## 5. Chứng minh nghiệp vụ và bất biến vòng lặp
+
+Mục tiêu: người viết luật nghiệp vụ trong `.sp`, compiler chứng minh code (kể cả code AI điền vào `ai`) giữ
+đúng luật đó. Proof chỉ bảo đảm những luật đã viết ra, không phát hiện được luật còn thiếu.
+
+### 5.1 Viết trong S
+
+Giữ nguyên `require`, `reject`, `ensure ... else Name`: đó là luật mà **dữ liệu** có thể vi phạm, vi phạm thì
+từ chối. Thêm hai dạng là lời hứa mà **code** không bao giờ được vi phạm:
+
+- `invariant expr` ngay dưới `while` hoặc `for each`: đúng trước vòng lặp và sau mỗi vòng, kể cả khi `skip`
+  hay `stop`. `done` là các phần tử đã xử lý xong.
+- `prove expr` trong `function` hoặc `action`: đúng ở mọi đường trả về thành công.
+
+```
+action pay_all(wallet: Wallet, orders: list of Order) -> money
+    changes wallet
+    require all o in orders: o.amount >= 0.00 else BadAmount
+    require wallet.balance >= sum o.amount for o in orders else NotEnoughCash
+    let paid = 0.00
+    for each o in orders
+        invariant paid == sum x.amount for x in done
+        invariant wallet.balance == old wallet.balance - paid
+        increase paid by o.amount
+        decrease wallet.balance by o.amount
+    prove wallet.balance >= 0.00
+    return paid
+```
+
+### 5.2 Nghĩa
+
+1. Mọi `invariant` và `prove` được **kiểm lúc chạy**: sai thì dừng `line N: invariant failed`, exit 63.
+2. Compiler **thử chứng minh** lúc compile và báo từng dòng: đã chứng minh hay chưa.
+3. Đề xuất: chưa chứng minh được là **lỗi compile** (giống cách đã chọn cho `requires` của Rux). Trước khi
+   Rux đủ sức (mục 5.3) thì mới chỉ báo cáo, chưa chặn.
+
+Bản AI transpile giữ chúng thành kiểm lúc chạy. Proof chỉ có ở đường Rux.
+
+### 5.3 Rux hôm nay chứng minh được gì
+
+Thử bằng `ruxc` trên `develop` (44dc958):
+
+| Cần | Kết quả |
+|---|---|
+| bất biến trên biến số, thân vòng lặp chạy thẳng | chứng minh được |
+| thân vòng lặp có `if` đổi một biến trong bất biến, kể cả `if c { n += 1 }` | **bị từ chối**: sau `if`, bộ chứng minh bỏ hết điều đã biết về biến bị gán (`rux-proof.md`, D-M5) |
+| `forall` trong bất biến vòng lặp | chưa hỗ trợ |
+| `ensures` nói về mọi phần tử của mảng | chưa hỗ trợ |
+| tổng các phần tử từ đầu tới chỉ số `i` | bị từ chối (hàm spec trên arena chỉ nhận chỉ số hằng 0..16) |
+| `old` | chưa có |
+| giá trị trên 16.777.216 | bị từ chối, tức tiền trên 167.772,16 |
+
+Bất biến của record trong S hiện chỉ kiểm lúc chạy.
+
+### 5.4 Thứ tự làm
+
+Mỗi bước có một chương trình đúng phải chứng minh được và một chương trình sai phải bị từ chối.
+
+1. S: cú pháp `invariant`, `prove`, `done`, kiểm lúc chạy, và báo cáo "chưa chứng minh". Chưa cần sửa Rux.
+2. Rux: giữ được điều đã biết sau `if` (kiểm từng nhánh). Đây là chỗ chặn nhiều nhất.
+3. Rux: chứng minh với số lớn trong miền `i64`, kèm nghĩa vụ không tràn.
+4. Rux: `forall` trong bất biến và trên mảng, rồi `old`.
+5. Rux: tổng theo chỉ số biến. Khó nhất: gate `ok_ledger_n` cho việc tương tự đã thử nhiều đợt và còn mở.
+
+## 6. Việc cần làm (transpile)
 
 1. Viết `doc/s/TRANSPILE.md`: hướng dẫn cho AI, gồm các bẫy về nghĩa (tràn số 64 bit; `/`, `%` làm tròn về
    0; list, map, record là bản chép; map duyệt theo thứ tự thêm; action không ghi gì khi lỗi) và danh sách
