@@ -225,7 +225,7 @@ records are move-only and a record field must be a
 literal, so S copies are written field by field from the scalars of the source; a Rux array holds
 only scalars, so a list of records is one array per field, and a list of lists or of variants with a payload is
 refused; a record cannot be assigned as a whole, so `set` of one writes it field by field; every list is a fixed-size struct; functions take
-at most 4 parameters; `/` and `%` stop with exit 70 on a zero divisor; int and money arithmetic that leaves i64 stops with exit 59; `print` stops with exit 71
+at most 4 parameters; `/` and `%` on a zero divisor, and int and money arithmetic that leaves i64, stop with their line (exit 59); `print` stops with exit 71
 when one line writes more than 4096 bytes; in an action a full list returns `Full` to the caller's `try`; in `main` it stops with exit 60 (the Rux runtime clamps
 exit codes to 63). A Rux `main` that returns normally writes its i64 result to stdout, so emitted
 programs end with `sys_exit`.

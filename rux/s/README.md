@@ -103,7 +103,7 @@ as `line N: note: list reserves 1024 items`.
   `lists_index.sp`, `map_and.sp`, `map_copy.sp`, `map_while.sp`, `maps_params.sp`, `maps_records.sp`,
   `money_const.sp`, `money_sum.sp`, `optional.sp`, `return_list.sp`, `set_record.sp`, `set_whole.sp`,
   `short_circuit.sp`, `text_for.sp`, `unnamed_errors.sp`, `limits.sp`, `list_in.sp`, `map_keys.sp`,
-  `parallel.sp`, `remove_key.sp`, `map_field.sp`, `overflow_ok.sp` and `overflow_*.sp`.
+  `parallel.sp`, `remove_key.sp`, `map_field.sp`, `overflow_ok.sp`, `overflow_*.sp`, `div_zero.sp` and `rem_zero.sp`.
 - `tests/doc/`: the expected output (and input) of the examples of `doc/s/examples/` that build and run:
   `matrix`, `tokenizer`, `todo`, `transfer`, `inventory` (`gcd` is in `tests/emit/`).
 - `check.sh`: builds and runs everything above. A run example reads `NAME.stdin` as its input when that
@@ -122,7 +122,7 @@ as `line N: note: list reserves 1024 items`.
   under the loop. (A call that removes from it inside the loop is not caught.)
 - `+`, `-`, `*`, `sum`, `increase` and `decrease` of ints and money are calls (`add_s`, `sub_s`, `mul_s`)
   that stop with `line N: integer overflow` (exit 59) when the result leaves i64; so does the least int
-  divided by -1. A constant is a Rux constant expression: Rux refuses an overflow in it when it builds,
+  divided by -1. `/` or `%` by zero stops with `line N: division by zero` (exit 59). A constant is a Rux constant expression: Rux refuses an overflow in it when it builds,
   and takes no `/` or `%` there.
 - `and` and `or` run their right side only when the left side asks for it. A `while` condition that needs
   a temporary (a sum, a read) is written as `while 1 == 1 { ...; if !(cond) { break } }`.

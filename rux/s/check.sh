@@ -65,7 +65,8 @@
 #                       field_checks, let_record_list, lists_index, map_and, map_copy, map_while,
 #                       maps_params, maps_records, money_const, money_sum, optional, return_list,
 #                       set_record, set_whole, short_circuit, text_for, unnamed_errors, limits, list_in,
-#                       map_keys, parallel, remove_key, map_field, overflow_*)
+#                       map_keys, parallel, remove_key, map_field, overflow_*, div_zero,
+#                       rem_zero)
 #   tests/doc/*.expect  doc/s/examples/NAME.sp emitted, built with the proof on and run (input NAME.stdin)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
