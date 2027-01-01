@@ -2,17 +2,22 @@
 
 Spec: [sqlite.sp](sqlite.sp), theo mã nguồn sqlite/sqlite 3.56.0. Không cần chạy được; để review.
 
+Có: CREATE/DROP TABLE và INDEX, INSERT, UPDATE, DELETE, SELECT một bảng, biểu thức (logic ba trị, thứ tự so
+sánh), NOT NULL, UNIQUE, CHECK, transaction, pager, khung B-tree và một đoạn VDBE. Chưa có: join, ORDER BY,
+GROUP BY, subquery, view, trigger, khoá ngoại, WAL, VACUUM, ANALYZE, phần mở rộng.
+
 ## Kết luận
 
 Phần **luật nghiệp vụ** dễ viết và dễ đọc: ràng buộc khi INSERT, 5 cách xử lý hàng trùng, các trạng thái của
 pager, thứ tự ghi journal. Phần **thuật toán** (văn phạm, varint, chia trang B-tree, phát lại journal) gói thành
-17 chỗ `ai`, mỗi chỗ một câu. Phần **bảo đảm đúng** thì S còn yếu: xem 5 điểm đầu dưới đây.
+36 chỗ `ai`, mỗi chỗ một câu. Phần **bảo đảm đúng** thì S còn yếu: xem 5 điểm đầu dưới đây.
 
 ## Nên xem khi review
 
-- Mục 3 `insert_row`: đúng ý SQLite chưa (chỉ "INTEGER PRIMARY KEY" là rowid, OrReplace với NOT NULL).
-- Mục 5: các `invariant` của `Pager` và thứ tự journal, sync, ghi file.
-- Mục 7 `run_insert`: OrFail, OrRollback, OrAbort.
+- Mục 2: Null trong so sánh, AND, OR, và phép tính.
+- Mục 4 `prepare_row`, `place_row`, `update_row`: ràng buộc, OrReplace, UPDATE đổi rowid.
+- Mục 6: các `invariant` của `Pager` và thứ tự journal, sync, ghi file.
+- Mục 8 `end_dml`, `run_update`: OrFail, OrRollback, sửa hàng không gặp lại hàng vừa sửa.
 - Các chỗ `ai`: câu mô tả đã đủ để AI viết đúng chưa.
 
 ## Chỗ khó dùng, xếp theo mức đáng sửa
@@ -31,21 +36,23 @@ pager, thứ tự ghi journal. Phần **thuật toán** (văn phạm, varint, ch
 
 2. **`invariant` không nhắc được giá trị liệt kê.** `invariant state != WriterDbmod or ...` bị báo
    `unknown name WriterDbmod`, nên 4 trong 5 luật an toàn của `Pager` chưa kiểm được. Lệnh `holes` còn dừng với
-   mã 63 mà không in gì. Spec vẫn giữ 4 luật này.
+   mã 63 mà không in gì khi file có các luật này (kể cả luật `all p in dirty`). Spec vẫn giữ cả 5.
 3. **"Làm hết hoặc không làm gì" chỉ đúng với biến trong S.** `extern` đã ghi file thì không hoàn lại, nên
    rollback phải tự viết.
 4. **Không nói được một số luật.** "Cell trong trang tăng dần theo rowid", "read_record(make_record(v)) == v"
    (function chưa có `ensure`), "mất phần journal chưa sync thì rollback vẫn đúng".
 5. **Giữ một phần kết quả (OrFail) không tự nhiên.** Phải bắt lỗi, làm trên bản sao rồi gán lại.
-6. **Giới hạn 64 function + action + extern trong một file.** Spec có 66 nên trình kiểm dừng ở đó, và chưa chia
-   được ra nhiều file.
-7. **Lặt vặt:** không có `set x = try ...`, không có số âm (phải viết `0 - 128`), không có `return` trống,
-   không có `upper` và `max`, không viết được văn phạm, `reject` phải đứng trước mọi lần ghi.
+6. **Giới hạn 64 function + action + extern một file** làm trình kiểm dừng. Đã nới lên 512 ở nhánh
+   `claude/s-limits` (chưa merge). Vẫn chưa chia được spec ra nhiều file.
+7. **Trình biên dịch chưa làm được kiểu đệ quy** (`Expr` chứa `Expr`): đọc và kiểm tên thì qua.
+8. **Thư viện còn thiếu:** không có hàm sắp xếp, không chèn được vào giữa danh sách, không có `upper`, `max`;
+   tràn số nguyên là dừng chương trình, nên luật "tràn thì tính bằng Real" phải để AI.
+9. **Lặt vặt:** không có `set x = try ...`, không có số âm (phải viết `0 - 128`), không có `return` trống,
+   không viết được văn phạm, `reject` phải đứng trước mọi lần ghi.
 
 ## Đã kiểm gì
 
 - `python3 doc/s/parse.py`: đọc được cả file.
-- Trình kiểm tên và `changes` (nhánh `claude/s-plan`, 8d484df4): qua, sau khi bỏ 4 `invariant` ở điểm 2 và kiểm
-  mục 8 riêng vì điểm 6.
-- Chưa biên dịch được: dừng ở `list of records is not supported yet`.
+- Trình kiểm tên và `changes` ở `claude/s-limits`: qua, sau khi bỏ 4 `invariant` ở điểm 2.
+- Chưa biên dịch được: trình biên dịch dừng ở những phần nó chưa làm.
 - Logic của spec chưa được chạy thử, nên hãy coi nó là bản nháp.
