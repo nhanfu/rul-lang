@@ -238,18 +238,42 @@ fn o_temp(n: i64) -> i64 {
   return 0
 }
 
-# an expression, fully parenthesised where an operator is involved
-fn emit_expr(n: i64) -> i64 {
-  if marked(n) == 1 {
-    # a map read or a key test (in) is a temporary of 0 or 1: an in test is written as a bool
-    if store::nd_kind(n) == store::K_BIN {
-      store::o_put(40)
-      o_temp(n)
-      store::o_piece(tables::P_EQEQ)
-      store::o_put(49)
-      store::o_put(41)
-      return 0
+# 1 when Rux sees the written form of n as a bool: a comparison, an and, an or or a not that is not
+# already a temporary. Every other value (a name, a field, a call, a temporary) is an i64 of 0 or 1
+fn is_rbool(n: i64) -> i64 {
+  if n < 0 || marked(n) == 1 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_NOT {
+    return 1
+  }
+  if k == store::K_BIN {
+    let id = store::tk_id_of(store::nd_tok(n))
+    if id == tables::W_AND || id == tables::W_OR || id == tables::W_IN {
+      return 1
     }
+    if id == tables::T_EQ || id == tables::T_NE || id == tables::T_LT || id == tables::T_LE || id == tables::T_GT || id == tables::T_GE {
+      return 1
+    }
+  }
+  return 0
+}
+
+# an expression in the place of a value: a Rux bool is turned into its i64 (0 or 1)
+fn emit_expr(n: i64) -> i64 {
+  if is_rbool(n) == 1 {
+    store::o_piece(tables::P_TOI64)
+    emit_raw(n)
+    store::o_put(41)
+    return 0
+  }
+  return emit_raw(n)
+}
+
+# an expression, fully parenthesised where an operator is involved
+fn emit_raw(n: i64) -> i64 {
+  if marked(n) == 1 {
     o_temp(n)
     return 0
   }
@@ -273,7 +297,7 @@ fn emit_expr(n: i64) -> i64 {
     }
     store::o_put(33)
     store::o_put(40)
-    emit_expr(store::nd_a_of(n))
+    emit_cond(store::nd_a_of(n))
     store::o_put(41)
   } else if k == store::K_DOT {
     emit_field(n)
@@ -351,7 +375,11 @@ fn emit_bin(n: i64) -> i64 {
     return 0
   }
   store::o_put(40)
-  emit_expr(store::nd_a_of(n))
+  var logic = 0
+  if id == tables::W_AND || id == tables::W_OR {
+    logic = 1
+  }
+  emit_side(store::nd_a_of(n), logic)
   store::o_put(32)
   if id == tables::W_AND {
     store::o_put(38)
@@ -363,9 +391,17 @@ fn emit_bin(n: i64) -> i64 {
     store::o_tok(op)
   }
   store::o_put(32)
-  emit_expr(store::nd_b_of(n))
+  emit_side(store::nd_b_of(n), logic)
   store::o_put(41)
   return 0
+}
+
+# a side of an operator: a condition for and / or, a value for the others
+fn emit_side(n: i64, logic: i64) -> i64 {
+  if logic == 1 {
+    return emit_cond(n)
+  }
+  return emit_expr(n)
 }
 
 # obj.field: the object is a record that has the field
@@ -424,7 +460,15 @@ fn emit_cond(n: i64) -> i64 {
       return 0
     }
   }
-  emit_expr(n)
+  if is_rbool(n) == 1 {
+    return emit_raw(n)
+  }
+  # an int of 0 or 1 (a bool name, field, call or temporary)
+  store::o_put(40)
+  emit_raw(n)
+  store::o_piece(tables::P_NEQ)
+  store::o_put(48)
+  store::o_put(41)
   return 0
 }
 

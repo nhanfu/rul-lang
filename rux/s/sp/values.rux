@@ -57,6 +57,99 @@ fn wants_hoist(n: i64) -> i64 {
   return 0
 }
 
+# 1 when evaluating n can stop the program or needs statements first (a call, a read, a division, a
+# test over items). The right side of and and or is then run only when the left side asks for it
+fn can_stop(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_CALL || k == store::K_INDEX || k == store::K_SUM || k == store::K_QUANT {
+    return 1
+  }
+  if k == store::K_TEXT {
+    return text::has_parts(store::nd_tok(n))
+  }
+  if k == store::K_BIN {
+    let id = store::tk_id_of(store::nd_tok(n))
+    if id == tables::W_IN || id == tables::T_SLASH || id == tables::T_PCT {
+      return 1
+    }
+    if can_stop(store::nd_a_of(n)) == 1 {
+      return 1
+    }
+    return can_stop(store::nd_b_of(n))
+  }
+  if k == store::K_NOT || k == store::K_DOT {
+    return can_stop(store::nd_a_of(n))
+  }
+  return 0
+}
+
+# 1 when n is an and / or whose right side is written only behind the left one (short_circuit)
+fn is_short(n: i64) -> i64 {
+  if n < 0 || store::nd_kind(n) != store::K_BIN {
+    return 0
+  }
+  let id = store::tk_id_of(store::nd_tok(n))
+  if id != tables::W_AND && id != tables::W_OR {
+    return 0
+  }
+  return can_stop(store::nd_b_of(n))
+}
+
+# a and b: "var s<n> = 0", then b is computed and tested inside "if a". a or b: "var s<n> = 1", then b
+# inside "if !(a)". So the right side runs only when S runs it
+fn short_circuit(n: i64) -> i64 {
+  let a = store::nd_a_of(n)
+  let b = store::nd_b_of(n)
+  var isand = 0
+  var start = 49
+  var found = 48
+  if store::tk_id_of(store::nd_tok(n)) == tables::W_AND {
+    isand = 1
+    start = 48
+    found = 49
+  }
+  hoist(a)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_put(start)
+  store::o_nl()
+  open_cond(a, isand)
+  hoist(b)
+  open_cond(b, isand)
+  store::o_piece(tables::P_NS)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_put(found)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  expr::mark(n)
+  return 0
+}
+
+# "if c {" (yes) or "if !(c) {"
+fn open_cond(c: i64, yes: i64) -> i64 {
+  store::o_piece(tables::P_IF)
+  if yes == 0 {
+    store::o_put(33)
+    store::o_put(40)
+  }
+  expr::emit_cond(c)
+  if yes == 0 {
+    store::o_put(41)
+  }
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  return 0
+}
+
 # a record or list argument of a call is a temporary; a record literal takes its places inline
 fn needs_temp(a: i64, ctor: i64) -> i64 {
   if types::kind_of(a) < 0 {
@@ -76,33 +169,6 @@ fn needs_temp(a: i64, ctor: i64) -> i64 {
     }
   }
   return 1
-}
-
-# 1 when the expression n reads a map (a read stops the program on a missing key)
-fn has_read(n: i64) -> i64 {
-  if n < 0 {
-    return 0
-  }
-  let k = store::nd_kind(n)
-  if k == store::K_INDEX {
-    return 1
-  }
-  if k == store::K_BIN {
-    return has_read(store::nd_a_of(n)) + has_read(store::nd_b_of(n))
-  }
-  if k == store::K_NOT {
-    return has_read(store::nd_a_of(n))
-  }
-  if k == store::K_CALL {
-    var r = 0
-    var a = store::nd_b_of(n)
-    while a >= 0 {
-      r += has_read(a)
-      a = store::nd_next(a)
-    }
-    return r
-  }
-  return 0
 }
 
 # a map key or value: an int (or bool) expression that is not money
@@ -413,12 +479,9 @@ fn hoist(n: i64) -> i64 {
     map_in(n)
   } else if k == store::K_INDEX {
     map_read(n)
+  } else if is_short(n) == 1 {
+    short_circuit(n)
   } else if k == store::K_BIN {
-    let id = store::tk_id_of(store::nd_tok(n))
-    if (id == tables::W_AND || id == tables::W_OR) && (has_read(store::nd_a_of(n)) == 1 || has_read(store::nd_b_of(n)) == 1) {
-      # the right side of and or or is not always run, but its map read would be: refused with the line
-      expr::refuse_node(n)
-    }
     hoist(store::nd_a_of(n))
     hoist(store::nd_b_of(n))
   } else if k == store::K_NOT {

@@ -202,6 +202,15 @@ fn emit_call_stmt(s: i64) -> i64 {
   return 0
 }
 
+# 1 when the statement s leaves its block: return, stop or skip
+fn ends_flow(s: i64) -> i64 {
+  let k = store::nd_kind(s)
+  if k == store::K_RETURN || k == store::K_STOP || k == store::K_SKIP {
+    return 1
+  }
+  return 0
+}
+
 # let NAME = value: a scalar is a var, a record or a list is a let (its fields stay writable)
 fn emit_let(s: i64) -> i64 {
   if store::nd_b_of(s) >= 0 {
@@ -268,7 +277,7 @@ fn emit_let_opt(s: i64) -> i64 {
   while last >= 0 && store::nd_next(last) >= 0 {
     last = store::nd_next(last)
   }
-  if last < 0 || (store::nd_kind(last) != store::K_RETURN && store::nd_kind(last) != store::K_STOP) {
+  if last < 0 || ends_flow(last) == 0 {
     expr::refuse_node(s)
   }
   if f >= 0 && store::nd_kind(f) == store::K_NAME && store::tok_is(store::nd_tok(f), tables::W_INT) == 1 {
@@ -380,6 +389,17 @@ fn emit_return(s: i64) -> i64 {
   if types::is_struct(kd) == 0 && kd != types::KS {
     values::bind_temp(v)
   }
+  # in main, return n ends the program with the exit code n
+  if actions::ctx_get(0) == 0 && actions::ctx_get(1) == 0 {
+    if kd != types::KS {
+      expr::refuse_node(s)
+    }
+    store::o_piece(tables::P_EXITF)
+    expr::emit_expr(v)
+    store::o_put(41)
+    store::o_nl()
+    return 0
+  }
   store::o_piece(tables::P_RET)
   if kd == types::KS {
     expr::emit_expr(v)
@@ -392,14 +412,29 @@ fn emit_return(s: i64) -> i64 {
   return 0
 }
 
+# while c: a condition that needs statements first (a read, a test over items, an and that must not
+# run its right side) is computed at the top of each pass: "while 1 == 1 { ...; if !(c) { break }"
 fn emit_while(s: i64) -> i64 {
-  if values::wants_hoist(store::nd_a_of(s)) == 1 {
-    expr::refuse_node(s)
+  let c = store::nd_a_of(s)
+  if values::wants_hoist(c) > 0 || values::can_stop(c) == 1 {
+    store::o_piece(tables::P_WHILE)
+    store::o_put(49)
+    store::o_piece(tables::P_EQEQ)
+    store::o_put(49)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    values::hoist(c)
+    values::open_cond(c, 0)
+    store::o_piece(tables::P_BREAK)
+    store::o_nl()
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  } else {
+    store::o_piece(tables::P_WHILE)
+    expr::emit_cond(c)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
   }
-  store::o_piece(tables::P_WHILE)
-  expr::emit_cond(store::nd_a_of(s))
-  store::o_piece(tables::P_OPEN)
-  store::o_nl()
   loop_push(s)
   emit_body(store::nd_b_of(s))
   loop_pop()
@@ -1171,7 +1206,7 @@ fn emit_let_try(l: i64) -> i64 {
         blast = store::nd_next(blast)
       }
     }
-    if blast < 0 || (store::nd_kind(blast) != store::K_RETURN && store::nd_kind(blast) != store::K_STOP) {
+    if blast < 0 || ends_flow(blast) == 0 {
       expr::refuse_node(e)
     }
     lastn = e

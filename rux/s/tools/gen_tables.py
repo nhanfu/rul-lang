@@ -72,7 +72,7 @@ PIECES = [
  ("MAPLIT", "Map1024 { n: 0, k: [0; 1024], v: [0; 1024] }"), ("NMK", "mk"), ("NMF", "mf"), ("NMI", "mi"),
  ("NMX", "mx"), ("NMN", "mn"),
  ("CAPPLAIN", "cap STDIO^DIVERGE"), ("CAPFFI", "cap STDIO^DIVERGE^FFI"),
- ("EXTERN", "extern "), ("EXTFN", " fn "),
+ ("EXTERN", "extern "), ("EXTFN", " fn "), ("EXITF", "sys_exit("), ("TOI64", "i64("),
  ("HL_LINE", "line"), ("HL_SIG", "signature"), ("HL_EXP", "expected"), ("HL_PROMPT", "prompt"),
  ("HL_NULL", "null"), ("HL_SEP", ": "), ("HL_LIST", "list of "), ("HL_MAP", "map of "),
  ("HL_TO", " to "), ("HL_MAX", " max "),
