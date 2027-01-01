@@ -11,18 +11,22 @@ FILE.sp is the source and is never edited. FILE.rux is written beside it, headed
 
 ## The steps
 
-1. The pre-compiler (`sp emit`) writes the whole program. If that builds and passes the checks
-   below, it is the result: no AI.
-2. Otherwise (an `ai "..."` hole, or a construct `emit` refuses, or a build that fails) the local
-   `claude -p --model haiku --tools ""` writes the Rux. The prompt has the spec, the expected output,
-   the holes (`sp holes`), the refusal or the failing Rux with its errors, and a small reference
-   program from the pre-compiler. It is asked again at most 3 times after a bad answer (4 calls at most).
+1. The pre-compiler (`sp emit`) writes the whole program, with FILE.fill appended when there is one. If
+   that builds and passes the checks below, it is the result: no AI.
+2. If the spec has `ai` holes, the local `claude -p --model haiku --tools ""` is first asked for `fill`
+   blocks only (at most 2 calls). A reply with anything but fill blocks is refused. The pre-compiler
+   compiles the spec with the fills; when the result passes, the fills are written to FILE.fill, which a
+   person can read and edit, and the program to FILE.rux. A FILE.fill written by hand (its first line does
+   not start with `# written by ai`) is never replaced.
+   Otherwise (a construct `emit` refuses, or fills that fail) `claude` writes the Rux itself. That prompt
+   has the spec, the expected output, the holes (`sp holes`), the refusal or the failing Rux with its
+   errors, and a small reference program from the pre-compiler. There are at most 4 calls in all.
 3. A result is accepted only if:
    - `ruxc` builds it with the proof on (never `--allow-unverified`; `NOT VERIFIED` fails);
    - it declares only the capabilities `STDIO` and `DIVERGE` (see below) and has no `extern`;
    - its output and exit code match FILE.expect. The last line `rc=N` is the exit code (default 0);
      the output is stdout and stderr, trailing blanks removed. FILE.stdin is the input when present.
-4. A spec whose SHA-256 header matches the current FILE.sp is not sent again: the existing FILE.rux is
+4. A FILE.rux whose SHA-256 headers match the current FILE.sp (and FILE.fill) is not made again: it is
    built and checked, and no AI is called. A failure is reported as is.
 
 If nothing is accepted, no FILE.rux is written and the reason is printed (exit 1). A FILE.rux from an
@@ -53,3 +57,8 @@ was generated for them. `tests/check.sh` runs offline: it checks each committed 
 is refused. It calls neither claude nor the pre-compiler.
 
     sh rux/sai/tests/check.sh
+
+`tests/fill.sh` checks the fill step with a stand-in `claude` (no model call). It builds the
+pre-compiler.
+
+    sh rux/sai/tests/fill.sh

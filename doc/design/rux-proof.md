@@ -2817,3 +2817,28 @@ the check of each `ensures` (at a return) and of each loop `invariant` (at the l
 at each return), which the kernel accepted. `--dev`, `--allow-unverified` and `--shared` builds keep every check.
 What is lost: `requires` has a generator self-check that each clause has its obligation (D-M26); `ensures` and `invariant` have none, so a
 generator that leaves one out is no longer stopped at run time (D-P98).
+
+## 55. D-P120: an `if` in the middle of a loop body
+
+Before: after an `if`, a variable that an arm assigns has a new name with no fact (D-M5), so an invariant that needs it was refused, unless the `if` was
+the last statement of the body (D-P100). `if c { paid += 1 }` followed by `i += 1` could not keep `paid <= i`.
+
+Change (generator only, `rux/rx/spec.rux`, `pth_*`; no kernel rule): when a loop body has an `if` with statements after it that assigns a variable, the
+body is walked a second time, once for each path through its `if`s, and the facts at the end of each path are kept as the paths of D-P100. The merged
+obligation is still written first in the generator; the paths are used only for a part that the merged facts do not show (`ob_emit`, `pt_try`).
+
+Where it runs: `while` and `loop` with an invariant made of integers, names and operators; no cost clause, list iterator or resize; no loop, `switch`,
+`break`, `continue` or `lease` in the body; at most 6 `if`s (64 paths). Elsewhere nothing changes.
+
+The walk emits the obligations of the body again, so certificates of programs that match the rule grow, also when they were accepted before.
+
+Trust: as with D-P100, the kernel checks the obligations it gets, not that every path has one, and a proved invariant is not checked at run time
+(D-P98). A walk that misses a path would accept a false invariant. The walk keeps the names of an arm's variables while it walks the statements after
+the `if` (`ob_vars_hold`), because those may declare names in the same places; the first random test run found this.
+
+Not covered: an `ensures` of a function after an `if` that is not in a loop (`var d = 0; if c { d = 1 }; return d` still cannot show `d <= 1`).
+
+Evidence: `rux/tests/proof/ok_if_mid*.rux` (6, refused before) and `bad_if_mid*.rux` (5, false invariants, still refused). Random programs with nested
+`if`s, returns, shadowed names and calls, compared with a simulator over n, m in 0..8 (scripts not in the repository): 0 accepted programs with a
+false invariant in about 70,000, and about 13% more programs accepted than before. `check_proof` 520/0, `check_jumps` 93/0, `rul test rux/tests/rux`
+1297/0, `check_x64`, `check_x64_checked`, `check_modules`, `check_depth`, `check_traps` pass.

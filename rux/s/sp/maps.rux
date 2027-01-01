@@ -1,26 +1,42 @@
-# S emit: maps of int keys (map of int to int, or map of int to bool), as locals only. A map is a
-# struct Map1024 { n, k: [i64; 1024], v: [i64; 1024] }: the count of entries in use, their keys and
-# their values. Written here: "let m = map of K to V" (empty), "add x to m at k" (the value of key k
+# S emit: maps. A map is a struct Map1024 { n, k: [i64; 1024], v: [i64; 1024] }: the count of entries
+# in use, their keys (ints, texts, bools or enum tags) and their values; for record values it is
+# Map1024of<Rec> { n, k, and an array per field }. Written here: "let m = map of K to V" (empty), "add x to m at k" (the value of key k
 # is x; a new key is appended, and a full map stops with its line), "set m[k] = x", "increase m[k] by x"
 # and "decrease m[k] by x" (a key that is not there stops with its line). Reads m[k] and "k in m" are
-# in values.rux (map_read, map_in), and count(m) is in expr.rux. Refused with their line: text keys
-# (the let), a money or record value, a map as a parameter, a result, a field or a copy.
+# in values.rux (map_read, map_in), and count(m) is in expr.rux. Refused with their line: money
+# as a plain value, a map as a result or a field, a max on a map.
 use sp.store
+use sp.actions
 use sp.tables
 use sp.expr
 use sp.types
 use sp.values
+use sp.structs
+use sp.lists
 
-# let m = map of int to V: the empty map, its arrays written in full (Map1024 { n: 0, k: [0; 1024], ... })
+# let m = map of K to V: the empty map, its arrays written in full (Map1024 { n: 0, k: [0; 1024], ... });
+# let m = f(...) takes the map f returns, and let m = other copies it
 fn let_map(s: i64, val: i64, kd: i64) -> i64 {
-  if store::nd_kind(val) != store::K_NEWMAP {
+  let k = store::nd_kind(val)
+  if k == store::K_CALL {
+    values::hoist(val)
+  } else if k != store::K_NEWMAP && k != store::K_NAME {
     expr::refuse_node(s)
   }
   store::o_piece(tables::P_LET)
   store::o_tok(store::nd_tok(s))
   store::o_piece(tables::P_EQ)
-  store::o_piece(tables::P_MAPLIT)
+  if k == store::K_CALL {
+    expr::emit_expr(val)
+  } else {
+    structs::write_map_literal(kd)
+  }
   store::o_nl()
+  if k == store::K_NAME {
+    lists::dst_set(0, store::nd_tok(s))
+    lists::src_set(0, val)
+    lists::copy_all(kd)
+  }
   types::lv_add(store::nd_tok(s), kd)
   return 0
 }
@@ -32,16 +48,26 @@ fn add_map(s: i64) -> i64 {
   let m = store::nd_b_of(s)
   let key = store::nd_c_of(s)
   let line = store::nd_line(s)
-  if types::is_map_name(m) == 0 || values::map_key_ok(key) == 0 || values::map_key_ok(x) == 0 {
+  if types::is_map_name(m) == 0 {
+    expr::refuse_node(s)
+  }
+  let tm = types::kind_of(m)
+  let v = types::map_val(tm)
+  if values::map_arg_ok(key, types::map_key(tm)) == 0 || values::map_arg_ok(x, v) == 0 {
     expr::refuse_node(s)
   }
   values::hoist(x)
-  store::o_piece(tables::P_VAR)
-  store::o_piece(tables::P_NMX)
-  store::o_num(s)
-  store::o_piece(tables::P_EQ)
-  expr::emit_expr(x)
-  store::o_nl()
+  if types::is_word(v) == 0 && expr::marked(x) == 0 {
+    values::bind_temp(x)
+  }
+  if types::is_word(v) == 1 {
+    store::o_piece(tables::P_VAR)
+    store::o_piece(tables::P_NMX)
+    store::o_num(s)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(x)
+    store::o_nl()
+  }
   values::map_find(s, m, key)
   store::o_piece(tables::P_IF)
   store::o_piece(tables::P_NMF)
@@ -55,29 +81,34 @@ fn add_map(s: i64) -> i64 {
   store::o_num(types::MAP_CAP)
   store::o_piece(tables::P_OPEN)
   store::o_nl()
-  store::o_tok(store::nd_tok(m))
-  store::o_put(46)
-  store::o_put(118)
-  store::o_put(91)
-  store::o_piece(tables::P_NMF)
-  store::o_num(s)
-  store::o_put(93)
-  store::o_piece(tables::P_EQ)
-  store::o_piece(tables::P_NMX)
-  store::o_num(s)
-  store::o_nl()
+  write_entry(s, m, x, tables::P_NMF)
   store::o_piece(tables::P_ELSE)
   store::o_nl()
+  new_key(s, m, x)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# append the key mk<s> with its value at the end of the map; past the size (or the default max) the
+# program stops, and in an action with a default max it returns Full
+fn new_key(s: i64, m: i64, x: i64) -> i64 {
+  let line = store::nd_line(s)
   store::o_piece(tables::P_VAR)
   store::o_piece(tables::P_NMN)
   store::o_num(s)
   store::o_piece(tables::P_EQ)
-  store::o_tok(store::nd_tok(m))
+  expr::emit_expr(m)
   store::o_put(46)
   store::o_put(110)
   store::o_nl()
-  values::open_guard(tables::P_NMN, s, types::MAP_CAP)
-  store::o_tok(store::nd_tok(m))
+  # "default map max N": a new key past N is Full, as an add to a full list
+  var cap = types::MAP_CAP
+  if store::sv_get(64) > 0 {
+    cap = store::sv_get(64)
+  }
+  values::open_guard(tables::P_NMN, s, cap)
+  expr::emit_expr(m)
   store::o_put(46)
   store::o_put(107)
   store::o_put(91)
@@ -85,21 +116,21 @@ fn add_map(s: i64) -> i64 {
   store::o_num(s)
   store::o_put(93)
   store::o_piece(tables::P_EQ)
+  # inside an io.lines loop that releases its texts, the key is kept
+  let keep = store::sv_get(65) == 1 && types::map_key(types::kind_of(m)) == types::KT
+  if keep {
+    store::o_piece(tables::P_TXKEEP)
+    store::o_num(store::nd_line(s))
+    store::o_piece(tables::P_COMMA)
+  }
   store::o_piece(tables::P_NMK)
   store::o_num(s)
+  if keep {
+    store::o_put(41)
+  }
   store::o_nl()
-  store::o_tok(store::nd_tok(m))
-  store::o_put(46)
-  store::o_put(118)
-  store::o_put(91)
-  store::o_piece(tables::P_NMN)
-  store::o_num(s)
-  store::o_put(93)
-  store::o_piece(tables::P_EQ)
-  store::o_piece(tables::P_NMX)
-  store::o_num(s)
-  store::o_nl()
-  store::o_tok(store::nd_tok(m))
+  write_entry(s, m, x, tables::P_NMN)
+  expr::emit_expr(m)
   store::o_put(46)
   store::o_put(110)
   store::o_piece(tables::P_EQ)
@@ -108,9 +139,170 @@ fn add_map(s: i64) -> i64 {
   store::o_piece(tables::P_PLUS)
   store::o_put(49)
   store::o_nl()
+  if store::sv_get(64) > 0 && actions::ctx_get(0) > 0 {
+    store::o_piece(tables::P_ELSE)
+    store::o_nl()
+    actions::write_result(actions::ctx_get(0) - 1, actions::full_code(), line, -1)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+  } else {
+    var full = 0
+    if store::sv_get(64) > 0 {
+      full = 1
+    }
+    values::close_guard(line, cap, full)
+  }
+  return 0
+}
+
+# remove k from m: the entry of key k goes, the entries after it move down one (their order is kept);
+# a key that is not there leaves the map as it is, as a list without the item
+fn remove_key(s: i64) -> i64 {
+  let key = store::nd_a_of(s)
+  let m = store::nd_b_of(s)
+  if types::is_map_name(m) == 0 || values::map_arg_ok(key, types::map_key(types::kind_of(m))) == 0 {
+    expr::refuse_node(s)
+  }
+  let v = types::map_val(types::kind_of(m))
+  let line = store::nd_line(s)
+  values::map_find(s, m, key)
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_NMF)
+  store::o_num(s)
+  store::o_piece(tables::P_GE)
+  store::o_put(48)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NRQ)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NMF)
+  store::o_num(s)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  store::o_piece(tables::P_WHILE)
+  store::o_piece(tables::P_NRQ)
+  store::o_num(s)
+  store::o_piece(tables::P_LT)
+  expr::emit_expr(m)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  values::open_guard(tables::P_NRQ, s, types::MAP_CAP)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NRP)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NRQ)
+  store::o_num(s)
+  store::o_piece(tables::P_MINUS)
+  store::o_put(49)
+  store::o_nl()
+  values::open_guard(tables::P_NRP, s, types::MAP_CAP)
+  move_down(s, m, -1, 107)
+  if types::is_word(v) == 1 {
+    move_down(s, m, -1, 118)
+  } else {
+    var f = store::nd_a_of(v)
+    while f >= 0 {
+      move_down(s, m, store::nd_tok(f), 0)
+      f = store::nd_next(f)
+    }
+  }
   values::close_guard(line, types::MAP_CAP, 0)
+  values::close_guard(line, types::MAP_CAP, 0)
+  store::o_piece(tables::P_NRQ)
+  store::o_num(s)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NRQ)
+  store::o_num(s)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
   store::o_piece(tables::P_RBRACE)
   store::o_nl()
+  expr::emit_expr(m)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_piece(tables::P_EQ)
+  expr::emit_expr(m)
+  store::o_put(46)
+  store::o_put(110)
+  store::o_piece(tables::P_MINUS)
+  store::o_put(49)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# m.a[rp] = m.a[rq] for the array a: the field token f, or the letter c (k or v)
+fn move_down(s: i64, m: i64, f: i64, c: i64) -> i64 {
+  move_slot(m, f, c)
+  store::o_piece(tables::P_NRP)
+  store::o_num(s)
+  store::o_put(93)
+  store::o_piece(tables::P_EQ)
+  move_slot(m, f, c)
+  store::o_piece(tables::P_NRQ)
+  store::o_num(s)
+  store::o_put(93)
+  store::o_nl()
+  return 0
+}
+
+fn move_slot(m: i64, f: i64, c: i64) -> i64 {
+  expr::emit_expr(m)
+  store::o_put(46)
+  if f >= 0 {
+    store::o_tok(f)
+  } else {
+    store::o_put(c)
+  }
+  store::o_put(91)
+  return 0
+}
+
+# m.v[ix] = mx<s>, or m.f[ix] = t.f for each field of a record value; ix is the piece pre and s
+fn write_entry(s: i64, m: i64, x: i64, pre: i64) -> i64 {
+  let v = types::map_val(types::kind_of(m))
+  if types::is_word(v) == 1 {
+    entry_slot(s, m, -1, pre)
+    store::o_piece(tables::P_EQ)
+    store::o_piece(tables::P_NMX)
+    store::o_num(s)
+    store::o_nl()
+    return 0
+  }
+  var f = store::nd_a_of(v)
+  while f >= 0 {
+    entry_slot(s, m, store::nd_tok(f), pre)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(x)
+    store::o_put(46)
+    store::o_tok(store::nd_tok(f))
+    store::o_nl()
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# m.v[ix], or m.f[ix] for the field f
+fn entry_slot(s: i64, m: i64, f: i64, pre: i64) -> i64 {
+  expr::emit_expr(m)
+  store::o_put(46)
+  if f < 0 {
+    store::o_put(118)
+  } else {
+    store::o_tok(f)
+  }
+  store::o_put(91)
+  store::o_piece(pre)
+  store::o_num(s)
+  store::o_put(93)
   return 0
 }
 
@@ -122,11 +314,60 @@ fn put_map(s: i64) -> i64 {
   let line = store::nd_line(s)
   let m = store::nd_a_of(place)
   let key = store::nd_b_of(place)
-  if values::map_key_ok(key) == 0 || values::map_key_ok(x) == 0 || is_map_place(place) == 0 {
+  if is_map_place(place) == 0 {
+    expr::refuse_node(s)
+  }
+  let tm = types::kind_of(m)
+  let v = types::map_val(tm)
+  if values::map_arg_ok(key, types::map_key(tm)) == 0 || values::map_arg_ok(x, v) == 0 {
+    expr::refuse_node(s)
+  }
+  # set m[k] = record writes every field of the entry that is there
+  if types::is_word(v) == 0 {
+    if store::nd_kind(s) != store::K_SET {
+      expr::refuse_node(s)
+    }
+    values::hoist(x)
+    if expr::marked(x) == 0 {
+      values::bind_temp(x)
+    }
+    values::map_find(s, m, key)
+    values::missing_stop(s)
+    values::open_guard(tables::P_NMF, s, types::MAP_CAP)
+    write_entry(s, m, x, tables::P_NMF)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    return 0
+  }
+  if store::nd_kind(s) != store::K_SET && v != types::KS {
     expr::refuse_node(s)
   }
   values::hoist(x)
   values::map_find(s, m, key)
+  # increase of a key that is not there starts it at the amount (counting)
+  let count = store::nd_kind(s) == store::K_INCR
+  if count {
+    store::o_piece(tables::P_VAR)
+    store::o_piece(tables::P_NMX)
+    store::o_num(s)
+    store::o_piece(tables::P_EQ)
+    expr::emit_expr(x)
+    store::o_nl()
+    store::o_piece(tables::P_IF)
+    store::o_piece(tables::P_NMF)
+    store::o_num(s)
+    store::o_piece(tables::P_LT)
+    store::o_put(48)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    new_key(s, m, x)
+    store::o_piece(tables::P_ELSE)
+    store::o_nl()
+    update_value(s, m, x)
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    return 0
+  }
   store::o_piece(tables::P_IF)
   store::o_piece(tables::P_NMF)
   store::o_num(s)
@@ -140,8 +381,14 @@ fn put_map(s: i64) -> i64 {
   store::o_nl()
   store::o_piece(tables::P_RBRACE)
   store::o_nl()
+  return update_value(s, m, x)
+}
+
+# m.v[mf<s>] = x, or the checked step on it
+fn update_value(s: i64, m: i64, x: i64) -> i64 {
+  let line = store::nd_line(s)
   values::open_guard(tables::P_NMF, s, types::MAP_CAP)
-  store::o_tok(store::nd_tok(m))
+  expr::emit_expr(m)
   store::o_put(46)
   store::o_put(118)
   store::o_put(91)
@@ -152,19 +399,15 @@ fn put_map(s: i64) -> i64 {
   if store::nd_kind(s) == store::K_SET {
     expr::emit_expr(x)
   } else {
-    store::o_tok(store::nd_tok(m))
+    expr::checked_open(expr::step_fn(s), store::nd_line(s))
+    expr::emit_expr(m)
     store::o_put(46)
     store::o_put(118)
     store::o_put(91)
     store::o_piece(tables::P_NMF)
     store::o_num(s)
     store::o_put(93)
-    if store::nd_kind(s) == store::K_INCR {
-      store::o_piece(tables::P_PLUS)
-    } else {
-      store::o_piece(tables::P_MINUS)
-    }
-    store::o_put(40)
+    store::o_piece(tables::P_COMMA)
     expr::emit_expr(x)
     store::o_put(41)
   }

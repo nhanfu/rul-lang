@@ -1,0 +1,215 @@
+# S: the fills of ai holes. "fill TEXT" at the top level, followed by statements, is the code the AI
+# wrote for the hole whose text is TEXT. It is put in the hole's place before the names are checked,
+# so it is checked and compiled as if it were written there:
+# - an "ai do" statement becomes the statements of the fill, which write only what its changes names;
+# - an "ai" expression becomes the expression of a fill that is one "return e" line;
+# - any other fill of an expression replaces the "return ai ..." that holds the hole.
+# A hole with no fill is refused by emit; a fill matches exactly one hole.
+use sp.store
+use sp.tables
+
+# the program without its fills, each put in its hole
+fn apply(head: i64) -> i64 {
+  var first = -1
+  var last = -1
+  var it = head
+  while it >= 0 {
+    let nx = store::nd_next(it)
+    if store::nd_kind(it) != store::K_FILL {
+      if first < 0 {
+        first = it
+      } else {
+        store::nd_set_next(last, it)
+      }
+      last = it
+    }
+    it = nx
+  }
+  if last >= 0 {
+    store::nd_set_next(last, -1)
+  }
+  # the fill nodes keep their own next until here: walk them by their ids
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_FILL {
+      put(i, total)
+    }
+    i += 1
+  }
+  return first
+}
+
+# the hole of the fill f, among the first total nodes
+fn put(f: i64, total: i64) -> i64 {
+  var hole = -1
+  var i = 0
+  while i < total {
+    let k = store::nd_kind(i)
+    if (k == store::K_AI || k == store::K_AIDO) && same_text(store::nd_tok(i), store::nd_tok(f)) == 1 {
+      if hole >= 0 {
+        store::err_line(store::nd_line(f), tables::M_FILL_HOLE)
+      }
+      hole = i
+    }
+    i += 1
+  }
+  let body = store::nd_a_of(f)
+  if hole < 0 || body < 0 {
+    store::err_line(store::nd_line(f), tables::M_FILL_HOLE)
+  }
+  if store::nd_kind(hole) == store::K_AIDO {
+    only_changes(body, store::nd_b_of(hole), body)
+    replace(hole, body)
+    return 0
+  }
+  if store::nd_kind(body) == store::K_RETURN && store::nd_next(body) < 0 {
+    let keep = store::nd_next(hole)
+    copy(hole, store::nd_a_of(body))
+    store::nd_set_next(hole, keep)
+    return 0
+  }
+  var j = 0
+  while j < total {
+    if store::nd_kind(j) == store::K_RETURN && store::nd_a_of(j) == hole {
+      replace(j, body)
+      return 0
+    }
+    j += 1
+  }
+  store::err_line(store::nd_line(f), tables::M_FILL_HOLE)
+  return 0
+}
+
+fn same_text(a: i64, b: i64) -> i64 {
+  return store::same_span(store::tk_start(a), store::tk_end(a), store::tk_start(b), store::tk_end(b))
+}
+
+# node d takes all of node s
+fn copy(d: i64, s: i64) -> i64 {
+  store::nd_set_kind(d, store::nd_kind(s))
+  store::nd_set_line(d, store::nd_line(s))
+  store::nd_set_tok(d, store::nd_tok(s))
+  store::nd_set_a(d, store::nd_a_of(s))
+  store::nd_set_b(d, store::nd_b_of(s))
+  store::nd_set_c(d, store::nd_c_of(s))
+  store::nd_set_d(d, store::nd_d_of(s))
+  store::nd_set_next(d, store::nd_next(s))
+  return 0
+}
+
+# the statement s becomes the statements from body on, before the ones after s
+fn replace(s: i64, body: i64) -> i64 {
+  var tail = body
+  while store::nd_next(tail) >= 0 {
+    tail = store::nd_next(tail)
+  }
+  let after = store::nd_next(s)
+  if tail == body {
+    copy(s, body)
+    store::nd_set_next(s, after)
+  } else {
+    store::nd_set_next(tail, after)
+    copy(s, body)
+  }
+  return 0
+}
+
+# the writes of the statements from s on are each to a name they declare or inside a place of the
+# changes list; a call of an action (try) is refused
+fn only_changes(s: i64, changes: i64, top: i64) -> i64 {
+  var x = s
+  while x >= 0 {
+    let k = store::nd_kind(x)
+    var place = -1
+    if k == store::K_SET || k == store::K_INCR || k == store::K_DECR {
+      place = store::nd_a_of(x)
+    } else if k == store::K_ADD || k == store::K_REMOVE {
+      place = store::nd_b_of(x)
+    } else if k == store::K_TRY {
+      store::err_line(store::nd_line(x), tables::M_FILL_WRITE)
+    }
+    if place >= 0 && declared(top, place) == 0 && local(place, s, x) == 0 && listed(place, changes) == 0 {
+      store::err_line(store::nd_line(x), tables::M_FILL_WRITE)
+    }
+    if k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE || k == store::K_MATCH || k == store::K_CASE {
+      only_changes(store::nd_b_of(x), changes, top)
+    } else if k == store::K_FOR {
+      only_changes(store::nd_c_of(x), changes, top)
+    }
+    x = store::nd_next(x)
+  }
+  return 0
+}
+
+fn root(n: i64) -> i64 {
+  var x = n
+  while x >= 0 && (store::nd_kind(x) == store::K_DOT || store::nd_kind(x) == store::K_INDEX) {
+    x = store::nd_a_of(x)
+  }
+  return x
+}
+
+# 1 when the root of the place is a name a let from s up to x declares
+fn local(place: i64, s: i64, x: i64) -> i64 {
+  let r = root(place)
+  if r < 0 || store::nd_kind(r) != store::K_NAME {
+    return 0
+  }
+  var y = s
+  while y >= 0 && y != x {
+    if store::nd_kind(y) == store::K_LET && same_text(store::nd_tok(y), store::nd_tok(r)) == 1 {
+      return 1
+    }
+    y = store::nd_next(y)
+  }
+  return 0
+}
+
+# 1 when a listed place is the place, or holds it
+fn listed(place: i64, changes: i64) -> i64 {
+  var c = changes
+  while c >= 0 {
+    var p = place
+    while p >= 0 {
+      if same_path(p, c) == 1 {
+        return 1
+      }
+      if store::nd_kind(p) != store::K_DOT && store::nd_kind(p) != store::K_INDEX {
+        break
+      }
+      p = store::nd_a_of(p)
+    }
+    c = store::nd_next(c)
+  }
+  return 0
+}
+
+fn same_path(a: i64, b: i64) -> i64 {
+  if a < 0 || b < 0 || store::nd_kind(a) != store::nd_kind(b) {
+    return 0
+  }
+  if store::nd_kind(a) == store::K_NAME {
+    return same_text(store::nd_tok(a), store::nd_tok(b))
+  }
+  if store::nd_kind(a) == store::K_DOT && same_text(store::nd_tok(a), store::nd_tok(b)) == 1 {
+    return same_path(store::nd_a_of(a), store::nd_a_of(b))
+  }
+  return 0
+}
+
+# 1 when the root of the place is declared by a let among the top statements from head on
+fn declared(head: i64, place: i64) -> i64 {
+  let r = root(place)
+  if r < 0 || store::nd_kind(r) != store::K_NAME {
+    return 0
+  }
+  var y = head
+  while y >= 0 {
+    if store::nd_kind(y) == store::K_LET && same_text(store::nd_tok(y), store::nd_tok(r)) == 1 {
+      return 1
+    }
+    y = store::nd_next(y)
+  }
+  return 0
+}

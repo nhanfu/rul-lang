@@ -1,0 +1,398 @@
+# The built-in module `server` (extern ... from rux "server.NAME"): a small HTTP server on
+# 127.0.0.1, one request at a time. gen_tables.py turns this file into the SERVER piece; a line
+# @put("text") appends the bytes of text to the reply.
+# srv_st: 0 listen fd, 1 connection, 3 path start, 4 path end, 5 user start, 6 user end,
+#         7 the number in the path, 8 text pool marked, 9..12 the marks, 13 the body length
+arena srvq: u8 slot 16 len 8192
+arena srvs: i64 slot 17 len 16
+arena srva: u8 slot 18 len 128
+arena srvo: u8 slot 19 len 20480
+arena srvl: i64 slot 20 len 128
+
+fn srv_stop() -> i64 {
+  var q = 0
+  @put("cannot listen on the port\n")
+  var w = 0
+  if q >= 0 && q <= 20480 {
+    w = sys_write(2, srvo, 0, q)
+  }
+  sys_exit(58)
+  return w
+}
+
+fn srv_b(q: i64, c: i64) -> i64 {
+  if q >= 0 && q < 20480 {
+    srvo[q] = u8(c & 255)
+    return q + 1
+  }
+  return q
+}
+
+fn srv_num(q: i64, v: i64) -> i64 {
+  var r = q
+  if v >= 10 {
+    r = srv_num(q, v / 10)
+  }
+  return srv_b(r, 48 + v % 10)
+}
+
+fn srv_listen(port: i64) -> i64 {
+  var i = 0
+  while i < 16 {
+    srva[i] = u8(0)
+    i += 1
+  }
+  srva[0] = u8(2)
+  srva[2] = u8((port / 256) & 255)
+  srva[3] = u8(port & 255)
+  srva[4] = u8(127)
+  srva[7] = u8(1)
+  let fd = sys_socket(2, 1, 0)
+  if fd >= 0 {
+    let so = sys_setsockopt(fd, 1, 2)
+    let b = sys_bind(fd, srva, 0, 16)
+    if b >= 0 {
+      let l = sys_listen(fd, 16)
+      if l >= 0 {
+        srvs[0] = fd
+        srvs[8] = 0
+        return 1 + so * 0
+      }
+    }
+  }
+  return srv_stop()
+}
+
+# the byte i of the request, or 0 outside it
+fn srv_at(i: i64) -> i64 {
+  if i >= 0 && i < 8192 {
+    return i64(srvq[i])
+  }
+  return 0
+}
+
+# 1 when an empty line ends the headers within the first n bytes
+fn srv_ended(n: i64) -> i64 {
+  var i = 3
+  while i < n {
+    if srv_at(i) == 10 {
+      if srv_at(i - 1) == 13 {
+        if srv_at(i - 2) == 10 {
+          return 1
+        }
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+# the request headers read from c: their length, 0 when they did not all come
+fn srv_read(c: i64) -> i64 {
+  var total = 0
+  var k = 0
+  while k < 8192 {
+    if total < 0 || total >= 8192 {
+      return 0
+    }
+    let got = sys_recvfrom(c, srvq, total, 1)
+    if got <= 0 {
+      return 0
+    }
+    total += 1
+    if srv_at(total - 1) == 10 {
+      if srv_ended(total) == 1 {
+        return total
+      }
+    }
+    k += 1
+  }
+  return 0
+}
+
+fn srv_low(c: i64) -> i64 {
+  if c >= 65 && c <= 90 {
+    return c + 32
+  }
+  return c
+}
+
+# 1 when the header line at i is X-User: (any case)
+fn srv_is_user(i: i64) -> i64 {
+  var ok = 1
+  if srv_low(srv_at(i)) != 120 {
+    ok = 0
+  }
+  if srv_at(i + 1) != 45 {
+    ok = 0
+  }
+  if srv_low(srv_at(i + 2)) != 117 {
+    ok = 0
+  }
+  if srv_low(srv_at(i + 3)) != 115 {
+    ok = 0
+  }
+  if srv_low(srv_at(i + 4)) != 101 {
+    ok = 0
+  }
+  if srv_low(srv_at(i + 5)) != 114 {
+    ok = 0
+  }
+  if srv_at(i + 6) != 58 {
+    ok = 0
+  }
+  return ok
+}
+
+# the number after "content-length:" (any case) at i, 0 when the line is another one; 1000000 at most
+fn srv_length(i: i64) -> i64 {
+  var same = 1
+  var k = 0
+  while k < 15 {
+    if srv_low(srv_at(i + k)) != srv_name(k) {
+      same = 0
+    }
+    k += 1
+  }
+  if same == 0 {
+    return 0
+  }
+  var j = i + 15
+  while srv_at(j) == 32 {
+    j += 1
+  }
+  var v = 0
+  while srv_at(j) >= 48 && srv_at(j) <= 57 {
+    if v < 100000 {
+      v = v * 10 + srv_at(j) - 48
+    }
+    j += 1
+  }
+  return v
+}
+
+# byte k of "content-length:"
+fn srv_name(k: i64) -> i64 {
+  var q = 0
+  @put("content-length:")
+  if k >= 0 && k < q && k < 20480 {
+    return i64(srvo[k])
+  }
+  return 0
+}
+
+# reads and drops the n bytes of a body, so that closing does not lose the reply
+fn srv_drain(c: i64, n: i64) -> i64 {
+  var left = n
+  var k = 0
+  while k < 1000000 && left > 0 {
+    var got = 0
+    if left >= 128 {
+      got = sys_recvfrom(c, srva, 0, 128)
+    } else {
+      got = sys_recvfrom(c, srva, 0, 1)
+    }
+    if got <= 0 {
+      return 0
+    }
+    left -= got
+    k += 1
+  }
+  return 0
+}
+
+# finds the path, the X-User value and the body length; 0 when the first line is not METHOD PATH ...
+fn srv_parse(n: i64) -> i64 {
+  var i = 0
+  while i < n && srv_at(i) != 32 && srv_at(i) != 13 {
+    i += 1
+  }
+  if srv_at(i) != 32 {
+    return 0
+  }
+  i += 1
+  srvs[3] = i
+  while i < n && srv_at(i) != 32 && srv_at(i) != 13 && srv_at(i) != 63 {
+    i += 1
+  }
+  srvs[4] = i
+  srvs[5] = 0
+  srvs[6] = 0
+  srvs[13] = 0
+  while i < n {
+    if srv_at(i) == 10 {
+      let size = srv_length(i + 1)
+      if size > 0 {
+        srvs[13] = size
+      }
+      if srv_is_user(i + 1) == 1 {
+        var s = i + 8
+        while srv_at(s) == 32 {
+          s += 1
+        }
+        var e = s
+        while e < n && srv_at(e) != 13 && srv_at(e) != 10 {
+          e += 1
+        }
+        srvs[5] = s
+        srvs[6] = e
+      }
+    }
+    i += 1
+  }
+  return 1
+}
+
+# releases the texts made since the last call, then waits for the next request
+fn srv_next() -> i64 {
+  if srvs[8] == 0 {
+    srvs[9] = txc[0]
+    srvs[10] = txc[1]
+    srvs[11] = txc[3]
+    srvs[12] = txc[4]
+    srvs[8] = 1
+  } else {
+    txc[0] = srvs[9]
+    txc[1] = srvs[10]
+    txc[3] = srvs[11]
+    txc[4] = srvs[12]
+  }
+  while 1 == 1 {
+    let c = sys_accept(srvs[0], srva, 0, 0)
+    if c >= 0 {
+      let n = srv_read(c)
+      if n > 0 {
+        if srv_parse(n) == 1 {
+          let d = srv_drain(c, srvs[13])
+          srvs[1] = c
+          return 1
+        }
+      }
+      let z = sys_close(c)
+    }
+  }
+  return 0
+}
+
+# the byte i of the text pool, or 0 outside it
+fn srv_pat(i: i64) -> i64 {
+  if i >= 0 && i < 16384 {
+    return i64(txb[i])
+  }
+  return 0
+}
+
+# 1 when the request is "METHOD PATH" as the pattern (at o, n bytes) says; a {name} segment takes a
+# number, kept for srv_arg (-1 when it is not one)
+fn srv_route(o: i64, n: i64) -> i64 {
+  let end = srvs[4]
+  let stop = o + n
+  var i = o
+  var j = 0
+  var arg = 0 - 1
+  while i < stop {
+    if srv_pat(i) == 123 {
+      while i < stop && srv_pat(i) != 125 {
+        i += 1
+      }
+      i += 1
+      var v = 0
+      var digits = 0
+      var other = 0
+      while j < end && srv_at(j) != 47 {
+        let d = srv_at(j) - 48
+        if d >= 0 && d <= 9 && digits < 9 {
+          v = v * 10 + d
+          digits += 1
+        } else {
+          other = 1
+        }
+        j += 1
+      }
+      if digits > 0 && other == 0 {
+        arg = v
+      }
+    } else {
+      if j >= end {
+        return 0
+      }
+      if srv_at(j) != srv_pat(i) {
+        return 0
+      }
+      i += 1
+      j += 1
+    }
+  }
+  if j != end {
+    return 0
+  }
+  srvs[7] = arg
+  return 1
+}
+
+fn srv_arg() -> i64 {
+  return srvs[7]
+}
+
+# 1 when the X-User header is the text at o, n bytes
+fn srv_user(o: i64, n: i64) -> i64 {
+  let s = srvs[5]
+  let e = srvs[6]
+  if e - s != n || n <= 0 {
+    return 0
+  }
+  var i = 0
+  while i < n {
+    if srv_at(s + i) != srv_pat(o + i) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+# 1 when caller key has made fewer than max requests this minute, and counts this one
+fn srv_limit(max: i64, key: i64) -> i64 {
+  if key < 0 || key >= 64 {
+    return 0
+  }
+  let minute = sys_clock(1) / 60000000000
+  let w = key * 2
+  let c = key * 2 + 1
+  if w < 0 || w >= 128 || c < 0 || c >= 128 {
+    return 0
+  }
+  if srvl[w] != minute {
+    srvl[w] = minute
+    srvl[c] = 0
+  }
+  if srvl[c] >= max {
+    return 0
+  }
+  srvl[c] = srvl[c] + 1
+  return 1
+}
+
+# the reply: status, then the text at o, n bytes and a newline; the connection is closed
+fn srv_send(status: i64, o: i64, n: i64) -> i64 {
+  var q = 0
+  @put("HTTP/1.1 ")
+  q = srv_num(q, status)
+  @put(" \r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+  q = srv_num(q, n + 1)
+  @put("\r\n\r\n")
+  var i = 0
+  while i < n {
+    q = srv_b(q, srv_pat(o + i))
+    i += 1
+  }
+  q = srv_b(q, 10)
+  let c = srvs[1]
+  var sent = 0
+  if q >= 0 && q <= 20480 {
+    sent = sys_sendto(c, srvo, 0, q)
+  }
+  let z = sys_close(c)
+  return 1 + sent * 0 + z * 0
+}
+

@@ -1,7 +1,7 @@
 use io
 
 extern function labs(x: int) -> int
-    from rux "util.labs"
+    from rux "labs"
 
 main
     io.print("{labs(0 - 7)}")

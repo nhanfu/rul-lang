@@ -9,6 +9,8 @@ const KS = 0 - 2
 const KU = 0 - 1
 # a local of type money: an i64 of cents, read as KS by kind_of (see lv_set_money)
 const KM = 0 - 3
+# a local of type bool: 0 or 1, read as KS; it is printed as true or false
+const KB = 0 - 6
 # a text value: a handle into the text pool of the program (see tools/prelude.txt), and a list of
 # text values (strings.split): a handle into the pool's list table
 const KT = 0 - 4
@@ -29,13 +31,11 @@ arena lv_al: i64 len 512
 arena lv_ix: i64 len 512
 # 0 records, 1 functions, 2 locals
 arena tc: i64 len 16
-# the variant types (their declarations), and every constructor: its K_VARIANT node, its type, its tag
-arena vg: i64 len 32
-arena cg: i64 len 64
-arena cd: i64 len 64
-arena ct: i64 len 64
-# the actions of the file (their declarations)
-arena ag: i64 len 32
+# vt: [0..31] the variant types (their declarations), [32..63] the actions of the file, then every
+# constructor: [64..127] its K_VARIANT node, [128..191] its type, [192..255] its tag
+arena vt: i64 len 256
+# the constants of the file (their declarations); their number is at 64
+arena kg: i64 len 65
 
 # the records and functions of the file; head is its first item
 fn register(head: i64) -> i64 {
@@ -45,6 +45,7 @@ fn register(head: i64) -> i64 {
   tc[3] = 0
   tc[4] = 0
   tc[5] = 0
+  kg[64] = 0
   var it = head
   while it >= 0 {
     var x = it
@@ -62,23 +63,26 @@ fn register(head: i64) -> i64 {
       fg[n & 255] = x
       tc[1] = n + 1
     } else if k == store::K_VARIANTS && tc[3] < 32 {
-      vg[tc[3] & 31] = x
+      vt[tc[3] & 31] = x
       tc[3] = tc[3] + 1
     } else if k == store::K_ACTION && tc[5] < 32 {
-      ag[tc[5] & 31] = x
+      vt[32 + (tc[5] & 31)] = x
       tc[5] = tc[5] + 1
+    } else if k == store::K_CONSTD && kg[64] < 64 {
+      kg[kg[64] & 63] = x
+      kg[64] = kg[64] + 1
     }
     it = store::nd_next(it)
   }
   # the constructors of every variant type, numbered from 0 in their order
   var d = 0
   while d < tc[3] {
-    var v = store::nd_a_of(vg[d & 31])
+    var v = store::nd_a_of(vt[d & 31])
     var tag = 0
     while v >= 0 && tc[4] < 64 {
-      cg[tc[4] & 63] = v
-      cd[tc[4] & 63] = vg[d & 31]
-      ct[tc[4] & 63] = tag
+      vt[64 + (tc[4] & 63)] = v
+      vt[128 + (tc[4] & 63)] = vt[d & 31]
+      vt[192 + (tc[4] & 63)] = tag
       tc[4] = tc[4] + 1
       tag += 1
       v = store::nd_next(v)
@@ -88,12 +92,24 @@ fn register(head: i64) -> i64 {
   return 0
 }
 
+# the value of the constant named by token t, or -1
+fn const_value(t: i64) -> i64 {
+  var k = 0
+  while k < kg[64] {
+    if tok_same(store::nd_tok(kg[k & 63]), t) == 1 {
+      return store::nd_a_of(kg[k & 63])
+    }
+    k += 1
+  }
+  return -1
+}
+
 # the declaration of the action named by token t, or -1
 fn action_index(t: i64) -> i64 {
   var k = 0
   while k < tc[5] {
-    if tok_same(store::nd_tok(ag[k & 31]), t) == 1 {
-      return ag[k & 31]
+    if tok_same(store::nd_tok(vt[32 + (k & 31)]), t) == 1 {
+      return vt[32 + (k & 31)]
     }
     k += 1
   }
@@ -103,7 +119,13 @@ fn action_index(t: i64) -> i64 {
 # the function named by token t when it raises (its call is written only as a try), or -1
 fn raising_index(t: i64) -> i64 {
   let d = fn_index(t)
-  if d >= 0 && store::nd_d_of(d) >= 0 {
+  if d >= 0 && store::nd_kind(d) == store::K_EXTERN {
+    if is_process(d) == 1 {
+      return d
+    }
+    return -1
+  }
+  if d >= 0 && (store::nd_d_of(d) >= 0 || is_opt(d) == 1) {
     return d
   }
   return -1
@@ -122,8 +144,8 @@ fn try_index(t: i64) -> i64 {
 fn var_index(t: i64) -> i64 {
   var k = 0
   while k < tc[3] {
-    if tok_same(store::nd_tok(vg[k & 31]), t) == 1 {
-      return vg[k & 31]
+    if tok_same(store::nd_tok(vt[k & 31]), t) == 1 {
+      return vt[k & 31]
     }
     k += 1
   }
@@ -135,14 +157,14 @@ fn nvar() -> i64 {
 }
 
 fn var_at(k: i64) -> i64 {
-  return vg[k & 31]
+  return vt[k & 31]
 }
 
 # the constructor named by token t (its index in cg), or -1
 fn ctor_index(t: i64) -> i64 {
   var k = 0
   while k < tc[4] {
-    if tok_same(store::nd_tok(cg[k & 63]), t) == 1 {
+    if tok_same(store::nd_tok(vt[64 + (k & 63)]), t) == 1 {
       return k
     }
     k += 1
@@ -151,15 +173,15 @@ fn ctor_index(t: i64) -> i64 {
 }
 
 fn ctor_node(k: i64) -> i64 {
-  return cg[k & 63]
+  return vt[64 + (k & 63)]
 }
 
 fn ctor_decl(k: i64) -> i64 {
-  return cd[k & 63]
+  return vt[128 + (k & 63)]
 }
 
 fn ctor_tag(k: i64) -> i64 {
-  return ct[k & 63]
+  return vt[192 + (k & 63)]
 }
 
 # the number of payload fields of a constructor node
@@ -185,13 +207,39 @@ fn is_vctor(n: i64) -> i64 {
   return 0
 }
 
-# a record or a variant: a Rux struct, passed and copied as a whole
+# a variant type with no payload in any constructor: its values are the tag alone, an i64
+fn is_enum(kd: i64) -> i64 {
+  if kd < 0 {
+    return 0
+  }
+  if store::nd_kind(kd) != store::K_VARIANTS {
+    return 0
+  }
+  var v = store::nd_a_of(kd)
+  while v >= 0 {
+    if store::nd_a_of(v) >= 0 {
+      return 0
+    }
+    v = store::nd_next(v)
+  }
+  return 1
+}
+
+# a value held in one i64: an int or a bool, a text handle, or the tag of an enum
+fn is_word(kd: i64) -> i64 {
+  if kd == KS || kd == KT {
+    return 1
+  }
+  return is_enum(kd)
+}
+
+# a record or a variant with a payload: a Rux struct, passed and copied as a whole
 fn is_struct(kd: i64) -> i64 {
   if kd < 0 {
     return 0
   }
   let k = store::nd_kind(kd)
-  if k == store::K_RECORD || k == store::K_VARIANTS {
+  if k == store::K_RECORD || (k == store::K_VARIANTS && is_enum(kd) == 0) {
     return 1
   }
   return 0
@@ -267,6 +315,37 @@ fn field_of(d: i64, t: i64) -> i64 {
   return -1
 }
 
+# the kind of the type named by token t
+fn name_kind(t: i64) -> i64 {
+  if store::tok_is(t, tables::W_INT) == 1 || store::tok_is(t, tables::W_BOOL) == 1 || store::tok_is(t, tables::W_MONEY) == 1 {
+    return KS
+  }
+  if store::tok_is(t, tables::W_TEXT) == 1 {
+    return KT
+  }
+  let r = rec_index(t)
+  if r >= 0 {
+    return rg[r & 255]
+  }
+  let vd = var_index(t)
+  if vd >= 0 {
+    return vd
+  }
+  return KU
+}
+
+# 1 when d is a function whose result is T? (a value, or none)
+fn is_opt(d: i64) -> i64 {
+  if d < 0 || store::nd_kind(d) != store::K_FUNCTION {
+    return 0
+  }
+  let tn = store::nd_b_of(d)
+  if tn >= 0 && store::nd_kind(tn) == store::K_TMAYBE {
+    return 1
+  }
+  return 0
+}
+
 # the kind of a type node: KS for int, bool and money, the record declaration, the list type, or KU
 fn tkind(tn: i64) -> i64 {
   if tn < 0 {
@@ -274,25 +353,18 @@ fn tkind(tn: i64) -> i64 {
   }
   let k = store::nd_kind(tn)
   if k == store::K_TNAME {
-    let t = store::nd_tok(tn)
-    if store::tok_is(t, tables::W_INT) == 1 || store::tok_is(t, tables::W_BOOL) == 1 || store::tok_is(t, tables::W_MONEY) == 1 {
-      return KS
-    }
-    if store::tok_is(t, tables::W_TEXT) == 1 {
-      return KT
-    }
-    let r = rec_index(t)
-    if r >= 0 {
-      return rg[r & 255]
-    }
-    let vd = var_index(t)
-    if vd >= 0 {
-      return vd
-    }
-    return KU
+    return name_kind(store::nd_tok(tn))
   }
   if k == store::K_TLIST {
     return tn
+  }
+  if k == store::K_TMAP && map_ok(tn) == 1 {
+    return tn
+  }
+  # text max N is a text; its max is tested where a record is built or written (a max on a text
+  # anywhere else is refused, see emit_function)
+  if k == store::K_TMAX && tkind(store::nd_a_of(tn)) == KT {
+    return KT
   }
   # a max on a scalar or a record is a rule the emitter does not write, so it is not known here;
   # the max of a list is on its element (list_cap), never on the list type itself
@@ -310,32 +382,83 @@ fn is_map(kd: i64) -> i64 {
   return 0
 }
 
-# 1 when the map type tm (K_TMAP) has an int key and an int or bool value: the only maps written
-# (a text key, a money or record value, and a max on the type are refused)
+# 1 when the map type tm (K_TMAP) is written: a key that is an int, a bool, a text or an enum, and a
+# value that is one of those or a record (money as a plain value and a max are refused)
 fn map_ok(tm: i64) -> i64 {
   let kt = store::nd_a_of(tm)
   let vt = store::nd_b_of(tm)
   if kt < 0 || vt < 0 {
     return 0
   }
-  if store::nd_kind(kt) != store::K_TNAME || store::tok_is(store::nd_tok(kt), tables::W_INT) == 0 {
+  if store::nd_kind(kt) != store::K_TNAME || store::nd_kind(vt) != store::K_TNAME {
     return 0
   }
-  if store::nd_kind(vt) != store::K_TNAME {
+  if is_word(name_kind(store::nd_tok(kt))) == 0 || store::tok_is(store::nd_tok(kt), tables::W_MONEY) == 1 {
     return 0
   }
-  if store::tok_is(store::nd_tok(vt), tables::W_INT) == 1 || store::tok_is(store::nd_tok(vt), tables::W_BOOL) == 1 {
+  let vk = name_kind(store::nd_tok(vt))
+  if store::tok_is(store::nd_tok(vt), tables::W_MONEY) == 1 {
+    return 0
+  }
+  if is_word(vk) == 1 {
+    return 1
+  }
+  if vk >= 0 && store::nd_kind(vk) == store::K_RECORD {
     return 1
   }
   return 0
 }
 
-# 1 when the expression n is a local name of a map type
+fn map_key(tm: i64) -> i64 {
+  return name_kind(store::nd_tok(store::nd_a_of(tm)))
+}
+
+fn map_val(tm: i64) -> i64 {
+  return name_kind(store::nd_tok(store::nd_b_of(tm)))
+}
+
+# 1 when the maps a and b have the same kinds of keys and values
+fn same_map(a: i64, b: i64) -> i64 {
+  if is_map(a) == 0 || is_map(b) == 0 {
+    return 0
+  }
+  if map_key(a) == map_key(b) && map_val(a) == map_val(b) {
+    return 1
+  }
+  return 0
+}
+
+# 1 when the expression n is a map: a local or a record field of a map type
 fn is_map_name(n: i64) -> i64 {
-  if n < 0 || store::nd_kind(n) != store::K_NAME {
+  if n < 0 || (store::nd_kind(n) != store::K_NAME && store::nd_kind(n) != store::K_DOT) {
     return 0
   }
   return is_map(kind_of(n))
+}
+
+# keys(m) or values(m) as a value: the type of the list of the keys or the values (made once, kept in
+# the node), or -1
+fn map_list(n: i64) -> i64 {
+  let f = store::nd_a_of(n)
+  let a = store::nd_b_of(n)
+  if f < 0 || store::nd_kind(f) != store::K_NAME || a < 0 || store::nd_next(a) >= 0 || is_map_name(a) == 0 {
+    return -1
+  }
+  let keys = store::tok_is(store::nd_tok(f), tables::W_KEYS) == 1
+  if !keys && store::tok_is(store::nd_tok(f), tables::W_VALUES) == 0 {
+    return -1
+  }
+  if store::nd_c_of(n) < 0 {
+    let tm = kind_of(a)
+    var elem = store::nd_b_of(tm)
+    if keys {
+      elem = store::nd_a_of(tm)
+    }
+    let t = store::nd_new(store::K_TLIST, store::nd_line(n), -1)
+    store::nd_set_a(t, elem)
+    store::nd_set_c(n, t)
+  }
+  return store::nd_c_of(n)
 }
 
 # the kind of an expression
@@ -348,7 +471,7 @@ fn kind_of(n: i64) -> i64 {
     let t = store::nd_tok(n)
     let i = lv_find(t)
     if i >= 0 {
-      if lv_k[i & 511] == KM {
+      if lv_k[i & 511] == KM || lv_k[i & 511] == KB {
         return KS
       }
       return lv_k[i & 511]
@@ -362,6 +485,10 @@ fn kind_of(n: i64) -> i64 {
         return ctor_decl(c)
       }
       return KU
+    }
+    let cv = const_value(t)
+    if cv >= 0 && (store::nd_kind(cv) != store::K_NAME || ctor_index(store::nd_tok(cv)) >= 0) {
+      return kind_of(cv)
     }
     return KS
   }
@@ -380,6 +507,9 @@ fn kind_of(n: i64) -> i64 {
     if f >= 0 && store::nd_kind(f) == store::K_DOT {
       return lib_kind(f)
     }
+    if map_list(n) >= 0 {
+      return map_list(n)
+    }
     if f >= 0 && store::nd_kind(f) == store::K_NAME && store::tok_is(store::nd_tok(f), tables::W_COUNT) == 1 {
       let a = store::nd_b_of(n)
       let ak = kind_of(a)
@@ -394,8 +524,9 @@ fn kind_of(n: i64) -> i64 {
       }
       let d = fn_index(store::nd_tok(f))
       if d >= 0 {
-        # a function that raises gives an error, not a value: its call is only a try (see raising_index)
-        if store::nd_d_of(d) >= 0 {
+        # a function that raises gives an error, not a value: its call is only a try (see raising_index);
+        # one that may give none is read by let ... else
+        if store::nd_d_of(d) >= 0 || is_opt(d) == 1 {
           return KU
         }
         return tkind(store::nd_b_of(d))
@@ -417,9 +548,23 @@ fn kind_of(n: i64) -> i64 {
   }
   if k == store::K_INDEX {
     if is_map_name(store::nd_a_of(n)) == 1 {
-      return KS
+      return map_val(kind_of(store::nd_a_of(n)))
+    }
+    let bk = kind_of(store::nd_a_of(n))
+    if bk == KTL {
+      return KT
+    }
+    if bk >= 0 && store::nd_kind(bk) == store::K_TLIST {
+      return tkind(list_elem(bk))
     }
     return KU
+  }
+  if k == store::K_LIST {
+    # the list type found for the literal before the emit (lists::infer)
+    return store::nd_c_of(n)
+  }
+  if k == store::K_QUANT {
+    return KS
   }
   if k == store::K_NEWLIST {
     # a list of text is a list of handles (Lst<cap> of i64, as a list of int): the list type is its kind
@@ -441,6 +586,10 @@ fn kind_of(n: i64) -> i64 {
 # io.read_line and int are optional: they are written only as the value of a let with else (emit)
 fn lib_kind(f: i64) -> i64 {
   let obj = store::nd_a_of(f)
+  # parts.from(i): the items of a list of texts from i on
+  if store::tok_is(store::nd_tok(f), tables::W_FROM) == 1 && kind_of(obj) == KTL {
+    return KTL
+  }
   if obj < 0 || store::nd_kind(obj) != store::K_NAME {
     return KU
   }
@@ -457,7 +606,8 @@ fn lib_kind(f: i64) -> i64 {
     }
     return KU
   }
-  if store::tok_is(store::nd_tok(obj), tables::W_IO) == 1 && store::tok_is(m, tables::W_READ_ALL) == 1 {
+  # read_line is a text where it is unwrapped (a let with else, also as an argument of its call)
+  if store::tok_is(store::nd_tok(obj), tables::W_IO) == 1 && (store::tok_is(m, tables::W_READ_ALL) == 1 || store::tok_is(m, tables::W_READ_LINE) == 1) {
     return KT
   }
   return KU
@@ -504,6 +654,18 @@ fn list_cap(tl: i64) -> i64 {
 # the locals: names with their kinds
 fn lv_reset() -> i64 {
   tc[2] = 0
+  return 0
+}
+
+fn lv_count() -> i64 {
+  return tc[2]
+}
+
+# drop the locals added after the count was n
+fn lv_cut(n: i64) -> i64 {
+  if n >= 0 && n <= tc[2] {
+    tc[2] = n
+  }
   return 0
 }
 
@@ -582,6 +744,29 @@ fn lv_money(t: i64) -> i64 {
   return 0
 }
 
+fn lv_set_bool(flag: i64) -> i64 {
+  if flag == 1 && tc[2] > 0 && tc[2] <= 512 && lv_k[(tc[2] - 1) & 511] == KS {
+    lv_k[(tc[2] - 1) & 511] = KB
+  }
+  return flag
+}
+
+fn lv_bool(t: i64) -> i64 {
+  let i = lv_find(t)
+  if i >= 0 && lv_k[i & 511] == KB {
+    return 1
+  }
+  return 0
+}
+
+# 1 when the type node tn is bool
+fn tn_bool(tn: i64) -> i64 {
+  if tn >= 0 && store::nd_kind(tn) == store::K_TNAME && store::tok_is(store::nd_tok(tn), tables::W_BOOL) == 1 {
+    return 1
+  }
+  return 0
+}
+
 # 1 when the type node tn is money
 fn tn_money(tn: i64) -> i64 {
   if tn < 0 || store::nd_kind(tn) != store::K_TNAME {
@@ -634,4 +819,68 @@ fn ret_kind_now() -> i64 {
 
 fn ret_money() -> i64 {
   return tc[10]
+}
+
+# ---- lists of lists and loop copies ------------------------------------------------------------
+# 1 when kd is a list of lists of words
+fn is_lol(kd: i64) -> i64 {
+  if kd < 0 || store::nd_kind(kd) != store::K_TLIST {
+    return 0
+  }
+  let e = tkind(list_elem(kd))
+  if e < 0 || store::nd_kind(e) != store::K_TLIST {
+    return 0
+  }
+  return is_word(tkind(list_elem(e)))
+}
+
+# 1 when the list types a and b have the same size and the same items
+fn same_list(a: i64, b: i64) -> i64 {
+  if a < 0 || b < 0 || store::nd_kind(a) != store::K_TLIST || store::nd_kind(b) != store::K_TLIST {
+    return 0
+  }
+  if list_cap(a) != list_cap(b) {
+    return 0
+  }
+  let ea = tkind(list_elem(a))
+  let eb = tkind(list_elem(b))
+  if ea == eb {
+    return 1
+  }
+  if ea >= 0 && eb >= 0 && store::nd_kind(ea) == store::K_TLIST {
+    return same_list(ea, eb)
+  }
+  return 0
+}
+
+# the latest local is a loop variable that holds a copy of the item: a write to it would not reach
+# the list, so it is refused
+fn lv_set_copy() -> i64 {
+  if tc[2] > 0 && tc[2] <= 512 {
+    lv_al[(tc[2] - 1) & 511] = -2
+  }
+  return 0
+}
+
+# 1 when the place n is a row xs[i] of a list of lists
+fn is_row(n: i64) -> i64 {
+  if n < 0 || store::nd_kind(n) != store::K_INDEX {
+    return 0
+  }
+  return is_lol(kind_of(store::nd_a_of(n)))
+}
+
+# 1 when the extern d is from process
+fn is_process(d: i64) -> i64 {
+  var l = store::nd_c_of(d)
+  while l >= 0 {
+    if store::tok_is(store::nd_tok(l), tables::W_FROM) == 1 {
+      let k = store::nd_tok(store::nd_a_of(l))
+      if store::tk_end(k) - store::tk_start(k) == 7 {
+        return 1
+      }
+    }
+    l = store::nd_next(l)
+  }
+  return 0
 }

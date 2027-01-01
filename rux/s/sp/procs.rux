@@ -1,0 +1,460 @@
+# S emit: a function from process "cmd". Its wrapper writes the request {"fn": name, "args": [..]},
+# runs cmd (tools/proc.txt), and reads {"ok": value} or {"error": Name} into Out_<name> { err, ret }.
+# A reply it cannot read, a failed process and a false ensure are Unavailable.
+use sp.store
+use sp.tables
+use sp.types
+use sp.expr
+use sp.actions
+use sp.externs
+use sp.read
+
+# the byte c appended with pj_b (what 0) or pj_c (what 1)
+fn put(c: i64, what: i64) -> i64 {
+  if what == 0 {
+    store::o_piece(tables::P_PJB)
+  } else {
+    store::o_piece(tables::P_PJC)
+  }
+  store::o_num(c)
+  store::o_put(41)
+  store::o_nl()
+  return 0
+}
+
+# the bytes of a name token
+fn put_name(t: i64) -> i64 {
+  var i = store::tk_start(t)
+  while i < store::tk_end(t) {
+    put(store::src_at(i), 0)
+    i += 1
+  }
+  return 0
+}
+
+# "name": as JSON
+fn put_key(t: i64) -> i64 {
+  put(34, 0)
+  put_name(t)
+  put(34, 0)
+  put(58, 0)
+  return 0
+}
+
+# a value of the type tn, whose Rux text is the path chain of the parameter p (sv 38) and fields
+fn put_value(tn: i64, depth: i64) -> i64 {
+  let k = types::tkind(tn)
+  if k == types::KT {
+    store::o_piece(tables::P_PJSTR)
+    path(depth)
+  } else if k == types::KS {
+    if types::tn_money(tn) == 1 {
+      store::o_piece(tables::P_PJMONEY)
+    } else if types::tn_bool(tn) == 1 {
+      store::o_piece(tables::P_PJBOOL)
+    } else {
+      store::o_piece(tables::P_PJNUM)
+    }
+    path(depth)
+  } else if k >= 0 && store::nd_kind(k) == store::K_RECORD && depth < 6 {
+    put(123, 0)
+    var f = store::nd_a_of(k)
+    while f >= 0 {
+      put_key(store::nd_tok(f))
+      store::sv_set(58 + depth, store::nd_tok(f))
+      put_value(store::nd_a_of(f), depth + 1)
+      if store::nd_next(f) >= 0 {
+        put(44, 0)
+      }
+      f = store::nd_next(f)
+    }
+    put(125, 0)
+    return 0
+  } else {
+    return expr::refuse_node(tn)
+  }
+  store::o_put(41)
+  store::o_nl()
+  return 0
+}
+
+# p.f.g: the parameter sv 38 and the fields sv 58 on
+fn path(depth: i64) -> i64 {
+  store::o_tok(store::sv_get(38))
+  var d = 0
+  while d < depth {
+    store::o_put(46)
+    store::o_tok(store::sv_get(58 + d))
+    d += 1
+  }
+  return 0
+}
+
+# return Out_<it> { err: code, ret: zero }
+fn fail(it: i64, code: i64) -> i64 {
+  actions::ret_clear()
+  actions::write_result(it, code, store::nd_line(it), -1)
+  return 0
+}
+
+fn fail_when(it: i64, code: i64) -> i64 {
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  fail(it, code)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# the seconds of a timeout line, 0 for none
+fn seconds(it: i64) -> i64 {
+  var l = store::nd_c_of(it)
+  while l >= 0 {
+    if read::is_timeout(store::nd_tok(l)) == 1 {
+      let unit = store::nd_tok(store::nd_a_of(l))
+      let n = store::nd_b_of(l)
+      if n < 0 || is_seconds(unit) == 0 {
+        expr::refuse_node(l)
+      }
+      return store::num_of_tok(store::nd_tok(n))
+    }
+    l = store::nd_next(l)
+  }
+  return 0
+}
+
+fn is_seconds(t: i64) -> i64 {
+  let s = store::tk_start(t)
+  let n = store::tk_end(t) - s
+  if (n == 6 || n == 7) && store::src_at(s) == 115 && store::src_at(s + 1) == 101 && store::src_at(s + 2) == 99 {
+    return 1
+  }
+  return 0
+}
+
+fn emit_process(it: i64) -> i64 {
+  let rtn = store::nd_b_of(it)
+  let fl = externs::is_float(rtn)
+  var rk = types::tkind(rtn)
+  if fl == 0 && (types::is_word(rk) == 0 || types::is_enum(rk) == 1) {
+    expr::refuse_node(it)
+  }
+  actions::write_out_struct(it)
+  store::o_piece(tables::P_FN)
+  store::o_tok(store::nd_tok(it))
+  store::o_put(40)
+  var count = 0
+  var p = store::nd_a_of(it)
+  while p >= 0 {
+    if count > 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    store::o_tok(store::nd_tok(p))
+    store::o_piece(tables::P_COLONSP)
+    let pk = types::tkind(store::nd_a_of(p))
+    if types::is_word(pk) == 1 {
+      store::o_piece(tables::P_TYI64)
+    } else if pk >= 0 && store::nd_kind(pk) == store::K_RECORD {
+      store::o_tok(store::nd_tok(pk))
+    } else {
+      expr::refuse_node(it)
+    }
+    count += 1
+    p = store::nd_next(p)
+  }
+  if count > 4 {
+    expr::refuse_node(it)
+  }
+  store::o_put(41)
+  store::o_piece(tables::P_TO)
+  actions::write_out_name(it)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  request(it)
+  reply(it, fl, rk)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# the request and the command, then st = pj_run(seconds)
+fn request(it: i64) -> i64 {
+  store::o_piece(tables::P_PJBEGIN)
+  store::o_nl()
+  put(123, 0)
+  put(34, 0)
+  put(102, 0)
+  put(110, 0)
+  put(34, 0)
+  put(58, 0)
+  put(34, 0)
+  put_name(store::nd_tok(it))
+  put(34, 0)
+  put(44, 0)
+  put(34, 0)
+  put(97, 0)
+  put(114, 0)
+  put(103, 0)
+  put(115, 0)
+  put(34, 0)
+  put(58, 0)
+  put(91, 0)
+  var p = store::nd_a_of(it)
+  while p >= 0 {
+    store::sv_set(38, store::nd_tok(p))
+    put_value(store::nd_a_of(p), 0)
+    if store::nd_next(p) >= 0 {
+      put(44, 0)
+    }
+    p = store::nd_next(p)
+  }
+  command(store::nd_tok(store::nd_b_of(externs::from_line(it))))
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_PJST)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_PJRUN)
+  store::o_num(seconds(it))
+  store::o_put(41)
+  store::o_nl()
+  if seconds(it) > 0 {
+    st_is(1)
+    fail_when(it, actions::timeout_code())
+  }
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_PJST)
+  store::o_piece(tables::P_NEQ)
+  store::o_put(48)
+  fail_when(it, actions::unavailable_code())
+  return 0
+}
+
+fn st_is(v: i64) -> i64 {
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_PJST)
+  store::o_piece(tables::P_EQEQ)
+  store::o_num(v)
+  return 0
+}
+
+# the bytes of the command literal, its escapes decoded
+fn command(q: i64) -> i64 {
+  var i = store::tk_start(q) + 1
+  let e = store::tk_end(q) - 1
+  while i < e {
+    if store::src_at(i) == 92 && i + 1 < e {
+      i += 1
+    }
+    put(store::src_at(i), 1)
+    i += 1
+  }
+  return 0
+}
+
+# var kind = pj_start(); an error reply returns its code; an ok reply is read and tested
+fn reply(it: i64, fl: i64, rk: i64) -> i64 {
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_PJKIND)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_PJSTART)
+  store::o_nl()
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_PJKIND)
+  store::o_piece(tables::P_EQEQ)
+  store::o_num(2)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  error_reply(it)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_PJKIND)
+  store::o_piece(tables::P_NEQ)
+  store::o_num(1)
+  fail_when(it, actions::unavailable_code())
+  # let result = the value (Rux refuses a var of f64 here)
+  store::o_piece(tables::P_LET)
+  store::o_piece(tables::P_RESULT)
+  store::o_piece(tables::P_EQ)
+  let tn = store::nd_b_of(it)
+  if fl == 1 {
+    store::o_piece(tables::P_PJFLOAT)
+  } else if rk == types::KT {
+    store::o_piece(tables::P_PJTEXT)
+    store::o_num(store::nd_line(it))
+    store::o_put(41)
+  } else if types::tn_money(tn) == 1 {
+    store::o_piece(tables::P_PJCENTS)
+  } else if types::tn_bool(tn) == 1 {
+    store::o_piece(tables::P_PJBOOLV)
+  } else {
+    store::o_piece(tables::P_PJINT)
+  }
+  store::o_nl()
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_PJEND)
+  store::o_piece(tables::P_EQEQ)
+  store::o_put(48)
+  fail_when(it, actions::unavailable_code())
+  ensures(it, fl, rk)
+  store::o_piece(tables::P_RET)
+  actions::write_out_name(it)
+  store::o_piece(tables::P_OPENS)
+  store::o_piece(tables::P_ERRF)
+  store::o_put(48)
+  if fl == 0 {
+    store::o_piece(tables::P_COMMA)
+    store::o_piece(tables::P_RETF)
+    store::o_piece(tables::P_RESULT)
+  }
+  store::o_piece(tables::P_CLOSES)
+  store::o_nl()
+  return 0
+}
+
+# the error name e = pj_text: each reject name returns its code; any other is Unavailable
+fn error_reply(it: i64) -> i64 {
+  let s = store::nd_line(it)
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NT)
+  store::o_num(it)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_PJTEXT)
+  store::o_num(s)
+  store::o_put(41)
+  store::o_nl()
+  var l = store::nd_c_of(it)
+  while l >= 0 {
+    if store::tok_is(store::nd_tok(l), tables::W_REJECT) == 1 {
+      let name = store::nd_tok(store::nd_a_of(l))
+      store::o_piece(tables::P_IF)
+      store::o_piece(tables::P_TXLEN)
+      o_err(it)
+      store::o_piece(tables::P_CLOSE)
+      store::o_piece(tables::P_EQEQ)
+      store::o_num(store::tk_end(name) - store::tk_start(name))
+      var i = store::tk_start(name)
+      while i < store::tk_end(name) {
+        store::o_piece(tables::P_AND)
+        store::o_piece(tables::P_TXBYTE)
+        o_err(it)
+        store::o_piece(tables::P_COMMA)
+        store::o_num(i - store::tk_start(name))
+        store::o_put(41)
+        store::o_piece(tables::P_EQEQ)
+        store::o_num(store::src_at(i))
+        i += 1
+      }
+      fail_when(it, actions::err_code(name))
+    }
+    l = store::nd_next(l)
+  }
+  fail(it, actions::unavailable_code())
+  return 0
+}
+
+fn o_err(it: i64) -> i64 {
+  store::o_piece(tables::P_NT)
+  store::o_num(it)
+  return 0
+}
+
+# ---- ensure ------------------------------------------------------------------------------------
+# each ensure line: if !(cond) { Unavailable }, with result the value of the reply
+fn ensures(it: i64, fl: i64, rk: i64) -> i64 {
+  var l = store::nd_c_of(it)
+  while l >= 0 {
+    if store::tok_is(store::nd_tok(l), tables::W_ENSURE) == 1 {
+      let cond = store::nd_a_of(l)
+      store::o_piece(tables::P_IF)
+      store::o_put(33)
+      store::o_put(40)
+      if fl == 1 {
+        float_cond(cond)
+      } else {
+        bind_result(cond, rk, store::nd_b_of(it))
+        expr::emit_cond(cond)
+      }
+      store::o_put(41)
+      fail_when(it, actions::unavailable_code())
+    }
+    l = store::nd_next(l)
+  }
+  return 0
+}
+
+# the names of the condition: result and the parameters
+fn bind_result(cond: i64, rk: i64, tn: i64) -> i64 {
+  let r = find_result(cond)
+  if r >= 0 {
+    types::lv_add(store::nd_tok(r), rk)
+    types::lv_set_money(types::tn_money(tn))
+    types::lv_set_bool(types::tn_bool(tn))
+  }
+  return 0
+}
+
+fn is_result(n: i64) -> i64 {
+  if n < 0 || store::nd_kind(n) != store::K_NAME {
+    return 0
+  }
+  let t = store::nd_tok(n)
+  let s = store::tk_start(t)
+  if store::tk_end(t) - s == 6 && store::src_at(s) == 114 && store::src_at(s + 1) == 101 && store::src_at(s + 2) == 115 && store::src_at(s + 3) == 117 && store::src_at(s + 4) == 108 && store::src_at(s + 5) == 116 {
+    return 1
+  }
+  return 0
+}
+
+fn find_result(n: i64) -> i64 {
+  if is_result(n) == 1 {
+    return n
+  }
+  if n >= 0 && (store::nd_kind(n) == store::K_BIN || store::nd_kind(n) == store::K_NOT) {
+    let a = find_result(store::nd_a_of(n))
+    if a >= 0 {
+      return a
+    }
+    return find_result(store::nd_b_of(n))
+  }
+  return -1
+}
+
+# a float condition: and, or and comparisons of result with whole numbers
+fn float_cond(n: i64) -> i64 {
+  if n < 0 || store::nd_kind(n) != store::K_BIN {
+    return expr::refuse_node(n)
+  }
+  let id = store::tk_id_of(store::nd_tok(n))
+  store::o_put(40)
+  if id == tables::W_AND || id == tables::W_OR {
+    float_cond(store::nd_a_of(n))
+    if id == tables::W_AND {
+      store::o_piece(tables::P_AND)
+    } else {
+      store::o_piece(tables::P_OROR)
+    }
+    float_cond(store::nd_b_of(n))
+  } else if id == tables::T_EQ || id == tables::T_NE || id == tables::T_LT || id == tables::T_LE || id == tables::T_GT || id == tables::T_GE {
+    float_side(store::nd_a_of(n))
+    store::o_put(32)
+    store::o_tok(store::nd_tok(n))
+    store::o_put(32)
+    float_side(store::nd_b_of(n))
+  } else {
+    expr::refuse_node(n)
+  }
+  store::o_put(41)
+  return 0
+}
+
+fn float_side(n: i64) -> i64 {
+  if is_result(n) == 1 {
+    store::o_piece(tables::P_RESULT)
+  } else if n >= 0 && store::nd_kind(n) == store::K_NUM {
+    store::o_tok(store::nd_tok(n))
+    store::o_piece(tables::P_DOTZ)
+  } else {
+    expr::refuse_node(n)
+  }
+  return 0
+}

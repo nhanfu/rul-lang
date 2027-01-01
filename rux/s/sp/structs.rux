@@ -1,13 +1,18 @@
 # S emit: the Rux structs of the program. First one list struct per capacity used in the file
 # ("struct Lst8 { n: i64, a: [i64; 8] }"), then the records, each after the records its fields need
-# (a Rux struct must be declared before it is used). A list of records is a struct of arrays, one
-# array per scalar field ("struct Lst8of Line { n: i64, qty: [i64; 8] }"), written after its record.
-# A record that is a list item must have scalar fields only, and no field named n (the count).
-# A list of lists is refused. A list without max notes its reserved size on stderr.
+# (a Rux struct must be declared before it is used).
+# A list of records or variants is a struct of arrays, one array per leaf (see leaf) ("struct
+# Lst8of Line { n: i64, qty: [i64; 8] }"), written after its record. A list item has no list or map
+# in it, and no field named n (the count).
+# A list of lists of words is { n, len: [C1], a: [C1*C2] } ("Lst4ofLst3"), LOL_MAX items at most. A
+# list without max notes its reserved size on stderr.
 use sp.store
+use sp.leaf
 use sp.tables
 use sp.types
 use sp.invariant
+
+const LOL_MAX = 4096
 
 # sx[0]: the number of scalar capacities in sc; rx[0]: the number of list-of-record types in rl
 arena sx: i64 len 16
@@ -19,10 +24,12 @@ arena rw: i64 len 64
 
 # the Rux type of a kind: i64, the record name, or Lst<cap> (Lst<cap>of<Rec> for records)
 fn write_type(kd: i64) -> i64 {
-  if kd == types::KS || kd == types::KT {
+  if types::is_word(kd) == 1 {
     store::o_piece(tables::P_TYI64)
   } else if types::is_struct(kd) == 1 {
     store::o_tok(store::nd_tok(kd))
+  } else if types::is_map(kd) == 1 {
+    write_map_name(kd)
   } else {
     write_list_name(kd)
   }
@@ -34,9 +41,13 @@ fn write_list_name(kd: i64) -> i64 {
   store::o_piece(tables::P_LST)
   store::o_num(types::list_cap(kd))
   let et = types::tkind(types::list_elem(kd))
-  if et >= 0 && store::nd_kind(et) == store::K_RECORD {
+  if types::is_struct(et) == 1 {
     store::o_piece(tables::P_OF)
     store::o_tok(store::nd_tok(et))
+  } else if et >= 0 && store::nd_kind(et) == store::K_TLIST {
+    store::o_piece(tables::P_OF)
+    store::o_piece(tables::P_LST)
+    store::o_num(types::list_cap(et))
   }
   return 0
 }
@@ -61,7 +72,7 @@ fn rl_find(kd: i64) -> i64 {
   var k = 0
   let et = types::tkind(types::list_elem(kd))
   while k < rx[0] {
-    if types::list_cap(rl[k & 63]) == types::list_cap(kd) && types::tkind(types::list_elem(rl[k & 63])) == et {
+    if types::same_list(rl[k & 63], kd) == 1 {
       return k
     }
     k += 1
@@ -76,10 +87,117 @@ fn check_item_record(d: i64) -> i64 {
     let t = store::nd_tok(f)
     let one = store::tk_end(t) - store::tk_start(t) == 1 && store::src_at(store::tk_start(t)) == 110
     let ik = types::tkind(store::nd_a_of(f))
-    if store::nd_b_of(f) >= 0 || one || (ik != types::KS && ik != types::KT) {
+    if one || types::is_word(ik) == 0 {
       store::err_tok(store::nd_line(f), tables::M_UNSUP, t)
     }
     f = store::nd_next(f)
+  }
+  return 0
+}
+
+# a struct can be a list item when all of it is leaves (see leaf): no list or map in it, no
+# invariant, and no field named n at the top (the count of the list)
+fn check_item(t: i64, top: i64) -> i64 {
+  if types::is_word(t) == 1 || store::nd_kind(t) == store::K_VARIANTS {
+    return 0
+  }
+  invariant::refuse_inv(t)
+  var f = store::nd_a_of(t)
+  while f >= 0 {
+    let tk = store::nd_tok(f)
+    let one = store::tk_end(tk) - store::tk_start(tk) == 1 && store::src_at(store::tk_start(tk)) == 110
+    let ft = types::tkind(store::nd_a_of(f))
+    if (top == 1 && one) || (types::is_word(ft) == 0 && types::is_struct(ft) == 0) {
+      store::err_tok(store::nd_line(f), tables::M_UNSUP, tk)
+    }
+    if types::is_struct(ft) == 1 {
+      check_item(ft, 0)
+    }
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# Map1024 for values held in one i64, Map1024of<Rec> for records (a struct of arrays)
+fn write_map_name(tm: i64) -> i64 {
+  store::o_piece(tables::P_NMAP)
+  let v = types::map_val(tm)
+  if types::is_word(v) == 0 {
+    store::o_piece(tables::P_OF)
+    store::o_tok(store::nd_tok(v))
+  }
+  return 0
+}
+
+# an empty map: its name, then { n: 0, k: [0; 1024], v: [0; 1024] } or a field per record field
+fn write_map_literal(tm: i64) -> i64 {
+  write_map_name(tm)
+  store::o_piece(tables::P_MAPZERO)
+  let v = types::map_val(tm)
+  if types::is_word(v) == 1 {
+    store::o_piece(tables::P_MAPZV)
+  } else {
+    var f = store::nd_a_of(v)
+    while f >= 0 {
+      store::o_piece(tables::P_COMMA)
+      store::o_tok(store::nd_tok(f))
+      store::o_piece(tables::P_MAPZF)
+      f = store::nd_next(f)
+    }
+  }
+  store::o_piece(tables::P_CLOSES)
+  return 0
+}
+
+# the map struct of each record used as a map value, once, after the records
+fn write_map_structs() -> i64 {
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_TMAP && types::map_ok(i) == 1 {
+      write_map_struct(i)
+    }
+    i += 1
+  }
+  return 0
+}
+
+# the struct of the map type tm with a record value, once for each record (its node keeps 7 in d)
+fn write_map_struct(tm: i64) -> i64 {
+  let v = types::map_val(tm)
+  if types::is_word(v) == 1 || map_written(v) == 1 {
+    return 0
+  }
+  store::nd_set_d(tm, 7)
+  invariant::refuse_inv(v)
+  check_item_record(v)
+  store::o_piece(tables::P_STRUCT)
+  write_map_name(tm)
+  store::o_piece(tables::P_MAPDECLO)
+  var f = store::nd_a_of(v)
+  while f >= 0 {
+    let t = store::nd_tok(f)
+    if store::tk_end(t) - store::tk_start(t) == 1 && store::src_at(store::tk_start(t)) == 107 {
+      store::err_tok(store::nd_line(f), tables::M_UNSUP, t)
+    }
+    store::o_piece(tables::P_COMMA)
+    store::o_tok(t)
+    store::o_piece(tables::P_MAPDECLF)
+    f = store::nd_next(f)
+  }
+  store::o_piece(tables::P_CLOSES)
+  store::o_nl()
+  return 0
+}
+
+fn map_written(v: i64) -> i64 {
+  let total = store::sv_get(store::S_NNODE)
+  var j = 0
+  while j < total {
+    if store::nd_kind(j) == store::K_TMAP && store::nd_d_of(j) == 7 && types::map_val(j) == v {
+      return 1
+    }
+    j += 1
   }
   return 0
 }
@@ -93,11 +211,14 @@ fn scan_lists() -> i64 {
   while i < total {
     if store::nd_kind(i) == store::K_TLIST {
       let et = types::tkind(types::list_elem(i))
-      if et == types::KS || et == types::KT {
+      if types::is_word(et) == 1 {
         cap_add(types::list_cap(i))
-      } else if et >= 0 && store::nd_kind(et) == store::K_RECORD {
-        invariant::refuse_inv(et)
-        check_item_record(et)
+      } else if types::is_struct(et) == 1 || types::is_lol(i) == 1 {
+        if types::is_lol(i) == 0 {
+          check_item(et, 1)
+        } else if types::list_cap(i) * types::list_cap(et) > LOL_MAX {
+          store::err_line(store::nd_line(i), tables::M_LOLBIG)
+        }
         if rl_find(i) < 0 && rx[0] < 64 {
           rl[rx[0] & 63] = i
           rw[rx[0] & 63] = 0
@@ -112,7 +233,75 @@ fn scan_lists() -> i64 {
     }
     i += 1
   }
+  if reads_map_lists() == 1 {
+    i = 0
+    while i < total {
+      if store::nd_kind(i) == store::K_TMAP && types::map_ok(i) == 1 {
+        scan_map_list(store::nd_a_of(i), types::map_key(i))
+        scan_map_list(store::nd_b_of(i), types::map_val(i))
+      }
+      i += 1
+    }
+  }
   return 0
+}
+
+# 1 when the source reads keys( or values( somewhere (also in a { } part of a text): the lists they
+# give (types::kind_of) need their structs declared with the others
+fn reads_map_lists() -> i64 {
+  var p = 0
+  while p < store::src_len() {
+    if word_at(p, 107, 101, 121) == 1 && store::src_at(p + 3) == 115 && store::src_at(p + 4) == 40 {
+      return 1
+    }
+    if word_at(p, 118, 97, 108) == 1 && word_at(p + 3, 117, 101, 115) == 1 && store::src_at(p + 6) == 40 {
+      return 1
+    }
+    p += 1
+  }
+  return 0
+}
+
+fn word_at(p: i64, a: i64, b: i64, c: i64) -> i64 {
+  if store::src_at(p) == a && store::src_at(p + 1) == b && store::src_at(p + 2) == c {
+    return 1
+  }
+  return 0
+}
+
+# the struct of a list of the keys or values of type node tn (kind et), when such a list can be
+fn scan_map_list(tn: i64, et: i64) -> i64 {
+  if types::is_word(et) == 1 {
+    cap_add(types::LIST_DEFAULT)
+  } else if et >= 0 && store::nd_kind(et) == store::K_RECORD && plain_item(et) == 1 {
+    let n = store::nd_new(store::K_TLIST, store::nd_line(tn), -1)
+    store::nd_set_a(n, tn)
+    if rl_find(n) < 0 && rx[0] < 64 {
+      rl[rx[0] & 63] = n
+      rw[rx[0] & 63] = 0
+      rx[0] = rx[0] + 1
+    }
+  }
+  return 0
+}
+
+# 1 when a list of the record d can be written (as check_item_record asks, without a refusal)
+fn plain_item(d: i64) -> i64 {
+  if store::inv_of(d) >= 0 {
+    return 0
+  }
+  var f = store::nd_a_of(d)
+  while f >= 0 {
+    let t = store::nd_tok(f)
+    if store::tk_end(t) - store::tk_start(t) == 1 && store::src_at(store::tk_start(t)) == 110 {
+      return 0
+    }
+    if types::is_word(types::tkind(store::nd_a_of(f))) == 0 {
+      return 0
+    }
+    f = store::nd_next(f)
+  }
+  return 1
 }
 
 fn write_list_struct(c: i64) -> i64 {
@@ -137,16 +326,35 @@ fn write_rlist(kd: i64) -> i64 {
   store::o_piece(tables::P_LSTDECL)
   store::o_num(cap)
   store::o_piece(tables::P_OF)
-  store::o_tok(store::nd_tok(et))
-  store::o_piece(tables::P_RLOPEN)
-  var f = store::nd_a_of(et)
-  while f >= 0 {
+  if types::is_lol(kd) == 1 {
+    let rc = types::list_cap(et)
+    store::o_piece(tables::P_LST)
+    store::o_num(rc)
+    store::o_piece(tables::P_RLOPEN)
     store::o_piece(tables::P_COMMA)
-    store::o_tok(store::nd_tok(f))
+    store::o_piece(tables::P_RLEN)
     store::o_piece(tables::P_RLFLD)
     store::o_num(cap)
     store::o_piece(tables::P_RLARRC)
-    f = store::nd_next(f)
+    store::o_piece(tables::P_COMMA)
+    store::o_piece(tables::P_ARRA)
+    store::o_piece(tables::P_RLFLD)
+    store::o_num(cap * rc)
+    store::o_piece(tables::P_RLARRC)
+    store::o_piece(tables::P_RLCLOSE)
+    store::o_nl()
+    return 0
+  }
+  store::o_tok(store::nd_tok(et))
+  store::o_piece(tables::P_RLOPEN)
+  var i = 0
+  while i < leaf::count(et) {
+    store::o_piece(tables::P_COMMA)
+    leaf::write(et, i, 0)
+    store::o_piece(tables::P_RLFLD)
+    store::o_num(cap)
+    store::o_piece(tables::P_RLARRC)
+    i += 1
   }
   store::o_piece(tables::P_RLCLOSE)
   store::o_nl()
@@ -157,6 +365,12 @@ fn write_rlist(kd: i64) -> i64 {
 # ("struct Shape { tag: i64, Circle_r: i64 }"), and a const per constructor ("const Shape_Circle = 0").
 # A payload field must be a scalar.
 fn emit_variant(d: i64) -> i64 {
+  if types::is_enum(d) == 1 {
+    emit_tags(d)
+    write_namer(d, 0)
+    write_namer(d, 1)
+    return 0
+  }
   store::o_piece(tables::P_STRUCT)
   store::o_tok(store::nd_tok(d))
   store::o_piece(tables::P_OPENS)
@@ -166,7 +380,7 @@ fn emit_variant(d: i64) -> i64 {
   while v >= 0 {
     var p = store::nd_a_of(v)
     while p >= 0 {
-      if types::tkind(store::nd_a_of(p)) != types::KS {
+      if types::is_word(types::tkind(store::nd_a_of(p))) == 0 {
         store::err_tok(store::nd_line(p), tables::M_UNSUP, store::nd_tok(p))
       }
       store::o_piece(tables::P_COMMA)
@@ -181,8 +395,13 @@ fn emit_variant(d: i64) -> i64 {
   }
   store::o_piece(tables::P_CLOSES)
   store::o_nl()
+  return emit_tags(d)
+}
+
+# "const Type_Ctor = tag" for every constructor of d
+fn emit_tags(d: i64) -> i64 {
   var t = 0
-  v = store::nd_a_of(d)
+  var v = store::nd_a_of(d)
   while v >= 0 {
     store::o_piece(tables::P_CONST)
     store::o_tok(store::nd_tok(d))
@@ -195,6 +414,70 @@ fn emit_variant(d: i64) -> i64 {
     v = store::nd_next(v)
   }
   store::o_nl()
+  return 0
+}
+
+# the function that writes the constructor name of a value of the enum d: pr_Type(q, tag) into a print
+# buffer (intext 0), or tx_Type(line, tag) onto the text being built (intext 1)
+fn write_namer(d: i64, intext: i64) -> i64 {
+  store::o_piece(tables::P_FN)
+  namer_name(d, intext)
+  if intext == 1 {
+    store::o_piece(tables::P_NAMERT)
+  } else {
+    store::o_piece(tables::P_NAMERQ)
+  }
+  store::o_nl()
+  var t = 0
+  var v = store::nd_a_of(d)
+  while v >= 0 {
+    store::o_piece(tables::P_IF)
+    store::o_piece(tables::P_TAG)
+    store::o_piece(tables::P_EQEQ)
+    store::o_num(t)
+    store::o_piece(tables::P_OPEN)
+    store::o_nl()
+    var i = store::tk_start(store::nd_tok(v))
+    while i < store::tk_end(store::nd_tok(v)) {
+      if intext == 1 {
+        store::o_piece(tables::P_TXPUT)
+        store::o_piece(tables::P_LINEV)
+        store::o_piece(tables::P_COMMA)
+      } else {
+        store::o_piece(tables::P_RQSET)
+      }
+      store::o_num(store::src_at(i))
+      store::o_put(41)
+      store::o_nl()
+      i += 1
+    }
+    store::o_piece(tables::P_RBRACE)
+    store::o_nl()
+    t += 1
+    v = store::nd_next(v)
+  }
+  if intext == 1 {
+    store::o_piece(tables::P_RET)
+    store::o_put(48)
+  } else {
+    store::o_piece(tables::P_RET)
+    store::o_piece(tables::P_NRNAME)
+  }
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_nl()
+  return 0
+}
+
+# pr_Type or tx_Type
+fn namer_name(d: i64, intext: i64) -> i64 {
+  if intext == 1 {
+    store::o_piece(tables::P_NAMETX)
+  } else {
+    store::o_piece(tables::P_NAMEPR)
+  }
+  store::o_tok(store::nd_tok(d))
   return 0
 }
 
@@ -212,20 +495,31 @@ fn emit_record(d: i64) -> i64 {
   invariant::check_shape(d)
   var f = store::nd_a_of(d)
   while f >= 0 {
-    if store::nd_kind(f) != store::K_FIELD || store::nd_b_of(f) >= 0 {
+    if store::nd_kind(f) != store::K_FIELD {
       store::err_tok(store::nd_line(f), tables::M_UNSUP, store::nd_tok(f))
     }
     let ft = types::tkind(store::nd_a_of(f))
     # a text field is a handle (an i64); a list of text stays a list of handles (see README)
-    if ft == types::KTL {
+    if ft == types::KTL || (types::is_map(ft) == 1 && types::map_ok(ft) == 0) {
       store::err_tok(store::nd_line(f), tables::M_UNSUP, store::nd_tok(f))
+    } else if types::is_map(ft) == 1 {
+      # the map struct of a record value comes before the record that holds the map
+      let v = types::map_val(ft)
+      if types::is_word(v) == 0 {
+        emit_record(v)
+        write_map_struct(ft)
+      }
     } else if ft >= 0 && store::nd_kind(ft) == store::K_RECORD {
       invariant::refuse_inv(ft)
       emit_record(ft)
     } else if ft >= 0 && store::nd_kind(ft) == store::K_TLIST {
       let et = types::tkind(types::list_elem(ft))
-      if et >= 0 && store::nd_kind(et) == store::K_RECORD {
-        emit_record(et)
+      if types::is_struct(et) == 1 {
+        if store::nd_kind(et) == store::K_RECORD {
+          emit_record(et)
+        }
+        write_rlist(ft)
+      } else if types::is_lol(ft) == 1 {
         write_rlist(ft)
       }
     } else if ft == types::KU {
@@ -278,5 +572,6 @@ fn emit_all() -> i64 {
     write_rlist(rl[q & 63])
     q += 1
   }
+  write_map_structs()
   return 0
 }

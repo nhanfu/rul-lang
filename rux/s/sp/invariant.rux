@@ -10,36 +10,237 @@ use sp.tables
 use sp.types
 use sp.expr
 
-# the check of every invariant of record declaration d, on the record variable whose token is root
-fn check_record(d: i64, root: i64) -> i64 {
-  var inv = store::inv_of(d)
-  while inv >= 0 {
-    expr::inv_begin(root)
-    store::o_piece(tables::P_IF)
-    store::o_put(33)
-    store::o_put(40)
-    expr::emit_cond(store::nd_a_of(inv))
-    store::o_put(41)
-    expr::inv_end()
-    store::o_piece(tables::P_OPEN)
-    store::o_nl()
+# "if !(c) { stop(line) }" for the condition c of the checked value
+fn check_cond(c: i64, line: i64, field: i64) -> i64 {
+  store::o_piece(tables::P_IF)
+  store::o_put(33)
+  store::o_put(40)
+  expr::emit_cond(c)
+  store::o_put(41)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  if field == 1 {
+    store::o_piece(tables::P_STOPCHK)
+  } else {
     store::o_piece(tables::P_STOPINV)
-    store::o_num(store::nd_line(inv))
-    store::o_put(41)
-    store::o_nl()
-    store::o_piece(tables::P_RBRACE)
-    store::o_nl()
-    inv = store::nd_next(inv)
+  }
+  store::o_num(line)
+  store::o_put(41)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# 1 when a value of kind kd has a check to test: an invariant or a field check of a record, of a
+# record field, or of the items of a list
+fn has_checks(kd: i64) -> i64 {
+  if kd < 0 {
+    return 0
+  }
+  if store::nd_kind(kd) == store::K_TLIST {
+    return has_checks(types::tkind(types::list_elem(kd)))
+  }
+  if types::is_map(kd) == 1 {
+    return has_checks(types::map_val(kd))
+  }
+  if store::nd_kind(kd) != store::K_RECORD {
+    return 0
+  }
+  if store::inv_of(kd) >= 0 {
+    return 1
+  }
+  var f = store::nd_a_of(kd)
+  while f >= 0 {
+    if store::nd_b_of(f) >= 0 || has_checks(types::tkind(store::nd_a_of(f))) == 1 {
+      return 1
+    }
+    f = store::nd_next(f)
   }
   return 0
 }
 
-# after `let x = value`: x is a record with an invariant
-fn check_let(kd: i64, tok: i64) -> i64 {
-  if kd >= 0 && store::nd_kind(kd) == store::K_RECORD && store::inv_of(kd) >= 0 {
-    check_record(kd, tok)
+# a field check names only value, true and false; anything else is refused at the field f
+fn check_names(n: i64, f: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_NAME {
+    let t = store::nd_tok(n)
+    if expr::is_value_word(t) == 0 && store::tok_is(t, tables::W_TRUE) == 0 && store::tok_is(t, tables::W_FALSE) == 0 {
+      refuse_check(f)
+    }
+  } else if k == store::K_BIN {
+    check_names(store::nd_a_of(n), f)
+    check_names(store::nd_b_of(n), f)
+  } else if k == store::K_NOT {
+    check_names(store::nd_a_of(n), f)
+  } else if k == store::K_CALL {
+    let g = store::nd_a_of(n)
+    let a = store::nd_b_of(n)
+    if g < 0 || store::nd_kind(g) != store::K_NAME || store::tok_is(store::nd_tok(g), tables::W_COUNT) == 0 || a < 0 {
+      refuse_check(f)
+    }
+    check_names(a, f)
+  } else if k != store::K_NUM {
+    refuse_check(f)
   }
   return 0
+}
+
+fn refuse_check(f: i64) -> i64 {
+  store::err_tok(store::nd_line(f), tables::M_UNSUP, store::nd_tok(f))
+  return 0
+}
+
+# the field checks of record d on the checked value (a record, or the item of a list at lk<n>)
+fn field_checks(d: i64) -> i64 {
+  var f = store::nd_a_of(d)
+  while f >= 0 {
+    let c = store::nd_b_of(f)
+    if c >= 0 {
+      check_names(c, f)
+      store::sv_set(store::S_CHECKF, store::nd_tok(f))
+      store::sv_set(36, store::nd_a_of(f))
+      check_cond(c, store::nd_line(f), 1)
+      store::sv_set(store::S_CHECKF, -1)
+    }
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# every check of the value of kind kd at the checked path; n names the loop over the items of a list
+fn check_value(kd: i64, n: i64) -> i64 {
+  if kd < 0 || has_checks(kd) == 0 {
+    return 0
+  }
+  if store::nd_kind(kd) == store::K_TLIST {
+    return check_items(types::tkind(types::list_elem(kd)), types::list_cap(kd), n)
+  }
+  if types::is_map(kd) == 1 {
+    return check_items(types::map_val(kd), types::MAP_CAP, n)
+  }
+  var inv = store::inv_of(kd)
+  while inv >= 0 {
+    check_cond(store::nd_a_of(inv), store::nd_line(inv), 0)
+    inv = store::nd_next(inv)
+  }
+  field_checks(kd)
+  var f = store::nd_a_of(kd)
+  var k = 0
+  while f >= 0 {
+    let ft = types::tkind(store::nd_a_of(f))
+    if has_checks(ft) == 1 {
+      expr::inv_push(store::nd_tok(f))
+      check_value(ft, n * 32 + k)
+      expr::inv_pop()
+    }
+    k += 1
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# the field checks of each record item of the list or map at the checked path
+fn check_items(et: i64, cap: i64, n: i64) -> i64 {
+  store::o_piece(tables::P_VAR)
+  store::o_piece(tables::P_NLK)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ0)
+  store::o_nl()
+  store::o_piece(tables::P_WHILE)
+  store::o_piece(tables::P_NLK)
+  store::o_num(n)
+  store::o_piece(tables::P_LT)
+  store::o_num(cap)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_NLK)
+  store::o_num(n)
+  store::o_piece(tables::P_LT)
+  list_count()
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  store::sv_set(store::S_INVITEM, n)
+  store::sv_set(57, 0)
+  item_checks(et)
+  store::sv_set(store::S_INVITEM, -1)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  store::o_piece(tables::P_NLK)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_piece(tables::P_NLK)
+  store::o_num(n)
+  store::o_piece(tables::P_PLUS)
+  store::o_put(49)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# the field checks of an item, and of its record fields (their arrays are a__f: sv 57 how deep, sv
+# 58.. the fields)
+fn item_checks(d: i64) -> i64 {
+  if d < 0 || store::nd_kind(d) != store::K_RECORD {
+    return 0
+  }
+  field_checks(d)
+  var f = store::nd_a_of(d)
+  while f >= 0 {
+    let ft = types::tkind(store::nd_a_of(f))
+    if has_checks(ft) == 1 {
+      let depth = store::sv_get(57)
+      if depth >= 6 {
+        refuse_check(f)
+      }
+      store::sv_set(58 + depth, store::nd_tok(f))
+      store::sv_set(57, depth + 1)
+      item_checks(ft)
+      store::sv_set(57, depth)
+    }
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# the count of the list at the checked path: the path's last field is the list itself
+fn list_count() -> i64 {
+  let d = store::sv_get(store::S_INVDEPTH)
+  if d > 0 {
+    let last = store::sv_get(20 + d - 1)
+    expr::inv_pop()
+    expr::inv_field(last)
+    expr::inv_push(last)
+  } else if store::sv_get(store::S_INVTEMP) == 1 {
+    store::o_piece(tables::P_NT)
+    store::o_num(expr::inv_root())
+  } else {
+    store::o_tok(expr::inv_root())
+  }
+  store::o_put(46)
+  store::o_put(110)
+  return 0
+}
+
+# every check of the value of kind kd named by token root (temp 1: the temporary t<root>)
+fn check_root(kd: i64, root: i64, temp: i64) -> i64 {
+  if has_checks(kd) == 0 {
+    return 0
+  }
+  expr::inv_value(root, temp)
+  check_value(kd, store::nd_new(store::K_NAME, 0, -1))
+  expr::inv_end()
+  return 0
+}
+
+# after `let x = value`: x is a record or a list with checks
+fn check_let(kd: i64, tok: i64) -> i64 {
+  return check_root(kd, tok, 0)
 }
 
 # after a write to place: the record variable at the root of the place is checked
@@ -50,6 +251,10 @@ fn check_after(place: i64) -> i64 {
   }
   if r < 0 || store::nd_kind(r) != store::K_NAME {
     return 0
+  }
+  # a loop name is an item of its list: the record of that list is checked
+  if types::alias_src(store::nd_tok(r)) >= 0 {
+    return check_after(types::alias_src(store::nd_tok(r)))
   }
   check_let(types::kind_of(r), store::nd_tok(r))
   return 0

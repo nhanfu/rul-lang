@@ -1,6 +1,6 @@
 use io
 
-const DAILY_LIMIT = 5000
+const DAILY_LIMIT = 5000.00
 
 type Account = record
     id: text max 12
@@ -26,9 +26,9 @@ action transfer(accounts: map of text to Account, t: Transfer)
 
 main
     let accounts = map of text to Account
-    add Account("A", "Ana", 100, 0) to accounts at "A"
-    add Account("B", "Ben", 20, 0) to accounts at "B"
-    let batch = [Transfer("A", "B", 30), Transfer("B", "A", 500)]
+    add Account("A", "Ana", 100.00, 0.00) to accounts at "A"
+    add Account("B", "Ben", 20.00, 0.00) to accounts at "B"
+    let batch = [Transfer("A", "B", 30.00), Transfer("B", "A", 500.00)]
     for each t in batch
         try transfer(accounts, t)
         else Insufficient

@@ -1,2 +1,2 @@
-extern function risk(x: int) -> int
-    from process "python3 risk.py"
+extern function risk(x: list of int) -> int
+    from process "cat"

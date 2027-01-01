@@ -7,6 +7,7 @@ use sp.tables
 use sp.expr
 use sp.types
 use sp.values
+use sp.maps
 
 # place = place + (x) for increase, place - (x) for decrease
 fn emit_step(s: i64) -> i64 {
@@ -18,13 +19,9 @@ fn emit_step(s: i64) -> i64 {
   values::hoist(x)
   expr::emit_expr(place)
   store::o_piece(tables::P_EQ)
+  expr::checked_open(expr::step_fn(s), store::nd_line(s))
   expr::emit_expr(place)
-  if store::nd_kind(s) == store::K_INCR {
-    store::o_piece(tables::P_PLUS)
-  } else {
-    store::o_piece(tables::P_MINUS)
-  }
-  store::o_put(40)
+  store::o_piece(tables::P_COMMA)
   expr::emit_expr(x)
   store::o_put(41)
   store::o_nl()
@@ -99,11 +96,65 @@ fn find_item(s: i64, place: i64, kd: i64) -> i64 {
   return 0
 }
 
+# the lists and maps being looped over (sv 40: how many, sv 41..56: their nodes): a remove from one
+# would leave the loop reading entries that moved, so it is refused
+fn loop_over(src: i64) -> i64 {
+  var s = src
+  if src >= 0 && store::nd_kind(src) == store::K_CALL {
+    let f = store::nd_a_of(src)
+    if f >= 0 && store::nd_kind(f) == store::K_NAME && (store::tok_is(store::nd_tok(f), tables::W_KEYS) == 1 || store::tok_is(store::nd_tok(f), tables::W_VALUES) == 1) {
+      s = store::nd_b_of(src)
+    }
+  }
+  let d = store::sv_get(40)
+  if d >= 0 && d < 16 {
+    store::sv_set(41 + d, s)
+  }
+  store::sv_set(40, d + 1)
+  return 0
+}
+
+fn loop_done() -> i64 {
+  store::sv_set(40, store::sv_get(40) - 1)
+  return 0
+}
+
+fn looped(place: i64) -> i64 {
+  var d = store::sv_get(40) - 1
+  while d >= 0 {
+    if d < 16 && same_path(store::sv_get(41 + d), place) == 1 {
+      return 1
+    }
+    d -= 1
+  }
+  return 0
+}
+
+# 1 when a and b name the same local or field
+fn same_path(a: i64, b: i64) -> i64 {
+  if a < 0 || b < 0 || store::nd_kind(a) != store::nd_kind(b) {
+    return 0
+  }
+  if store::nd_kind(a) == store::K_NAME {
+    return types::tok_same(store::nd_tok(a), store::nd_tok(b))
+  }
+  if store::nd_kind(a) == store::K_DOT && types::tok_same(store::nd_tok(a), store::nd_tok(b)) == 1 {
+    return same_path(store::nd_a_of(a), store::nd_a_of(b))
+  }
+  return 0
+}
+
 # remove x from xs: the value once, the first equal item, then the items after it move down one
 fn emit_remove(s: i64) -> i64 {
   let x = store::nd_a_of(s)
   let place = store::nd_b_of(s)
   let kd = types::kind_of(place)
+  if looped(place) == 1 || types::is_row(place) == 1 {
+    expr::refuse_node(s)
+  }
+  if types::is_map(kd) == 1 {
+    return maps::remove_key(s)
+  }
   if kd < 0 || store::nd_kind(kd) != store::K_TLIST || types::tkind(types::list_elem(kd)) != types::KS {
     expr::refuse_node(s)
   }

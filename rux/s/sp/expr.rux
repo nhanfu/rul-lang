@@ -2,6 +2,7 @@
 # marked, and is written as the temporary's name: s<n> for a sum, t<n> for a record or list value.
 # A field of a record is written as obj.field after a check that the field exists.
 use sp.store
+use sp.leaf
 use sp.tables
 use sp.read
 use sp.check
@@ -13,6 +14,82 @@ arena hm: i64 len 65536
 # invariant is written); S_LETOK is 1 while the value of a let may be a constructor (values::write_ctor)
 fn inv_begin(root: i64) -> i64 {
   store::sv_set(store::S_INVROOT, root + 1)
+  return 0
+}
+
+# the checked value is root (a token, or the temporary node when temp is 1), with an empty path
+fn inv_value(root: i64, temp: i64) -> i64 {
+  inv_begin(root)
+  store::sv_set(store::S_INVTEMP, temp)
+  store::sv_set(store::S_CHECKF, -1)
+  store::sv_set(store::S_INVITEM, -1)
+  store::sv_set(store::S_INVDEPTH, 0)
+  return 0
+}
+
+fn inv_push(f: i64) -> i64 {
+  let d = store::sv_get(store::S_INVDEPTH)
+  if d >= 0 && d < 16 {
+    store::sv_set(20 + d, f)
+    store::sv_set(store::S_INVDEPTH, d + 1)
+  }
+  return 0
+}
+
+fn inv_pop() -> i64 {
+  store::sv_set(store::S_INVDEPTH, store::sv_get(store::S_INVDEPTH) - 1)
+  return 0
+}
+
+# the word value in a field check
+fn is_value_word(t: i64) -> i64 {
+  if store::tk_end(t) - store::tk_start(t) != 5 {
+    return 0
+  }
+  let p = store::tk_start(t)
+  if store::src_at(p) == 118 && store::src_at(p + 1) == 97 && store::src_at(p + 2) == 108 && store::src_at(p + 3) == 117 && store::src_at(p + 4) == 101 {
+    return 1
+  }
+  return 0
+}
+
+# field f of the checked value (the word value: the field being checked): root.path.f, with [lk<n>]
+# for the field of a list item
+fn inv_field(f: i64) -> i64 {
+  var t = f
+  if store::sv_get(store::S_CHECKF) >= 0 && is_value_word(f) == 1 {
+    t = store::sv_get(store::S_CHECKF)
+  }
+  if store::sv_get(store::S_INVTEMP) == 1 {
+    store::o_piece(tables::P_NT)
+    store::o_num(inv_root())
+  } else {
+    store::o_tok(inv_root())
+  }
+  var d = 0
+  while d < store::sv_get(store::S_INVDEPTH) {
+    store::o_put(46)
+    store::o_tok(store::sv_get(20 + d))
+    d += 1
+  }
+  store::o_put(46)
+  if store::sv_get(store::S_INVITEM) >= 0 {
+    # a field of a record field of the item: its array is a__f
+    var k = 0
+    while k < store::sv_get(57) {
+      store::o_tok(store::sv_get(58 + k))
+      store::o_put(95)
+      store::o_put(95)
+      k += 1
+    }
+  }
+  store::o_tok(t)
+  if store::sv_get(store::S_INVITEM) >= 0 {
+    store::o_put(91)
+    store::o_piece(tables::P_NLK)
+    store::o_num(store::sv_get(store::S_INVITEM))
+    store::o_put(93)
+  }
   return 0
 }
 
@@ -112,9 +189,12 @@ fn is_money(n: i64) -> i64 {
       return types::lv_money(t)
     }
     if inv_active() == 1 {
+      if store::sv_get(store::S_CHECKF) >= 0 && is_value_word(t) == 1 {
+        return types::tn_money(store::sv_get(36))
+      }
       return types::name_field_money(inv_root(), t)
     }
-    return 0
+    return is_money(types::const_value(t))
   }
   if k == store::K_DOT {
     let obj = types::kind_of(store::nd_a_of(n))
@@ -135,15 +215,97 @@ fn is_money(n: i64) -> i64 {
   }
   if k == store::K_BIN {
     let id = store::tk_id_of(store::nd_tok(n))
-    if id == tables::T_PLUS || id == tables::T_MINUS {
+    if id == tables::T_PLUS || id == tables::T_MINUS || id == tables::T_STAR {
       if is_money(store::nd_a_of(n)) == 1 || is_money(store::nd_b_of(n)) == 1 {
         return 1
       }
+    }
+    # money divided by a count is money
+    if id == tables::T_SLASH {
+      return is_money(store::nd_a_of(n))
     }
     return 0
   }
   if k == store::K_OLD {
     return is_money(store::nd_a_of(n))
+  }
+  if k == store::K_SUM {
+    return sum_money(n)
+  }
+  return 0
+}
+
+# a sum of money is money: the body is read with the loop name bound to an item of the list
+fn sum_money(n: i64) -> i64 {
+  let ks = types::kind_of(store::nd_b_of(n))
+  if ks < 0 || store::nd_kind(ks) != store::K_TLIST {
+    return 0
+  }
+  let m = types::lv_count()
+  types::lv_add(store::nd_tok(n), types::tkind(types::list_elem(ks)))
+  let r = is_money(store::nd_a_of(n))
+  types::lv_cut(m)
+  return r
+}
+
+# 1 when the expression n is a bool: true, false, a comparison, and, or, not, in, any, all, and a
+# name, field, item or call of type bool
+fn is_bool(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_NOT || k == store::K_QUANT {
+    return 1
+  }
+  if k == store::K_BIN {
+    let id = store::tk_id_of(store::nd_tok(n))
+    if id == tables::W_AND || id == tables::W_OR || id == tables::W_IN || id == tables::T_EQ || id == tables::T_NE {
+      return 1
+    }
+    if id == tables::T_LT || id == tables::T_LE || id == tables::T_GT || id == tables::T_GE {
+      return 1
+    }
+    return 0
+  }
+  if k == store::K_NAME {
+    let t = store::nd_tok(n)
+    if store::tok_is(t, tables::W_TRUE) == 1 || store::tok_is(t, tables::W_FALSE) == 1 {
+      return 1
+    }
+    if types::lv_find(t) >= 0 {
+      return types::lv_bool(t)
+    }
+    return is_bool(types::const_value(t))
+  }
+  if k == store::K_DOT {
+    let obj = types::kind_of(store::nd_a_of(n))
+    if obj >= 0 && store::nd_kind(obj) == store::K_RECORD {
+      let f = types::field_of(obj, store::nd_tok(n))
+      if f >= 0 {
+        return types::tn_bool(store::nd_a_of(f))
+      }
+    }
+    return 0
+  }
+  if k == store::K_INDEX {
+    let bk = types::kind_of(store::nd_a_of(n))
+    if types::is_map(bk) == 1 {
+      return types::tn_bool(store::nd_b_of(bk))
+    }
+    if bk >= 0 && store::nd_kind(bk) == store::K_TLIST {
+      return types::tn_bool(types::list_elem(bk))
+    }
+    return 0
+  }
+  if k == store::K_CALL {
+    let f = store::nd_a_of(n)
+    if f >= 0 && store::nd_kind(f) == store::K_NAME {
+      let d = types::fn_index(store::nd_tok(f))
+      if d >= 0 {
+        return types::tn_bool(store::nd_b_of(d))
+      }
+    }
   }
   return 0
 }
@@ -178,6 +340,20 @@ fn money_bin_refused(n: i64) -> i64 {
     return 0
   }
   let id = store::tk_id_of(store::nd_tok(n))
+  # money divided by a count is money, cut toward zero to whole cents
+  if id == tables::T_SLASH {
+    if is_money(a) == 1 && is_money(b) == 0 && types::kind_of(b) == types::KS {
+      return 0
+    }
+    return 1
+  }
+  # money times a count is money
+  if id == tables::T_STAR {
+    if is_money(a) != is_money(b) && types::kind_of(a) == types::KS && types::kind_of(b) == types::KS {
+      return 0
+    }
+    return 1
+  }
   if id != tables::T_PLUS && id != tables::T_MINUS && id != tables::T_EQ && id != tables::T_NE && id != tables::T_LT && id != tables::T_LE && id != tables::T_GT && id != tables::T_GE {
     return 1
   }
@@ -201,6 +377,14 @@ fn check_args(params: i64, args: i64, call: i64) -> i64 {
     if (pk == types::KT || ak == types::KT || ak == types::KTL || pk == types::KTL) && pk != ak {
       refuse_node(call)
     }
+    # a list goes only where the list type holds the same items and as many (an empty list of T and a
+    # literal take the type of where they go)
+    let lit = store::nd_kind(a) == store::K_NEWLIST || store::nd_kind(a) == store::K_LIST
+    if !lit && pk >= 0 && ak >= 0 && store::nd_kind(pk) == store::K_TLIST && store::nd_kind(ak) == store::K_TLIST {
+      if types::same_list(pk, ak) == 0 {
+        refuse_node(call)
+      }
+    }
     p = store::nd_next(p)
     a = store::nd_next(a)
   }
@@ -212,9 +396,45 @@ fn refuse_node(n: i64) -> i64 {
   return 0
 }
 
+# the temporaries of the statements from n on are forgotten: they are written a second time
+fn unmark_all(n: i64) -> i64 {
+  var s = n
+  while s >= 0 {
+    hm[s & 65535] = 0
+    unmark_all(store::nd_a_of(s))
+    unmark_all(store::nd_b_of(s))
+    unmark_all(store::nd_c_of(s))
+    unmark_all(store::nd_d_of(s))
+    s = store::nd_next(s)
+  }
+  return 0
+}
+
 fn mark(n: i64) -> i64 {
   if n >= 0 {
     hm[n & 65535] = 1
+  }
+  return 0
+}
+
+# the temporaries of the tree n are forgotten: it is computed again at another place
+fn unmark_tree(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  hm[n & 65535] = 0
+  let k = store::nd_kind(n)
+  if k == store::K_BIN || k == store::K_INDEX || k == store::K_QUANT || k == store::K_SUM {
+    unmark_tree(store::nd_a_of(n))
+    unmark_tree(store::nd_b_of(n))
+  } else if k == store::K_NOT || k == store::K_DOT || k == store::K_OLD {
+    unmark_tree(store::nd_a_of(n))
+  } else if k == store::K_CALL {
+    var a = store::nd_b_of(n)
+    while a >= 0 {
+      unmark_tree(a)
+      a = store::nd_next(a)
+    }
   }
   return 0
 }
@@ -229,7 +449,7 @@ fn marked(n: i64) -> i64 {
 # the name of the temporary of node n
 fn o_temp(n: i64) -> i64 {
   let k = store::nd_kind(n)
-  if k == store::K_SUM || k == store::K_INDEX || k == store::K_BIN {
+  if k == store::K_SUM || k == store::K_INDEX || k == store::K_BIN || k == store::K_QUANT {
     store::o_piece(tables::P_NS)
   } else {
     store::o_piece(tables::P_NT)
@@ -238,18 +458,42 @@ fn o_temp(n: i64) -> i64 {
   return 0
 }
 
-# an expression, fully parenthesised where an operator is involved
-fn emit_expr(n: i64) -> i64 {
-  if marked(n) == 1 {
-    # a map read or a key test (in) is a temporary of 0 or 1: an in test is written as a bool
-    if store::nd_kind(n) == store::K_BIN {
-      store::o_put(40)
-      o_temp(n)
-      store::o_piece(tables::P_EQEQ)
-      store::o_put(49)
-      store::o_put(41)
-      return 0
+# 1 when Rux sees the written form of n as a bool: a comparison, an and, an or or a not that is not
+# already a temporary. Every other value (a name, a field, a call, a temporary) is an i64 of 0 or 1
+fn is_rbool(n: i64) -> i64 {
+  if n < 0 || marked(n) == 1 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_NOT {
+    return 1
+  }
+  if k == store::K_BIN {
+    let id = store::tk_id_of(store::nd_tok(n))
+    if id == tables::W_AND || id == tables::W_OR || id == tables::W_IN {
+      return 1
     }
+    if id == tables::T_EQ || id == tables::T_NE || id == tables::T_LT || id == tables::T_LE || id == tables::T_GT || id == tables::T_GE {
+      return 1
+    }
+  }
+  return 0
+}
+
+# an expression in the place of a value: a Rux bool is turned into its i64 (0 or 1)
+fn emit_expr(n: i64) -> i64 {
+  if is_rbool(n) == 1 {
+    store::o_piece(tables::P_TOI64)
+    emit_raw(n)
+    store::o_put(41)
+    return 0
+  }
+  return emit_raw(n)
+}
+
+# an expression, fully parenthesised where an operator is involved
+fn emit_raw(n: i64) -> i64 {
+  if marked(n) == 1 {
     o_temp(n)
     return 0
   }
@@ -273,7 +517,7 @@ fn emit_expr(n: i64) -> i64 {
     }
     store::o_put(33)
     store::o_put(40)
-    emit_expr(store::nd_a_of(n))
+    emit_cond(store::nd_a_of(n))
     store::o_put(41)
   } else if k == store::K_DOT {
     emit_field(n)
@@ -300,21 +544,23 @@ fn emit_old(n: i64) -> i64 {
 
 fn emit_name(n: i64) -> i64 {
   let t = store::nd_tok(n)
-  # a map is written only by its statements and reads (maps.rux, values::map_read): never as a value
-  if types::is_map(types::kind_of(n)) == 1 {
-    refuse_node(n)
-  }
   if store::tok_is(t, tables::W_TRUE) == 1 {
     store::o_put(49)
   } else if store::tok_is(t, tables::W_FALSE) == 1 {
     store::o_put(48)
   } else if inv_active() == 1 {
     # an invariant names the fields of its record: the field is read from the record variable
-    store::o_tok(inv_root())
-    store::o_put(46)
-    store::o_tok(t)
+    inv_field(t)
   } else if check::is_builtin(t) == 1 {
     refuse_node(n)
+  } else if types::lv_find(t) < 0 && types::ctor_index(t) >= 0 && types::is_enum(types::ctor_decl(types::ctor_index(t))) == 1 {
+    # a constructor of an enum is its tag constant
+    store::o_tok(store::nd_tok(types::ctor_decl(types::ctor_index(t))))
+    store::o_put(95)
+    store::o_tok(t)
+  } else if types::lv_find(t) < 0 && types::const_value(t) >= 0 && types::kind_of(n) == types::KT {
+    # a text constant is its literal
+    emit_lit(types::const_value(t))
   } else if types::alias_src(t) >= 0 || types::ctor_index(t) >= 0 {
     refuse_node(n)
   } else {
@@ -330,20 +576,53 @@ fn emit_bin(n: i64) -> i64 {
     emit_text_eq(n, id)
     return 0
   }
+  if id == tables::W_IN && types::kind_of(store::nd_a_of(n)) == types::KT && types::kind_of(store::nd_b_of(n)) == types::KT {
+    # t in u: u has the text t in it
+    store::o_put(40)
+    store::o_piece(tables::P_CONTAINS)
+    emit_expr(store::nd_b_of(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(store::nd_a_of(n))
+    store::o_put(41)
+    store::o_piece(tables::P_EQEQ)
+    store::o_put(49)
+    store::o_put(41)
+    return 0
+  }
   text_refuse(store::nd_a_of(n))
   text_refuse(store::nd_b_of(n))
   if id == tables::T_AMP || id == tables::W_IN {
     refuse_node(n)
   }
-  if money_bin_refused(n) == 1 {
+  if whole_side(store::nd_a_of(n)) == 1 || (whole_side(store::nd_b_of(n)) == 1 && id != tables::W_IN) {
     refuse_node(n)
   }
-  if id == tables::T_PCT || id == tables::T_SLASH {
+  if money_bin_refused(n) == 1 || enum_bin_refused(n) == 1 {
+    refuse_node(n)
+  }
+  # a constant (sv 37) is a Rux constant expression: it takes the operators as they are, no call
+  if (id == tables::T_PCT || id == tables::T_SLASH) && store::sv_get(37) == 0 {
     if id == tables::T_PCT {
       store::o_piece(tables::P_PCT)
     } else {
       store::o_piece(tables::P_SLASH)
     }
+    store::o_num(store::nd_line(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(store::nd_a_of(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(store::nd_b_of(n))
+    store::o_put(41)
+    return 0
+  }
+  if (id == tables::T_PLUS || id == tables::T_MINUS || id == tables::T_STAR) && store::sv_get(37) == 0 {
+    var f = tables::P_ADDS
+    if id == tables::T_MINUS {
+      f = tables::P_SUBS
+    } else if id == tables::T_STAR {
+      f = tables::P_MULS
+    }
+    checked_open(f, store::nd_line(n))
     emit_expr(store::nd_a_of(n))
     store::o_piece(tables::P_COMMA)
     emit_expr(store::nd_b_of(n))
@@ -351,7 +630,11 @@ fn emit_bin(n: i64) -> i64 {
     return 0
   }
   store::o_put(40)
-  emit_expr(store::nd_a_of(n))
+  var logic = 0
+  if id == tables::W_AND || id == tables::W_OR {
+    logic = 1
+  }
+  emit_side(store::nd_a_of(n), logic)
   store::o_put(32)
   if id == tables::W_AND {
     store::o_put(38)
@@ -363,9 +646,59 @@ fn emit_bin(n: i64) -> i64 {
     store::o_tok(op)
   }
   store::o_put(32)
-  emit_expr(store::nd_b_of(n))
+  emit_side(store::nd_b_of(n), logic)
   store::o_put(41)
   return 0
+}
+
+# "add_s(line, " (or sub_s, mul_s): + - and * stop with their line when the result is no i64
+fn checked_open(f: i64, line: i64) -> i64 {
+  store::o_piece(f)
+  store::o_num(line)
+  store::o_piece(tables::P_COMMA)
+  return 0
+}
+
+# the function of an increase or a decrease
+fn step_fn(s: i64) -> i64 {
+  if store::nd_kind(s) == store::K_INCR {
+    return tables::P_ADDS
+  }
+  return tables::P_SUBS
+}
+
+# a side of an operator: a condition for and / or, a value for the others
+fn emit_side(n: i64, logic: i64) -> i64 {
+  if logic == 1 {
+    return emit_cond(n)
+  }
+  return emit_expr(n)
+}
+
+# 1 when n is a whole record, variant, list or map: no operator takes it (in takes a map on the right)
+fn whole_side(n: i64) -> i64 {
+  let k = types::kind_of(n)
+  if k < 0 || types::is_enum(k) == 1 {
+    return 0
+  }
+  return 1
+}
+
+# an enum value takes == and != against a value of the same enum only
+fn enum_bin_refused(n: i64) -> i64 {
+  let a = types::kind_of(store::nd_a_of(n))
+  let b = types::kind_of(store::nd_b_of(n))
+  if types::is_enum(a) == 0 && types::is_enum(b) == 0 {
+    return 0
+  }
+  let id = store::tk_id_of(store::nd_tok(n))
+  if id == tables::W_AND || id == tables::W_OR {
+    return 1
+  }
+  if a == b && (id == tables::T_EQ || id == tables::T_NE) {
+    return 0
+  }
+  return 1
 }
 
 # obj.field: the object is a record that has the field
@@ -382,25 +715,69 @@ fn emit_field(n: i64) -> i64 {
   return 0
 }
 
-# obj.ft: a for-each variable over a list of records is the item at its loop index, so its field
-# is list.ft[fe_i<n>] (a read and a write)
-fn emit_field_of(obj: i64, ft: i64) -> i64 {
-  var src = -1
-  if obj >= 0 && store::nd_kind(obj) == store::K_NAME && marked(obj) == 0 {
-    src = types::alias_src(store::nd_tok(obj))
+# the loop variable that the place n starts with, when n is a for-each variable over a list of
+# records or a field path of one; else -1
+fn alias_root(n: i64) -> i64 {
+  var x = n
+  while x >= 0 && store::nd_kind(x) == store::K_DOT && marked(x) == 0 {
+    x = store::nd_a_of(x)
   }
-  if src >= 0 {
-    emit_expr(src)
+  if x >= 0 && store::nd_kind(x) == store::K_NAME && marked(x) == 0 && types::alias_src(store::nd_tok(x)) >= 0 {
+    return x
+  }
+  return -1
+}
+
+# "a__b__" for the fields of the path n above its root
+fn chain(n: i64) -> i64 {
+  if store::nd_kind(n) == store::K_DOT {
+    chain(store::nd_a_of(n))
+    store::o_tok(store::nd_tok(n))
+    store::o_put(95)
+    store::o_put(95)
+  }
+  return 0
+}
+
+# [fe_i<n>] of the loop of the variable at the root r
+fn alias_at(r: i64) -> i64 {
+  store::o_put(91)
+  store::o_piece(tables::P_NFI)
+  store::o_num(types::alias_ix(store::nd_tok(r)))
+  store::o_put(93)
+  return 0
+}
+
+# obj.ft: a for-each variable over a list of records is the item at its loop index, so its field
+# is list.ft[fe_i<n>] (a read and a write), and a field of a record field is list.a__ft[fe_i<n>]
+fn emit_field_of(obj: i64, ft: i64) -> i64 {
+  let r = alias_root(obj)
+  if r >= 0 {
+    emit_expr(types::alias_src(store::nd_tok(r)))
     store::o_put(46)
+    chain(obj)
     store::o_tok(ft)
-    store::o_put(91)
-    store::o_piece(tables::P_NFI)
-    store::o_num(types::alias_ix(store::nd_tok(obj)))
-    store::o_put(93)
+    alias_at(r)
   } else {
     emit_expr(obj)
     store::o_put(46)
     store::o_tok(ft)
+  }
+  return 0
+}
+
+# leaf k (see leaf) of the struct value n of type t
+fn emit_leaf(n: i64, t: i64, k: i64) -> i64 {
+  let r = alias_root(n)
+  if r >= 0 {
+    emit_expr(types::alias_src(store::nd_tok(r)))
+    store::o_put(46)
+    chain(n)
+    leaf::write(t, k, 0)
+    alias_at(r)
+  } else {
+    emit_expr(n)
+    leaf::write(t, k, 1)
   }
   return 0
 }
@@ -424,7 +801,18 @@ fn emit_cond(n: i64) -> i64 {
       return 0
     }
   }
-  emit_expr(n)
+  if is_rbool(n) == 1 {
+    return emit_raw(n)
+  }
+  # an int of 0 or 1 (a bool name, field, call or temporary); any other value is no condition
+  if is_bool(n) == 0 {
+    refuse_node(n)
+  }
+  store::o_put(40)
+  emit_raw(n)
+  store::o_piece(tables::P_NEQ)
+  store::o_put(48)
+  store::o_put(41)
   return 0
 }
 
@@ -462,7 +850,7 @@ fn emit_text_eq(n: i64, id: i64) -> i64 {
 fn text_refuse(n: i64) -> i64 {
   if n >= 0 {
     let k = types::kind_of(n)
-    if k == types::KT || k == types::KTL {
+    if k == types::KT || k == types::KTL || types::is_map(k) == 1 {
       refuse_node(n)
     }
   }
@@ -488,13 +876,26 @@ fn emit_lit(n: i64) -> i64 {
 # strings.length, strings.split, strings.join and io.read_all: a call of a module function
 fn emit_lib(n: i64, f: i64) -> i64 {
   let obj = store::nd_a_of(f)
-  if obj < 0 || store::nd_kind(obj) != store::K_NAME {
+  if obj < 0 || (store::nd_kind(obj) != store::K_NAME && types::kind_of(obj) != types::KTL) {
     refuse_node(n)
   }
   let m = store::nd_tok(f)
   let a1 = store::nd_b_of(n)
   let a2 = if_next(a1)
   let a3 = if_next(a2)
+  if store::tok_is(m, tables::W_FROM) == 1 && types::kind_of(obj) == types::KTL {
+    if a1 < 0 || a2 >= 0 || types::kind_of(a1) != types::KS {
+      refuse_node(n)
+    }
+    store::o_piece(tables::P_TXLFROM)
+    store::o_num(store::nd_line(n))
+    store::o_piece(tables::P_COMMA)
+    emit_expr(obj)
+    store::o_piece(tables::P_COMMA)
+    emit_expr(a1)
+    store::o_put(41)
+    return 0
+  }
   if store::tok_is(store::nd_tok(obj), tables::W_STRINGS) == 1 && store::tok_is(m, tables::W_LENGTH) == 1 {
     if a1 < 0 || a2 >= 0 || types::kind_of(a1) != types::KT {
       refuse_node(n)
@@ -599,7 +1000,7 @@ fn emit_call(n: i64) -> i64 {
     let a = store::nd_b_of(n)
     if a >= 0 && store::nd_next(a) < 0 && types::is_map_name(a) == 1 {
       # count of a map: its entries (the count field of the map struct)
-      store::o_tok(store::nd_tok(a))
+      emit_expr(a)
       store::o_put(46)
       store::o_put(110)
       return 0
@@ -623,9 +1024,7 @@ fn emit_call(n: i64) -> i64 {
   if inv_active() == 1 && store::tok_is(store::nd_tok(f), tables::W_COUNT) == 1 {
     # count(list field) of an invariant: the count of the list, read from the record variable
     let arg = store::nd_b_of(n)
-    store::o_tok(inv_root())
-    store::o_put(46)
-    store::o_tok(store::nd_tok(arg))
+    inv_field(store::nd_tok(arg))
     store::o_put(46)
     store::o_put(110)
     return 0
@@ -645,7 +1044,7 @@ fn emit_call(n: i64) -> i64 {
     if first == 0 {
       store::o_piece(tables::P_COMMA)
     }
-    if types::kind_of(a) >= 0 && marked(a) == 0 {
+    if types::kind_of(a) >= 0 && types::is_enum(types::kind_of(a)) == 0 && marked(a) == 0 {
       refuse_node(n)
     }
     emit_expr(a)

@@ -14,12 +14,19 @@
 #                       without else, nested or of the wrong kind), and gcd.sp built with the proof on
 #                       and run (21); refuse_require_*.sp, refuse_raises_call.sp: require without
 #                       else, require outside a raising function, a call of one in an expression
-#                       (the refusals are their line; refuse_add_full_list.sp: add at a max in an action
-#                       that changes a list; refuse_invariant_*.sp: an invariant that calls a function,
+#                       (the refusals are their line; refuse_cond_int.sp: an int as a condition;
+#                       refuse_sum_text.sp: a sum of texts; refuse_invariant_*.sp: an invariant that calls a function,
 #                       a record with one in a list or as a field, a constructor that is not a let)
 #   tests/run/*.sp      emitted, built with the proof on, run; stdout and exit code match the .expect
-#                       (use_modules.sp: use io and use strings are accepted and run; the words example
-#                       doc/s/examples/words.sp is refused at its line, tests/emit/refuse_words.sp)
+#                       (list_nested*.sp, list_variant*.sp, lists_of_lists*.sp, lol_*.sp: nested lists;
+#                       the refusals are tests/emit/refuse_row_add.sp, refuse_loop_set.sp,
+#                       refuse_lol_big.sp, refuse_nested_inv.sp, refuse_variant_in.sp)
+#                       (use_modules.sp: use io and use strings are accepted and run)
+#                       (lines_*.sp: io.lines; limits_default.sp; opt_args.sp: read_line and int(t) as
+#                       arguments; process.sp, rux_extern.sp: extern from process (tests/run/echo.py) and
+#                       rux (tests/run/ext/); shop_core.sp: the core of shop.sp with its fills;
+#                       money_div.sp; text_utf8.sp)
+#   tests/app/          tools/app.py: its refusals, and shop.sp as a server answering shop.req
 #                       (error_names.sp: a try of an action that passes an error on to its caller, and a try of
 #                       a raising function with require ... else; the else names are checked by tests/names/
 #                       require_not_raised.sp, try_not_callee.sp, error_names_ok.sp and try_extern.sp)
@@ -39,16 +46,13 @@
 #                       map.sp: maps of int keys (add ... at, m[k], set, increase, decrease, k in m,
 #                       count, a map of bools), built with the proof on and run; map_missing.sp: a key
 #                       not in the map stops with its line, exit 61; map_full.sp: the 1025th key stops
-#                       with its line, exit 60; the map refusals are tests/emit/refuse_map_*.sp (a text
-#                       key, a money value, a parameter, a copy, a field, a for each, a read in a while
-#                       or in and/or, a text key read);
+#                       with its line, exit 60; the map refusals are tests/emit/refuse_map_*.sp (a money
+#                       value, a field, a for each, a read of a text key);
 #                       text.sp: io.print of text literals with the escapes \" \\ \{, a bare }, #, {expr}
 #                       parts (int, money, a call) and a text literal inside { } written in place, and
 #                       an empty text; refuse_text_escape.sp (an escape other than the three),
-#                       refuse_text_value.sp (a text value in a let), refuse_text_strings.sp (a call of
-#                       the strings module in a { } part), refuse_text_char_at.sp and refuse_text_slice.sp
-#                       (strings.char_at and strings.slice in a { } part), refuse_text_equal.sp (text
-#                       equality in an if) are refused with their line; text_while.sp: a while loop that
+#                       refuse_text_strings.sp (a call of the strings module in a { } part) are refused
+#                       with their line; text_while.sp: a while loop that
 #                       prints text literals with int, call and text-literal parts, and no text value;
 #                       text_io.sp (stdin is text_io.stdin, read as the run's input, /dev/null when there is
 #                       none): text values from literals, io.read_line and io.read_all with else and int with
@@ -64,6 +68,13 @@
 #                       (extern_c.sp: from c functions with int parameters and results, a call from main and
 #                       from a function; the refusals of from rux, from process and reject are
 #                       tests/emit/refuse_extern*.sp, each with its line)
+#                       (the later forms: add_full_list, bool_bind, bool_print, bools, enum_const, enums,
+#                       field_checks, let_record_list, lists_index, map_and, map_copy, map_while,
+#                       maps_params, maps_records, money_const, money_sum, optional, return_list,
+#                       set_record, set_whole, short_circuit, text_for, unnamed_errors, limits, list_in,
+#                       map_keys, parallel, remove_key, map_field, overflow_*, div_zero,
+#                       rem_zero)
+#   tests/doc/*.expect  doc/s/examples/NAME.sp emitted, built with the proof on and run (input NAME.stdin)
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -123,6 +134,8 @@ for f in "$HERE"/tests/holes/*.sp; do
   check "holes $(basename "$f")" "${f%.sp}.expect" "$f" holes
 done
 check "holes library.sp" "$HERE/tests/holes/library.expect" "$HERE/examples/library.sp" holes
+# an ai do hole is listed with the places it may write
+check "holes shop.sp" "$HERE/tests/holes/shop.expect" "$ROOT/doc/s/examples/shop.sp" holes
 
 for f in "$HERE"/tests/emit/refuse_*.sp; do
   check "emit refuses $(basename "$f")" "${f%.sp}.expect" "$f" emit
@@ -143,6 +156,11 @@ else
 fi
 
 # tests/run/*.sp: emitted, built with the proof on, run; the output and exit code are the .expect
+# (io.lines paths are from the repository root)
+cd "$ROOT"
+# the Rux modules of from rux externs are found beside the emitted programs
+mkdir -p "$TMP/ext"
+cp "$ROOT"/doc/s/examples/ext/*.rux "$HERE"/tests/run/ext/*.rux "$TMP/ext/"
 for f in "$HERE"/tests/run/*.sp; do
   name=$(basename "$f" .sp)
   if timeout 10 "$TMP/sp" emit < "$f" > "$TMP/$name.rux" 2> "$TMP/$name.err" \
@@ -157,6 +175,30 @@ for f in "$HERE"/tests/run/*.sp; do
     fi
   else
     echo "FAIL run: $name does not emit or build"; cat "$TMP/$name.err" "$TMP/$name.log" 2>/dev/null
+    fails=$((fails + 1))
+  fi
+done
+
+# doc/s/examples that emit: built with the proof on and run; tests/doc/NAME.stdin is the input,
+# tests/doc/NAME.expect the output and exit code
+for f in "$HERE"/tests/doc/*.expect; do
+  name=$(basename "$f" .expect)
+  # an example with ai holes has its fills beside it (NAME.fill)
+  cat "$ROOT/doc/s/examples/$name.sp" > "$TMP/$name.sp"
+  [ -f "$ROOT/doc/s/examples/$name.fill" ] && cat "$ROOT/doc/s/examples/$name.fill" >> "$TMP/$name.sp"
+  if timeout 10 "$TMP/sp" emit < "$TMP/$name.sp" > "$TMP/$name.rux" 2> "$TMP/$name.err" \
+     && RUL_LANG="$ROOT" "$RUXC" "$TMP/$name.rux" "$TMP/$name.bin" > "$TMP/$name.log" 2>&1; then
+    input=/dev/null
+    [ -f "${f%.expect}.stdin" ] && input="${f%.expect}.stdin"
+    # run beside the example: a from process command is relative to it
+    (cd "$ROOT/doc/s/examples" && { timeout 10 "$TMP/$name.bin" < "$input" 2>&1; echo "rc=$?"; }) | sed 's/[[:space:]]*$//' > "$TMP/$name.out"
+    if diff -u "$f" "$TMP/$name.out" > "$TMP/diff" 2>&1; then
+      echo "ok run: doc/s/examples/$name.sp"
+    else
+      echo "FAIL run: doc/s/examples/$name.sp"; cat "$TMP/diff"; fails=$((fails + 1))
+    fi
+  else
+    echo "FAIL run: doc/s/examples/$name.sp does not emit or build"; cat "$TMP/$name.err" "$TMP/$name.log" 2>/dev/null
     fails=$((fails + 1))
   fi
 done
@@ -218,6 +260,22 @@ if timeout 10 "$TMP/sp" emit < "$TMP/textlist.sp" > "$TMP/textlist.rux" 2> "$TMP
 else
   echo "FAIL run: text field in a list of text does not emit or build"; cat "$TMP/textlist.err" "$TMP/textlist.log" 2>/dev/null
   fails=$((fails + 1))
+fi
+
+# the app layer: tools/app.py builds shop.sp as the trial server; tests/app/shop.req is sent to it
+for f in "$HERE"/tests/app/refuse_*.sp; do
+  { (cd "$HERE/tests/app" && timeout 60 python3 ../../tools/app.py "$(basename "$f")" 2>&1); echo "rc=$?"; } > "$TMP/app.out"
+  if diff -u "${f%.sp}.expect" "$TMP/app.out" > "$TMP/diff" 2>&1; then
+    echo "ok app refuses $(basename "$f")"
+  else
+    echo "FAIL app refuses $(basename "$f")"; cat "$TMP/diff"; fails=$((fails + 1))
+  fi
+done
+timeout 600 python3 "$HERE/tests/app/serve.py" "$ROOT/doc/s/examples/shop.sp" "$HERE/tests/app/shop.req" > "$TMP/shop_server.out" 2>&1
+if diff -u "$HERE/tests/app/shop.expect" "$TMP/shop_server.out" > "$TMP/diff" 2>&1; then
+  echo "ok app: shop.sp serves its endpoints (roles, login, limit, errors)"
+else
+  echo "FAIL app: shop server"; cat "$TMP/diff"; fails=$((fails + 1))
 fi
 
 if [ "$fails" -eq 0 ]; then

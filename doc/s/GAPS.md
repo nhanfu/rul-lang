@@ -7,13 +7,17 @@ with its line, never dropped.
 
 Status of the examples: all nine in doc/s/examples/ pass `python3 -B doc/s/parse.py`. The pre-compiler
 checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in rux/s/examples/.
+`gcd`, `matrix`, `tokenizer`, `todo`, `transfer` and `inventory` also build with the proof on and run
+(rux/s/tests/doc/). `jobqueue`, `risk`, `shop`, `library` and `words` stop at a refusal (rux/s/README.md,
+"Not yet").
 
 ## Reader rejects what the draft seems to allow
 
 1. **Money literal.** `2.50` is a `money` value (inventory.sp). Status: **fixed (spec, reader, compiler)**:
-   a literal is its cents, `+`, `-`, the comparisons, printing and the money locals, parameters, fields and
-   function results are emitted (run test `money`). Refused with their line: `*`, `/`, `%`, a plain int next
-   to money (except `0`), a list of money, a money constant, a money action result (rux/s/README.md).
+   a literal is its cents; `+`, `-`, the comparisons, `money * int`, `sum`, printing, money locals, constants,
+   parameters, fields and function and action results are emitted. `money / int` is emitted (cut toward zero).
+   Refused with their line: money times money,
+   `%`, a plain int next to money (except `0`), a list or map of money (rux/s/README.md, "Money").
 
 2. **`else if`.** Status: **fixed (spec, reader, names, compiler)**. Emitted as a nested else block, so
    the condition is tested only after the branches before it failed (jobqueue.sp, run test `elseif`).
@@ -21,9 +25,8 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 ## Not expressible yet
 
 3. **Action results.** `action sell(...) -> money`, `return` in the action, and `let total = try sell(...)`
-   with `else Name` lines below it. Status: **fixed (spec, reader, names, compiler for int and record
-   results)**: `return` and `let = try` are emitted (run test `return_try`). A money or list result is still
-   refused with its line, so inventory.sp is not emitted yet (its `-> money` results and `*`).
+   with `else Name` lines below it. Status: **fixed (spec, reader, names, compiler)** for int, money, text,
+   record, variant and list results (run test `return_try`, inventory.sp).
 
 4. **Typed empty collection.** `let t = list of Task`. Status: **fixed (spec, reader, names, compiler)**.
 
@@ -34,9 +37,9 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
 6. **Cross-field invariant.** `invariant expr` is a record line; matrix.sp uses `invariant count(cells) ==
    rows * cols`. Status: **fixed (spec, reader, names, compiler)**: the names are the record's fields, checked
    after each `let` of the record and at each action's write-back (run tests `invariant`, `invariant_let_fail`,
-   `invariant_write_fail`). Refused with their line: a call in it, a record with one in a list or as a field,
-   a constructor that is not a `let`. matrix.sp itself is not emitted: its fields have `check` clauses, which are not written yet
-   (`line 4: not supported yet: rows`).
+   `invariant_write_fail`). Field `check` clauses are tested the same way (`field_checks`), so matrix.sp runs.
+   Refused with their line: a call in it, a record with one as an item of a list or map or as a field, a
+   constructor that is not a `let`.
 
 7. **Functions cannot raise.** `function f(...) -> T raises A, B`; matrix.sp: `get` and `row_sum` raise
    `BadIndex`. Status: **fixed (spec, reader, compiler)**: a raising function is emitted as an action with no
@@ -62,22 +65,20 @@ checks (`RUL_LANG=$PWD bash rux/s/check.sh`) pass, including the v1 copies in ru
    `ensure` without `else`, nested in a block, or in a function (rux/s/README.md says why).
 
 10. **Index and key out of range.** Rule: stop with a message naming the line, as for overflow. Status:
-    **fixed (spec); compiler: maps**: a read or a write of a map key that is not there stops with its line
-    (exit 61, `tests/run/map_missing.sp`; rux/s/README.md, "Maps"). Lists: not verified in the emitter (list
-    reads are refused in emit).
+    **fixed (spec, compiler)**: a list index outside the list and a map key that is not there stop with their
+    line (exit 61, `tests/run/map_missing.sp`, `lists_index.sp`).
 
 11. **Standard library.** Signatures are in LANGUAGE (`strings.*`, `io.*`, `count`, `keys`, `values`,
     `int(t) -> int?`, `io.read_line() -> text?`). Status: **fixed (spec, names: the modules are
-    builtins, compiler: emit)** for `strings.length`, `strings.split`, `strings.join`, `strings.char_at`, `strings.slice`, `io.read_all`, `count`
-    of a split, and `int(t)` and `io.read_line()` as the value of a `let ... else`: the text pool of the
-    program (rux/s/README.md, "Text values"). Open: `keys`, `values`, maps with text keys (refused with their line; rux/s/README.md, "Maps"), and an optional
-    with no `else` (refused).
+    builtins, compiler: emit)** for the `strings` calls, `io.print`, `io.read_all`, `count`, `int(t)` and
+    `io.read_line()` as the value of a `let ... else`, and `keys(m)` and `values(m)`.
+    Open: `io.lines` and an optional with no `else` (refused).
 
 12. **String interpolation and escapes.** `{expr}` in a text; `\"`, `\\`, `\{`; a quote inside `{ }` starts
     a nested text; `#` in a text is not a comment. Status: **fixed (spec, reader, names, compiler)** for
     `io.print` of a text literal and of a text value (run tests `text`, `text_io`, refusals `refuse_text_*`):
     the escapes, `{ }` parts, a literal inside `{ }`. A text literal used as a value takes the three escapes
-    only; a `{ }` part in a value is built from its parts (rux/s/README.md, "Text"). A `bool` part prints its number (open).
+    only; a `{ }` part in a value is built from its parts (rux/s/README.md, "Text"). A `bool` part prints `true` or `false`.
 
 13. **Type name and module share a name.** Decision: the module is `strings`; `text` is only a type.
     Status: **fixed (spec, reader, names, examples)**: todo, library, tokenizer and words use `strings`.

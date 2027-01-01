@@ -25,7 +25,7 @@ arena cs: i64 len 8192
 
 # cs: 0 globals, 1 locals, 2 changes, 3 library flag, 4 wrote flag, 5 function (1) or action (2),
 # 7 error names in the universe, 10 the function being checked (-1 for none), 11 the first item,
-# 13 1 when the file has an extern function; 16..79 the tokens of the error names (universe index k
+# 14 1 when a record field is a text with a max; 16..79 the tokens of the error names (universe index k
 # at 16 + k: 0 is Full, which has no token); 128 + c * 64 + k is 1 when action or function c gives error k
 
 # a global (item name), tokens are kept by their span
@@ -349,7 +349,7 @@ fn collect_changes(head: i64) -> i64 {
         b = store::nd_next(b)
       }
     }
-    if k == store::K_WHILE || k == store::K_IF {
+    if k == store::K_WHILE || k == store::K_IF || k == store::K_TRY {
       collect_changes(store::nd_b_of(s))
     }
     if k == store::K_FOR {
@@ -371,7 +371,7 @@ fn collect_locals(head: i64) -> i64 {
     } else if k == store::K_FOR {
       local_add(store::nd_tok(s))
       collect_locals(store::nd_c_of(s))
-    } else if k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE {
+    } else if k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE || k == store::K_TRY {
       collect_locals(store::nd_b_of(s))
     } else if k == store::K_MATCH {
       collect_locals(store::nd_b_of(s))
@@ -443,6 +443,7 @@ fn check_body(head: i64) -> i64 {
       check_expr(store::nd_a_of(s))
       check_try_else(s, store::nd_next(s))
       cs[4] = 1
+      check_body(store::nd_b_of(s))
     } else if k == store::K_CHANGES {
       check_expr(store::nd_a_of(s))
     } else if k == store::K_OTHER && store::tok_is(store::nd_tok(s), tables::W_ENSURE) == 1 {
@@ -615,10 +616,27 @@ fn is_full_span(t: i64) -> i64 {
   return 0
 }
 
-# the universe index of error name t: 0 for Full, k for the k-th name seen, -1 when no action or function gives it
+# the errors an extern can give besides its reject lines: Unavailable (62) and Timeout (63)
+fn outside_index(t: i64) -> i64 {
+  let s = store::tk_start(t)
+  let n = store::tk_end(t) - s
+  if n == 11 && store::src_at(s) == 85 && store::src_at(s + 1) == 110 && store::src_at(s + 2) == 97 && store::src_at(s + 10) == 101 && store::src_at(s + 5) == 105 {
+    return 62
+  }
+  if n == 7 && store::src_at(s) == 84 && store::src_at(s + 1) == 105 && store::src_at(s + 2) == 109 && store::src_at(s + 3) == 101 && store::src_at(s + 4) == 111 && store::src_at(s + 5) == 117 && store::src_at(s + 6) == 116 {
+    return 63
+  }
+  return -1
+}
+
+# the universe index of error name t: 0 for Full, 62 and 63 for Unavailable and Timeout, k for the k-th
+# name seen, -1 when no action, function or extern gives it
 fn err_index(t: i64) -> i64 {
   if is_full_span(t) == 1 {
     return 0
+  }
+  if outside_index(t) >= 0 {
+    return outside_index(t)
   }
   var k = 1
   let n = cs[7]
@@ -636,7 +654,7 @@ fn err_name_add(t: i64, line: i64) -> i64 {
     return 0
   }
   let n = cs[7]
-  if n >= 64 {
+  if n >= 62 {
     store::err_line(line, tables::M_ERRLIM)
   }
   cs[16 + (n & 63)] = t
@@ -663,7 +681,7 @@ fn item_index(t: i64) -> i64 {
       x = store::nd_a_of(x)
     }
     let k = store::nd_kind(x)
-    if k == store::K_ACTION || k == store::K_FUNCTION {
+    if k == store::K_ACTION || k == store::K_FUNCTION || k == store::K_EXTERN {
       if store::same_span(store::tk_start(store::nd_tok(x)), store::tk_end(store::nd_tok(x)), store::tk_start(t), store::tk_end(t)) == 1 {
         return c
       }
@@ -694,9 +712,6 @@ fn check_try_else(t: i64, first: i64) -> i64 {
     if store::nd_a_of(e) < 0 && store::tok_is(store::nd_tok(e), tables::W_ELSE) == 0 {
       let j = try_callee(t)
       if j >= 0 {
-        if cs[13] == 1 {
-          fail_name(tables::M_EXT_ELSE, store::nd_tok(e), store::nd_line(e))
-        }
         let k = err_index(store::nd_tok(e))
         var ok = 0
         if k >= 0 && bit_get(j, k) == 1 {
@@ -742,7 +757,7 @@ fn err_try(t: i64, c: i64) -> i64 {
   let j = try_callee(t)
   if j >= 0 {
     var k = 0
-    while k < cs[7] {
+    while k < 64 {
       if bit_get(j, k) == 1 {
         bit_set(c, k)
       }
@@ -766,17 +781,41 @@ fn err_scan(head: i64, c: i64, mode: i64) -> i64 {
     } else if k == store::K_ADD && mode == 1 {
       bit_set(c, 0)
     }
-    if k == store::K_TRY && mode == 2 {
+    # a text field with a max: a record built in any action or function may reject with Full
+    if mode == 1 && cs[14] == 1 {
+      bit_set(c, 0)
+    }
+    if (k == store::K_TRY || k == store::K_CALLSTMT) && mode == 2 {
       err_try(s, c)
     } else if k == store::K_LET && store::nd_a_of(s) >= 0 && store::nd_kind(store::nd_a_of(s)) == store::K_TRY && mode == 2 {
       err_try(store::nd_a_of(s), c)
     }
-    if k == store::K_LET || k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE || k == store::K_MATCH || k == store::K_CASE {
+    if k == store::K_LET || k == store::K_WHILE || k == store::K_IF || k == store::K_ELSE || k == store::K_MATCH || k == store::K_CASE || k == store::K_TRY {
       err_scan(store::nd_b_of(s), c, mode)
     } else if k == store::K_FOR || k == store::K_AIDO {
       err_scan(store::nd_c_of(s), c, mode)
     }
     s = store::nd_next(s)
+  }
+  return 0
+}
+
+# an extern gives its reject names, Timeout with a timeout line, and Unavailable from a process or
+# when its ensure fails
+fn err_extern(x: i64, c: i64, mode: i64) -> i64 {
+  var l = store::nd_c_of(x)
+  while l >= 0 {
+    let w = store::nd_tok(l)
+    if store::tok_is(w, tables::W_REJECT) == 1 {
+      err_one(store::nd_tok(store::nd_a_of(l)), store::nd_line(l), c, mode)
+    } else if mode == 1 && store::tok_is(w, tables::W_ENSURE) == 1 {
+      bit_set(c, 62)
+    } else if mode == 1 && store::tok_is(w, tables::W_FROM) == 1 && read::from_kind(store::nd_tok(store::nd_a_of(l))) == 2 {
+      bit_set(c, 62)
+    } else if mode == 1 && read::is_timeout(w) == 1 {
+      bit_set(c, 63)
+    }
+    l = store::nd_next(l)
   }
   return 0
 }
@@ -791,11 +830,13 @@ fn err_items(head: i64, mode: i64) -> i64 {
       x = store::nd_a_of(x)
     }
     let k = store::nd_kind(x)
-    if k == store::K_ACTION || k == store::K_FUNCTION {
+    if k == store::K_ACTION || k == store::K_FUNCTION || k == store::K_EXTERN {
       if c >= 64 {
         store::err_line(store::nd_line(x), tables::M_ERRLIM)
       }
-      if k == store::K_ACTION {
+      if k == store::K_EXTERN {
+        err_extern(x, c, mode)
+      } else if k == store::K_ACTION {
         err_scan(store::nd_b_of(x), c, mode)
       } else {
         var r = store::nd_d_of(x)
@@ -812,17 +853,18 @@ fn err_items(head: i64, mode: i64) -> i64 {
   return 0
 }
 
-fn has_extern(head: i64) -> i64 {
-  var it = head
-  while it >= 0 {
-    var x = it
-    if store::nd_kind(x) == store::K_PUBLIC {
-      x = store::nd_a_of(x)
+# 1 when a record field is a text with a max
+fn has_text_max() -> i64 {
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_FIELD {
+      let tn = store::nd_a_of(i)
+      if tn >= 0 && store::nd_kind(tn) == store::K_TMAX && store::nd_kind(store::nd_a_of(tn)) == store::K_TNAME && store::tok_is(store::nd_tok(store::nd_a_of(tn)), tables::W_TEXT) == 1 {
+        return 1
+      }
     }
-    if store::nd_kind(x) == store::K_EXTERN {
-      return 1
-    }
-    it = store::nd_next(it)
+    i += 1
   }
   return 0
 }
@@ -839,7 +881,7 @@ fn run_checks(head: i64) -> i64 {
   cs[7] = 1
   cs[10] = -1
   cs[11] = head
-  cs[13] = has_extern(head)
+  cs[14] = has_text_max()
   err_items(head, 0)
   err_items(head, 1)
   var rnd = 0

@@ -533,6 +533,10 @@ fn unary() -> i64 {
       let n = node1(store::K_QUANT, v)
       store::nd_set_a(n, src)
       store::nd_set_b(n, body)
+      # c 1 for all, -1 for any
+      if id == tables::W_ALL {
+        store::nd_set_c(n, 1)
+      }
       return n
     }
     if id == tables::W_SUM {
@@ -717,6 +721,8 @@ fn sub(i: i64, ctx: i64) -> i64 {
   store::sv_set(store::S_END, save_e)
   store::sv_set(store::S_LINE, save_l)
   store::sv_set(store::S_LEND, save_le)
+  # the line i took its block (see node)
+  store::sv_set(67, i + 1)
   return head
 }
 
@@ -765,7 +771,15 @@ fn node(i: i64, ctx: i64) -> i64 {
   store::sv_set(store::S_LINE, store::ln_num(i))
   let s0 = store::ln_start(i)
   let e0 = store::ln_end(i)
-  return node_text(i, ctx, s0, e0)
+  let save = store::sv_get(67)
+  store::sv_set(67, 0)
+  let n = node_text(i, ctx, s0, e0)
+  # remembered for emit, which refuses it (sp and sp tree accept it, as parse.py does)
+  if store::sv_get(67) != i + 1 && subtree_end(i) > i + 1 && store::sv_get(68) == 0 {
+    store::sv_set(68, store::ln_num(i + 1))
+  }
+  store::sv_set(67, save)
+  return n
 }
 
 # the text [s0, e0) as a statement or item; i is its line (for children)
@@ -823,8 +837,9 @@ fn extern_line() -> i64 {
   } else if id == tables::W_ENSURE {
     store::nd_set_a(n, expr(0))
   } else if is_timeout(w) == 1 {
-    anyn()
+    let num = anyn()
     store::nd_set_a(n, node1(store::K_NAME, name()))
+    store::nd_set_b(n, node1(store::K_NUM, num))
   } else {
     fail_at(tables::M_EXTERN_ONLY)
     return n
@@ -964,6 +979,14 @@ fn endpoint_line(s0: i64, e0: i64) -> i64 {
 }
 
 # "min max N [bytes]" or "default text|list|map max N [bytes]" (the regex of parse.py)
+# a limits line: its source span is kept (bounds::apply_limits reads it at emit)
+fn limit_node(s0: i64, e0: i64) -> i64 {
+  let n = node1(store::K_LIMIT, -1)
+  store::nd_set_a(n, s0)
+  store::nd_set_b(n, e0)
+  return n
+}
+
 fn limit_line(s0: i64, e0: i64) -> i64 {
   var p = s0
   var ok = 0
@@ -1000,10 +1023,10 @@ fn limit_line(s0: i64, e0: i64) -> i64 {
     fail_at(tables::M_BADLIMIT)
   }
   if p == e0 {
-    return node1(store::K_LIMIT, -1)
+    return limit_node(s0, e0)
   }
   if e0 - p == 6 && store::src_at(p) == 32 && store::src_at(p + 1) == 98 && store::src_at(p + 2) == 121 && store::src_at(p + 3) == 116 && store::src_at(p + 4) == 101 && store::src_at(p + 5) == 115 {
-    return node1(store::K_LIMIT, -1)
+    return limit_node(s0, e0)
   }
   fail_at(tables::M_BADLIMIT)
   return -1
@@ -1173,6 +1196,13 @@ fn dispatch(i: i64, ctx: i64, cid: i64) -> i64 {
     end_line()
     return n
   }
+  # fill "text of the hole": the statements the AI wrote for an ai hole (see fill)
+  if cid == tables::W_FILL && ctx == CTX_TOP {
+    let n = node1(store::K_FILL, anyn())
+    store::nd_set_a(n, sub(i, CTX_BODY))
+    end_line()
+    return n
+  }
   if cid == tables::W_LIMITS {
     let n = node1(store::K_OTHER, first)
     store::nd_set_a(n, sub(i, CTX_LIMITS))
@@ -1264,8 +1294,10 @@ fn dispatch(i: i64, ctx: i64, cid: i64) -> i64 {
     return n
   }
   if cid == tables::W_TRY {
+    # the indented lines under a try run when the call gave no error
     let n = node1(store::K_TRY, first)
     store::nd_set_a(n, expr(0))
+    store::nd_set_b(n, sub(i, CTX_BODY))
     end_line()
     return n
   }

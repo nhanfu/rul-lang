@@ -1,0 +1,338 @@
+# S emit: the rules a value must keep where it is built or written outside the invariants: a check
+# after a write outside an action, and text max N (a longer text rejects with Full in an action and
+# stops elsewhere)
+use sp.store
+use sp.tables
+use sp.types
+use sp.expr
+use sp.values
+use sp.actions
+use sp.invariant
+
+# outside an action a write is checked at once (an action's writes are checked when its caller
+# keeps them, see actions and invariant)
+fn check_write(place: i64) -> i64 {
+  if actions::ctx_get(0) == 0 {
+    invariant::check_after(place)
+  }
+  return 0
+}
+
+# a text longer than its max: an action rejects with Full, main and functions stop
+fn max_fail(line: i64) -> i64 {
+  if actions::ctx_get(0) > 0 {
+    # the result reads the action's own names, not the fields of the checked value
+    let root = store::sv_get(store::S_INVROOT)
+    store::sv_set(store::S_INVROOT, 0)
+    actions::ret_clear()
+    actions::write_result(actions::ctx_get(0) - 1, actions::full_code(), line, -1)
+    store::sv_set(store::S_INVROOT, root)
+  } else {
+    store::o_piece(tables::P_STOPFULL)
+    store::o_num(line)
+    store::o_put(41)
+    store::o_nl()
+  }
+  return 0
+}
+
+# "if tx_len(value) > max {" for the text field f
+fn max_open(f: i64) -> i64 {
+  store::o_piece(tables::P_IF)
+  store::o_piece(tables::P_TXLEN)
+  return f
+}
+
+fn max_close(f: i64, line: i64) -> i64 {
+  store::o_put(41)
+  store::o_piece(tables::P_GT)
+  store::o_num(store::num_of_tok(store::nd_tok(store::nd_a_of(f))))
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  max_fail(line)
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# 1 when field f is a text with a max
+fn max_field(f: i64) -> i64 {
+  let tn = store::nd_a_of(f)
+  if store::nd_kind(tn) == store::K_TMAX && types::tkind(tn) == types::KT {
+    return 1
+  }
+  return 0
+}
+
+# every text max of the record of kind kd at the checked path (expr::inv_value), in record fields too
+fn max_record(kd: i64, line: i64) -> i64 {
+  if values::has_max(kd) == 0 {
+    return 0
+  }
+  var f = store::nd_a_of(kd)
+  while f >= 0 {
+    let ft = types::tkind(store::nd_a_of(f))
+    if max_field(f) == 1 {
+      max_open(f)
+      expr::inv_field(store::nd_tok(f))
+      max_close(f, line)
+    } else if values::has_max(ft) == 1 {
+      expr::inv_push(store::nd_tok(f))
+      max_record(ft, line)
+      expr::inv_pop()
+    }
+    f = store::nd_next(f)
+  }
+  return 0
+}
+
+# every text max of the record of kind kd named by token root (temp 1: the temporary t<root>)
+fn max_root(kd: i64, root: i64, temp: i64) -> i64 {
+  if values::has_max(kd) == 0 {
+    return 0
+  }
+  expr::inv_value(root, temp)
+  max_record(kd, store::sv_get(store::S_LINE))
+  expr::inv_end()
+  return 0
+}
+
+# the records built for the expression n (temporaries) are tested against their text maxes
+fn max_walk(n: i64) -> i64 {
+  if n < 0 {
+    return 0
+  }
+  let k = store::nd_kind(n)
+  if k == store::K_CALL && types::is_ctor(n) == 1 && expr::marked(n) == 1 {
+    store::sv_set(store::S_LINE, store::nd_line(n))
+    max_root(types::kind_of(n), n, 1)
+    return 0
+  }
+  if k == store::K_CALL {
+    var a = store::nd_b_of(n)
+    while a >= 0 {
+      max_walk(a)
+      a = store::nd_next(a)
+    }
+  } else if k == store::K_LIST {
+    var e = store::nd_a_of(n)
+    while e >= 0 {
+      max_walk(e)
+      e = store::nd_next(e)
+    }
+  } else if k == store::K_BIN {
+    max_walk(store::nd_a_of(n))
+    max_walk(store::nd_b_of(n))
+  } else if k == store::K_NOT || k == store::K_DOT {
+    max_walk(store::nd_a_of(n))
+  }
+  return 0
+}
+
+# set x.f = t with a text max on f: tested before the write
+fn max_set(s: i64) -> i64 {
+  let place = store::nd_a_of(s)
+  if store::nd_kind(place) != store::K_DOT {
+    return 0
+  }
+  let obj = types::kind_of(store::nd_a_of(place))
+  if obj < 0 || store::nd_kind(obj) != store::K_RECORD {
+    return 0
+  }
+  let f = types::field_of(obj, store::nd_tok(place))
+  if f >= 0 && max_field(f) == 1 {
+    max_open(f)
+    expr::emit_expr(store::nd_b_of(s))
+    max_close(f, store::nd_line(s))
+  }
+  return 0
+}
+
+# limits: each line "Type.field max N [bytes]" puts the max on that field, as if it were written beside
+# it. "default text max N" does so for every text field of a record with no max, "default list max N"
+# for every list type with none, and "default map max N" (N <= 1024) bounds every map (sv 64). The
+# defaults are applied after the lines that name a field. A block with a line that cannot be applied
+# is left, and the emitter refuses it
+fn apply_limits(head: i64) -> i64 {
+  var it = head
+  while it >= 0 {
+    if store::nd_kind(it) == store::K_OTHER && store::tok_is(store::nd_tok(it), tables::W_LIMITS) == 1 {
+      var done = 1
+      var j = store::nd_a_of(it)
+      while j >= 0 {
+        if apply_limit(head, j) == 0 {
+          done = 0
+        }
+        j = store::nd_next(j)
+      }
+      store::nd_set_d(it, done)
+    }
+    it = store::nd_next(it)
+  }
+  it = head
+  while it >= 0 {
+    if store::nd_kind(it) == store::K_OTHER && store::tok_is(store::nd_tok(it), tables::W_LIMITS) == 1 {
+      var j = store::nd_a_of(it)
+      while j >= 0 {
+        if is_default(j) == 1 && apply_default(head, j) == 0 {
+          store::nd_set_d(it, 0)
+        }
+        j = store::nd_next(j)
+      }
+    }
+    it = store::nd_next(it)
+  }
+  return 0
+}
+
+# 1 when the limits line starts with "default " (a named line has a dot in its first word)
+fn is_default(j: i64) -> i64 {
+  let s0 = store::nd_a_of(j)
+  let e0 = store::nd_b_of(j)
+  if find_byte(s0, e0, 46) >= find_byte(s0, e0, 32) {
+    return 1
+  }
+  return 0
+}
+
+# "default text|list|map max N [bytes]": 1 when applied
+fn apply_default(head: i64, j: i64) -> i64 {
+  let e0 = store::nd_b_of(j)
+  # after "default " the kind, then " max " and the digits
+  let q = store::nd_a_of(j) + 8
+  let sp = find_byte(q, e0, 32)
+  let d0 = sp + 5
+  var d1 = d0
+  while d1 < e0 && store::src_at(d1) != 32 {
+    d1 += 1
+  }
+  let num = store::tk_add(1, d0, d1, -1)
+  let line = store::nd_line(j)
+  let kind = store::src_at(q)
+  if kind == 109 {
+    let m = store::num_of_tok(num)
+    if m < 1 || m > types::MAP_CAP || store::sv_get(64) != 0 {
+      return 0
+    }
+    store::sv_set(64, m)
+    return 1
+  }
+  if kind == 116 {
+    var it = head
+    while it >= 0 {
+      if store::nd_kind(it) == store::K_RECORD {
+        var f = store::nd_a_of(it)
+        while f >= 0 {
+          let tn = store::nd_a_of(f)
+          if store::nd_kind(f) == store::K_FIELD && tn >= 0 && store::nd_kind(tn) == store::K_TNAME && store::tok_is(store::nd_tok(tn), tables::W_TEXT) == 1 {
+            put_max(f, num, line)
+          }
+          f = store::nd_next(f)
+        }
+      }
+      it = store::nd_next(it)
+    }
+    return 1
+  }
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_TLIST {
+      let el = store::nd_a_of(i)
+      if el >= 0 && store::nd_kind(el) != store::K_TMAX {
+        let m = store::nd_new(store::K_TMAX, line, num)
+        store::nd_set_a(m, el)
+        store::nd_set_a(i, m)
+      }
+    }
+    i += 1
+  }
+  return 1
+}
+
+# the first byte from p on (before e) that is c, or e
+fn find_byte(p: i64, e: i64, c: i64) -> i64 {
+  var q = p
+  while q < e && store::src_at(q) != c {
+    q += 1
+  }
+  return q
+}
+
+fn apply_limit(head: i64, j: i64) -> i64 {
+  let s0 = store::nd_a_of(j)
+  let e0 = store::nd_b_of(j)
+  let dot = find_byte(s0, e0, 46)
+  let sp = find_byte(s0, e0, 32)
+  # a default line is applied after the named ones
+  if dot >= sp {
+    return 1
+  }
+  let f = field_named(record_named(head, s0, dot), dot + 1, sp)
+  if f < 0 {
+    return 0
+  }
+  # after " max " the digits
+  let d0 = sp + 5
+  var d1 = d0
+  while d1 < e0 && store::src_at(d1) != 32 {
+    d1 += 1
+  }
+  return put_max(f, store::tk_add(1, d0, d1, -1), store::nd_line(j))
+}
+
+# the record declared with the name in the source span s..e, or -1
+fn record_named(head: i64, s: i64, e: i64) -> i64 {
+  var it = head
+  while it >= 0 {
+    if store::nd_kind(it) == store::K_RECORD {
+      let t = store::nd_tok(it)
+      if store::same_span(s, e, store::tk_start(t), store::tk_end(t)) == 1 {
+        return it
+      }
+    }
+    it = store::nd_next(it)
+  }
+  return -1
+}
+
+fn field_named(d: i64, s: i64, e: i64) -> i64 {
+  if d < 0 {
+    return -1
+  }
+  var f = store::nd_a_of(d)
+  while f >= 0 {
+    if store::nd_kind(f) == store::K_FIELD {
+      let t = store::nd_tok(f)
+      if store::same_span(s, e, store::tk_start(t), store::tk_end(t)) == 1 {
+        return f
+      }
+    }
+    f = store::nd_next(f)
+  }
+  return -1
+}
+
+# a max on a text field or on the items of a list field that has none: 1, else 0
+fn put_max(f: i64, num: i64, line: i64) -> i64 {
+  let tn = store::nd_a_of(f)
+  if tn < 0 {
+    return 0
+  }
+  if store::nd_kind(tn) == store::K_TNAME && store::tok_is(store::nd_tok(tn), tables::W_TEXT) == 1 {
+    let m = store::nd_new(store::K_TMAX, line, num)
+    store::nd_set_a(m, tn)
+    store::nd_set_a(f, m)
+    return 1
+  }
+  if store::nd_kind(tn) == store::K_TLIST {
+    let el = store::nd_a_of(tn)
+    if el >= 0 && store::nd_kind(el) != store::K_TMAX {
+      let m = store::nd_new(store::K_TMAX, line, num)
+      store::nd_set_a(m, el)
+      store::nd_set_a(tn, m)
+      return 1
+    }
+  }
+  return 0
+}

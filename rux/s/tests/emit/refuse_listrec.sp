@@ -1,7 +1,7 @@
 use io
 
 type Inner = record
-    v: int
+    v: list of int
 
 type Line = record
     qty: int

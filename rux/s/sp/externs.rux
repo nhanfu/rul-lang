@@ -1,0 +1,338 @@
+# S emit: extern functions.
+# - from c "lib": an extern "lib" declaration (ints, and floats that no S value can hold yet);
+# - from rux "module.name": the function name of the Rux file ext/module.rux beside the program, through
+#   a wrapper that passes a text as the pool (txb), its start and its length;
+# - from process "cmd": a function that runs cmd with one JSON line on stdin and reads one back (see
+#   tools/proc.txt). It is called with try: Unavailable, Timeout (a timeout line) and its reject names.
+use sp.store
+use sp.tables
+use sp.types
+use sp.expr
+use sp.actions
+use sp.read
+use sp.structs
+
+# the kind of the from line of the extern it: 1 c, 2 process, 3 rux; 0 when there is none
+fn kind(it: i64) -> i64 {
+  var l = store::nd_c_of(it)
+  while l >= 0 {
+    if store::tok_is(store::nd_tok(l), tables::W_FROM) == 1 {
+      return read::from_kind(store::nd_tok(store::nd_a_of(l)))
+    }
+    l = store::nd_next(l)
+  }
+  return 0
+}
+
+# the from line of it
+fn from_line(it: i64) -> i64 {
+  var l = store::nd_c_of(it)
+  while l >= 0 {
+    if store::tok_is(store::nd_tok(l), tables::W_FROM) == 1 {
+      return l
+    }
+    l = store::nd_next(l)
+  }
+  return -1
+}
+
+# 1 when the program has an extern of that kind
+fn any_kind(k: i64) -> i64 {
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_EXTERN && kind(i) == k {
+      return 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+# 1 when it is from rux "server.NAME": a function of the built-in server runtime (tools/server.rux.in)
+fn is_server(it: i64) -> i64 {
+  if kind(it) != 3 {
+    return 0
+  }
+  let q = store::nd_tok(store::nd_b_of(from_line(it)))
+  let s = store::tk_start(q) + 1
+  if store::tk_end(q) - s > 7 && store::src_at(s) == 115 && store::src_at(s + 1) == 101 && store::src_at(s + 2) == 114 && store::src_at(s + 3) == 118 && store::src_at(s + 4) == 101 && store::src_at(s + 5) == 114 && store::src_at(s + 6) == 46 {
+    return 1
+  }
+  return 0
+}
+
+fn any_server() -> i64 {
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_EXTERN && is_server(i) == 1 {
+      return 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+# from c and from rux (from process is procs::emit_process)
+fn emit(it: i64) -> i64 {
+  let k = kind(it)
+  # the lines reject, timeout and ensure are written for a process only
+  let f = from_line(it)
+  if store::nd_c_of(it) != f || store::nd_next(f) >= 0 {
+    expr::refuse_node(it)
+  }
+  if k == 1 {
+    return emit_c(it)
+  }
+  if k == 3 {
+    return emit_rux(it)
+  }
+  return expr::refuse_node(it)
+}
+
+# 1 when the type node tn is float
+fn is_float(tn: i64) -> i64 {
+  if tn >= 0 && store::nd_kind(tn) == store::K_TNAME && store::tok_is(store::nd_tok(tn), tables::W_FLOAT) == 1 {
+    return 1
+  }
+  return 0
+}
+
+fn is_int(tn: i64) -> i64 {
+  if tn >= 0 && store::nd_kind(tn) == store::K_TNAME && store::tok_is(store::nd_tok(tn), tables::W_INT) == 1 {
+    return 1
+  }
+  return 0
+}
+
+fn emit_c(it: i64) -> i64 {
+  var floats = is_float(store::nd_b_of(it))
+  var n = 0
+  var p = store::nd_a_of(it)
+  while p >= 0 {
+    if is_float(store::nd_a_of(p)) == 1 {
+      floats = 1
+    } else if is_int(store::nd_a_of(p)) == 0 {
+      expr::refuse_node(it)
+    }
+    n += 1
+    p = store::nd_next(p)
+  }
+  if n > 6 || (is_int(store::nd_b_of(it)) == 0 && is_float(store::nd_b_of(it)) == 0) {
+    expr::refuse_node(it)
+  }
+  if floats == 1 {
+    no_calls(it)
+  }
+  store::o_piece(tables::P_EXTERN)
+  store::o_tok(store::nd_tok(store::nd_b_of(from_line(it))))
+  store::o_piece(tables::P_EXTFN)
+  store::o_tok(store::nd_tok(it))
+  store::o_piece(tables::P_OPENP)
+  p = store::nd_a_of(it)
+  while p >= 0 {
+    c_type(store::nd_a_of(p))
+    if store::nd_next(p) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    p = store::nd_next(p)
+  }
+  store::o_piece(tables::P_CLOSE)
+  store::o_piece(tables::P_TO)
+  c_type(store::nd_b_of(it))
+  store::o_nl()
+  store::o_nl()
+  return 0
+}
+
+fn c_type(tn: i64) -> i64 {
+  if is_float(tn) == 1 {
+    store::o_piece(tables::P_F64)
+  } else {
+    store::o_piece(tables::P_TYI64)
+  }
+  return 0
+}
+
+# a call of the extern it is refused: a float has no S value yet
+fn no_calls(it: i64) -> i64 {
+  let total = store::sv_get(store::S_NNODE)
+  var i = 0
+  while i < total {
+    if store::nd_kind(i) == store::K_CALL {
+      let f = store::nd_a_of(i)
+      if f >= 0 && store::nd_kind(f) == store::K_NAME && store::same_span(store::tk_start(store::nd_tok(f)), store::tk_end(store::nd_tok(f)), store::tk_start(store::nd_tok(it)), store::tk_end(store::nd_tok(it))) == 1 {
+        expr::refuse_node(i)
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+# ---- from rux --------------------------------------------------------------------------------
+
+# use ext.module, then fn name(a0: i64, ..) -> i64 { a text becomes (txb, start, length) }
+fn emit_rux(it: i64) -> i64 {
+  let q = store::nd_tok(store::nd_b_of(from_line(it)))
+  # "module.name" between the quotes
+  let s = store::tk_start(q) + 1
+  let e = store::tk_end(q) - 1
+  var dot = s
+  while dot < e && store::src_at(dot) != 46 {
+    dot += 1
+  }
+  let rk = types::tkind(store::nd_b_of(it))
+  if dot <= s || dot >= e - 1 || types::is_word(rk) == 0 || rk == types::KT {
+    expr::refuse_node(it)
+  }
+  var words = 0
+  var p = store::nd_a_of(it)
+  while p >= 0 {
+    let pk = types::tkind(store::nd_a_of(p))
+    if pk == types::KT {
+      words += 2
+    } else if types::is_word(pk) == 1 && types::is_enum(pk) == 0 {
+      words += 1
+    } else {
+      expr::refuse_node(it)
+    }
+    p = store::nd_next(p)
+  }
+  if words > 4 {
+    expr::refuse_node(it)
+  }
+  let built = is_server(it)
+  if built == 0 {
+    store::o_piece(tables::P_USE)
+    copy_src(s, dot)
+    store::o_nl()
+  }
+  store::o_piece(tables::P_FN)
+  store::o_tok(store::nd_tok(it))
+  store::o_put(40)
+  var n = 0
+  p = store::nd_a_of(it)
+  while p >= 0 {
+    o_arg(n)
+    store::o_piece(tables::P_COLONSP)
+    store::o_piece(tables::P_TYI64)
+    if store::nd_next(p) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    n += 1
+    p = store::nd_next(p)
+  }
+  store::o_put(41)
+  store::o_piece(tables::P_TO)
+  store::o_piece(tables::P_TYI64)
+  store::o_piece(tables::P_OPEN)
+  store::o_nl()
+  text_parts(it)
+  store::o_piece(tables::P_RET)
+  if built == 1 {
+    store::o_piece(tables::P_SRVPRE)
+  } else {
+    copy_src(s, dot)
+    store::o_piece(tables::P_MODSEP)
+  }
+  copy_src(dot + 1, e)
+  store::o_put(40)
+  n = 0
+  p = store::nd_a_of(it)
+  while p >= 0 {
+    if types::tkind(store::nd_a_of(p)) == types::KT {
+      # the built-in functions read the pool themselves
+      if built == 1 {
+        store::o_put(111)
+      } else {
+        store::o_piece(tables::P_RBUF)
+      }
+      store::o_num(n)
+      store::o_piece(tables::P_COMMA)
+      store::o_piece(tables::P_TXSN)
+      store::o_num(n)
+    } else {
+      o_arg(n)
+    }
+    if store::nd_next(p) >= 0 {
+      store::o_piece(tables::P_COMMA)
+    }
+    n += 1
+    p = store::nd_next(p)
+  }
+  store::o_put(41)
+  store::o_nl()
+  store::o_piece(tables::P_RBRACE)
+  store::o_nl()
+  return 0
+}
+
+# for each text parameter: var o<k> = 0, var n<k> = 0, then the start and length of the handle
+fn text_parts(it: i64) -> i64 {
+  var n = 0
+  var p = store::nd_a_of(it)
+  while p >= 0 {
+    if types::tkind(store::nd_a_of(p)) == types::KT {
+      text_var(111, n)
+      text_var(110, n)
+      store::o_piece(tables::P_IF)
+      o_arg(n)
+      store::o_piece(tables::P_GE)
+      store::o_put(48)
+      store::o_piece(tables::P_AND)
+      o_arg(n)
+      store::o_piece(tables::P_LT)
+      store::o_num(1024)
+      store::o_piece(tables::P_OPEN)
+      store::o_nl()
+      text_set(111, 115, n)
+      text_set(110, 110, n)
+      store::o_piece(tables::P_RBRACE)
+      store::o_nl()
+    }
+    n += 1
+    p = store::nd_next(p)
+  }
+  return 0
+}
+
+fn text_var(c: i64, n: i64) -> i64 {
+  store::o_piece(tables::P_VAR)
+  store::o_put(c)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ0)
+  store::o_nl()
+  return 0
+}
+
+# o<n> = txs[a<n>] or n<n> = txn[a<n>]
+fn text_set(c: i64, which: i64, n: i64) -> i64 {
+  store::o_put(c)
+  store::o_num(n)
+  store::o_piece(tables::P_EQ)
+  store::o_put(116)
+  store::o_put(120)
+  store::o_put(which)
+  store::o_put(91)
+  o_arg(n)
+  store::o_put(93)
+  store::o_nl()
+  return 0
+}
+
+fn o_arg(n: i64) -> i64 {
+  store::o_piece(tables::P_ARGA)
+  store::o_num(n)
+  return 0
+}
+
+fn copy_src(s: i64, e: i64) -> i64 {
+  var i = s
+  while i < e {
+    store::o_put(store::src_at(i))
+    i += 1
+  }
+  return 0
+}
