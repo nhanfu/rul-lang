@@ -39,13 +39,47 @@ const T_DS = 10
 const T_CASE = 16
 # 1 when the current file has a line that starts with `test "`
 const T_HAS = 17
+# tests of a property (D-P125): 1 while run_one gives the tape of t_tape to the program; 1 while it reports nothing; the kind
+# and the line or exit code of the last failed run; the argument of --replay and of --cases (-1 none); --seed; the state of
+# the random numbers; the length of the tape
+const T_TAPED = 18
+const T_QUIET = 19
+const T_SIGK = 20
+const T_SIGV = 21
+const T_REPLAY = 22
+const T_CASESN = 23
+const T_SEED = 24
+const T_RNG = 25
+const T_LEN = 26
+# the length of the stderr of the last run, which is in r_file while nothing else has been read
+const T_EN = 27
+const TAPE_N = 64
 
 arena t_files: [u8; 4194304]
 arena t_list: [u8; 1048576]
-arena t_g: [i64; 24]
+arena t_g: [i64; 32]
+arena t_tape: [i64; 64]
+arena t_keep: [i64; 64]
 
 data d0 {
 K_T_FILTER = "--filter"
+K_T_CASESF = "--cases"
+K_T_SEEDF = "--seed"
+K_T_REPLAYF = "--replay"
+K_T_PRINTF = "printf %s '"
+K_T_T1 = "t1"
+K_T_QPIPE = "' | "
+K_T_AFTER = "        after "
+K_T_SHRUNK = " cases, shrunk in "
+K_T_RUNSTO = " runs to:"
+K_T_GENP = "rux-test gen "
+K_T_GEN = " gen "
+K_T_DOTS = ".."
+K_T_EQS = " = "
+K_T_AGAIN = "        replay with: rul test "
+K_T_AGAINF = " --filter '"
+K_T_AGAINR = "' --replay "
+K_T_BADTAPE = "rul test: --replay takes a tape such as t1.2.0 (after t1, dots and the digits 0 to 9 and a to f)\x0a"
 K_T_KEEP = "--keep"
 K_T_BLESS = "--bless"
 K_T_OPEN = "{"
@@ -120,7 +154,7 @@ K_T_FAILED = " failed, "
 K_T_SKIPPED = " skipped\x0a"
 K_T_KEPT = "the test programs are kept in "
 K_T_NOFILE = "rul test: no file with a `test` block under the given paths\x0a"
-K_T_BADARG = "rul test: unknown option, the options are --filter TEXT, --bless and --keep: "
+K_T_BADARG = "rul test: unknown option, the options are --filter TEXT, --bless, --keep, --cases N, --seed N and --replay TAPE: "
 }
 
 # q(..): the regions that out::c_qr, c_tool and c_tmp take, in this order
@@ -428,6 +462,18 @@ fn run_one(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
   out::c_const(r_globals, r_cmd, "K_T_CD.off", "K_T_CD.len")
   out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_RUN.off", "K_T_RUN.len")
   out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+  if t_g[T_TAPED] == 1 {
+    out::c_const(r_globals, r_cmd, "K_T_PRINTF.off", "K_T_PRINTF.len")
+    out::c_const(r_globals, r_cmd, "K_T_T1.off", "K_T_T1.len")
+    var j = 0
+    loop {
+      break if !(j < t_g[T_LEN] && j < TAPE_N)
+      out::c_byte(r_globals, r_cmd, 46)
+      hex_cmd(r_globals, r_cmd, t_tape[j])
+      j = j + 1
+    }
+    out::c_const(r_globals, r_cmd, "K_T_QPIPE.off", "K_T_QPIPE.len")
+  }
   out::c_const(r_globals, r_cmd, "K_T_TIMEOUT.off", "K_T_TIMEOUT.len")
   if prv == 1 {
     out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PEXE.off", "K_T_PEXE.len")
@@ -436,8 +482,10 @@ fn run_one(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
   }
   out::c_byte(r_globals, r_cmd, 32)
   num_cmd(r_globals, r_cmd, k)
-  out::c_const(r_globals, r_cmd, "K_T_LT.off", "K_T_LT.len")
-  out::c_const(r_globals, r_cmd, "K_T_NULLDEV.off", "K_T_NULLDEV.len")
+  if t_g[T_TAPED] == 0 {
+    out::c_const(r_globals, r_cmd, "K_T_LT.off", "K_T_LT.len")
+    out::c_const(r_globals, r_cmd, "K_T_NULLDEV.off", "K_T_NULLDEV.len")
+  }
   c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_OUT.off", "K_T_OUT.len")
   out::c_const(r_globals, r_cmd, "K_T_E2.off", "K_T_E2.len")
   out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EOUT.off", "K_T_EOUT.len")
@@ -472,6 +520,15 @@ fn run_one(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
   }
   if kind == 0 && 0 <= ex && code == ex {
     return 1
+  }
+  t_g[T_EN] = n
+  t_g[T_SIGK] = kind
+  t_g[T_SIGV] = code
+  if kind == 2 {
+    t_g[T_SIGV] = rnum(r_file, rp + 15, n)
+  }
+  if t_g[T_QUIET] == 1 {
+    return 0
   }
   head_fail(r_out, r_globals, nf, nt)
   if prv == 1 {
@@ -540,6 +597,400 @@ fn num_cmd(r_globals: arena i64, r_cmd: arena u8, v: i64) -> i64 {
   }
   out::c_byte(r_globals, r_cmd, 48 + v - q * 10)
   return 0
+}
+
+fn hex_cmd(r_globals: arena i64, r_cmd: arena u8, v: i64) -> i64 {
+  var shift = 60
+  var on = 0
+  loop {
+    break if !(0 <= shift)
+    let d = (v >> shift) & 15
+    if d != 0 || shift == 0 {
+      on = 1
+    }
+    if on == 1 {
+      var c = 48 + d
+      if 9 < d {
+        c = 87 + d
+      }
+      out::c_byte(r_globals, r_cmd, c)
+    }
+    shift = shift - 4
+  }
+  return 0
+}
+
+fn put_hex(r_out: arena u8, r_globals: arena i64, v: i64) -> i64 {
+  var shift = 60
+  var on = 0
+  loop {
+    break if !(0 <= shift)
+    let d = (v >> shift) & 15
+    if d != 0 || shift == 0 {
+      on = 1
+    }
+    if on == 1 {
+      var c = 48 + d
+      if 9 < d {
+        c = 87 + d
+      }
+      out::putc(r_out, r_globals, c)
+    }
+    shift = shift - 4
+  }
+  return 0
+}
+
+# the next of the random numbers (the linear generator of java.util.Random), 32 bits
+fn rnd() -> i64 {
+  t_g[T_RNG] = (t_g[T_RNG] * 25214903917 + 11) & 281474976710655
+  return t_g[T_RNG] >> 16
+}
+
+# a new tape for case c of test k: most numbers uniform below a million, one in four small and one in eight zero, so that the
+# ends of the ranges are tried often
+fn new_tape(k: i64, c: i64) -> i64 {
+  t_g[T_RNG] = (t_g[T_SEED] * 2654435761 + k * 1000003 + c * 104729 + 1) & 281474976710655
+  rnd()
+  var i = 0
+  loop {
+    break if !(i < TAPE_N)
+    let r = rnd()
+    let s = r & 7
+    var v = rnd() % 1000000
+    if s == 0 || s == 1 {
+      v = v % 8
+    }
+    if s == 2 {
+      v = 0
+    }
+    t_tape[i] = v
+    i = i + 1
+  }
+  t_g[T_LEN] = TAPE_N
+  return 0
+}
+
+# trim(): a number past the end of a tape is 0, so the zeros at its end are left out
+fn trim() -> i64 {
+  loop {
+    break if !(0 < t_g[T_LEN] && t_g[T_LEN] <= TAPE_N)
+    break if t_tape[t_g[T_LEN] - 1] != 0
+    t_g[T_LEN] = t_g[T_LEN] - 1
+  }
+  return 0
+}
+
+fn tape_copy_keep() -> i64 {
+  var i = 0
+  loop {
+    break if !(i < TAPE_N)
+    t_keep[i] = t_tape[i]
+    i = i + 1
+  }
+  return 0
+}
+
+fn tape_restore(len: i64) -> i64 {
+  var i = 0
+  loop {
+    break if !(i < TAPE_N)
+    t_tape[i] = t_keep[i]
+    i = i + 1
+  }
+  t_g[T_LEN] = len
+  return 0
+}
+
+# arg_num(i): argument i as a number, -1 when it is not one
+fn arg_num(r_args: arena u8, r_argtab: arena i64, i: i64) -> i64 {
+  let n = out::alen(r_argtab, i)
+  if n < 1 || 15 < n {
+    return -1
+  }
+  var v = 0
+  var k = 0
+  loop {
+    break if !(k < n)
+    let c = out::ab(r_args, r_argtab, i, k)
+    if c < 48 || 57 < c {
+      return -1
+    }
+    v = v * 10 + (c - 48)
+    k = k + 1
+  }
+  return v
+}
+
+# tape_arg(i): the tape of argument i (`t1.H.H..`) into t_tape; 1 when it is one
+fn tape_arg(r_args: arena u8, r_argtab: arena i64, i: i64) -> i64 {
+  let n = out::alen(r_argtab, i)
+  if n < 2 || out::ab(r_args, r_argtab, i, 0) != 116 || out::ab(r_args, r_argtab, i, 1) != 49 {
+    return 0
+  }
+  var len = 0
+  var k = 2
+  loop {
+    break if !(k < n)
+    if out::ab(r_args, r_argtab, i, k) != 46 || TAPE_N <= len {
+      return 0
+    }
+    k = k + 1
+    var v = 0
+    var d = 0
+    loop {
+      break if !(k < n)
+      let c = out::ab(r_args, r_argtab, i, k)
+      break if c == 46
+      var h = -1
+      if 48 <= c && c <= 57 {
+        h = c - 48
+      }
+      if 97 <= c && c <= 102 {
+        h = c - 87
+      }
+      if h < 0 || 12 < d {
+        return 0
+      }
+      v = v * 16 + h
+      d = d + 1
+      k = k + 1
+    }
+    t_tape[len] = v
+    len = len + 1
+  }
+  t_g[T_LEN] = len
+  return 1
+}
+
+# gen_line(i, e, n): 1 when the line r_file[i..e] is a report of gen_int
+fn gen_line(r_file: arena u8, i: i64, e: i64) -> i64 {
+  if i64(r_file[i]) != 31 || e < i + 1 + "K_T_GENP.len" {
+    return 0
+  }
+  var j = 0
+  loop {
+    break if !(j < "K_T_GENP.len")
+    if i64(r_file[i + 1 + j]) != i64(d0["K_T_GENP.off" + j]) {
+      return 0
+    }
+    j = j + 1
+  }
+  return 1
+}
+
+# canon(): after a failed run, each number of the tape that was read is written as the value gen_int gave less its lower
+# bound: the same run, and a smaller number of the tape is then a smaller value
+fn canon(r_file: arena u8) -> i64 {
+  let n = t_g[T_EN]
+  var i = 0
+  var k = 0
+  loop {
+    break if !(i < n)
+    var e = i
+    loop {
+      break if !(e < n)
+      break if i64(r_file[e]) == 10
+      e = e + 1
+    }
+    if gen_line(r_file, i, e) == 1 {
+      let lo = rnum(r_file, i + 1 + "K_T_GENP.len", n)
+      rnum(r_file, t_g[15], n)
+      let v = rnum(r_file, t_g[15], n)
+      if 0 <= k && k < t_g[T_LEN] && k < TAPE_N && lo <= v {
+        t_tape[k] = v - lo
+      }
+      k = k + 1
+    }
+    i = e + 1
+  }
+  # the numbers that were not read are not needed
+  if 0 <= k && k < t_g[T_LEN] {
+    t_g[T_LEN] = k
+  }
+  return 0
+}
+
+# put_gens(n): the values that gen_int gave in the run whose stderr is r_file[0..n]
+fn put_gens(r_out: arena u8, r_globals: arena i64, r_file: arena u8, n: i64) -> i64 {
+  var i = 0
+  var seen = 0
+  loop {
+    break if !(i < n)
+    var e = i
+    loop {
+      break if !(e < n)
+      break if i64(r_file[e]) == 10
+      e = e + 1
+    }
+    if gen_line(r_file, i, e) == 1 && seen < 12 {
+      let lo = rnum(r_file, i + 1 + "K_T_GENP.len", n)
+      let hi = rnum(r_file, t_g[15], n)
+      let v = rnum(r_file, t_g[15], n)
+      if 0 < seen {
+        out::putc(r_out, r_globals, 44)
+      }
+      out::puts(r_out, r_globals, "K_T_GEN.off", "K_T_GEN.len")
+      sdec(r_out, r_globals, lo)
+      out::puts(r_out, r_globals, "K_T_DOTS.off", "K_T_DOTS.len")
+      sdec(r_out, r_globals, hi)
+      out::puts(r_out, r_globals, "K_T_EQS.off", "K_T_EQS.len")
+      sdec(r_out, r_globals, v)
+      seen = seen + 1
+    }
+    i = e + 1
+  }
+  return 0
+}
+
+# shrink(k, prv): a smaller tape that fails in the same way (same kind, same line or exit code) as the one in t_tape; the
+# number of runs it took. Removing a number, then making each one 0, half, or one less, while that still fails.
+fn shrink(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, prv: i64, k: i64) -> i64 {
+  let kind = t_g[T_SIGK]
+  let sig = t_g[T_SIGV]
+  var runs = 0
+  var changed = 1
+  loop {
+    break if !(changed == 1 && runs < 400)
+    changed = 0
+    trim()
+    # remove one number
+    var i = t_g[T_LEN] - 1
+    loop {
+      break if !(0 <= i && runs < 400)
+      if i < t_g[T_LEN] && t_g[T_LEN] <= TAPE_N {
+        tape_copy_keep()
+        let len = t_g[T_LEN]
+        var j = i
+        loop {
+          break if !(0 <= j && j + 1 < len && j + 1 < TAPE_N)
+          t_tape[j] = t_tape[j + 1]
+          j = j + 1
+        }
+        t_g[T_LEN] = len - 1
+        runs = runs + 1
+        let ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+        if ok == 0 && t_g[T_SIGK] == kind && t_g[T_SIGV] == sig {
+          changed = 1
+          canon(r_file)
+        } else {
+          tape_restore(len)
+        }
+      }
+      i = i - 1
+    }
+    # make each number smaller: by all of it, half of it, a quarter, .. one
+    i = 0
+    loop {
+      break if !(0 <= i && i < t_g[T_LEN] && i < TAPE_N && runs < 400)
+      var d = t_tape[i]
+      loop {
+        break if !(0 < d && runs < 400 && i < t_g[T_LEN])
+        let old = t_tape[i]
+        if d <= old {
+          tape_copy_keep()
+          let len = t_g[T_LEN]
+          t_tape[i] = old - d
+          runs = runs + 1
+          let ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+          if ok == 0 && t_g[T_SIGK] == kind && t_g[T_SIGV] == sig {
+            changed = 1
+            canon(r_file)
+          } else {
+            tape_restore(len)
+            d = d / 2
+          }
+        } else {
+          d = d / 2
+        }
+      }
+      # then by powers of two, which halving alone steps over (from 20: less 8 is 12)
+      var q = 524288
+      loop {
+        break if !(0 < q && runs < 400 && 0 <= i && i < t_g[T_LEN] && i < TAPE_N)
+        if q <= t_tape[i] {
+          tape_copy_keep()
+          let len = t_g[T_LEN]
+          t_tape[i] = t_tape[i] - q
+          runs = runs + 1
+          let ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+          if ok == 0 && t_g[T_SIGK] == kind && t_g[T_SIGV] == sig {
+            changed = 1
+            canon(r_file)
+          } else {
+            tape_restore(len)
+            q = q / 2
+          }
+        } else {
+          q = q / 2
+        }
+      }
+      i = i + 1
+    }
+  }
+  trim()
+  return runs
+}
+
+# run_prop(cases, prv, k): the test k of a property: `cases` tapes, and on a failure the shrunk one with what to type to run
+# it again; 1 when every case passed
+fn run_prop(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, cases: i64, prv: i64, k: i64) -> i64 {
+  t_g[T_TAPED] = 1
+  if 0 <= t_g[T_REPLAY] {
+    if tape_arg(r_args, r_argtab, t_g[T_REPLAY]) == 0 {
+      out::to(r_out, r_globals, 2)
+      out::puts(r_out, r_globals, "K_T_BADTAPE.off", "K_T_BADTAPE.len")
+      out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+    }
+    let r = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+    t_g[T_TAPED] = 0
+    return r
+  }
+  var n = cases
+  if 0 < t_g[T_CASESN] {
+    n = t_g[T_CASESN]
+  }
+  var c = 0
+  loop {
+    break if !(c < n)
+    new_tape(k, c)
+    t_g[T_QUIET] = 1
+    let ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+    if ok == 0 {
+      canon(r_file)
+      let runs = shrink(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+      t_g[T_QUIET] = 0
+      run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+      let en = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EOUT.off", "K_T_EOUT.len")
+      out::puts(r_out, r_globals, "K_T_AFTER.off", "K_T_AFTER.len")
+      out::dec(r_out, r_globals, c + 1)
+      out::puts(r_out, r_globals, "K_T_SHRUNK.off", "K_T_SHRUNK.len")
+      out::dec(r_out, r_globals, runs)
+      out::puts(r_out, r_globals, "K_T_RUNSTO.off", "K_T_RUNSTO.len")
+      put_gens(r_out, r_globals, r_file, en)
+      out::putc(r_out, r_globals, 10)
+      out::puts(r_out, r_globals, "K_T_AGAIN.off", "K_T_AGAIN.len")
+      put_files(r_out, r_globals, t_g[T_FO], t_g[T_FN])
+      out::puts(r_out, r_globals, "K_T_AGAINF.off", "K_T_AGAINF.len")
+      put_list(r_out, r_globals, t_g[11], t_g[12])
+      out::puts(r_out, r_globals, "K_T_AGAINR.off", "K_T_AGAINR.len")
+      out::puts(r_out, r_globals, "K_T_T1.off", "K_T_T1.len")
+      var j = 0
+      loop {
+        break if !(j < t_g[T_LEN] && j < TAPE_N)
+        out::putc(r_out, r_globals, 46)
+        put_hex(r_out, r_globals, t_tape[j])
+        j = j + 1
+      }
+      out::putc(r_out, r_globals, 10)
+      t_g[T_TAPED] = 0
+      return 0
+    }
+    t_g[T_QUIET] = 0
+    c = c + 1
+  }
+  t_g[T_TAPED] = 0
+  return 1
 }
 
 # build(): the test program of the current file, and with @proved tests the proved one; 1 when the first one built
@@ -665,7 +1116,10 @@ fn do_file(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
     let ln = num(t_g[15], t_g[T_LL])
     let ex = num(t_g[15], t_g[T_LL])
     let sk = num(t_g[15], t_g[T_LL])
-    let pv = num(t_g[15], t_g[T_LL])
+    # 1 for @proved, plus twice the cases of a test of a property
+    let pvc = num(t_g[15], t_g[T_LL])
+    let pv = pvc & 1
+    let cases = pvc >> 1
     let nf = t_g[15]
     var nt = nf
     loop {
@@ -692,7 +1146,12 @@ fn do_file(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
       t_g[11] = nf
       t_g[12] = nt
       t_g[13] = ex
-      var ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, k)
+      var ok = 0
+      if 0 < cases {
+        ok = run_prop(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, cases, 0, k)
+      } else {
+        ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, k)
+      }
       if ok == 1 && pv == 1 {
         if t_g[T_PB] == 0 {
           t_g[T_PB] = 1 + build_proved(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
@@ -705,7 +1164,11 @@ fn do_file(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
           put_file(r_out, r_globals, r_file, ne, 1)
           ok = 0
         } else {
-          ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1, k)
+          if 0 < cases {
+            ok = run_prop(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, cases, 1, k)
+          } else {
+            ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1, k)
+          }
         }
       }
       if ok == 1 {
@@ -735,6 +1198,11 @@ fn count_lines() -> i64 {
 # cmd_test(): `rul test`
 fn cmd_test(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_work: arena i64, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
   t_g[T_FILT] = 0 - 1
+  t_g[T_REPLAY] = 0 - 1
+  t_g[T_CASESN] = 0 - 1
+  t_g[T_SEED] = 1
+  t_g[T_TAPED] = 0
+  t_g[T_QUIET] = 0
   let n = out::argc(r_globals)
   out::tmp(r_globals, r_cmd, r_scratch)
   out::c_reset(r_globals)
@@ -745,6 +1213,15 @@ fn cmd_test(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: a
     break if !(i < n)
     if out::aeq(r_args, r_argtab, i, "K_T_FILTER.off", "K_T_FILTER.len") + i64(i + 1 < n) == 2 {
       t_g[T_FILT] = i + 1
+      i = i + 2
+    } else if out::aeq(r_args, r_argtab, i, "K_T_REPLAYF.off", "K_T_REPLAYF.len") + i64(i + 1 < n) == 2 {
+      t_g[T_REPLAY] = i + 1
+      i = i + 2
+    } else if out::aeq(r_args, r_argtab, i, "K_T_CASESF.off", "K_T_CASESF.len") + i64(i + 1 < n) == 2 && 0 < arg_num(r_args, r_argtab, i + 1) {
+      t_g[T_CASESN] = arg_num(r_args, r_argtab, i + 1)
+      i = i + 2
+    } else if out::aeq(r_args, r_argtab, i, "K_T_SEEDF.off", "K_T_SEEDF.len") + i64(i + 1 < n) == 2 && 0 <= arg_num(r_args, r_argtab, i + 1) {
+      t_g[T_SEED] = arg_num(r_args, r_argtab, i + 1)
       i = i + 2
     } else if out::aeq(r_args, r_argtab, i, "K_T_BLESS.off", "K_T_BLESS.len") == 1 {
       t_g[14] = 1

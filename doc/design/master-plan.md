@@ -31,7 +31,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Cross-checker (Python, Lean) | `crosskernel-and-cost.md`, `crosskernel-lean.md` | DONE (P0 to P5) | none |
 | Math library | `math-library.md` | DONE; of the four needs of the proof tools three are DONE, the fourth partly | growth laws of `pow2`, `ilog2` |
 | Allocator, the other plan | `rux-allocator.md` on branch `rux-allocator-zig017` | kept unmerged as a reference (U4) | use it when allocator phase 3 is planned |
-| Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X2 DONE (on `claude/master-plan-next`); X1, X3, X4 PLANNED | X1 |
+| Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1, X2 DONE (on `claude/master-plan-next`); X3, X4 PLANNED | X3 |
 | Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 and `claude/blood-rest` (UI, libraries, refined types, `@derive(Json)`, typed holes) DONE on `develop` | see that document |
 | N1. Intro site and wasm fixes | `rux-site.md` | PLANNED | D-S1, D-S2; W1, W4 |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |

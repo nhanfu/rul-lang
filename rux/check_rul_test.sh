@@ -9,7 +9,7 @@ trap 'rm -rf "$W"' EXIT
 cd "$R" || exit 2
 rux/build/rul test rux/tests/ruxtest/fixtures/basic.rux rux/tests/ruxtest/fixtures/broken.rux rux/tests/ruxtest/fixtures/proved.rux \
   rux/tests/ruxtest/fixtures/unproved.rux rux/tests/ruxtest/fixtures/case_refuse.rux rux/tests/ruxtest/fixtures/case_wrong.rux \
-  rux/tests/ruxtest/fixtures/case_badkey.rux > "$W/got" 2>&1
+  rux/tests/ruxtest/fixtures/case_badkey.rux rux/tests/ruxtest/fixtures/prop.rux > "$W/got" 2>&1
 code=$?
 cat > "$W/want" <<'END'
 rux/tests/ruxtest/fixtures/basic.rux
@@ -56,7 +56,13 @@ rux/tests/ruxtest/fixtures/case_wrong.rux
   FAIL  case: exit code 7
 rux/tests/ruxtest/fixtures/case_badkey.rux
   FAIL  case: the `# case` block has an unknown key or section: line 8
-8 passed, 10 failed, 1 skipped
+rux/tests/ruxtest/fixtures/prop.rux
+  ok    up4 gives a multiple of four
+  FAIL  up4 is the next multiple: rux/tests/ruxtest/fixtures/prop.rux:20: expect failed
+        after 3 cases, shrunk in 21 runs to: gen 0..100 = 12
+        replay with: rul test rux/tests/ruxtest/fixtures/prop.rux --filter 'up4 is the next multiple' --replay t1.c
+  ok    a sum of two is proved
+10 passed, 11 failed, 1 skipped
 END
 fail=0
 [ $code = 1 ] || { echo "FAIL rul test ended with $code, not 1"; fail=1; }
@@ -68,6 +74,13 @@ printf '%s\n' rux/tests/ruxtest/fixtures/basic.rux '  ok    regions start at zer
   '2 passed, 0 failed, 0 skipped' > "$W/want"
 [ $code = 0 ] || { echo "FAIL rul test --filter ended with $code, not 0"; fail=1; }
 cmp -s "$W/got" "$W/want" || { echo "FAIL the report of rul test --filter differs:"; diff "$W/want" "$W/got" | head -n 20; fail=1; }
+# --replay runs the one tape of a failed property
+rux/build/rul test rux/tests/ruxtest/fixtures/prop.rux --filter "next multiple" --replay t1.c > "$W/got" 2>&1
+code=$?
+printf '%s\n' rux/tests/ruxtest/fixtures/prop.rux '  FAIL  up4 is the next multiple: rux/tests/ruxtest/fixtures/prop.rux:20: expect failed' \
+  '0 passed, 1 failed, 0 skipped' > "$W/want"
+[ $code = 1 ] || { echo "FAIL rul test --replay ended with $code, not 1"; fail=1; }
+cmp -s "$W/got" "$W/want" || { echo "FAIL the report of rul test --replay differs:"; diff "$W/want" "$W/got" | head -n 20; fail=1; }
 # a search of a directory leaves `fixtures` out
 mkdir -p "$W/d/fixtures"
 cp rux/tests/ruxtest/fixtures/basic.rux "$W/d/fixtures/"

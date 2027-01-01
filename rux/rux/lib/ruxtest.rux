@@ -137,3 +137,106 @@ fn done(r: i64) -> i64 {
   }
   return 0
 }
+
+# The choice tape of a test of a property (doc/design/rux-test.md section 8, D-P125): the text `t1.H.H. ..` on stdin, each H a
+# number in hexadecimal. gen_int takes the next number t and gives lo + t mod (hi - lo + 1); past the end it gives lo. `rul test`
+# makes the tapes and shrinks the one of a failed run; every value given is written to stderr for its report.
+arena rt_tape: [u8; 4096]
+arena rt_at: [i64; 4]
+
+fn hex_digit(c: i64) -> i64 {
+  if 48 <= c && c <= 57 {
+    return c - 48
+  }
+  if 97 <= c && c <= 102 {
+    return c - 87
+  }
+  return -1
+}
+
+fn tape_load() -> i64 {
+  if rt_at[2] == 1 {
+    return 0
+  }
+  rt_at[2] = 1
+  let n = sys_read(0, rt_tape, 0, 4096)
+  rt_at[0] = n
+  # past the two bytes `t1`
+  rt_at[1] = 2
+  return 0
+}
+
+# tape_next(): the next number of the tape, 0 when there is none
+fn tape_next() -> i64 {
+  tape_load()
+  var p = rt_at[1]
+  let n = rt_at[0]
+  var v = 0
+  if p < 0 || n <= p || 4096 <= p {
+    return 0
+  }
+  # the dot before the number
+  p += 1
+  var more = 1
+  var k = 0
+  while more == 1 && k < 16 && 0 <= p && p < 4096 && p < n @bound(16) {
+    let d = hex_digit(i64(rt_tape[p]))
+    if d < 0 {
+      more = 0
+    } else {
+      if v < 1000000 {
+        v = v * 16 + d
+      }
+      p += 1
+    }
+    k += 1
+  }
+  rt_at[1] = p
+  return v
+}
+
+# report a value: `\x1Frux-test gen LO HI VALUE`
+fn gen_report(lo: i64, hi: i64, v: i64) -> i64 {
+  var p = head()
+  p = putb(p, 103)
+  p = putb(p, 101)
+  p = putb(p, 110)
+  p = putb(p, 32)
+  p = put_num(p, lo)
+  p = putb(p, 32)
+  p = put_num(p, hi)
+  p = putb(p, 32)
+  p = put_num(p, v)
+  p = putb(p, 10)
+  out(p)
+  return 0
+}
+
+fn gen_int(g: i64, lo: i64, hi: i64) -> i64
+  requires lo <= hi
+  ensures lo <= result
+  ensures result <= hi
+{
+  let t = tape_next()
+  var v = lo
+  if 0 <= t && 0 - 1000000 <= lo && hi <= 1000000 {
+    let span = hi - lo + 1
+    if 0 < span {
+      v = lo + t % span
+    }
+  } else if 0 <= t && t < 1000000 {
+    v = lo + t
+  }
+  # early returns: the proof then has both bounds at each return
+  if v < lo {
+    gen_report(lo, hi, lo)
+    return lo
+  }
+  if hi < v {
+    gen_report(lo, hi, hi)
+    return hi
+  }
+  gen_report(lo, hi, v)
+  return v
+}
+

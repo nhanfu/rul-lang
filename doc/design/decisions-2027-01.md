@@ -69,4 +69,6 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | D-PK1 đến D-PK5 | kế hoạch package giai đoạn 2 và 3 (`package-plan-2-3.md` mục 4) | xem tài liệu | xem tài liệu |
 | D-P124: kiểm `rux.lock` | tạo lại cả văn bản và so từng byte (không phân tích TOML của lock) | đơn giản, không có cách hiểu thứ hai của file | đọc và so từng khoá |
 | D-P124: lệnh | `rul lock main.rux` (gọi `ruxc --lock`) | chỉ một lệnh ghi lock | `ruxc` tự ghi khi chưa có |
-
+| D-P125 (X1): `gen_int` chỉ trong thân `test` | hàm phụ nhận `g: Gen` hoãn lại | build thường vẫn biên dịch hàm phụ, cần một kiểu `Gen` trong ngôn ngữ; chưa cần cho test đầu tiên | thêm kiểu có sẵn |
+| X1: seed mặc định | cố định là 1, đổi bằng `--seed` | chạy lại cho cùng kết quả (tiêu chí của X1), CI lặp lại được | seed theo giờ |
+| X1: thu nhỏ | băng được viết lại thành giá trị trừ cận dưới sau mỗi lần sai, rồi bỏ số, giảm theo nửa và theo luỹ thừa của 2, tối đa 400 lần chạy | số nhỏ hơn trên băng là giá trị nhỏ hơn | thu nhỏ trên băng thô |

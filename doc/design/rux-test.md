@@ -305,6 +305,8 @@ Test của thư viện (`std_*`, `arena_*`, `mod_*` chạy) có thể chuyển v
 
 Ý lấy từ ngôn ngữ Blood (`test "..." (seed: u64, mut random: std.Tape)`) và từ cách Hypothesis làm. Một test có thể nhận một bộ sinh input, chạy nhiều lần với input khác nhau, và khi sai thì tự thu nhỏ input rồi cho một token để chạy lại đúng lần sai đó.
 
+**Đã làm (X1, D-P125, 2027-01-02).** `(g: Gen)`, `gen_int(g, lo, hi)`, `@cases(N)`, băng `t1.H.H` qua stdin, thu nhỏ trong `rul test`, và `--cases`, `--seed`, `--replay`. Khác với bản thiết kế dưới đây: `gen_int` chỉ gọi được trong thân `test` (hàm phụ nhận `Gen` chưa làm); `g` là một số mà chỉ `gen_int` nhận; `@replay` trên test chưa có; seed mặc định là 1, nên hai lần chạy cho cùng báo cáo; khoảng rộng hơn 1000000 chỉ được thử một triệu giá trị đầu.
+
 ### 8.1 Cú pháp
 
 ```

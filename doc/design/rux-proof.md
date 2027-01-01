@@ -2883,3 +2883,10 @@ Package phase 2 (`package-plan-2-3.md`). `rx/sha.rux` is SHA-256; `mods::pk_lex`
 that is compiled, `rx/lock.rux` makes the text of the lock from them and refuses a build when `rux.lock` is there and differs.
 `rul lock` writes it. Tests: `rux/tests/package/lock/`, run by `check_package.sh`. The kernel and the verifier are unchanged.
 
+## D-P125: tests of a property (X1, 2027-01-02)
+
+`test "name" (g: Gen) { .. gen_int(g, lo, hi) .. }` (`rux-test.md` section 8). `rx/tst.rux` writes the function with `let g = 0` and calls
+`__rux_rt::gen_int`, whose contract (`requires lo <= hi`, `ensures lo <= result <= hi`) the proof kernel checks in `ruxtest.rux`, so a
+`@proved` property test can use a generated number as an index. `rul test` (`cl/rtest.rux`) makes the tapes, shrinks a failed one and prints
+the command that runs it again. The kernel and the verifier are unchanged. Tests: `tests/ruxtest/fixtures/prop.rux` in `check_rul_test.sh`.
+
