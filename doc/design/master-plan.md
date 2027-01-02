@@ -40,7 +40,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | DROPPED by the owner (2027-01-02): too large; N9 takes its place | none |
 | N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | the rename is DONE on `develop`; `ArrowIPC` deferred; lanes PLANNED | A0; D-R, D-V, D-AW |
 | N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md`, `gpu-rux.md` | DONE in part on `develop`: kernel syntax, CPU simulator, WGSL, wgpu host through a C bridge, `gpu_sum`, workgroup memory and `gpu_barrier`, `gpu struct` with one layout for CPU and WGSL, SPIR-V run directly on Vulkan | a run on a real GPU; after N7 V1: real `f32` lanes; D-G3 to D-G12 |
-| N9. Port assemblium (a browser in x86-64 assembly) to Rux, to find what the compiler lacks | this file, section "Port of assemblium" | PLANNED (2027-01-02) | A0, the inventory |
+| N9. Port assemblium (a browser in x86-64 assembly) to Rux, to find what the compiler lacks | this file, section "Port of assemblium" | A0 DONE on `claude/master-plan-next` (`assemblium.md`); A1 next | A1: SHA-256, ChaCha20, Poly1305, X25519 |
 
 ## Colours
 
@@ -94,11 +94,11 @@ The owner asked to have these in the plan. A proved build should neither touch m
 |---|---|---|
 | A write past a region after a called function grew it through a region parameter | FIXED (D-P127) on `claude/master-plan-next`; also present on `develop` until merged | merge |
 | An index into a `data` block, the indexes of a gather, the zero byte of `nul()` | FIXED on `claude/master-plan-next` with a run-time check (trap 71) that a proved build keeps; `rux/check_data_idx.sh`. Before, `d[100000]` ended with `Segmentation fault` | an obligation instead of the trap; review slices, `loadle64`/scan, column length, the function table |
-| `a[i] = f()`: `i` is checked before `f` runs, so an `f` that shrinks `a` makes the store write outside it (also `+=`, arena parameters; on `develop` too) | OPEN, reproduced by the audit (`safety-audit.md`, test `audit_bug_rhs_shrink`) | fix before any merge into `develop` (being fixed) |
-| Integer overflow in a function body wraps silently | OPEN, reproduced: `9223372036854775807 + 1` is negative in a proved build | a design step first (which operations, obligation or trap) |
+| `a[i] = f()`: `i` is checked before `f` runs, so an `f` that shrinks `a` makes the store write outside it (also `+=`, arena parameters; on `develop` too) | FIXED (D-N51, and D-N52 for a store right before `sys_exit`) on `claude/master-plan-next` (`safety-audit.md`); built-ins that take a span of a region were tried and hold | merge into `develop` |
+| Integer overflow in a function body wraps silently | OPEN, reproduced: `9223372036854775807 + 1` is negative in a proved build. DECIDED (D-N53, `overflow.md`): `i64` overflow stops the program; wrapping is written `wrapping_add/sub/mul` | step O1 of `overflow.md`, which also measures the cost |
 | Traps 75 (all tasks wait) and 77 (`recv_val` with no value) are found only at run time; recursion without `@depth` under `DIVERGE` can overflow the stack | OPEN (`crash-proof-plan.md` 5) | 77 first, then a stack bound for `DIVERGE` recursion |
 | `--shared`, `--allow-unverified` and `--dev` builds are not fully proved (`--shared` keeps run-time checks since 2027-01-02) | OPEN | obligations for exported functions |
-| Data races and use after free | AUDITED 2027-01-02 (`safety-audit.md`): one bug found (the row above); `drop`, lease, send, coroutines and threads held | FFI, `rux.vio`, task cancel, `aarch64` and Windows are not tried |
+| Data races and use after free | AUDITED 2027-01-02 (`safety-audit.md`): two bugs of one kind found and fixed (the row above); `drop`, lease, send, coroutines and threads held | FFI, `rux.vio`, task cancel, `aarch64` and Windows are not tried |
 
 ## Compiler speed (added 2027-01-02)
 
@@ -130,6 +130,8 @@ The whole app is far larger than any item so far, so it goes hot kernels first; 
 | A3 | HTML and CSS tokenizers and parsers | A0; byte masks (S4) to come close |
 | A4 | H.264 video decode | A0; vectors (S5) to come close |
 | A5 | The JavaScript virtual machine, then the DOM, layout and the rest of the app | a plan of its own after A1 to A3 |
+
+The inventory (`assemblium.md`) names integer vectors as the largest thing Rux lacks (inferred from the code; no kernel has been tried yet). The first A1 kernels (SHA-256, ChaCha20, `examples/assemblium/`) confirm it, against OpenSSL as the hand-written assembly: 256 MiB take 971 and 650 ms in Rux, 848 and 564 ms in C (`-O2`), 660 and 409 ms in scalar assembly, 187 and 89 ms with the SHA and vector instructions. So S5 moves before S2 (decided 2027-01-02). The original assemblium routines are timed next (approved by the owner: read first, single routines only, none of the project's scripts).
 
 The safety gaps still come first.
 

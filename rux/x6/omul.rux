@@ -1,0 +1,126 @@
+# rux/x6/omul.rux: `x * y` and `mul_high_u(x, y)` of the same two values are one `mul`: it gives the low half in
+# rax and the high half in rdx. `pair` moves the high half up to stand right after the low one, before registers
+# are given out; `emit` writes both when it meets the two side by side.
+use rul.opcode
+use x6.base
+use x6.ocom
+use x6.oenc
+
+const RAX = 0
+const RDX = 2
+
+# 1 when instruction i is a plain 64 bit multiply of two vregs into a third one
+fn low(r_ir: arena i64, i: i64) -> i64 {
+  if r_ir[i * 8] != ocom::I_BIN || r_ir[i * 8 + 4] != ocom::B_MUL || r_ir[i * 8 + 5] != 0 {
+    return 0
+  }
+  let d = r_ir[i * 8 + 1]
+  return i64(d != r_ir[i * 8 + 2] && d != r_ir[i * 8 + 3])
+}
+
+# 1 when instruction j is the high half of the product at i
+fn high(r_ir: arena i64, i: i64, j: i64) -> i64 {
+  if r_ir[j * 8] != ocom::I_UNS || r_ir[j * 8 + 4] != opcode::MULHIU || (r_ir[j * 8 + 5] & ocom::F_IMM) != 0 {
+    return 0
+  }
+  let a = r_ir[i * 8 + 2]
+  let b = r_ir[i * 8 + 3]
+  let x = r_ir[j * 8 + 2]
+  let y = r_ir[j * 8 + 3]
+  if r_ir[j * 8 + 1] == r_ir[i * 8 + 1] {
+    return 0
+  }
+  return i64((x == a && y == b) || (x == b && y == a))
+}
+
+# 1 for the instructions that go on to the next one and write no vreg but the one in their second word
+fn passable(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_NOP || op == ocom::I_CONST || op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_CMP || op == ocom::I_NOT || op == ocom::I_CAST || op == ocom::I_LEA || op == ocom::I_RLOAD || op == ocom::I_RSTORE || op == ocom::I_SEL || op == ocom::I_UNS)
+}
+
+# 1 when instruction k reads or writes v
+fn touches(r_ir: arena i64, r_use: arena i64, k: i64, v: i64) -> i64 {
+  var c = 0
+  var found = i64(r_ir[k * 8 + 1] == v)
+  let cnt = ocom::nops(r_ir, r_use, k)
+  while c < cnt {
+    if ocom::use_at(r_ir, r_use, k, c) == v {
+      found = 1
+    }
+    c = c + 1
+  }
+  return found
+}
+
+# move the instruction at j up to position t
+fn lift(r_ir: arena i64, j: i64, t: i64) -> i64 {
+  var k = j
+  while t < k {
+    var c = 0
+    while c < 8 {
+      let x = r_ir[(k - 1) * 8 + c]
+      r_ir[(k - 1) * 8 + c] = r_ir[k * 8 + c]
+      r_ir[k * 8 + c] = x
+      c = c + 1
+    }
+    k = k - 1
+  }
+  return 0
+}
+
+# The high half of the product at i moves to i + 1 when it follows in the same straight line, neither factor is
+# written in between and its result is neither read nor written there
+fn join(r_globals: arena i64, r_ir: arena i64, r_use: arena i64, i: i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let a = r_ir[i * 8 + 2]
+  let b = r_ir[i * 8 + 3]
+  var j = i + 1
+  while j < n && passable(r_ir[j * 8]) == 1 {
+    if high(r_ir, i, j) == 1 {
+      let d = r_ir[j * 8 + 1]
+      var k = i + 1
+      while k < j {
+        if r_ir[k * 8] != ocom::I_NOP && touches(r_ir, r_use, k, d) == 1 {
+          return 0
+        }
+        k = k + 1
+      }
+      return lift(r_ir, j, i + 1)
+    }
+    let w = r_ir[j * 8 + 1]
+    if r_ir[j * 8] != ocom::I_NOP && (w == a || w == b) {
+      return 0
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+fn pair(r_globals: arena i64, r_ir: arena i64, r_use: arena i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if low(r_ir, i) == 1 {
+      join(r_globals, r_ir, r_use, i)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# 1 when the multiply at i was written here, with the high half that follows it, which is then gone
+fn emit(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64 {
+  let j = i + 1
+  if r_globals[ocom::G_NIR] <= j || low(r_ir, i) == 0 {
+    return 0
+  }
+  if high(r_ir, i, j) == 0 {
+    return 0
+  }
+  oenc::load(r_out, r_globals, r_vi, RAX, r_ir[i * 8 + 2])
+  # mul b: rdx:rax
+  oenc::with(r_out, r_globals, r_vi, 0xF7, 4, r_ir[i * 8 + 3])
+  oenc::store(r_out, r_globals, r_vi, r_ir[i * 8 + 1], RAX)
+  oenc::store(r_out, r_globals, r_vi, r_ir[j * 8 + 1], RDX)
+  r_ir[j * 8] = ocom::I_NOP
+  return 1
+}

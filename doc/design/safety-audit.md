@@ -4,7 +4,7 @@ Ngày 02/01/2027, nhánh `claude/mp-r2-audit`, trên `claude/master-plan-next` t
 
 ## Kết quả
 
-Tìm được **hai lỗi** cùng loại: chương trình được nhận là đã chứng minh nhưng ghi ra ngoài region. Cả hai đã sửa trên nhánh này (D-N51, D-N52), chưa có trên `develop`. Ngoài ra chưa phá được luật nào trong các luật đã thử. Tràn số nguyên không thuộc đợt này, xem `overflow.md`.
+Tìm được **hai lỗi** cùng loại: chương trình được nhận là đã chứng minh nhưng ghi ra ngoài region. Cả hai đã sửa ngày 02/01/2027 (D-N51, D-N52) trên `claude/master-plan-next`; `develop` còn lỗi cho tới khi được gộp. Ngoài ra chưa phá được luật nào trong các luật đã thử. Tràn số nguyên không thuộc đợt này, xem `overflow.md`.
 
 ## 1. Lỗi đã sửa: chỉ số được chứng minh trước khi vế phải chạy
 
