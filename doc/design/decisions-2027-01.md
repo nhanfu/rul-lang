@@ -94,3 +94,7 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | Phát hiện khi làm B3 | lời gọi hàm đứng trước `sys_exit` trong một nhánh làm proof mất thông tin độ dài của arena sau `if`; chưa sửa bộ sinh nghĩa vụ | bảo thủ (chỉ từ chối nhầm, không chấp nhận nhầm) | sửa bộ sinh, cần soát kỹ vì là phần tin cậy |
 | N2: thư viện `--shared` | `x64` của thư viện luôn chạy với `--checks` (`ruxc` và `rul build --shared`, x86_64) | thư viện không có nghĩa vụ chứng minh; trước đó chỉ số sai từ C làm sập tiến trình gọi, giờ là status 71 | chứng minh hàm export |
 | N2 B1: pilot CRC-32 | thư viện build bằng `--allow-unverified`, chương trình thì chứng minh đủ; ghi rõ hai gate chưa đạt | chưa có nghĩa vụ chứng minh cho `--shared` | chờ có chứng minh cho export |
+| X4: `@sched` | không đi cùng `(g: Gen)`; lịch là tham số thứ hai của tiến trình test; mặc định 50 lịch, mỗi lịch 64 lựa chọn (0 là không đổi task); `try_*` thất bại luôn nhường | đủ để bắt lỗi phụ thuộc thứ tự và phát lại được | duyệt hết mọi lịch |
+| X4: runtime | bộ lập lịch là một blob riêng | chương trình thường giữ nguyên byte | gộp vào `sys.S` chung |
+| X4: chưa làm | đồng hồ ảo; task đang kẹt trong syscall thì test hết giờ | ngoài phạm vi bước này | ảo hoá cả syscall |
+| E6: tree-sitter | từ khoá viết trong `grammar.js` và bắt buộc có trong `words.json` (trừ `gpu`, `on`, `workgroup`); thêm `tree-sitter-cli` 0.26.13 cho test; Helix dùng bộ query riêng | màu cho Neovim, Helix, Zed từ một grammar | sinh grammar tự động |
