@@ -75,8 +75,8 @@ The owner asked to finish the plan without asking (decisions in `decisions-2027-
 | X3 beyond files, a virtual clock | X3 is done for files as the library `rux.vio` (sockets and a virtual clock are not); under `@sched` a task blocked in a system call times out | a step of its own |
 | N1 W6, W7, P2 to P6 (channels in wasm, compiler in the browser, more demos) | not started | W6 can build on X4 |
 | N1 publishing, editor publishing, licence (T8) | the owner's | |
-| N2 `rux-anything`, N4 rewriting zlib and sqlite | B2 exists for read-only buffers (`@c_export` with `buf_ro(slot)` takes pointer and length; writable buffers stay refused, `memsafe-complete.md`); B1 has a CRC-32 pilot (library with run-time checks, program proved); B3 and the pipeline not started; N4 needs N2 and a new repository (the owner's) | N2 B1 |
-| N3 B3, B4 (the compiler proves itself) | partly: `asm`, `opt`, `vfy`, `wasm` are proved (2027-01-02); `x64`, `aarch64`, `tier0`, `tier2`, `cli` stop the proof generator ("does not support this expression"), `rux.rux` runs out of proof space | debugging the generator (`rx/obc.rux`); splitting the proof of `rux.rux` by module |
+| N2 `rux-anything`, N4 rewriting zlib and sqlite | B2 exists for read-only buffers (`@c_export` with `buf_ro(slot)` takes pointer and length; writable buffers stay refused, `memsafe-complete.md`); B1 has a CRC-32 pilot and B3 an LZ4 block pilot (libraries with run-time checks, programs proved); the pipeline not started; N4 needs N2 and a new repository (the owner's) | N2 B1 |
+| N3 B3, B4 (the compiler proves itself) | partly: `asm`, `opt`, `vfy`, `wasm`, `aarch64` are proved (2027-01-02); `x64`, `tier0`, `tier2`, `cli` stop the proof generator ("does not support this expression"), `rux.rux` runs out of proof space | debugging the generator (`rx/obc.rux`); splitting the proof of `rux.rux` by module |
 | N6 Linux functions | future; needs a new repository (the owner's) | |
 | N7 lanes, `ArrowIPC` | `ArrowIPC` put off by the owner (2026-12-28); lanes not started | |
 | N8 GPU | the rest needs a real GPU (renting is the owner's) | |
@@ -84,6 +84,33 @@ The owner asked to finish the plan without asking (decisions in `decisions-2027-
 | Growth laws of `pow2`, `ilog2` | they are Lean theorems and this machine has no Lean; installing it is the owner's | Lean 4 |
 | Package phase 3 | the plan starts it only when a real program needs it | |
 | Editor E7 | E6 (colors through tree-sitter) is done on `claude/master-plan-next`, not tried in Helix, Zed or VS Code; E7 (formatter) waits until someone wants one, as its own entry condition says | |
+
+## Memory safety and no-crash gaps (added 2027-01-02)
+
+The owner asked to have these in the plan. A proved build should neither touch memory outside its regions nor stop with a signal; these are the places where that is not yet so.
+
+| Gap | State | Next |
+|---|---|---|
+| A write past a region after a called function grew it through a region parameter | FIXED (D-P127) on `claude/master-plan-next`; also present on `develop` until merged | merge |
+| An index into a `data` block (`d[i]`) has no obligation and no run-time check | OPEN, reproduced: a proved build with `d[100000]` ends with `Segmentation fault`. Gather indexes and the zero byte of `nul()` are to be checked with it | an obligation, then a run-time check where there is no proof |
+| Integer overflow in a function body wraps silently | OPEN, reproduced: `9223372036854775807 + 1` is negative in a proved build | a design step first (which operations, obligation or trap) |
+| Traps 75 (all tasks wait) and 77 (`recv_val` with no value) are found only at run time; recursion without `@depth` under `DIVERGE` can overflow the stack | OPEN (`crash-proof-plan.md` 5) | 77 first, then a stack bound for `DIVERGE` recursion |
+| `--shared`, `--allow-unverified` and `--dev` builds are not fully proved (`--shared` keeps run-time checks since 2027-01-02) | OPEN | obligations for exported functions |
+| Data races and use after free | NOT AUDITED | an audit with small programs that try to break each rule, and record the result |
+
+## Compiler speed (added 2027-01-02)
+
+The owner's main aim is speed; a simpler compiler is a bonus. The gaps are measured in `perf-asm.md`: on `sha256`, `scan` and `hasher` hand-written assembly is 1.4 to 3.5 times as fast as Rux, and Rux is 4 to 14% behind `ftlc`. The `.rl` format and the opcodes stay. Order (decided 2027-01-02): the safety gaps above come first, then:
+
+| Step | What | Why here |
+|---|---|---|
+| S1 | Profile the code of `x64` on the three modules: where the extra instructions and the stack traffic come from | the next steps are chosen from numbers, not guesses |
+| S2 | Merge the old and the new x86_64 code generators into one | so that every later improvement is written once |
+| S3 | Better code: less spilling around calls, 16-byte classification, more values in registers, `rorx` and `andn` where the CPU has them | helps every program |
+| S4 | Builtins: a mask of the matching bytes in 64 bytes, count trailing zeros | `scan`: about 44 to 32 ms in the core (measured on the assembly) |
+| S5 | Vector types or builtins, SHA extensions (with a plain path), then loop vectorizing | the largest work; shares its design with N7 lanes |
+
+Library work that needs no compiler change runs beside these: the tail read in `hasher.rux` (57 to 41 ms in a draft, still proved). An optimizing `aarch64` backend is a separate question for the owner, not in this plan.
 
 ## Order
 
