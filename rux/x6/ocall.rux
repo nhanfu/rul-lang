@@ -35,6 +35,8 @@ const F_TRACK = 4
 const F_CUT = 8
 const F_BOUND = 16
 const F_IND = 32
+# tests the stack pointer after taking its frame (defs::G_SPCHK)
+const F_STACK = 64
 
 const KNOWN = 0x400
 const MANY = 1000000000
@@ -221,6 +223,45 @@ fn capped(x: i64) -> i64 effects(none) {
   return x
 }
 
+# F_STACK (D-P129): the functions on a call cycle, which alone can make the stack as deep as the input likes. The
+# others stay within the margin below the lowest address while no chain of them is longer than 256: a frame without
+# the test is at most 512 bytes (x6/oemit tests a larger one), and a task keeps 256 KiB. Past 256 every function
+# tests. Reads the order of `order` and uses the first nf words of r_t.
+fn stack_tests(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, r_t: arena i64) -> i64 {
+  let nf = len(r_fi) / 8
+  var deepest = 0
+  var k = 0
+  while k < nf {
+    # callees come first: the longest chain of functions on no cycle that starts here
+    let f = r_t[nf * 6 + k]
+    var h = 0
+    if flag(r_fi, f, F_CYCLE) == 0 {
+      var at = edge(r_image, r_globals, r_funcs, r_fi, f, base::ft(r_funcs, f, 0))
+      while -1 < at {
+        let g = callee(r_image, r_globals, at)
+        if h < r_t[g] {
+          h = r_t[g]
+        }
+        at = edge(r_image, r_globals, r_funcs, r_fi, f, at + 1)
+      }
+      h = h + 1
+    }
+    r_t[f] = h
+    if deepest < h {
+      deepest = h
+    }
+    k = k + 1
+  }
+  k = 0
+  while k < nf {
+    if flag(r_fi, k, F_CYCLE) == 1 || 256 < deepest {
+      mark(r_fi, k, F_STACK)
+    }
+    k = k + 1
+  }
+  return 0
+}
+
 # FI_DEPTH, FI_UNITS, FI_FLAGS of every function; r_t keeps the order of `order` at nf * 6
 fn limits(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: arena i64, r_t: arena i64) -> i64 {
   let nf = len(r_fi) / 8
@@ -235,6 +276,9 @@ fn limits(r_image: arena u8, r_globals: arena i64, r_funcs: arena i64, r_fi: are
     k = k + 1
   }
   order(r_image, r_globals, r_funcs, r_fi, r_t)
+  if r_globals[defs::G_SPCHK] == 1 {
+    stack_tests(r_image, r_globals, r_funcs, r_fi, r_t)
+  }
   # callers first: the longest chain down to each function
   k = nf - 1
   while 0 <= k {
