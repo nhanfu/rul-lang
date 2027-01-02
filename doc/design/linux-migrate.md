@@ -1,5 +1,7 @@
 # Kế hoạch tương lai: chuyển dần từng phần của lõi Linux sang Rux, theo cách rux-anything
 
+Dropped by the owner on 2027-01-02 (too large). Kept for reference; the port of assemblium (`master-plan.md`, N9) takes its place.
+
 Trạng thái: PLANNED, kế hoạch cho tương lai (2026-12-28). Mục N6 của `doc/design/master-plan.md`. Chưa làm gì; chủ dự án sẽ xem kế hoạch, và việc chỉ bắt đầu sau khi các nhánh đang chờ đã merge. Viết trên `develop` tại `2b9af35`.
 
 Ý của chủ dự án (2026-12-28): viết lại lõi Linux bằng Rux để chứng minh không crash và an toàn bộ nhớ, nhưng **không đánh trực diện**: đi đường vòng như rux-anything, chọn một số chức năng tối ưu được, rồi chuyển dần; chỗ nào cần backend không cần hệ điều hành thì bổ sung theo plan.

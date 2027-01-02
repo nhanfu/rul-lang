@@ -43,6 +43,16 @@ const RTE_EVENTFD = 7006
 const RTE_TASK_SELF = 6894
 const RTE_CPU_COUNT = 6936
 const RTE_CHAN_BIND = 7249
+# the routines of the deterministic scheduler (K_RTSCHED, x6/pe.rux), used instead of the ones above when x64 has --sched
+const RTS_CHAN_CLOSE = 8957
+const RTS_CHAN_RECV = 8723
+const RTS_CHAN_RECV_R = 8879
+const RTS_CHAN_SEND = 8645
+const RTS_CHAN_SEND_R = 8801
+const RTS_TASK_SPAWN = 8967
+const RTS_TASK_JOIN = 9137
+# r_globals slot: 1 with --sched
+const G_SCHED = 78
 
 data d0 {
 K_INTERP = "/lib64/ld-linux-x86-64.so.2\x00"
@@ -270,6 +280,14 @@ fn own_unmap(r_out: arena u8, r_globals: arena i64, slot: i64, es: i64) -> i64 {
   return 0
 }
 
+# sched_call(e, s): call the routine at offset `e`, or the scheduled one at offset `s` with --sched
+fn sched_call(r_out: arena u8, r_globals: arena i64, e: i64, s: i64) -> i64 {
+  if r_globals[G_SCHED] == 1 {
+    return gen::rtcall(r_out, r_globals, s)
+  }
+  return gen::rtcall(r_out, r_globals, e)
+}
+
 # g_spawn(i, r): TaskSpawn: the worker (function a) runs as a task. Args 0..1 come from node b and 2..3 from
 # the CallArg before it, as in g_call; missing args are 0. The entry address (lea, a call patch of function
 # a) goes to A0 and the args to A1..A4 of the runtime block; rt_task_spawn (rux/rt/sys.S) returns the handle.
@@ -307,7 +325,7 @@ fn g_spawn(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_patches: 
   base::e4(r_out, r_globals, 0)
   base::call_add(r_globals, r_patches, at, fid)
   base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0)
-  gen::rtcall(r_out, r_globals, "RTE_TASK_SPAWN")
+  sched_call(r_out, r_globals, "RTE_TASK_SPAWN", "RTS_TASK_SPAWN")
   base::stn(r_out, r_globals, defs::RAX, r)
   return 0
 }
@@ -316,7 +334,7 @@ fn g_spawn(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_patches: 
 fn g_join(r_image: arena u8, r_out: arena u8, r_globals: arena i64, i: i64, r: i64) -> i64 {
   base::ldn(r_out, r_globals, defs::RAX, base::na(r_image, r_globals, i))
   base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0)
-  gen::rtcall(r_out, r_globals, "RTE_TASK_JOIN")
+  sched_call(r_out, r_globals, "RTE_TASK_JOIN", "RTS_TASK_JOIN")
   base::stn(r_out, r_globals, defs::RAX, r)
   return 0
 }
@@ -462,7 +480,7 @@ fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena 
     if is_send && sc {
       base::ldn(r_out, r_globals, defs::RAX, src)
       base::stg(r_out, r_globals, defs::RAX, "RT_ARG1")
-      gen::rtcall(r_out, r_globals, "RTE_CHAN_SEND")
+      sched_call(r_out, r_globals, "RTE_CHAN_SEND", "RTS_CHAN_SEND")
       base::stn(r_out, r_globals, defs::RAX, r)
     }
     if is_send && rg {
@@ -476,11 +494,11 @@ fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena 
       base::stg(r_out, r_globals, defs::RAX, "RT_ARG2")
       base::movi(r_out, r_globals, defs::RAX, sl)
       base::stg(r_out, r_globals, defs::RAX, "RT_ARG7")
-      gen::rtcall(r_out, r_globals, "RTE_CHAN_SEND_R")
+      sched_call(r_out, r_globals, "RTE_CHAN_SEND_R", "RTS_CHAN_SEND_R")
       base::stn(r_out, r_globals, defs::RAX, r)
     }
     if is_recv && sc {
-      gen::rtcall(r_out, r_globals, "RTE_CHAN_RECV")
+      sched_call(r_out, r_globals, "RTE_CHAN_RECV", "RTS_CHAN_RECV")
       base::stn(r_out, r_globals, defs::RAX, r)
     }
     if is_recv && rg {
@@ -522,7 +540,7 @@ fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena 
         base::eh(r_out, r_globals, "0x48C1E003", 4)
       }
       base::stg(r_out, r_globals, defs::RAX, "RT_ARG2")
-      gen::rtcall(r_out, r_globals, "RTE_CHAN_RECV_R")
+      sched_call(r_out, r_globals, "RTE_CHAN_RECV_R", "RTS_CHAN_RECV_R")
       base::stn(r_out, r_globals, defs::RAX, r)
       let dl = base::rdisp(src, 1)
       base::ldg(r_out, r_globals, defs::RAX, "RT_CLL")
@@ -537,7 +555,7 @@ fn g_chan(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena 
       }
     }
     if is_close {
-      gen::rtcall(r_out, r_globals, "RTE_CHAN_CLOSE")
+      sched_call(r_out, r_globals, "RTE_CHAN_CLOSE", "RTS_CHAN_CLOSE")
       base::stn(r_out, r_globals, defs::RAX, r)
     }
   }

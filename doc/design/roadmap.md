@@ -16,7 +16,7 @@ Asked by the owner on 2026-12-28. Planning only: each item has its own document;
 4. **N2 B1, then B2 (buffer parameters for `@c_export`, a language change), then B3 (pilot on zlib).**
 5. **N3 C1 (front end hot spots), C2 (register allocation in `x64`).**
 6. **N4 O1 to O5 (zlib pilot with one agent, then sqlite with several agents).** After N3 C2, because before it the numbers mostly show the missing register allocation.
-7. **N6 L1 to L5 (Linux kernel functions, one at a time: CRC first, then lz4 or zlib from N4).** Needs a freestanding mode, buffer parameters (D-RA2), relocatable `.o` output and the kernel's calling rules; a no-OS backend only when a chosen piece needs it. L0 (reading and choosing) can come at any time.
+7. (Dropped by the owner on 2027-01-02, see `master-plan.md` N9.) **N6 L1 to L5 (Linux kernel functions, one at a time: CRC first, then lz4 or zlib from N4).** Needs a freestanding mode, buffer parameters (D-RA2), relocatable `.o` output and the kernel's calling rules; a no-OS backend only when a chosen piece needs it. L0 (reading and choosing) can come at any time.
 
 Existing items keep their place: the decision on code 78 and `@bound` (crash-proof plan), P2 (`mem <N>`), the package phases 2 and 3. N5 does not depend on them. N3 B3 overlaps with crash-proof P4 (the table of what is proved) and should be done together.
 

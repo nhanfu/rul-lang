@@ -2362,3 +2362,323 @@ rt_sh_link:
         mov [rbx + 8], r15
         mov dword ptr [rbx], 0
         ret
+
+# ---------------------------------------------------------------- deterministic scheduler (x64 --sched, rul test @sched)
+#
+# Everything from rt_sched_start on is a second blob (K_RTSCHED): x64 --sched copies it right after K_RTSYS, so the
+# calls into the routines above stay relative. A program built without --sched does not have it (doc/design/rux-test.md,
+# section 10). The tasks are still OS threads, but only one of them runs: the one whose slot number is in the word at
+# TASKS+SCUR. It gives the turn away only at a synchronization point (a channel operation, TaskSpawn, TaskJoin, the end
+# of a task), and the next one is chosen among the tasks that can run by the next number of the schedule tape, the
+# second argument of the process (`t1.H.H...`, hexadecimal). Past the end of the tape the number is 0. The candidates
+# are taken in the order of their slot numbers, starting with the running task when it may go on and with the one after
+# it when it waits or polls, so 0 means `no switch` and a polling loop cannot starve the others. A task that has to wait
+# is marked with the progress word of the moment and is not chosen again until that word changes; when no task can run
+# the program ends with 75. The task table is mapped zeroed, so SCUR starts as slot 0 (the main thread), SPOS as `not
+# read yet` and no task is marked.
+
+        .set SCUR, 4224
+        .set SPOS, 4232
+        .set SBLK, 4240
+        .set SM_POINT, 0
+        .set SM_YIELD, 1
+        .set SM_BLOCK, 2
+
+rt_sched_start:
+
+# rt_s_self: eax = the slot number of the running thread. Clobbers nothing else.
+rt_s_self:
+        mov rax, [r15 + TSLOT]
+        test rax, rax
+        jz 1f
+        sub rax, [r15 + TASKS]
+        sub rax, 64
+        shr rax, 6
+1:      ret
+
+# rt_s_tape: rax = the next number of the schedule tape (lock held). Clobbers rcx, rdx, rsi, rdi.
+rt_s_tape:
+        mov rdi, [r15 + TASKS]
+        mov rsi, [rdi + SPOS]
+        test rsi, rsi
+        jnz 2f
+        lea rsi, [rip + .Ls_empty]
+        cmp qword ptr [r15 + ARGC], 2
+        jb 1f
+        mov rsi, [r15 + ARGV]
+        mov rsi, [rsi + 8]
+        # past `t1`, to the first dot
+1:      movzx eax, byte ptr [rsi]
+        test eax, eax
+        jz 2f
+        cmp eax, '.'
+        je 2f
+        inc rsi
+        jmp 1b
+2:      xor eax, eax
+        cmp byte ptr [rsi], '.'
+        jne 6f
+        inc rsi
+3:      movzx ecx, byte ptr [rsi]
+        lea edx, [rcx - '0']
+        cmp edx, 9
+        jbe 4f
+        lea edx, [rcx - 'a']
+        cmp edx, 5
+        ja 6f
+        add edx, 10
+4:      shl rax, 4
+        add rax, rdx
+        inc rsi
+        jmp 3b
+6:      mov [rdi + SPOS], rsi
+        ret
+.Ls_empty:
+        .byte 0
+
+# rt_s_ready (lock held): rcx = a slot number -> ZF clear when that task can run. Clobbers rdx, rdi.
+rt_s_ready:
+        mov rdi, [r15 + TASKS]
+        mov rdx, rcx
+        shl rdx, 6
+        cmp qword ptr [rdi + rdx + 64], 1
+        jne 2f
+        mov edx, [rdi + 8]
+        inc rdx
+        cmp qword ptr [rdi + rcx*8 + SBLK], rdx
+        je 2f
+        or edx, 1
+        ret
+2:      xor edx, edx
+        ret
+
+# rt_s_pick (lock held): edi = the mode. Gives the turn to the task that the tape chooses: writes SCUR and wakes the
+# sleepers when it is another one. rax = 1 when a task was found, 0 when none can run. Clobbers rcx, rdx, rsi, rdi,
+# r8 to r14.
+rt_s_pick:
+        mov r12d, edi
+        call rt_s_self
+        mov r13, rax
+        # r8 = first offset from the running task, r9 = the number of candidates
+        xor r8d, r8d
+        cmp r12d, SM_POINT
+        je 1f
+        mov r8d, 1
+1:      xor r9d, r9d
+        mov r10, r8
+2:      cmp r10, 65
+        jae 5f
+        call rt_s_slot
+        call rt_s_ready
+        jz 3f
+        inc r9
+3:      inc r10
+        jmp 2b
+5:      xor eax, eax
+        test r9, r9
+        jz 9f
+        xor r14d, r14d
+        cmp r9, 1
+        je 6f
+        call rt_s_tape
+        xor edx, edx
+        div r9
+        mov r14, rdx
+6:      mov r10, r8
+7:      call rt_s_slot
+        call rt_s_ready
+        jz 8f
+        test r14, r14
+        jz 10f
+        dec r14
+8:      inc r10
+        jmp 7b
+10:     mov rdi, [r15 + TASKS]
+        cmp dword ptr [rdi + SCUR], ecx
+        je 11f
+        mov dword ptr [rdi + SCUR], ecx
+        lea rdi, [rdi + SCUR]
+        mov esi, 1
+        mov edx, 0x7fffffff
+        mov eax, 202
+        syscall
+11:     mov eax, 1
+9:      ret
+
+# rt_s_slot: rcx = the slot number at offset r10 from the running task r13
+rt_s_slot:
+        lea rcx, [r13 + r10]
+        cmp rcx, 65
+        jb 1f
+        sub rcx, 65
+1:      ret
+
+# rt_s_turn: sleeps until the turn is this task's, then removes its waiting mark. The lock is not held. Clobbers rax,
+# rcx, rdx, rsi, rdi, r10, r11.
+rt_s_turn:
+        call rt_s_self
+        mov r11, rax
+1:      mov rdi, [r15 + TASKS]
+        mov edx, [rdi + SCUR]
+        cmp edx, r11d
+        je 2f
+        push r11
+        lea rdi, [rdi + SCUR]
+        xor esi, esi
+        xor r10d, r10d
+        mov eax, 202
+        syscall
+        pop r11
+        jmp 1b
+2:      mov qword ptr [rdi + r11*8 + SBLK], 0
+        ret
+
+# rt_s_switch (lock held): edi = the mode. Releases the lock and returns when the turn is this task's again. Without
+# tasks there is nothing to switch to: a blocked operation then ends the program with 75.
+rt_s_switch:
+        cmp qword ptr [r15 + TASKS], 0
+        jne 1f
+        cmp edi, SM_BLOCK
+        je 5f
+        ret
+1:      cmp edi, SM_BLOCK
+        jne 2f
+        call rt_s_self
+        mov rcx, [r15 + TASKS]
+        mov edx, [rcx + 8]
+        inc rdx
+        mov [rcx + rax*8 + SBLK], rdx
+2:      push rdi
+        call rt_s_pick
+        pop rdi
+        test rax, rax
+        jnz 3f
+        cmp edi, SM_BLOCK
+        je 5f
+3:      call rt_unlock
+        jmp rt_s_turn
+5:      mov edi, 75
+        jmp rt_die
+
+# rt_s_point: a synchronization point: any task that can run may go first
+rt_s_point:
+        cmp qword ptr [r15 + TASKS], 0
+        je 9f
+        call rt_lock
+        mov edi, SM_POINT
+        call rt_s_switch
+9:      ret
+
+.macro s_chan name, try
+\name:
+        call rt_s_point
+1:      call rt_lock
+        call \try
+        cmp rax, -11
+        jne 2f
+        cmp qword ptr [r15 + A5], 0
+        jne 3f
+        mov edi, SM_BLOCK
+        call rt_s_switch
+        jmp 1b
+2:      cmp rax, 1
+        ja 4f
+        call rt_progress
+4:      call rt_unlock
+        ret
+3:      mov edi, SM_YIELD
+        call rt_s_switch
+        mov rax, -11
+        ret
+.endm
+
+        # non-blocking without tasks: rt_s_switch returns with no lock to release
+        s_chan rt_s_chan_send, .Lsend_try
+        s_chan rt_s_chan_recv, .Lrecv_try
+        s_chan rt_s_chan_send_r, .Lsend_r_try
+        s_chan rt_s_chan_recv_r, .Lrecv_r_try
+
+rt_s_chan_close:
+        call rt_s_point
+        jmp rt_chan_close
+
+# rt_s_task_spawn: rt_task_spawn with the worker behind rt_s_child (its real entry goes to A5 of the block that the
+# child gets a copy of), then a synchronization point
+rt_s_task_spawn:
+        mov rax, [r15 + A0]
+        mov [r15 + A5], rax
+        lea rax, [rip + rt_s_child]
+        mov [r15 + A0], rax
+        call rt_task_spawn
+        push rax
+        test rax, rax
+        js 1f
+        # the slot may have been used before: no waiting mark
+        and eax, 65535
+        mov rcx, [r15 + TASKS]
+        mov qword ptr [rcx + rax*8 + SBLK], 0
+1:      call rt_s_point
+        pop rax
+        ret
+
+# rt_s_child: the first code of a task under the scheduler (called by .Lt_child with the arguments of the worker): waits
+# for the turn, runs the worker, then ends the thread as .Lt_child does and gives the turn away
+rt_s_child:
+        push rcx
+        push rdx
+        push rsi
+        push rdi
+        push qword ptr [r15 + A5]
+        call rt_s_turn
+        pop rax
+        pop rdi
+        pop rsi
+        pop rdx
+        pop rcx
+        sub rsp, 8
+        call rax
+        mov rbx, rax
+        mov rdx, [r15 + TSLOT]
+        mov [rdx + 24], rbx
+        call rt_lock
+        mov rdx, [r15 + TSLOT]
+        mov qword ptr [rdx], 2
+        mov rcx, [r15 + TASKS]
+        dec qword ptr [rcx + 24]
+        call rt_progress
+        mov edi, SM_YIELD
+        call rt_s_pick
+        call rt_unlock
+        xor edi, edi
+        mov eax, 60
+        syscall
+
+# rt_s_task_join: waits under the scheduler until the worker of the handle is done, then rt_task_join, which does not
+# wait on a channel word then (and gives the errors of a bad handle)
+rt_s_task_join:
+        call rt_s_point
+1:      mov rbx, [r15 + A0]
+        mov rcx, rbx
+        and rcx, 65535
+        shr rbx, 16
+        test rcx, rcx
+        jz rt_task_join
+        cmp rcx, 64
+        ja rt_task_join
+        mov rdx, [r15 + TASKS]
+        test rdx, rdx
+        jz rt_task_join
+        shl rcx, 6
+        lea r13, [rdx + rcx + 64]
+        call rt_lock
+        cmp qword ptr [r13], 1
+        jne 2f
+        cmp qword ptr [r13 + 8], rbx
+        jne 2f
+        cmp r13, qword ptr [r15 + TSLOT]
+        je 2f
+        mov edi, SM_BLOCK
+        call rt_s_switch
+        jmp 1b
+2:      call rt_unlock
+        jmp rt_task_join

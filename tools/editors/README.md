@@ -1,12 +1,13 @@
 # Editor support for Rux and Rul
 
-Colors for `.rux` and `.rul` in VS Code, and the errors of `ruxc` when a file is saved. The design and its reasons are in `doc/design/tooling-plan.md`.
+Colors for `.rux` and `.rul` in VS Code, Neovim, Helix and Zed, and the errors of `ruxc` when a file is saved. The design and its reasons are in `doc/design/tooling-plan.md`.
 
 ## What is needed
 
 - The compiler: `sh rux/bootstrap.sh` builds it in `rux/build`.
 - Python 3 for the language server. It uses the standard library only.
 - Node with npm, for the VS Code client and for the tests of the grammars.
+- A C compiler, to build the tree-sitter parsers for Neovim and Helix.
 
 ## VS Code
 
@@ -31,16 +32,91 @@ They are read when VS Code starts, and only from the settings of the user. A pro
 
 ## Neovim 0.11 or newer
 
-Errors only, no colors yet. Put the path of this repository in place of `REPOSITORY`:
+Colors come from the tree-sitter parsers, errors from the language server. Put the path of this repository in place of `REPOSITORY`.
+Build the two parsers and link their queries once, and again after a change in `tools/editors/tree-sitter-*`:
+
+```sh
+E=REPOSITORY/tools/editors
+S=${XDG_DATA_HOME:-$HOME/.local/share}/nvim/site
+for l in rux rul; do
+  mkdir -p "$S/parser" "$S/queries/$l"
+  src=$E/tree-sitter-$l/src
+  cc -shared -fPIC -O1 -I "$src" "$src"/*.c -o "$S/parser/$l.so"
+  ln -sf "$E/tree-sitter-$l/queries/highlights.scm" "$S/queries/$l/highlights.scm"
+done
+```
+
+In `init.lua`:
 
 ```lua
 vim.filetype.add({ extension = { rux = "rux", rul = "rul" } })
+vim.api.nvim_create_autocmd("FileType", { pattern = { "rux", "rul" }, callback = function() vim.treesitter.start() end })
 vim.lsp.config("rux", {
   cmd = { "python3", "REPOSITORY/tools/editors/lsp/rux_lsp.py" },
   filetypes = { "rux", "rul" },
 })
 vim.lsp.enable("rux")
 ```
+
+`sh rux/check_editor.sh neovim` tries the build, the colors and an error of the server. It ran with Neovim 0.9.5, which has no
+`vim.lsp.config`, so the test starts the server with `vim.lsp.start`; the three `vim.lsp` lines above were not run on 0.11.
+
+## Helix
+
+Not tried: Helix is not installed where this was written. In `~/.config/helix/languages.toml`, once for `rux` and once for `rul`:
+
+```toml
+[[language]]
+name = "rux"
+scope = "source.rux"
+file-types = ["rux"]
+comment-token = "#"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["rux"]
+
+[language-server.rux]
+command = "python3"
+args = ["REPOSITORY/tools/editors/lsp/rux_lsp.py"]
+
+[[grammar]]
+name = "rux"
+source = { path = "REPOSITORY/tools/editors/tree-sitter-rux" }
+```
+
+Then `hx --grammar build`, and copy `tree-sitter-rux/queries/helix/highlights.scm` to `~/.config/helix/runtime/queries/rux/`
+(the same for `rul`). The files in `queries/helix` have the scope names of Helix themes.
+
+## Zed
+
+Colors only, and not tried: Zed is not installed where this was written, and a language server needs an extension with Rust code,
+which is not written. Make a folder with these files, then run the command `zed: install dev extension` on it. `REV` is a commit of
+this repository (`git rev-parse HEAD`). The `path` key is not in Zed's page on languages.
+
+`extension.toml`:
+
+```toml
+id = "rux"
+name = "Rux"
+version = "0.1.0"
+schema_version = 1
+
+[grammars.rux]
+repository = "file://REPOSITORY"
+rev = "REV"
+path = "tools/editors/tree-sitter-rux"
+```
+
+`languages/rux/config.toml`, with a copy of `tree-sitter-rux/queries/highlights.scm` beside it:
+
+```toml
+name = "Rux"
+grammar = "rux"
+path_suffixes = ["rux"]
+line_comments = ["# "]
+tab_size = 2
+```
+
+For Rul, add the same two parts with `rul` in place of `rux`.
 
 ## Hover, go to definition and completion
 
@@ -66,8 +142,11 @@ Environment variables of the server: `RUX_HOME`, `RUX_LSP_TIMEOUT` (seconds), an
 The words come from `rux/rux.rux` and `rux/asm.rux`. When a new keyword enters the compiler, `sh rux/check_editor.sh words` fails and names its constant:
 
 1. Put the constant in a group of `words.json`. A word that no editor colors goes into `ignored`.
-2. Run `python3 tools/editors/gen.py`. It writes `generated.json` and the two grammars.
-3. Add the word to a sample in `tests/scopes`, run `sh rux/check_editor.sh --bless NAME.rux`, and read the difference.
+2. Run `python3 tools/editors/gen.py`. It writes `generated.json`, the two TextMate grammars and the highlight queries of tree-sitter.
+3. A change of the syntax also goes into `tree-sitter-rux/grammar.js`. Then run `tree-sitter generate --abi 14` in that folder (the command is
+   `tests/node_modules/.bin/tree-sitter`) and `gen.py` again. The part `treesitter` fails until the grammar parses every file.
+4. Add the word to a sample in `tests/scopes`, run `sh rux/check_editor.sh --bless NAME.rux` and `sh rux/check_editor.sh treesitter --bless`, and
+   read the differences.
 
 A new function of the compiler that compares source text with words is also named. Add it to `comparers` when it takes a constant, and to `readers`.
 
@@ -86,6 +165,8 @@ The colors of some words are guesses from the same line, because Rux has no rese
 | `diagnostics` | the server, through a small client |
 | `definition` | hover and go to definition, through the same client; the modules the server finds are those of `rux --units` |
 | `completion` | the lists of 4.7, through the same client |
+| `treesitter` | the parsers are those of `grammar.js`; every `.rux` file that `rux` lowers and every `.rul` file that `asm` accepts parses, and the leaves are the tokens of `rux --tokens`; the samples get the colors of TextMate but for `tests/treesitter.differences` |
+| `neovim` | the parsers compile, Neovim without a window gives a contract word and an opcode their groups, and gets an error from the server; needs `nvim` |
 | `extension` | the same inside VS Code; needs `code` and `xvfb-run` |
 
-The first run fetches the npm packages.
+The first run fetches the npm packages, and the `tree-sitter` command from its GitHub release.

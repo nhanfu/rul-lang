@@ -1,0 +1,130 @@
+cap auto
+
+# Tests under the deterministic scheduler (doc/design/rux-test.md, section 10). Each one must pass under every schedule:
+# they only depend on what channels and tasks promise. The test that depends on the order between two senders, which is
+# not promised, is in rux/check_sched.sh, because it has to fail.
+
+chan q: cap 2 kind i64
+chan back: cap 1 kind i64
+chan full: cap 1 kind i64
+
+worker fn feed_a() -> i64 {
+  send(q, 101)
+  send(q, 102)
+  send(q, 103)
+  return 0
+}
+
+worker fn feed_b() -> i64 {
+  send(q, 201)
+  send(q, 202)
+  send(q, 203)
+  return 0
+}
+
+# the order of each sender is kept, whatever the order between the two
+fn per_sender() -> i64 {
+  let io = io_threaded()
+  let fa = io_async(io, feed_a)
+  let fb = io_async(io, feed_b)
+  var last_a = 100
+  var last_b = 200
+  var bad = 0
+  var n = 0
+  while n < 6 @bound(6) {
+    let s = recv(q)
+    let v = recv_val(q)
+    if v < 200 {
+      if v != last_a + 1 {
+        bad += 1
+      }
+      last_a = v
+    } else {
+      if v != last_b + 1 {
+        bad += 1
+      }
+      last_b = v
+    }
+    n += 1
+  }
+  io_await(io, fa)
+  io_await(io, fb)
+  return bad * 1000000 + last_a * 1000 + last_b
+}
+
+# a worker that polls: try_recv gives the turn away when there is nothing, so the program ends under every schedule
+worker fn poll() -> i64 {
+  var got = 0
+  var tries = 0
+  while got == 0 && tries < 1000 @bound(1000) {
+    let s = try_recv(full)
+    if s == 1 {
+      got = recv_val(full)
+    }
+    tries += 1
+  }
+  send(back, got)
+  return got
+}
+
+fn polled() -> i64 {
+  let io = io_threaded()
+  let p = io_async(io, poll)
+  send(full, 7)
+  let s = recv(back)
+  let v = recv_val(back)
+  return v * 10 + io_await(io, p)
+}
+
+# a worker that spawns two more and joins them
+worker fn inner(x: i64) -> i64 {
+  send(back, x)
+  return x
+}
+
+worker fn outer() -> i64 {
+  let a = spawn(inner, 3)
+  let b = spawn(inner, 4)
+  return join(a) * 10 + join(b)
+}
+
+fn nested() -> i64 {
+  let o = spawn(outer)
+  let s1 = recv(back)
+  let x = recv_val(back)
+  let s2 = recv(back)
+  let y = recv_val(back)
+  return join(o) * 100 + x + y
+}
+
+test "each sender keeps its order" @sched(200) {
+  expect_eq(per_sender(), 103203)
+}
+
+test "a polling worker is not starved and starves nobody" @sched {
+  expect_eq(polled(), 77)
+}
+
+test "nested spawn and join" @sched(100) {
+  expect_eq(nested(), 3407)
+}
+
+test "a handle is joined once" @sched(10) {
+  let a = spawn(feed_a)
+  let s1 = recv(q)
+  let s2 = recv(q)
+  let s3 = recv(q)
+  expect_eq(join(a), 0)
+  expect_eq(join(a), -3)
+}
+
+test "every task waits" @sched(10) @exit(75) {
+  let s = recv(back)
+  expect_eq(s, 0)
+}
+
+test "two tasks wait for each other" @sched(10) @exit(75) {
+  let a = spawn(poll)
+  let b = spawn(outer)
+  expect_eq(join(a) + join(b), 0)
+}
