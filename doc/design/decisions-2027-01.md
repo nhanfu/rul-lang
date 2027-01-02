@@ -98,3 +98,6 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | X4: runtime | bộ lập lịch là một blob riêng | chương trình thường giữ nguyên byte | gộp vào `sys.S` chung |
 | X4: chưa làm | đồng hồ ảo; task đang kẹt trong syscall thì test hết giờ | ngoài phạm vi bước này | ảo hoá cả syscall |
 | E6: tree-sitter | từ khoá viết trong `grammar.js` và bắt buộc có trong `words.json` (trừ `gpu`, `on`, `workgroup`); thêm `tree-sitter-cli` 0.26.13 cho test; Helix dùng bộ query riêng | màu cho Neovim, Helix, Zed từ một grammar | sinh grammar tự động |
+| D-N50: vùng chỉ đọc của `@c_export` | hàm trong module nhận được; bản sao của hàm giữ trạng thái `leased` của bên gọi nên `vfy` từ chối mọi lệnh ghi. Cùng một hàm, cùng một vùng, vừa gọi chỉ đọc vừa gọi ghi thì bị từ chối | an toàn dựa vào bộ kiểm có sẵn, sai thì bị từ chối chứ không được nhận | bỏ kiểm trạng thái cho hàm module |
+| D-P127: `grow` qua tham số vùng | bên gọi quên độ dài cũ; lời gọi chỉ làm mất độ dài khi hàm được gọi có thể đổi nó hoặc không chắc | vá lỗ hổng ghi ngoài mảng mà assembler vẫn chứng minh được | quên độ dài sau mọi lời gọi |
+| N3 B3: `aarch64` | bỏ khai báo `effects` của backend (bộ chứng minh không đổi); đầu vào quá lớn thì in thông báo và thoát 1; output tối đa 16 MiB | không phải sửa phần tin cậy | sửa `rx/ob5.rux` |
