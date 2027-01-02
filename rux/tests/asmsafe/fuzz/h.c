@@ -11,6 +11,7 @@
 struct fun { void (*f)(void); void **k; int nreg; int size[2]; int mut[2]; int minlen[2]; int nlen; int ncap; int tab; };
 #include "tab.inc"
 void tramp(void (*f)(void), uint64_t *in, uint64_t *out);
+extern unsigned char *stk; /* where the function's stack starts: the return address is just below, nothing above */
 static sigjmp_buf jb;
 static volatile int sig;
 static volatile uint64_t where;
@@ -47,6 +48,8 @@ int main(int argc, char **argv) {
   sigaction(SIGSEGV, &sa, 0); sigaction(SIGBUS, &sa, 0); sigaction(SIGFPE, &sa, 0); sigaction(SIGILL, &sa, 0);
   sigaction(SIGVTALRM, &sa, 0);
   unsigned char *blk[2] = {block(), block()}, *tb = block();
+  unsigned char *own = block();
+  stk = own + SPAN;
   static unsigned char copy[2][SPAN];
   long runs = 0, hung = 0, holes = 0;
   uint64_t seed = strtoull(argv[1], 0, 10);
@@ -86,6 +89,7 @@ int main(int argc, char **argv) {
         uint64_t l = len[F->nreg > 1 ? rnd() % 2 : 0];
         in[r] = rnd() % 3 == 0 ? l + rnd() % 3 - 1 : special();
       }
+      fill(own, SPAN);
       int p = 0;
       for (int g = 0; g < F->nreg; g++) in[p++] = (uint64_t)reg[g];
       in[p] = n;

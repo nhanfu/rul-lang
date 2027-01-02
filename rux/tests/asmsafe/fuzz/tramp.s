@@ -28,7 +28,10 @@ tramp:
     mov r14, [rax+104]
     mov r15, [rax+112]
     mov rax, [rax+48]
+    mov qword ptr [rip + own], rsp
+    mov rsp, qword ptr [rip + stk]
     call qword ptr [rip + fn]
+    mov rsp, qword ptr [rip + own]
     mov rax, qword ptr [rsp]
     mov [rax], rbx
     mov [rax+8], rbp
@@ -47,4 +50,7 @@ tramp:
     ret
 .data
 fn: .quad 0
+own: .quad 0
+.globl stk
+stk: .quad 0
 .section .note.GNU-stack,"",@progbits
