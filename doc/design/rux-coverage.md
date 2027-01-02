@@ -125,6 +125,11 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | Sha256Try | `sha256_try(h, r, at)` | sha256_try |
 | StoreLE32 | `store_le32(r, i, v)` | store_le |
 | StoreLE64 | `store_le64(r, i, v)` | store_le |
+| VecLoad | `load_u32x4(r, i)` | wide_low |
+| VecStore | `store_u32x4(r, i, v)` | wide_low |
+| VecAdd | `wrapping_add(v, w)` on two `u32x4` | wide_low |
+| VecXor | `v ^ w` on two `u32x4` | wide_low |
+| VecRotr | `rotr32x4(v, n)` | wide_low |
 | FindByte | `find_byte(r, from, to, byte)` | v12_scan |
 | CountByte | `count_byte(r, from, to, byte)` | v12_scan |
 | FindByte3 | `find_byte3(r, from, to, set)`, the three bytes in the low 24 bits of `set` | v12_scan |
