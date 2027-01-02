@@ -81,3 +81,5 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | N1 P1: trang | tiếng Anh, sinh từ `site/demos` bằng `site/build.py`, file sinh ra được commit; không thêm workflow Pages | đăng là việc của chủ dự án; một workflow có sẵn có thể tự đăng khi bật Pages | thêm workflow nhưng tắt |
 | X (test và `cost`) | build test không đòi chứng minh `cost`, `iterations`, ghost function (build thường vẫn đòi) | trước đó file có `cost` không test được | bắt build test chạy kernel |
 | Editor E3, E4 | đọc token trong Python, không thêm chế độ compiler; test `unknown request` đổi sang `rename` vì `hover` nay có trả lời | đủ cho hover và nhảy tới định nghĩa, và file có lỗi cú pháp vẫn dùng được | chế độ `rux --index` |
+| Editor E5 | gợi ý chỉ dựa trên dòng đang gõ và chỉ mục token; module không có `export` nào thì gợi ý mọi mục (trừ arena) | file đang gõ thường chưa đúng cú pháp | chạy compiler để lấy phạm vi |
+| Editor E7 | chưa làm formatter | plan ghi rõ chỉ làm khi bạn muốn và đã chọn kiểu, và đề nghị chưa làm | tự chọn kiểu và format toàn bộ nguồn |

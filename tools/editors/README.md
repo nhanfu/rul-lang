@@ -42,11 +42,13 @@ vim.lsp.config("rux", {
 vim.lsp.enable("rux")
 ```
 
-## Hover and go to definition
+## Hover, go to definition and completion
 
 Both editors that use `lsp/rux_lsp.py` get them for `.rux` files. Hover on a name shows the signature and the contract of a function (or the declaration of a `const`, `arena`,
 `struct` or `enum`) and the comment above it; on a local, its declaration; on a built-in word, its group. Go to definition goes to a local, an item of the file or of a module, a
-field or an enum member, and from a `use` path to the module. It reads the text the editor has open, so a syntax error further down does not stop it. The lookup is in `lsp/index.py`
+field or an enum member, and from a `use` path to the module.
+Completion offers the exported items after `q::`, fields after `x.` and `r[i].`, enum members, the files after `use D.`, capabilities after `cap`, attributes after `@`, the four
+`imath::` functions in a contract, and otherwise the locals in scope, the items and the words that fit (`lsp/complete.py`, 4.7). It reads the text the editor has open, so a syntax error further down does not stop it. The lookup is in `lsp/index.py`
 (`doc/design/tooling-plan.md` 4.5 and 4.6).
 
 ## What the errors mean
@@ -83,6 +85,7 @@ The colors of some words are guesses from the same line, because Rux has no rese
 | `vscode` | the files of the extension and the versions of its packages |
 | `diagnostics` | the server, through a small client |
 | `definition` | hover and go to definition, through the same client; the modules the server finds are those of `rux --units` |
+| `completion` | the lists of 4.7, through the same client |
 | `extension` | the same inside VS Code; needs `code` and `xvfb-run` |
 
 The first run fetches the npm packages.

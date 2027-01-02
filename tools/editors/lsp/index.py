@@ -41,7 +41,7 @@ class Index:
         self.tokens = tokens.tokenize(data)
         self.starts = [t.start for t in self.tokens]
         self.words = [data[t.start:t.end].decode("utf-8", "replace") for t in self.tokens]
-        self.items, self.uses, self.parts = {}, [], []
+        self.items, self.uses, self.parts, self.tests = {}, [], [], []
         self._scan()
 
     # ---- the items of the file
@@ -96,6 +96,12 @@ class Index:
                 self.parts.append(self.words[i + 1])
                 i += 2
                 continue
+            if w == "test" and self.tokens[i + 1].kind != IDENT and self.words[i + 1].startswith('"'):
+                body = self._body_open(i)
+                if body is not None:
+                    self.tests.append(Item("fn", self.words[i + 1], i + 1, i, body - 1))
+                    i = self._closing(body) + 1
+                    continue
             if w in ITEMS:
                 i = self._item(i)
                 continue
@@ -204,7 +210,7 @@ class Index:
     # ---- local names
 
     def function_at(self, i):
-        for item in self.items.values():
+        for item in list(self.items.values()) + self.tests:
             if item.kind == "fn" and item.start <= i:
                 body = self._body_open(item.name_at - 1)
                 if body is not None and i <= self._closing(body):
@@ -213,9 +219,13 @@ class Index:
 
     def local(self, name, at):
         """the token that declares the local `name` seen at token `at`, or None"""
+        return self.locals(at).get(name)
+
+    def locals(self, at):
+        """name -> declaring token of the locals seen at token `at`"""
         item, body = self.function_at(at)
         if item is None:
-            return None
+            return {}
         scopes = [{}]
         open_paren = item.name_at + 1
         while open_paren < body and self.words[open_paren] != "(":
@@ -249,10 +259,10 @@ class Index:
                         if self.tokens[k].kind == IDENT and self.words[k - 1] in ("(", ","):
                             pending[self.words[k]] = k
             j += 1
-        for scope in reversed(scopes):
-            if name in scope:
-                return scope[name]
-        return None
+        seen = {}
+        for scope in scopes:
+            seen.update(scope)
+        return seen
 
 
 class Program:

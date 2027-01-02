@@ -229,9 +229,9 @@ def _():
     return definition(at(main, "get(k)")) == "main.rux:fn get(i: i64) -> i64", definition(at(main, "get(k)"))
 
 
-@case("the median answer on rux/rux.rux is under 100 ms")
+@case("the median answer on the largest compiler source is under 100 ms")
 def _():
-    path = ROOT / "rux/rux.rux"
+    path = max((ROOT / "rux").rglob("*.rux"), key=lambda p: p.stat().st_size)
     client.open(path)
     positions = []
     for number, line in enumerate(path.read_text().split("\n")):

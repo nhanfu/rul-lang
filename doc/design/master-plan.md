@@ -26,7 +26,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | DONE on `develop` (`claude/chore` merged 2026-12-29): `@bound` and `@depth` proved, 78 closed without DIVERGE, `mem N`, `trap NN:` on every backend, the trap table (P4) | 75, 76, 77 have no obligation yet |
 | Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | DONE on `develop` | none |
 | Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates and docs | `chore-plan.md` | DONE on `develop` (CI dropped, ArrowIPC deferred by the owner, 2026-12-28) | open: growth laws of `pow2`, `ilog2`; D-CH7 (O2) put off |
-| Editor support | `tooling-plan.md` | E0 to E2 DONE; E3 (hover) and E4 (definition) DONE on `claude/master-plan-next`; E5 to E7 PLANNED; not published until the licence is decided (U5, T8) | E5 |
+| Editor support | `tooling-plan.md` | E0 to E5 DONE (E3 to E5 on `claude/master-plan-next`); E6, E7 PLANNED; not published until the licence is decided (U5, T8) | E6 |
 | Package manifest | `package-config.md`, `package-plan-2-3.md` | phase 1 DONE; phase 2 (`rux.lock`) DONE on `claude/master-plan-next`; phase 3 PLANNED | P1: seccomp filter from `caps` |
 | Cross-checker (Python, Lean) | `crosskernel-and-cost.md`, `crosskernel-lean.md` | DONE (P0 to P5) | none |
 | Math library | `math-library.md` | DONE; of the four needs of the proof tools three are DONE, the fourth partly | growth laws of `pow2`, `ilog2` |
@@ -83,7 +83,7 @@ The owner asked to finish the plan without asking (decisions in `decisions-2027-
 | T6 data-dependent cost | not started | its design in `cost-t6.md` |
 | Growth laws of `pow2`, `ilog2` | they are Lean theorems and this machine has no Lean; installing it is the owner's | Lean 4 |
 | Package phase 3 | the plan starts it only when a real program needs it | |
-| Editor E5 to E7 | not started | |
+| Editor E6, E7 | E6 (colors through tree-sitter for Neovim, Helix, Zed) not started; E7 (formatter) waits until someone wants one, as its own entry condition says | |
 
 ## Order
 

@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlsplit
 sys.dont_write_bytecode = True
 from checks import Check, Stopped
 import index as names
+import complete
 
 COMMAND = "sh rux/bootstrap.sh"
 SOURCES = {"rux": "rux/rux.rux", "oblig": "rux/proof/oblig.rux"}
@@ -156,7 +157,8 @@ class Server:
             kept = self.indexes[path] = names.Index(path, data)
         return kept
 
-    def find(self, params):
+    def at(self, params):
+        """(program, index, byte offset) of a request with a position in a .rux file, or None"""
         path = self.path_of(params["textDocument"]["uri"])
         if not path or path.suffix != ".rux":
             return None
@@ -164,7 +166,11 @@ class Server:
         search = self.libraries + [self.home / "stdlib", self.home / "rux/rux", self.home]
         program = names.Program(self.read, search)
         position = params["position"]
-        return program.lookup(index, index.offset(position["line"], position["character"]))
+        return program, index, index.offset(position["line"], position["character"])
+
+    def find(self, params):
+        at = self.at(params)
+        return at and at[0].lookup(at[1], at[2])
 
     def answer(self, method, params):
         if method == "initialize" and self.state == "new":
@@ -172,7 +178,8 @@ class Server:
             self.libraries = [Path(folder) for folder in options.get("libraries") or []]
             self.state = "ready"
             sync = {"openClose": True, "change": 1, "save": {"includeText": False}}
-            capabilities = {"textDocumentSync": sync, "hoverProvider": True, "definitionProvider": True}
+            capabilities = {"textDocumentSync": sync, "hoverProvider": True, "definitionProvider": True,
+                            "completionProvider": {"triggerCharacters": [".", ":", "@"]}}
             return {"result": {"capabilities": capabilities, "serverInfo": {"name": "rux_lsp"}}}
         if self.state != "ready":
             code = NOT_READY if self.state == "new" else BAD_REQUEST
@@ -184,6 +191,9 @@ class Server:
         if method == "textDocument/definition":
             place = names.place(self.find(params))
             return {"result": place and {"uri": place[0].as_uri(), "range": place[1]}}
+        if method == "textDocument/completion":
+            at = self.at(params)
+            return {"result": complete.complete(*at) if at else []}
         if method == "shutdown":
             self.state = "stopped"
             self.stop()
