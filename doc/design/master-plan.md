@@ -96,7 +96,9 @@ The owner asked to have these in the plan. A proved build should neither touch m
 | An index into a `data` block, the indexes of a gather, the zero byte of `nul()` | FIXED on `claude/master-plan-next` with a run-time check (trap 71) that a proved build keeps; `rux/check_data_idx.sh`. Before, `d[100000]` ended with `Segmentation fault` | an obligation instead of the trap; review slices, `loadle64`/scan, column length, the function table |
 | `a[i] = f()`: `i` is checked before `f` runs, so an `f` that shrinks `a` makes the store write outside it (also `+=`, arena parameters; on `develop` too) | FIXED (D-N51, and D-N52 for a store right before `sys_exit`), in `develop` (`safety-audit.md`); built-ins that take a span of a region were tried and hold | none |
 | Integer overflow in a function body wraps silently | OPEN, reproduced: `9223372036854775807 + 1` is negative in a proved build. DECIDED (D-N53, `overflow.md`): `i64` overflow stops the program; wrapping is written `wrapping_add/sub/mul` | step O1 of `overflow.md`, which also measures the cost |
-| Traps 75 (all tasks wait) and 77 (`recv_val` with no value) are found only at run time; recursion without `@depth` under `DIVERGE` can overflow the stack | OPEN (`crash-proof-plan.md` 5) | 77 first, then a stack bound for `DIVERGE` recursion |
+| Traps 75 (all tasks wait) and 77 (`recv_val` with no value) are found only at run time | OPEN (`crash-proof-plan.md` 5) | 77 first |
+| Recursion without `@depth` under `DIVERGE` overflowed the stack (`Segmentation fault`) | FIXED (D-P129) for Linux x86_64: every frame of such a build tests the stack pointer and ends with trap 78; a recursive program pays up to about 25% (`fib`) | `aarch64`, wasm, Windows |
+| A false `requires` in a `--shared` export ends the host process with code 63 instead of returning a status; `coro_resume` in a program without a `coro fn` crashes the front end | OPEN, found by the test column | fix both |
 | `--shared`, `--allow-unverified` and `--dev` builds are not fully proved (`--shared` keeps run-time checks since 2027-01-02) | OPEN | obligations for exported functions |
 | Data races and use after free | AUDITED 2027-01-02 (`safety-audit.md`): two bugs of one kind found and fixed (the row above); `drop`, lease, send, coroutines and threads held | FFI, `rux.vio`, task cancel, `aarch64` and Windows are not tried |
 
@@ -107,8 +109,8 @@ rule, and the status (first draft, from documents and part of the checker code, 
 
 1. Test column: for each row, a program that breaks the rule and must be refused (or must trap). A row whose program is
    accepted is a hole: fix it before going on.
-2. Close the open rows, highest risk first: deep recursion under `DIVERGE` (F2), then the rows not yet audited
-   (C4, `opaque` structs; `aarch64`, wasm, Windows, macOS). L5 (a proved build dropped the capacity comparison after
+2. Close the open rows: the targets not yet audited (`aarch64`, wasm, Windows, macOS) and the two rows above. F2
+   is closed on Linux x86_64 (D-P129), and C, E, F and T have their test programs too. L5 (a proved build dropped the capacity comparison after
    `move` and wrote out of bounds) is fixed (D-P128); M and L have their test programs (`rux/tests/rux/memspec_*`).
 3. The same table for no-crash: division, overflow (D-N53, D-N55), traps 75 and 77, deadlock, deep recursion, libraries
    that are not proved.

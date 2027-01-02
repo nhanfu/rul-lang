@@ -2,7 +2,7 @@
 
 Lời hứa cần đạt: **chương trình build được thì không đọc, không ghi ra ngoài vùng nhớ của nó, và không dùng vùng nhớ đã trả.** Hôm nay Rux chưa giữ được lời hứa này ở mọi chỗ; bảng dưới ghi rõ chỗ nào giữ được.
 
-Bản này viết từ tài liệu và một phần mã của trình kiểm tra. Bảng M và L đã được chạy thử ngày 02/01 (cột Test); các bảng còn lại chưa. Phạm vi: bản build mặc định (có chứng minh) trên x86-64. `--dev` và `--allow-unverified` không thuộc phạm vi.
+Bản này viết từ tài liệu và một phần mã của trình kiểm tra. Các bảng đã được chạy thử ngày 02/01 (cột Test). Phạm vi: bản build mặc định (có chứng minh) trên x86-64. `--dev` và `--allow-unverified` không thuộc phạm vi.
 
 Các mức:
 
@@ -49,30 +49,30 @@ Cột Test là file `rux/tests/rux/memspec_<tên>.rux`: một chương trình c�
 
 ## 4. Nhiều task, nhiều thread
 
-| # | Cách sai | Luật | Mức |
-|---|---|---|---|
-| C1 | hai task cùng ghi một vùng (data race) | mỗi task có bản vùng riêng; `send` chép dữ liệu | Chặn |
-| C2 | đưa coroutine sang thread khác | từ chối | Chặn |
-| C3 | coroutine dùng độ dài đã kiểm trước khi tạm treo | quên độ dài khi treo | Chặn |
-| C4 | hủy task, `select`, đóng hàng đợi | | Chưa rà |
+| # | Cách sai | Luật | Mức | Test |
+|---|---|---|---|---|
+| C1 | hai task cùng ghi một vùng (data race) | mỗi task có bản vùng riêng; `send` chép dữ liệu | Chặn | `c1_race` |
+| C2 | đưa coroutine sang thread khác | từ chối | Chặn | `c2_handle` |
+| C3 | coroutine dùng độ dài đã kiểm trước khi tạm treo | quên độ dài khi treo | Chặn | `c3_length` |
+| C4 | hủy task, `select`, đóng hàng đợi | future phải được `io_await` hoặc hủy đúng một lần; nhận khi hàng rỗng hay đã đóng trả mã trạng thái; `recv_val` không có giá trị dừng bằng trap 77 | Chặn (future), Lúc chạy (77) | `c4_recv_val` |
 
 ## 5. Biên với bên ngoài
 
-| # | Cách sai | Luật | Mức |
-|---|---|---|---|
-| E1 | đưa cho hàm C độ dài lớn hơn vùng | tham số `bytes(k)` phải nằm trong buffer; hằng thì chặn, biến thì kiểm lúc chạy | Lúc chạy |
-| E2 | bản thân hàm C | Rux không thấy bên trong | Tin cậy |
-| E3 | thư viện `--shared`: C đưa buffer vào | `buf_mut` chạy trên bản sao; độ dài C khai là đúng hay sai thì không kiểm được | Tin cậy |
-| E4 | thư viện `--shared`: hàm export | chưa chứng minh hết, vẫn giữ các kiểm tra lúc chạy | Lúc chạy |
+| # | Cách sai | Luật | Mức | Test |
+|---|---|---|---|---|
+| E1 | đưa cho hàm C độ dài lớn hơn vùng | tham số `bytes(k)` phải nằm trong buffer; hằng thì chặn, biến thì kiểm lúc chạy. Độ dài buffer tính theo phần tử, nên với arena `i64` luật chặt hơn cần thiết | Lúc chạy | `e1_const`, `e1_count` |
+| E2 | bản thân hàm C | Rux không thấy bên trong | Tin cậy | không thử được |
+| E3 | thư viện `--shared`: C đưa buffer vào | `buf_mut` chạy trên bản sao; độ dài C khai là đúng hay sai thì không kiểm được | Tin cậy | `shared/buf_mut` (bản sao) |
+| E4 | thư viện `--shared`: hàm export | chưa chứng minh hết, vẫn giữ các kiểm tra lúc chạy; trap là mã trạng thái của lời gọi. Còn hở: `requires` sai làm tắt cả chương trình gọi (mã 63) | Lúc chạy | `shared/memspec_e4_index` |
 
 ## 6. Gọi hàm và kiểu
 
-| # | Cách sai | Luật | Mức |
-|---|---|---|---|
-| F1 | gọi qua bảng hàm với chỉ số ngoài bảng | phải chứng minh chỉ số nằm trong bảng | Chặn |
-| F2 | đệ quy làm tràn stack | không có `DIVERGE`: đệ quy phải có `@depth(N)` và tổng stack được chứng minh. Có `DIVERGE` (kể cả do `cap auto` tự thêm): không kiểm | Chưa |
-| T1 | ép kiểu làm mất giá trị (`u8(x)`) | phải chứng minh `x` vừa kiểu | Chặn |
-| T2 | `f64` sang `i64` khi NaN hoặc quá lớn | bắt dùng `i64_sat` | Chặn |
+| # | Cách sai | Luật | Mức | Test |
+|---|---|---|---|---|
+| F1 | gọi qua bảng hàm với chỉ số ngoài bảng | phải chứng minh chỉ số nằm trong bảng | Chặn | `f1_table` |
+| F2 | đệ quy làm tràn stack | không có `DIVERGE`: đệ quy phải có `@depth(N)` và tổng stack được chứng minh. Có `DIVERGE` (kể cả do `cap auto` tự thêm): mỗi khung hàm so con trỏ stack với đáy được phép, sâu quá thì trap 78 (Linux x86-64; D-P129) | Chặn, hoặc Lúc chạy | `f2_deep`, `f2_task`, `f2_table`, `f2_within` |
+| T1 | ép kiểu làm mất giá trị (`u8(x)`) | phải chứng minh `x` vừa kiểu. Riêng `f32(x)` làm tròn, số quá lớn thành vô cực | Chặn | `t1_cast` |
+| T2 | `f64` sang `i64` khi NaN hoặc quá lớn | bắt dùng `i64_sat` | Chặn | `t2_f64` |
 
 ## 7. Phần phải tin
 
@@ -85,14 +85,13 @@ Những phần sau mà sai thì bảng trên không còn đúng:
 
 Trên x86-64, bản có chứng minh không còn kiểm biên lúc chạy (trừ M7 đến M10 và phép so dung lượng của L5). Chứng minh là lớp chặn duy nhất, nên một lỗ trong nó là ghi bậy thật.
 
-Chưa rà: `aarch64`, wasm, Windows, macOS (gồm cả việc các đích này có giữ kiểm tra M7 đến M10 không), mã `op_` thô.
+Chưa rà: `aarch64`, wasm, Windows, macOS (gồm cả việc các đích này có giữ kiểm tra M7 đến M10 và F2 không).
 
 ## 8. Việc tiếp theo, rủi ro cao trước
 
-1. F2: chặn đệ quy làm tràn stack.
-2. C4, struct `opaque`: rà hủy task, `select`, đóng hàng đợi.
-3. `aarch64`, wasm: rà lại, gồm các kiểm tra của M7 đến M10.
+1. E4: `requires` sai trong hàm export phải trả mã 63 làm trạng thái, không tắt chương trình gọi.
+2. `coro_resume` trong chương trình không có `coro fn` làm front end sập (segfault) thay vì báo lỗi.
+3. `aarch64`, wasm, Windows: rà lại, gồm các kiểm tra của M7 đến M10 và F2.
 4. M7, M8: chứng minh khi biên dịch thay cho trap.
-5. Cột test cho các bảng C, E, F, T.
 
 Phần không crash (chia cho 0, tràn số, treo, deadlock) và luật cho assembly là hai phần riêng, viết sau.
