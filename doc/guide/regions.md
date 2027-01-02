@@ -26,3 +26,5 @@ entry fn main() -> i64 {
 
 `sha256_try(h, r, at)` hashes the block `r[at .. at+64)` into the eight words of the `i64` arena `h` with the CPU's SHA
 instructions and gives 1, or gives 0 with `h` unchanged on a CPU without them: write the plain rounds for that case.
+`load_le32(r, i)`, `load_le64`, `load_be32`, `store_le32(r, i, v)` and `store_le64` move 4 or 8 bytes of a `u8` arena
+at once; the index is proved like any other.
