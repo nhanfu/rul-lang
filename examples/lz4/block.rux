@@ -1,0 +1,210 @@
+# examples/lz4/block.rux: the decoder of the LZ4 block format (https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md),
+# shared by the library (lz4.rux) and the program (lz4_cli.rux). decode() accepts and refuses the blocks that
+# LZ4_decompress_safe of liblz4 1.9.4 does, and gives the same bytes. That function does not check its end-of-block
+# rules in every path, so the three paths are kept here as they are there: the fast loop (while 64 bytes of room are
+# left), the shortcut of short sequences, and the checked path. One difference, on purpose: a match offset of 0, which the
+# format does not allow and for which liblz4 copies undefined bytes, is refused. The limits written as n - 15, n - 3,
+# cap - 5 and so on are those of liblz4, found by reading its rules and by comparing; another version of liblz4 may refuse
+# other broken blocks. Check: examples/lz4/check.py.
+
+fn byte_at(src: arena u8, i: i64) -> i64 {
+  if 0 <= i && i < len(src) {
+    return i64(src[i])
+  }
+  return 0
+}
+
+# the extension bytes of a length field of 15, from `at`: bytes are added up to the first one below 255, and the reading
+# stops once it reaches `lim`. The result is `sum << 32 | next position << 1 | 1 when lim was reached`.
+fn ext(src: arena u8, at: i64, lim: i64) -> i64 {
+  var p = at
+  var sum = 0
+  var hit = 0
+  var more = 1
+  var k = 0
+  while more == 1 {
+    let s = byte_at(src, p)
+    p += 1
+    sum += s
+    if lim <= p {
+      hit = 1
+      more = 0
+    }
+    if s != 255 {
+      more = 0
+    }
+    k += 1
+  }
+  return (sum << 32) | (p << 1) | hit
+}
+
+# n literal bytes from src[from..] to dst[to..]
+fn literals(src: arena u8, dst: arena u8, from: i64, to: i64) -> i64 {
+  # the count is in the low half of `to`: a function takes four values at most
+  let d0 = to & 4294967295
+  let n = to >> 32
+  var k = 0
+  while k < n {
+    let s = from + k
+    let d = d0 + k
+    if 0 <= s && s < len(src) && 0 <= d && d < len(dst) {
+      dst[d] = src[s]
+    }
+    k += 1
+  }
+  return 0
+}
+
+# n bytes of a match: from `off` bytes back, one at a time, so an overlapping match repeats its bytes
+fn match_copy(dst: arena u8, op: i64, off: i64, n: i64) -> i64 {
+  var k = 0
+  while k < n {
+    let d = op + k
+    let s = d - off
+    if 0 <= s && s < len(dst) && 0 <= d && d < len(dst) {
+      dst[d] = dst[s]
+    }
+    k += 1
+  }
+  return 0
+}
+
+# decode(n, cap): the block src[0..n] into dst[0..cap]; the number of bytes written, or -1 for a block that is refused
+fn decode(src: arena u8, dst: arena u8, n: i64, cap: i64) -> i64 {
+  if n < 0 || len(src) < n || cap < 0 || len(dst) < cap {
+    return -1
+  }
+  if cap == 0 {
+    if n == 1 && byte_at(src, 0) == 0 {
+      return 0
+    }
+    return -1
+  }
+  if n == 0 {
+    return -1
+  }
+  var ip = 0
+  var op = 0
+  var fast = 0
+  if 64 <= cap {
+    fast = 1
+  }
+  var seq = 0
+  while 0 <= seq {
+    seq += 1
+    # a token at the end of the input or past it: the block has no last run of literals
+    if n <= ip || ip < 0 || op < 0 {
+      return -1
+    }
+    let token = byte_at(src, ip)
+    ip += 1
+    var lit = token >> 4
+    var ml = token & 15
+    var off = 0
+    # 1: the literals are still to be copied, with the end checks; 2: they are, and the match length is the token's;
+    # 3: the match length is complete
+    var stage = 0
+    if fast == 1 {
+      if lit == 15 {
+        if n - 15 <= ip {
+          return -1
+        }
+        let e = ext(src, ip, n - 15)
+        lit += e >> 32
+        ip = (e >> 1) & 2147483647
+        if cap - 32 < op + lit || n - 32 < ip + lit {
+          fast = 0
+        }
+      } else if n - 17 < ip {
+        fast = 0
+      }
+      if fast == 1 {
+        if ip < 0 || op < 0 || lit < 0 || 8388608 < lit {
+          return -1
+        }
+        literals(src, mut dst, ip, (lit << 32) | op)
+        ip += lit
+        op += lit
+        off = byte_at(src, ip) + byte_at(src, ip + 1) * 256
+        ip += 2
+        if ml == 15 {
+          let e = ext(src, ip, n - 3)
+          if (e & 1) == 1 {
+            return -1
+          }
+          ml += e >> 32
+          ip = (e >> 1) & 2147483647
+        }
+        ml += 4
+        if cap - 64 <= op + ml {
+          fast = 0
+        }
+        stage = 3
+      } else {
+        stage = 1
+      }
+    } else if lit != 15 && ip < n - 16 && op <= cap - 32 {
+      # the shortcut: no end check for a short match that does not overlap within 8 bytes
+      if ip < 0 || op < 0 || lit < 0 {
+        return -1
+      }
+      literals(src, mut dst, ip, (lit << 32) | op)
+      ip += lit
+      op += lit
+      off = byte_at(src, ip) + byte_at(src, ip + 1) * 256
+      ip += 2
+      if ml != 15 && 8 <= off && off <= op {
+        match_copy(mut dst, op, off, ml + 4)
+        op += ml + 4
+        continue
+      }
+      stage = 2
+    } else {
+      if lit == 15 {
+        if n - 15 <= ip {
+          return -1
+        }
+        let e = ext(src, ip, n - 15)
+        lit += e >> 32
+        ip = (e >> 1) & 2147483647
+      }
+      stage = 1
+    }
+    if stage == 1 {
+      if ip < 0 || op < 0 || lit < 0 || 8388608 < lit {
+        return -1
+      }
+      if cap - 12 < op + lit || n - 8 < ip + lit {
+        # the last run of literals: it ends the input exactly
+        if ip + lit != n || cap < op + lit {
+          return -1
+        }
+        literals(src, mut dst, ip, (lit << 32) | op)
+        return op + lit
+      }
+      literals(src, mut dst, ip, (lit << 32) | op)
+      ip += lit
+      op += lit
+      off = byte_at(src, ip) + byte_at(src, ip + 1) * 256
+      ip += 2
+      stage = 2
+    }
+    if stage == 2 {
+      if ml == 15 {
+        let e = ext(src, ip, n - 3)
+        if (e & 1) == 1 {
+          return -1
+        }
+        ml += e >> 32
+        ip = (e >> 1) & 2147483647
+      }
+      ml += 4
+    }
+    if off < 1 || op < off || cap - 5 < op + ml {
+      return -1
+    }
+    match_copy(mut dst, op, off, ml)
+    op += ml
+  }
+  return -1
+}
