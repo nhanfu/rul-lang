@@ -5,6 +5,7 @@ use rul.opcode
 use x6.defs
 use x6.base
 use x6.ocom
+use x6.oenc
 
 # the byte scans: rax = the first address, rcx = past the last, rdx = the byte (FindByte3: three bytes,
 # a | b << 8 | c << 16). FindByte and FindByte3 leave in rax the address of the first match, or rcx; CountByte
@@ -29,7 +30,7 @@ fn zero(r_out: arena u8, r_globals: arena i64) -> i64 {
 
 # 1 when op is an opcode of v1.2
 fn is_new(op: i64) -> i64 effects(none) {
-  return i64((opcode::MULHIU <= op && op <= opcode::LOADLE64) || (opcode::LOADBE32 <= op && op <= opcode::ROTR32))
+  return i64((opcode::MULHIU <= op && op <= opcode::LOADLE64) || (opcode::LOADBE32 <= op && op <= opcode::ROTR32) || (opcode::STORELE32 <= op && op <= opcode::STORELE64))
 }
 
 # rax = the high 64 bits of rax * rcx, unsigned
@@ -80,6 +81,41 @@ fn blob(r_out: arena u8, r_globals: arena i64, off: i64, len: i64) -> i64 {
     base::e1(r_out, r_globals, i64(d0[off + i]))
     i = i + 1
   }
+  return 0
+}
+
+# the `width` low bytes (4 or 8) of rdx into the u8 region `slot` at rax, the lowest first; trap 71 unless
+# 0 <= rax <= len - width in a build with checks (a proved one has shown it)
+fn wstore(r_out: arena u8, r_globals: arena i64, r_12: arena i64, slot: i64, width: i64) -> i64 {
+  if r_globals[defs::G_CHECKED] == 1 {
+    base::ldg(r_out, r_globals, defs::RCX, base::rdisp(slot, 1))
+    base::eh(r_out, r_globals, "0x4883E9", 3)
+    base::e1(r_out, r_globals, width)
+    base::trap_if(r_out, r_globals, r_12, "0x82", 71)
+    base::eh(r_out, r_globals, "0x4839C8", 3)
+    base::trap_if(r_out, r_globals, r_12, "0x87", 71)
+  }
+  base::ldg(r_out, r_globals, defs::RCX, base::rdisp(slot, 0))
+  if width == 8 {
+    base::eh(r_out, r_globals, "0x48891401", 4)
+  } else {
+    base::eh(r_out, r_globals, "0x891401", 3)
+  }
+  return 0
+}
+
+fn width_of(op: i64) -> i64 effects(none) {
+  if op == opcode::STORELE64 {
+    return 8
+  }
+  return 4
+}
+
+# I_WSTORE of the optimizing generator
+fn store(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_12: arena i64, i: i64) -> i64 {
+  oenc::load(r_out, r_globals, r_vi, defs::RAX, r_ir[i * 8 + 2])
+  oenc::load(r_out, r_globals, r_vi, defs::RDX, r_ir[i * 8 + 3])
+  wstore(r_out, r_globals, r_12, r_ir[i * 8 + 4], width_of(r_ir[i * 8 + 5] >> 8))
   return 0
 }
 
@@ -227,6 +263,12 @@ fn node(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena i6
     base::ldn(r_out, r_globals, defs::RCX, b & 65535)
     base::ldn(r_out, r_globals, defs::RDX, b >> 16)
     scan(r_out, r_globals, r_12, a & 65535, op)
+  }
+  if op == opcode::STORELE32 || op == opcode::STORELE64 {
+    base::ldn(r_out, r_globals, defs::RAX, b & 65535)
+    base::ldn(r_out, r_globals, defs::RDX, b >> 16)
+    wstore(r_out, r_globals, r_12, a, width_of(op))
+    base::eh(r_out, r_globals, "0x31C0", 2)
   }
   base::stn(r_out, r_globals, defs::RAX, r)
   return 0

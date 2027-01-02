@@ -45,5 +45,14 @@ for n in 1 55 56 63 64 65 119 120 127 128 129 1000 65535 65536 65537 200003; do
   same "sha256 of $n bytes in pieces" "$( (head -c 7 "$W/in"; sleep 0.01; tail -c +8 "$W/in") | sha)" \
     "$(sha256sum < "$W/in" | cut -d' ' -f1)"
 done
+# the plain path of sha256: valgrind reports a CPU without the SHA instructions, so sha256_try gives 0 under it
+if command -v valgrind > /dev/null; then
+  plain() { valgrind -q --tool=none "$W/sha256"; }
+  same "plain sha256 of abc" "$(printf abc | plain)" ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+  head -c 200003 /dev/urandom > "$W/in"
+  same "plain sha256 of 200003 random bytes" "$(plain < "$W/in")" "$(sha256sum < "$W/in" | cut -d' ' -f1)"
+else
+  echo "SKIP the plain path of sha256: no valgrind"
+fi
 echo "assemblium kernels: $pass passed, $fail failed"
 [ $fail -eq 0 ]
