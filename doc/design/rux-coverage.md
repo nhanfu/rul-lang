@@ -122,6 +122,7 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | LoadLE64 | `load_le64(r, i)` | v12_wide |
 | LoadBE32 | `load_be32(r, i)` | v12_wide |
 | RotR32 | `rotr32(x, n)` | v12_wide |
+| Sha256Try | `sha256_try(h, r, at)` | sha256_try |
 | FindByte | `find_byte(r, from, to, byte)` | v12_scan |
 | CountByte | `count_byte(r, from, to, byte)` | v12_scan |
 | FindByte3 | `find_byte3(r, from, to, set)`, the three bytes in the low 24 bits of `set` | v12_scan |
