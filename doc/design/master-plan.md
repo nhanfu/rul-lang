@@ -98,6 +98,20 @@ The owner asked to have these in the plan. A proved build should neither touch m
 | `--shared`, `--allow-unverified` and `--dev` builds are not fully proved (`--shared` keeps run-time checks since 2027-01-02) | OPEN | obligations for exported functions |
 | Data races and use after free | NOT AUDITED | an audit with small programs that try to break each rule, and record the result |
 
+## Compiler speed (added 2027-01-02)
+
+The owner's main aim is speed; a simpler compiler is a bonus. The gaps are measured in `perf-asm.md`: on `sha256`, `scan` and `hasher` hand-written assembly is 1.4 to 3.5 times as fast as Rux, and Rux is 4 to 14% behind `ftlc`. The `.rl` format and the opcodes stay. Order (decided 2027-01-02): the safety gaps above come first, then:
+
+| Step | What | Why here |
+|---|---|---|
+| S1 | Profile the code of `x64` on the three modules: where the extra instructions and the stack traffic come from | the next steps are chosen from numbers, not guesses |
+| S2 | Merge the old and the new x86_64 code generators into one | so that every later improvement is written once |
+| S3 | Better code: less spilling around calls, 16-byte classification, more values in registers, `rorx` and `andn` where the CPU has them | helps every program |
+| S4 | Builtins: a mask of the matching bytes in 64 bytes, count trailing zeros | `scan`: about 44 to 32 ms in the core (measured on the assembly) |
+| S5 | Vector types or builtins, SHA extensions (with a plain path), then loop vectorizing | the largest work; shares its design with N7 lanes |
+
+Library work that needs no compiler change runs beside these: the tail read in `hasher.rux` (57 to 41 ms in a draft, still proved). An optimizing `aarch64` backend is a separate question for the owner, not in this plan.
+
 ## Order
 
 In short (detail and diagram in `roadmap.md`): first the owner reviews and the waiting branches merge; then the rename of N7 runs alone; then wave 1 (front end queue starting with the unsound cases of `chore-plan.md` (B1 to B3) and then `try`; the other chores in parallel; the compiler's own proof, measuring, wasm and site, skill, test extensions, ISA design of lanes, `ArrowIPC`), wave 2 (front end speed, buffer parameters, register allocation, library results, channels on wasm, GPU groundwork), wave 3 (sqlite and libraries with several agents, Linux functions, more lanes, accelerator backends).
