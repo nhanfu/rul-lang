@@ -1,6 +1,6 @@
 # Đề xuất: vector số nguyên và lệnh SHA cho Rux
 
-Ngày 02/01/2027. Đây là đề xuất, chưa sửa compiler.
+Ngày 02/01/2027. Đề xuất. Mục 3 (`sha256_try`) đã làm; phần còn lại chưa sửa compiler.
 
 ## 1. Số đo
 
@@ -27,20 +27,20 @@ Vì vậy "gần assembly" có hai đích khác nhau. Đích `assemblium` gần 
 - **Lệnh mở rộng** (SHA-NI, SSSE3, SSE4.1, AVX2, BMI2) chỉ dùng qua builtin dạng "thử": builtin tự kiểm CPU, làm được thì trả 1, không thì không đụng gì và trả 0. Chương trình phải viết đường thường:
 
 ```rux
-if sha256_try(mut h, buf, at) == 0 {
+if sha256_try(h, buf, at) == 0 {
   compress(at)
 }
 ```
 
-Cách này không cần luật chứng minh mới, và không có cách nào gọi nhầm lệnh làm chương trình chết vì `SIGILL`. Cờ CPU đọc bằng `cpuid` ở lần dùng đầu (shared library không có `main`). Backend chưa có lệnh đó (wasm, aarch64 lúc đầu) luôn trả 0.
+Cách này không cần luật chứng minh mới, và không có cách nào gọi nhầm lệnh làm chương trình chết vì `SIGILL`. Cờ CPU đọc bằng `cpuid` ở lần dùng đầu (shared library không có `main`). aarch64 và wasm chưa build được các opcode v1.2, kể cả `sha256_try`; khi thêm vào thì trả 0.
 
-## 3. SHA-256
+## 3. SHA-256 (đã làm)
 
-`sha256_try(h: mut arena i64, r: arena u8, at: i64) -> i64`: một khối 64 byte tại `r[at]` vào tám từ `h`. Khoảng đọc, ghi phải nằm trong arena, cùng luật với `load_le32`.
+`sha256_try(h, r, at) -> i64`: một khối 64 byte tại `r[at]` vào tám từ của `h` (`arena` `i64`). Khoảng đọc, ghi được kiểm lúc chạy ở mọi bản build (trap 71), kể cả bản đã chứng minh, nên không thêm luật chứng minh nào. Phần tử của `h` phải đúng là `i64`: kiểu có khoảng (`u32`, `i32`) bị từ chối. Bộ chứng minh quên mọi ô đã biết của `h` sau lời gọi, như mọi lời gọi.
 
-x64 phát chuỗi `sha256rnds2`, `sha256msg1`, `sha256msg2` (kèm `pshufb`, `palignr`, `pblendw`, nên kiểm cả SSSE3 và SSE4.1). Không cần kiểu mới, không đụng bộ cấp phát thanh ghi. Đường thường là Rux (`stdlib/sha256.rux` đã có bản vô hướng).
+Opcode `Sha256Try` (0x46, ảnh `.rl` 1.2). Mã máy nằm ở `rux/x6/sha.rux`: `cpuid` một lần (SHA, SSSE3, SSE4.1), rồi `sha256rnds2`, `sha256msg1`, `sha256msg2`. Bộ tối ưu coi nó là lệnh đóng kín.
 
-Dự đoán, chưa đo: gần mức 186 ms, khoảng 5 lần nhanh hơn hôm nay.
+Đo 256 MiB (`examples/assemblium`): 970 ms xuống 230 ms, OpenSSL 184 ms.
 
 ## 4. Vector số nguyên
 
@@ -75,7 +75,7 @@ Front end (`rux/rx`: kiểu và builtin), opcode `.rl` mới, `vfy` và Tier 0, 
 
 | # | Việc | Cỡ | Được |
 |---|---|---|---|
-| 1 | `sha256_try` | nhỏ | SHA-256 khoảng 5 lần (dự đoán) |
+| 1 | `sha256_try` | đã làm | SHA-256 nhanh hơn 4,2 lần (đo) |
 | 2 | `store_le32`, `store_le64` | nhỏ | bớt ghi từng byte |
 | 3 | kiểu 128 bit, phép SSE2 | lớn | điểm ảnh, IDCT, ChaCha20 nhiều khối |
 | 4 | AVX2 qua `cpu_has`, AES-NI, PCLMULQDQ | vừa | khi (3) đã đo xong |
