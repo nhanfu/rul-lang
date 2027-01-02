@@ -40,7 +40,7 @@ Rux không có heap, và mã Rux không cầm con trỏ. Mọi bộ nhớ là v�
 | L2 | `drop` hai lần | như trên | Chặn |
 | L3 | ghi, `drop`, `grow` khi vùng đang cho mượn (`lease`) | cấm trong khối `lease` | Chặn |
 | L4 | `new`, `grow` vượt kích thước tối đa khai báo | phải chứng minh `min <= n <= max` | Chặn |
-| L5 | `new`, `grow` sau `move`, khi bộ đệm đang giữ nhỏ hơn | dung lượng đi theo bộ đệm; vượt thì trap 74 | Lúc chạy |
+| L5 | `new`, `grow` sau `move`, khi bộ đệm đang giữ nhỏ hơn | bản có chứng minh bỏ mất phép so với dung lượng bộ đệm, nên ghi được ra ngoài (đã tái hiện 02/01, đang sửa) | Chưa |
 | L6 | đọc ô chưa ghi (ví dụ thấy dữ liệu cũ sau `drop` rồi `new`) | vẫn nằm trong vùng; chưa rõ ô có được xóa về 0 không | Chưa rà |
 | L7 | dùng lại chỉ số đã trả về pool | là lỗi logic, không ra ngoài vùng | Chưa |
 | L8 | arena của record, struct `opaque`, tham số `own` | | Chưa rà |
@@ -87,6 +87,7 @@ Chưa rà: `aarch64`, wasm, Windows, macOS (gồm cả việc các đích này c
 
 ## 8. Việc tiếp theo, rủi ro cao trước
 
+0. L5: giữ lại phép so dung lượng sau `move`.
 1. F2: chặn đệ quy làm tràn stack.
 2. M11, L6, L8, C4: rà cột, vùng cấp lại, record, hủy task.
 3. `aarch64`, wasm: rà lại, gồm các kiểm tra của M7 đến M10.
