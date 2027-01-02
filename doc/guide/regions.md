@@ -23,3 +23,6 @@ entry fn main() -> i64 {
   sys_exit(hist[3])
 }
 ```
+
+`sha256_try(h, r, at)` hashes the block `r[at .. at+64)` into the eight words of the `i64` arena `h` with the CPU's SHA
+instructions and gives 1, or gives 0 with `h` unchanged on a CPU without them: write the plain rounds for that case.

@@ -14,6 +14,9 @@ for p in sha256 chacha20; do
 done
 gcc -O2 "$D/ref.c" -o "$W/ref" || exit 1
 nasm -f elf64 "$D/asm/kernels.asm" -o "$W/kernels.o" && gcc -O2 -DASM "$D/ref.c" "$W/kernels.o" -o "$W/theirs" || exit 1
+# the same program without sha256_try: the times of a CPU without the SHA instructions
+sed 's/if sha256_try(h, buf, at) == 1 {/if at < 0 {/' "$D/sha256.rux" > "$W/plain.rux"
+"$R/rux/build/ruxc" "$W/plain.rux" "$W/plain" || exit 1
 key=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 iv=01000000000000000000004a00000000
 head -c $((MIB * 1048576)) /dev/urandom > "$W/data"
@@ -41,6 +44,7 @@ echo "$MIB MiB, median of $RUNS runs"
 t "read only" "$W/data" "$W/ref" read
 t "read and write" "$W/data" "$W/ref" copy
 t "sha256 rux" "$W/data" "$W/sha256"
+t "sha256 rux plain" "$W/data" "$W/plain"
 t "sha256 assemblium" "$W/data" "$W/theirs" sha256
 t "sha256 c -O2" "$W/data" "$W/ref" sha256
 t "sha256 openssl" "$W/data" openssl dgst -sha256
