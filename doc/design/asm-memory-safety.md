@@ -124,3 +124,43 @@ Chỗ dễ sai nhất là vòng `.expand_w`: nếu chạy thêm một lượt (`
 
 Nhận xét: đáng làm tiếp cho các hàm băm và mã hóa cùng kiểu (vòng lặp đếm, chỉ số theo bộ đếm). Hàm chạy con trỏ, quét theo dữ liệu (giải nén, đọc từng bit) sẽ cần `invariant` dài hơn; chưa thử.
 
+
+## 10. Đối chiếu với đặc tả Rux (AS0)
+
+Mỗi dòng của `memory-safety-spec.md`: trong `asm fn` luật đó thành gì. "AS1" là trình kiểm tra `rux/asmsafe.rux` giữ từ bước này; "AS2" đến "AS4" là bước sau (`master-plan.md`); "lỗ" là chưa có gì giữ. Chưa dòng nào áp cho file `.asm` gọi qua `extern`: phần đó vẫn tin hoàn toàn.
+
+| # | Luật của Rux | Trong `asm fn` | Trạng thái |
+|---|---|---|---|
+| M1 | chỉ số ngoài vùng | mọi toán hạng bộ nhớ: cả khoảng byte nằm trong vùng (A1, A2, A3) | AS1 |
+| M2 | đọc, ghi nhiều byte | như trên, `k` = 1, 2, 4, 8; 16 và 32 byte (A6) | AS1; vector: AS3 |
+| M3 | khoảng đưa cho `sys_*`, `find_byte`, `extern` | không gọi được gì (`call`, `syscall` bị từ chối); `rep` (A5) | AS1 cấm; `rep`: AS2; gọi: AS4 |
+| M4 | `a[i] = f()` mà `f` làm `a` ngắn lại | không đổi được độ dài vùng; không gọi hàm | AS1 cấm; AS4 phải quên độ dài |
+| M5 | hàm được gọi đổi độ dài | như M4 | AS4 |
+| M6 | chỉ số bị tràn số | một giá trị chỉ được tin khi chứng minh được nó không vượt ±2^40; còn lại là không biết | AS1 |
+| M7 | khối `data` ngoài biên | bảng `const` có độ dài khai trước (A14), chỉ đọc | AS1 |
+| M8 | `gather` | giá trị đọc từ vùng là không biết, phải chặn trước khi làm chỉ số; `vpgather` bị từ chối | AS1 |
+| M9 | chuỗi cho C thiếu byte 0 | không gọi được C | lỗ tới AS4 |
+| M10 | `sha256_try` với vùng ngắn | toán hạng bộ nhớ của lệnh SHA theo A1, A7 | AS3 |
+| M11 | cột và pipeline | `asm fn` không nhận cột | lỗ |
+| L1 | dùng sau `drop`, `move`, `send` | asm không trả được vùng; nơi gọi phải đưa vùng còn giữ | lỗ: `asm fn` chưa gọi được từ Rux |
+| L2 | `drop` hai lần | asm không `drop` | không xảy ra |
+| L3 | ghi vùng đang cho mượn | nơi gọi quyết định | lỗ: như L1 |
+| L4 | `new`, `grow` quá kích thước | asm không cấp vùng | không xảy ra |
+| L5 | `new`, `grow` sau `move` | asm không cấp vùng | không xảy ra |
+| L6 | đọc ô chưa ghi | trong vùng thì như Rux (chưa rà); đọc stack chưa ghi | stack: AS2 |
+| L7 | dùng lại chỉ số của pool | lỗi logic, không ra ngoài vùng | như Rux: chưa |
+| L8 | arena record, `opaque`, `own` | chỉ nhận arena `u8`, `u16`, `u32`, `u64`, `i64` | lỗ |
+| C1 | hai task cùng ghi | `asm fn` không tạo task; vùng ghi phải khai `mut`, nơi gọi giữ độc quyền | lỗ: như L1 |
+| C2 | coroutine sang thread khác | asm không làm được | không xảy ra |
+| C3 | độ dài cũ sau khi tạm treo | không treo được (`syscall` bị từ chối) | AS1 cấm |
+| C4 | hủy task, đóng hàng đợi | asm không làm được | không xảy ra |
+| E1 | đưa cho C độ dài lớn hơn vùng | độ dài vào hàm qua tham số và `requires`; nơi gọi phải chứng minh `requires` | lỗ: như L1 |
+| E2 | bản thân hàm C | thân `asm fn` được kiểm thay vì tin | AS1 |
+| E3 | `--shared`: C đưa buffer vào | `asm fn` không export | không xảy ra |
+| E4 | `--shared`: hàm export | như E3 | không xảy ra |
+| F1 | gọi qua bảng ngoài bảng | không có nhảy, gọi gián tiếp (A11) | AS1 cấm |
+| F2 | đệ quy tràn stack | không gọi hàm; khung stack cố định (A9) | AS1 cấm; stack: AS2 |
+| T1 | ép kiểu mất giá trị | lệnh 32 bit cắt giá trị theo định nghĩa; trình kiểm tra chỉ giữ giá trị khi nó vừa 32 bit | AS1 |
+| T2 | `f64` sang `i64` | không có lệnh số thực | không xảy ra |
+
+Riêng của assembly, Rux không có: trả quyền chạy đúng chỗ và trả lại thanh ghi (A10, AS1), chỉ nhảy trong hàm (A11, AS1), ô cất con trỏ trên stack (A15, AS2).
