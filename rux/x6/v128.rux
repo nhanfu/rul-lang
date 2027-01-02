@@ -1,0 +1,126 @@
+# rux/x6/v128.rux: the machine code of the vector opcodes (VecLoad, VecStore, VecAdd, VecXor, VecRotr) and of
+# LocalGet and LocalSet of a u32x4, for the generator that keeps every value in memory (x6/pe). SSE2, no
+# alignment asked. A function with a vector opcode is left to this generator (x6/oanal), and its frame has,
+# below the scalar slots, 16 bytes for each node and for each of the 64 locals (base::prologue). It writes only
+# rax, rcx, rdx and xmm0 to xmm3.
+use rul.opcode
+use x6.defs
+use x6.base
+
+# 1 when op is a vector opcode (doc/rul_spec_v1.md 2.4.1)
+fn is_vec(op: i64) -> i64 effects(none) {
+  return i64(opcode::VECLOAD <= op && op <= opcode::VECROTR)
+}
+
+# 1 when a node in [start, start + n) is a vector opcode
+fn any_vec(r_image: arena u8, r_globals: arena i64, start: i64, n: i64) -> i64 {
+  var i = start
+  while i < start + n {
+    if is_vec(base::nop(r_image, r_globals, i)) == 1 {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# the 16 byte slot of node `rel` and of local `k`, from rbp
+fn vnode(r_globals: arena i64, rel: i64) -> i64 {
+  return 0 - (r_globals[base::G_VBASE] + ((rel + 1) * 16))
+}
+
+fn vlocal(r_globals: arena i64, k: i64) -> i64 {
+  return 0 - (r_globals[base::G_VBASE] + (((r_globals[base::G_VNODES] + k) + 1) * 16))
+}
+
+# movdqu xmm`x`, [rbp + disp] and movdqu [rbp + disp], xmm0
+fn vld(r_out: arena u8, r_globals: arena i64, x: i64, disp: i64) -> i64 {
+  base::eh(r_out, r_globals, 0xF30F6F, 3)
+  base::e1(r_out, r_globals, 0x85 + (x << 3))
+  base::e4(r_out, r_globals, disp)
+  return 0
+}
+
+fn vst(r_out: arena u8, r_globals: arena i64, disp: i64) -> i64 {
+  base::eh(r_out, r_globals, 0xF30F7F85, 4)
+  base::e4(r_out, r_globals, disp)
+  return 0
+}
+
+# rcx = the address of the u8 region `slot`, whose 16 bytes from rax are in it: trap 71 unless 0 <= rax <= len - 16
+fn range16(r_out: arena u8, r_globals: arena i64, r_12: arena i64, slot: i64) -> i64 {
+  if r_globals[defs::G_CHECKED] == 1 {
+    base::ldg(r_out, r_globals, defs::RDX, base::rdisp(slot, 1))
+    # sub rdx, 16; jb trap; cmp rax, rdx; ja trap
+    base::eh(r_out, r_globals, 0x4883EA10, 4)
+    base::trap_if(r_out, r_globals, r_12, "0x82", 71)
+    base::eh(r_out, r_globals, 0x4839D0, 3)
+    base::trap_if(r_out, r_globals, r_12, "0x87", 71)
+  }
+  base::ldg(r_out, r_globals, defs::RCX, base::rdisp(slot, 0))
+  return 0
+}
+
+# LocalGet (set = 0) or LocalSet (set = 1) of the u32x4 local `k`, node rel `r`; v is the value a LocalSet stores
+fn local(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena i64, i: i64, r: i64) -> i64 {
+  let k = base::na(r_image, r_globals, i)
+  if base::nop(r_image, r_globals, i) == opcode::LOCALSET {
+    vld(r_out, r_globals, 0, vnode(r_globals, base::nb(r_image, r_globals, i)))
+    vst(r_out, r_globals, vlocal(r_globals, k))
+  } else {
+    vld(r_out, r_globals, 0, vlocal(r_globals, k))
+  }
+  vst(r_out, r_globals, vnode(r_globals, r))
+  return 0
+}
+
+# node i of the old generator, a vector opcode; r is the node's number in its function
+fn node(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_12: arena i64, i: i64, r: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  if op == opcode::VECLOAD {
+    base::ldn(r_out, r_globals, defs::RAX, b)
+    range16(r_out, r_globals, r_12, a)
+    # movdqu xmm0, [rax + rcx]
+    base::eh(r_out, r_globals, 0xF30F6F0408, 5)
+    vst(r_out, r_globals, vnode(r_globals, r))
+    return 0
+  }
+  if op == opcode::VECSTORE {
+    base::ldn(r_out, r_globals, defs::RAX, b & 65535)
+    range16(r_out, r_globals, r_12, a)
+    vld(r_out, r_globals, 0, vnode(r_globals, b >> 16))
+    # movdqu [rax + rcx], xmm0; xor eax, eax
+    base::eh(r_out, r_globals, 0xF30F7F0408, 5)
+    base::eh(r_out, r_globals, 0x31C0, 2)
+    base::stn(r_out, r_globals, defs::RAX, r)
+    return 0
+  }
+  vld(r_out, r_globals, 0, vnode(r_globals, a))
+  if op == opcode::VECROTR {
+    base::ldn(r_out, r_globals, defs::RCX, b)
+    # and ecx, 31; movdqa xmm1, xmm0; movd xmm2, ecx; psrld xmm0, xmm2
+    base::eh(r_out, r_globals, 0x83E11F, 3)
+    base::eh(r_out, r_globals, 0x660F6FC8, 4)
+    base::eh(r_out, r_globals, 0x660F6ED1, 4)
+    base::eh(r_out, r_globals, 0x660FD2C2, 4)
+    # mov edx, 32; sub edx, ecx; movd xmm3, edx; pslld xmm1, xmm3 (by 32 it is 0); por xmm0, xmm1
+    base::eh(r_out, r_globals, 0xBA20000000, 5)
+    base::eh(r_out, r_globals, 0x29CA, 2)
+    base::eh(r_out, r_globals, 0x660F6EDA, 4)
+    base::eh(r_out, r_globals, 0x660FF2CB, 4)
+    base::eh(r_out, r_globals, 0x660FEBC1, 4)
+  } else {
+    vld(r_out, r_globals, 1, vnode(r_globals, b))
+    if op == opcode::VECADD {
+      # paddd xmm0, xmm1
+      base::eh(r_out, r_globals, 0x660FFEC1, 4)
+    } else {
+      # pxor xmm0, xmm1
+      base::eh(r_out, r_globals, 0x660FEFC1, 4)
+    }
+  }
+  vst(r_out, r_globals, vnode(r_globals, r))
+  return 0
+}

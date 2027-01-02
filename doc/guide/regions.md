@@ -28,3 +28,6 @@ entry fn main() -> i64 {
 instructions and gives 1, or gives 0 with `h` unchanged on a CPU without them: write the plain rounds for that case.
 `load_le32(r, i)`, `load_le64`, `load_be32`, `store_le32(r, i, v)` and `store_le64` move 4 or 8 bytes of a `u8` arena
 at once; the index is proved like any other.
+`load_u32x4(r, i)`, `store_u32x4(r, i, v)`, `wrapping_add(v, w)`, `v ^ w` and `rotr32x4(v, n)` work on four 32 bit
+lanes at once (`u32x4`, SSE2, 16 bytes of a `u8` arena). Such a value lives in a `let` or `var` of the function that
+made it: it is no parameter, result, field or element.

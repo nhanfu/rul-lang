@@ -4,6 +4,7 @@
 # (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
 
 use zig.ascii
+use rul.opcode
 use vf.defs
 use vf.diag
 use vf.errs
@@ -112,6 +113,7 @@ K_S138 = "CallTable table_id is out of dense 0..N range"
 K_S139 = "duplicate CallTable table_id"
 K_S140 = "structured control-flow and local instructions must carry pure token mode"
 K_S141 = "relative operand 0 names the enclosing Func node and is not a value"
+K_S_VUSE = "a u32x4 value is read only by a vector instruction or LocalSet"
 K_S142 = "void control-flow instruction cannot be used as an SSA value operand"
 }
 
@@ -1284,8 +1286,13 @@ fn need(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: ar
 }
 
 # wid(): the node's lane must be scalar
+# ... or four lanes where the element is that of u32x4
 fn wid(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_linkmeta: arena i64, r_ffi0: arena i64) -> i64 {
-  if !(r_globals[defs::G_WIDTH] == 1) {
+  var want = 1
+  if r_globals[defs::G_ELEM] == defs::E_VU32 {
+    want = 4
+  }
+  if !(r_globals[defs::G_WIDTH] == want) {
     errs::e_col(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, node(r_globals))
   }
   return 0
@@ -1320,7 +1327,21 @@ fn opnd_raw(r_image: arena u8, r_msg: arena u8, r_globals: arena i64, r_meta: ar
   if (f & defs::M_VIS) == 0 {
     errs::e_f1(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, node, "K_N_SVE.off", "K_N_SVE.len", raw)
   }
+  if m_elem(r_msg, r_globals, r_meta, abs) == defs::E_VU32 && vec_reader(r_globals[defs::G_OP]) == 0 {
+    cf(r_image, r_msg, r_globals, r_linkmeta, r_ffi0, "K_S_VUSE.off", "K_S_VUSE.len")
+  }
   return abs
+}
+
+# vec_reader(op): 1 for the opcodes that may read a u32x4 node
+fn vec_reader(op: i64) -> i64 effects(none) {
+  if op == opcode::LOCALSET || op == opcode::VECSTORE || op == opcode::VECADD {
+    return 1
+  }
+  if op == opcode::VECXOR || op == opcode::VECROTR {
+    return 1
+  }
+  return 0
 }
 
 # chan_get(slot, field): field of channel `slot` (0 present, 1 kind, 2 elem, 3 capacity, 4 max_len)
