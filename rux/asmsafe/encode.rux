@@ -1,0 +1,658 @@
+# rux/asmsafe/encode.rux: the x86-64 machine code of a checked `asm fn` (rux/asmsafe.rux). Only what the checker
+# accepts is encoded, from the same records it checked.
+use asmsafe.parse
+use asmsafe.text
+
+# the code of one function
+arena code: u8 min 0 max 262144
+
+# the offset of each instruction, and the jumps to patch (position of the 4 bytes, label)
+arena at: i64 min 0 max 20001
+
+arena fix: i64 min 0 max 40000
+
+# the instruction being encoded: its parts
+arena es: i64 len 16
+
+const LEN = 0
+const OPC = 1
+const SIZE = 2
+const REGF = 3
+const HIGH = 4
+const REXB = 5
+const NFIX = 6
+const BAD = 7
+
+fn put(c: i64) -> i64 {
+  let n = es[LEN]
+  if 0 <= n && n < 262144 {
+    if len(code) <= n {
+      grow(code, n + 1 - len(code))
+    }
+    if n < len(code) {
+      code[n] = u8(c & 255)
+    }
+    es[LEN] = n + 1
+  } else {
+    es[BAD] = 1
+  }
+  return 0
+}
+
+# the k low bytes of v, least first
+fn put_value(v: i64, k: i64) -> i64 {
+  var i = 0
+  var x = v
+  while i < k && i < 8 @bound(8) {
+    put(x & 255)
+    x = x >> 8
+    i += 1
+  }
+  return 0
+}
+
+fn byte_at(i: i64) -> i64 {
+  if 0 <= i && i < len(code) && i < es[LEN] {
+    return i64(code[i])
+  }
+  return 0
+}
+
+fn length() -> i64 {
+  return es[LEN]
+}
+
+fn fail() -> i64 {
+  es[BAD] = 1
+  return 0
+}
+
+# the number of a register operand in the machine's 3 + 1 bits; ah..bh are 4..7 and forbid REX, spl..dil need it
+fn number(i: i64, k: i64) -> i64 {
+  let o = 3 + 7 * k
+  let size = parse::get(i, o + 1)
+  let r = parse::get(i, o + 2)
+  if size == 9 {
+    es[HIGH] = 1
+    return r + 4
+  }
+  if size == 1 && 4 <= r && r < 8 {
+    es[REXB] = 1
+  }
+  return r
+}
+
+# the prefixes: 0x66 for 16 bits, then REX when the operation or a register needs it
+fn prefixes(x: i64, b: i64) -> i64 {
+  if es[SIZE] == 2 {
+    put(102)
+  }
+  var rex = 0
+  if es[SIZE] == 8 {
+    rex = 8
+  }
+  if 8 <= es[REGF] {
+    rex = rex | 4
+  }
+  rex = rex | (x << 1) | b
+  if rex != 0 || es[REXB] != 0 {
+    if es[HIGH] != 0 {
+      fail()
+    }
+    put(64 | rex)
+  }
+  return 0
+}
+
+fn opcode() -> i64 {
+  let op = es[OPC]
+  if 255 < op {
+    put(op >> 8)
+  }
+  return put(op & 255)
+}
+
+# the ModRM form of operand k with es[REGF] in the reg field, prefixes and opcode first
+fn rm(i: i64, k: i64) -> i64 {
+  let o = 3 + 7 * k
+  let reg = es[REGF] & 7
+  if parse::get(i, o) == parse::O_REG {
+    let r = number(i, k)
+    prefixes(0, r >> 3)
+    opcode()
+    return put(192 | (reg << 3) | (r & 7))
+  }
+  if parse::get(i, o) != parse::O_MEM || 0 <= parse::get(i, o + 6) {
+    return fail()
+  }
+  var base = parse::get(i, o + 2)
+  var index = parse::get(i, o + 3)
+  let scale = parse::get(i, o + 4)
+  let disp = parse::get(i, o + 5)
+  # `rsp` can only be a base
+  if index == 4 {
+    if scale != 1 {
+      return fail()
+    }
+    index = base
+    base = 4
+  }
+  var x = 0
+  if 0 <= index {
+    x = index >> 3
+  }
+  var b = 0
+  if 0 <= base {
+    b = base >> 3
+  }
+  prefixes(x, b)
+  opcode()
+  var ss = 0
+  if scale == 2 {
+    ss = 1
+  }
+  if scale == 4 {
+    ss = 2
+  }
+  if scale == 8 {
+    ss = 3
+  }
+  var low = 4
+  if 0 <= index {
+    low = index & 7
+  } else {
+    ss = 0
+  }
+  if base < 0 {
+    # no base: a SIB byte with base 101 and 4 bytes of displacement
+    put((reg << 3) | 4)
+    put((ss << 6) | (low << 3) | 5)
+    return put_value(disp, 4)
+  }
+  var mode = 2
+  if disp == 0 && (base & 7) != 5 {
+    mode = 0
+  } else if -128 <= disp && disp <= 127 {
+    mode = 1
+  }
+  if 0 <= index || (base & 7) == 4 {
+    put((mode << 6) | (reg << 3) | 4)
+    put((ss << 6) | (low << 3) | (base & 7))
+  } else {
+    put((mode << 6) | (reg << 3) | (base & 7))
+  }
+  if mode == 1 {
+    return put(disp)
+  }
+  if mode == 2 {
+    return put_value(disp, 4)
+  }
+  return 0
+}
+
+# opcode op with the digit d in the reg field on operand k
+fn digit(i: i64, k: i64, op: i64) -> i64 {
+  es[OPC] = op >> 4
+  es[REGF] = op & 15
+  return rm(i, k)
+}
+
+# opcode op with register operand r in the reg field on operand k
+fn with_reg(i: i64, k: i64, r: i64) -> i64 {
+  let n = number(i, r)
+  es[REGF] = n
+  return rm(i, k)
+}
+
+# the size of the operation: of a register operand, or of the memory operand
+fn width(i: i64) -> i64 {
+  var s = parse::get(i, 4)
+  if parse::get(i, 3) != parse::O_REG && s == 0 && parse::get(i, 10) == parse::O_REG {
+    s = parse::get(i, 11)
+  }
+  if s == 9 {
+    return 1
+  }
+  return s
+}
+
+# the value of immediate operand k as the instruction of this size reads it: on 32 bits and less, signed at that width
+fn immediate(i: i64, k: i64) -> i64 {
+  var v = parse::get(i, 8 + 7 * k)
+  if v <= -text::BIG || text::BIG <= v {
+    fail()
+    return 0
+  }
+  let size = es[SIZE]
+  if size == 4 && 2147483647 < v {
+    v = v - 4294967296
+  }
+  if size == 2 && 32767 < v {
+    v = v - 65536
+  }
+  if size == 1 && 127 < v {
+    v = v - 256
+  }
+  return v
+}
+
+# mov r/m, r | r, r/m | r/m, imm | r, imm
+fn mov_ins(i: i64) -> i64 {
+  var op = 1
+  if es[SIZE] == 1 {
+    op = 0
+  }
+  if parse::get(i, 10) == parse::O_REG {
+    es[OPC] = 136 + op
+    return with_reg(i, 0, 1)
+  }
+  if parse::get(i, 10) == parse::O_MEM {
+    es[OPC] = 138 + op
+    return with_reg(i, 1, 0)
+  }
+  if parse::get(i, 10) != parse::O_IMM {
+    return fail()
+  }
+  let v = immediate(i, 1)
+  let size = es[SIZE]
+  let wide = size == 8 && (v < -2147483648 || 2147483647 < v)
+  if parse::get(i, 3) == parse::O_REG && (size != 8 || wide) {
+    let r = number(i, 0)
+    es[REGF] = 0
+    prefixes(0, r >> 3)
+    if size == 1 {
+      put(176 + (r & 7))
+      return put(v)
+    }
+    put(184 + (r & 7))
+    return put_value(v, size)
+  }
+  var word = 4
+  if size < 4 {
+    word = size
+  }
+  digit(i, 0, ((198 + op) << 4))
+  return put_value(v, word)
+}
+
+# add, or, and, sub, xor, cmp: `base` is the opcode of the byte form r/m8, r8; the digit of the immediate form is base/8
+fn group1(i: i64, base: i64) -> i64 {
+  var one = 1
+  if es[SIZE] == 1 {
+    one = 0
+  }
+  if parse::get(i, 10) == parse::O_REG {
+    es[OPC] = base + one
+    return with_reg(i, 0, 1)
+  }
+  if parse::get(i, 10) == parse::O_MEM {
+    es[OPC] = base + 2 + one
+    return with_reg(i, 1, 0)
+  }
+  if parse::get(i, 10) != parse::O_IMM {
+    return fail()
+  }
+  let v = immediate(i, 1)
+  let d = base >> 3
+  if es[SIZE] == 1 {
+    digit(i, 0, (128 << 4) | d)
+    return put(v)
+  }
+  if -128 <= v && v <= 127 {
+    digit(i, 0, (131 << 4) | d)
+    return put(v)
+  }
+  digit(i, 0, (129 << 4) | d)
+  var word = 4
+  if es[SIZE] == 2 {
+    word = 2
+  }
+  return put_value(v, word)
+}
+
+# the shifts and rotates: by 1, by cl or by a number
+fn shift(i: i64, d: i64) -> i64 {
+  var one = 1
+  if es[SIZE] == 1 {
+    one = 0
+  }
+  if parse::get(i, 2) == 1 {
+    return digit(i, 0, ((208 + one) << 4) | d)
+  }
+  if parse::get(i, 10) == parse::O_REG {
+    return digit(i, 0, ((210 + one) << 4) | d)
+  }
+  let v = immediate(i, 1)
+  digit(i, 0, ((192 + one) << 4) | d)
+  return put(v)
+}
+
+# imul r, r/m | r, imm | r, r/m, imm
+fn multiply(i: i64) -> i64 {
+  var src = 1
+  var imm = -1
+  if parse::get(i, 2) == 3 {
+    imm = 2
+  } else if parse::get(i, 10) == parse::O_IMM {
+    imm = 1
+    src = 0
+  }
+  if imm < 0 {
+    es[OPC] = 4015
+    return with_reg(i, 1, 0)
+  }
+  let v = immediate(i, imm)
+  var op = 105
+  if -128 <= v && v <= 127 {
+    op = 107
+  }
+  es[OPC] = op
+  with_reg(i, src, 0)
+  if op == 107 {
+    return put(v)
+  }
+  var word = 4
+  if es[SIZE] == 2 {
+    word = 2
+  }
+  return put_value(v, word)
+}
+
+# test r/m, r | r, r/m (the same, the operation does not care) | r/m, imm
+fn test_ins(i: i64) -> i64 {
+  var one = 1
+  if es[SIZE] == 1 {
+    one = 0
+  }
+  if parse::get(i, 10) == parse::O_REG {
+    es[OPC] = 132 + one
+    return with_reg(i, 0, 1)
+  }
+  if parse::get(i, 10) == parse::O_MEM {
+    es[OPC] = 132 + one
+    return with_reg(i, 1, 0)
+  }
+  let v = immediate(i, 1)
+  digit(i, 0, (246 + one) << 4)
+  var word = 4
+  if es[SIZE] < 4 {
+    word = es[SIZE]
+  }
+  return put_value(v, word)
+}
+
+fn push_ins(i: i64) -> i64 {
+  es[SIZE] = 4
+  if parse::get(i, 3) == parse::O_REG {
+    let r = parse::get(i, 5)
+    es[REGF] = 0
+    prefixes(0, r >> 3)
+    return put(80 + (r & 7))
+  }
+  if parse::get(i, 3) == parse::O_IMM {
+    let v = immediate(i, 0)
+    if -128 <= v && v <= 127 {
+      put(106)
+      return put(v)
+    }
+    put(104)
+    return put_value(v, 4)
+  }
+  return digit(i, 0, (255 << 4) | 6)
+}
+
+# the condition code of the jcc mnemonic m (25..48)
+fn condition(m: i64) -> i64 {
+  if m == 25 || m == 27 {
+    return 4
+  }
+  if m == 26 || m == 28 {
+    return 5
+  }
+  if 29 <= m && m <= 31 {
+    return 2
+  }
+  if 32 <= m && m <= 34 {
+    return 3
+  }
+  if m == 35 || m == 36 {
+    return 6
+  }
+  if m == 37 || m == 38 {
+    return 7
+  }
+  if m == 39 || m == 40 {
+    return 12
+  }
+  if m == 41 || m == 42 {
+    return 13
+  }
+  if m == 43 || m == 44 {
+    return 14
+  }
+  if m == 45 || m == 46 {
+    return 15
+  }
+  if m == 47 {
+    return 8
+  }
+  return 9
+}
+
+fn jump(i: i64, m: i64) -> i64 {
+  if m == 24 {
+    put(233)
+  } else {
+    put(15)
+    put(128 + condition(m))
+  }
+  let n = es[NFIX]
+  let l = parse::find_label(parse::get(i, 9))
+  if 19999 <= n || l < 0 {
+    return fail()
+  }
+  fix_set(2 * n, es[LEN])
+  fix_set(2 * n + 1, parse::lab_at(l * 8 + 1))
+  es[NFIX] = n + 1
+  return put_value(0, 4)
+}
+
+# one instruction, by the number of its mnemonic (rux/asmsafe/step.rux)
+fn instruction(i: i64) -> i64 {
+  let m = parse::get(i, 0)
+  es[HIGH] = 0
+  es[REXB] = 0
+  es[REGF] = 0
+  es[SIZE] = width(i)
+  if m == 0 {
+    return mov_ins(i)
+  }
+  if m == 1 {
+    let from = parse::get(i, 11)
+    es[OPC] = 4022
+    if from == 2 {
+      es[OPC] = 4023
+    }
+    return with_reg(i, 1, 0)
+  }
+  if m == 2 {
+    es[OPC] = 141
+    return with_reg(i, 1, 0)
+  }
+  if m == 3 {
+    return group1(i, 0)
+  }
+  if m == 4 {
+    return group1(i, 40)
+  }
+  if m == 5 {
+    return group1(i, 32)
+  }
+  if m == 6 {
+    return group1(i, 8)
+  }
+  if m == 7 {
+    return group1(i, 48)
+  }
+  if m == 18 {
+    return group1(i, 56)
+  }
+  var one = 1
+  if es[SIZE] == 1 {
+    one = 0
+  }
+  if m == 8 {
+    return digit(i, 0, ((246 + one) << 4) | 2)
+  }
+  if m == 9 {
+    return digit(i, 0, ((246 + one) << 4) | 3)
+  }
+  if m == 10 {
+    return digit(i, 0, (254 + one) << 4)
+  }
+  if m == 11 {
+    return digit(i, 0, ((254 + one) << 4) | 1)
+  }
+  if m == 12 {
+    return shift(i, 4)
+  }
+  if m == 13 {
+    return shift(i, 5)
+  }
+  if m == 14 {
+    return shift(i, 7)
+  }
+  if m == 15 {
+    return shift(i, 1)
+  }
+  if m == 16 {
+    return shift(i, 0)
+  }
+  if m == 17 {
+    return multiply(i)
+  }
+  if m == 19 {
+    return test_ins(i)
+  }
+  if m == 20 {
+    let r = parse::get(i, 5)
+    prefixes(0, r >> 3)
+    put(15)
+    return put(200 + (r & 7))
+  }
+  if m == 21 {
+    es[OPC] = 134 + one
+    if parse::get(i, 10) == parse::O_MEM {
+      return with_reg(i, 1, 0)
+    }
+    return with_reg(i, 0, 1)
+  }
+  if m == 22 {
+    return put(144)
+  }
+  if m == 23 {
+    return put(195)
+  }
+  if 24 <= m && m <= 48 {
+    return jump(i, m)
+  }
+  if m == 51 {
+    return push_ins(i)
+  }
+  if m == 52 {
+    es[SIZE] = 4
+    let r = parse::get(i, 5)
+    prefixes(0, r >> 3)
+    return put(88 + (r & 7))
+  }
+  if m == parse::I_MOVS || m == parse::I_STOS {
+    let size = parse::get(i, 4)
+    put(243)
+    if size == 2 {
+      put(102)
+    }
+    if size == 8 {
+      put(72)
+    }
+    var op = 164
+    if m == parse::I_STOS {
+      op = 170
+    }
+    if 1 < size {
+      op = op + 1
+    }
+    return put(op)
+  }
+  return fail()
+}
+
+# the code of the function just parsed and checked; its length, or -1 when an instruction has no encoding
+fn function() -> i64 {
+  es[LEN] = 0
+  es[NFIX] = 0
+  es[BAD] = 0
+  let count = text::st_get(text::NINS)
+  var i = 0
+  while i < count && i < 20000 @bound(20000) {
+    at_set(i, es[LEN])
+    instruction(i)
+    if es[BAD] != 0 {
+      return -1
+    }
+    i += 1
+  }
+  at_set(i, es[LEN])
+  var k = 0
+  while k < es[NFIX] && k < 20000 @bound(20000) {
+    let p = fix_at(2 * k)
+    let rel = at_at(fix_at(2 * k + 1)) - (p + 4)
+    var j = 0
+    while j < 4 {
+      let q = p + j
+      if 0 <= q && q < len(code) {
+        code[q] = u8((rel >> (8 * j)) & 255)
+      }
+      j += 1
+    }
+    k += 1
+  }
+  return es[LEN]
+}
+
+fn at_at(i: i64) -> i64 {
+  if 0 <= i && i < len(at) {
+    return at[i]
+  }
+  return 0
+}
+
+fn at_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 20001 {
+    if len(at) <= i {
+      grow(at, i + 1 - len(at))
+    }
+    if i < len(at) {
+      at[i] = v
+    }
+  }
+  return 0
+}
+
+fn fix_at(i: i64) -> i64 {
+  if 0 <= i && i < len(fix) {
+    return fix[i]
+  }
+  return 0
+}
+
+fn fix_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 40000 {
+    if len(fix) <= i {
+      grow(fix, i + 1 - len(fix))
+    }
+    if i < len(fix) {
+      fix[i] = v
+    }
+  }
+  return 0
+}
