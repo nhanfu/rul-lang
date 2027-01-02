@@ -4,9 +4,9 @@ Ngày 02/01/2027, nhánh `claude/mp-r2-audit`, trên `claude/master-plan-next` t
 
 ## Kết quả
 
-Tìm được **một lỗi**: chương trình được nhận là đã chứng minh nhưng ghi ra ngoài region. Ngoài ra chưa phá được luật nào trong các luật đã thử. Lỗi đã sửa ngày 02/01/2027 (D-N51) trên `claude/master-plan-next`; `develop` còn lỗi cho tới khi được gộp.
+Tìm được **hai lỗi** cùng loại: chương trình được nhận là đã chứng minh nhưng ghi ra ngoài region. Cả hai đã sửa ngày 02/01/2027 (D-N51, D-N52) trên `claude/master-plan-next`; `develop` còn lỗi cho tới khi được gộp. Ngoài ra chưa phá được luật nào trong các luật đã thử. Tràn số nguyên không thuộc đợt này, xem `overflow.md`.
 
-## 1. Lỗi: chỉ số được chứng minh trước khi vế phải chạy
+## 1. Lỗi đã sửa: chỉ số được chứng minh trước khi vế phải chạy
 
 ```
 arena a: i64 slot 0 min 0 max 8388608
@@ -32,7 +32,7 @@ Trước khi sửa, `ruxc` nhận và chương trình chết vì segmentation fa
 
 **Vì sao.** Nghĩa vụ `0 <= i < len(a)` được kiểm ở chỗ tính chỉ số, trước vế phải. Trong `.rul`, `RegionStore` đứng sau `Call swap()` và không được kiểm lại. Mã x86-64 không còn kiểm biên lúc chạy (quyết định 29/12/2026), nên không còn lớp nào chặn.
 
-| Dạng câu lệnh | Kết quả |
+| Dạng câu lệnh | Trước khi sửa |
 |---|---|
 | `a[i] = f()` | build, segfault |
 | `a[i] += f()` | build, segfault |
@@ -44,7 +44,17 @@ Trước khi sửa, `ruxc` nhận và chương trình chết vì segmentation fa
 | `sys_write(1, a, 0, n)` với `n` tính từ `f()` | bị từ chối, đúng |
 | `if len(a) > i { f(); a[i] = 1 }` | bị từ chối, đúng |
 
-**Đã sửa (D-N51).** Khi vế phải làm độ dài bị quên, chỉ số được chứng minh lại sau vế phải. `audit_bug_rhs_shrink` giờ là `verify-refuse`. Bảng trên là kết quả trước khi sửa.
+**Đã sửa (D-N51).** Khi vế phải có lời gọi có thể đổi độ dài, phép ghi được chứng minh lại với độ dài mới, kể cả `+=`, arena parameter và field của arena record. Các dạng "segfault" và "ghi quá `len(a)`" ở trên giờ bị từ chối. Test: `audit_bug_rhs_shrink`, `audit_rhs_compound`, `audit_rhs_param`, `audit_rhs_record`, `audit_rhs_trait`; `audit_rhs_ok` và `audit_rhs_pure` là các dạng vẫn được nhận.
+
+Giới hạn: nếu `f` chỉ `grow` thì phép ghi cũng bị từ chối. Viết `let v = f()`, kiểm lại độ dài, rồi ghi.
+
+### Lỗi thứ hai: câu lệnh đứng ngay trước `sys_exit`
+
+Bộ sinh bỏ qua việc "quên độ dài" khi lời gọi được theo ngay bởi `sys_exit(số)` (D-P127), vì không còn gì đọc độ dài đó. Nhưng trong `a[i] = f()` rồi `sys_exit(0)`, phép ghi vẫn nằm giữa lời gọi và `sys_exit`, nên chương trình được nhận và segfault. Đã sửa (D-N52): chỉ bỏ qua khi lời gọi tự nó là một câu lệnh. Test: `audit_rhs_exit`.
+
+### Builtin nhận một khoảng của region
+
+Đối số đứng sau làm region ngắn lại (`swap()` ở vị trí offset, length hoặc index): `sys_read`, `sys_write`, `res_read`, `sys_argv`, `find_byte`, `load_le64`, `a[swap()]`, buffer `ro` của `extern` đều bị từ chối. Khoảng được chứng minh sau mọi đối số. Test: `audit_range_shrink`.
 
 ## 2. Dùng region sau khi giải phóng
 
@@ -96,7 +106,7 @@ Thử bằng tay, không có trong bộ test vì cần chương trình chủ:
 
 ## 6. Chưa thử
 
-- `extern` và con trỏ đưa ra ngoài bằng FFI.
+- `extern` và con trỏ đưa ra ngoài bằng FFI, ngoài trường hợp ở mục 1. Con trỏ được tính lúc đối số được tính; chưa thử trường hợp đối số sau đổi bộ đệm của region mà độ dài vẫn chứng minh được.
 - `rux.vio`, hủy task (`io_cancel`), `select`, hàng đợi khi đóng.
 - Arena của record, struct `opaque`, tham số `own`, pool (dùng lại handle là lỗi logic, không phải lỗi region).
 - Cột và pipeline trên region đã đổi độ dài.
