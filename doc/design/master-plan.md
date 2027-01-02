@@ -11,6 +11,23 @@ Other files of the master plan:
 
 Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a branch not merged yet), RUNNING (an agent works on it), PLANNED (a document, no code), NOT STARTED (no document), DECISION (waits for the owner).
 
+## Paused on 2027-01-02: where each unfinished item stands
+
+The owner moved all effort to the FTLC port. `develop` is at `ff835cf17`; what follows it is on
+`claude/master-plan-next` only.
+
+| Item | State |
+|---|---|
+| Recursion under `DIVERGE` traps 78 (D-P129, F2) | done on Linux x86-64, not in `develop`; not done for `aarch64`, wasm, Windows. `fib` is about 25% slower (reported by the helper, not re-measured) |
+| `asm fn` (AS1, AS2, x86 encoder) | checker works on separate `.rasm` files; Rux programs cannot use `asm fn` yet and D-N56 (a contract of `asm fn` may name `len(r)`) is decided, not done: `asm-memory-safety.md` section 12. AS3, AS4 not started |
+| A wrong `requires` in a `--shared` export | open: it kills the calling C program |
+| No-crash table (full coverage, item 3) | not started |
+| Traps 75 and 77 | open |
+| Overflow trap (D-N53, D-N55) | flag `--overflow-trap`, off until the code is faster |
+| Compiler speed (S1 to S5) | not started |
+| Port of assemblium (N9) | SHA-256 and ChaCha20 only |
+| N4, N8 | need a new repository or a GPU from the owner |
+
 ## Open and recent work
 
 | Item | Document | Status | Next step |
