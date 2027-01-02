@@ -1,0 +1,126 @@
+# Rux: an toàn bộ nhớ cho assembly x64 (bản nháp 1, 02/01/2027)
+
+**Đây là đề xuất, chưa cài đặt gì.** Hôm nay Rux không nhận khối `asm { }`. Assembly chỉ vào được qua `extern` (thư viện ngoài): Rux chứng minh khoảng buffer đưa vào, còn bên trong hàm thì tin hoàn toàn.
+
+Mục tiêu: hàm assembly được nhận thì mọi lần đọc, ghi của nó nằm trong vùng được đưa cho nó hoặc trong stack của chính nó, và nó trả quyền chạy về đúng chỗ. Lệnh nào không có trong danh sách cho phép thì bị từ chối.
+
+**Khả thi không:** khả thi với hàm không gọi hàm khác, không nhảy gián tiếp, vùng nhớ khai trước. Thử trên `sha256_compress` (mục 9): 107 lệnh cần thêm 7 dòng khai báo. Mình mới kiểm bằng tay, chưa có trình kiểm tra.
+
+## 1. Khai báo
+
+Đề xuất: viết asm ngay trong file Rux, cùng `requires` như hàm thường. Mỗi tham số gắn với một thanh ghi theo System V.
+
+```
+asm fn sum(r: arena u64, n: i64) -> i64
+  requires 0 <= n && n <= len(r)
+  clobbers(rcx)
+{
+    xor eax, eax            ; r ở rdi, n ở rsi
+    xor ecx, ecx
+.loop:
+    invariant 0 <= rcx && rcx <= n
+    cmp rcx, rsi
+    jae .done
+    add rax, [rdi + rcx*8]  ; phải chứng minh 8*rcx + 8 <= 8*len(r)
+    inc rcx
+    jmp .loop
+.done:
+    ret
+}
+```
+
+## 2. Trình kiểm tra theo dõi gì
+
+Tại mỗi lệnh, mỗi thanh ghi là một trong ba loại:
+
+- **Con trỏ:** vùng nào, cách đầu vùng bao nhiêu byte. Chỉ được cộng, trừ số nguyên.
+- **Số:** biểu thức theo tham số, ví dụ `rcx < n`.
+- **Không biết:** không được dùng làm địa chỉ.
+
+Giá trị đọc từ vùng luôn là "không biết" (chỉ là số). Ghi phần 8 hay 16 bit của thanh ghi làm nó thành "không biết". Cờ chỉ cho sự kiện khi lệnh nhảy đứng sau `cmp`, `test`, `add`, `sub`, và phân biệt so có dấu (`jl`) với không dấu (`jb`).
+
+## 3. Luật theo loại lệnh
+
+| # | Lệnh | Phải chứng minh |
+|---|---|---|
+| A1 | đọc `[base + index*scale + disp]`, `k` byte | `base` là con trỏ vào vùng R; cả `k` byte nằm trong R |
+| A2 | ghi | như A1, và R được khai là có ghi |
+| A3 | đọc rồi ghi (`add [m], x`, `xchg`, `lock`) | cả A1 và A2 |
+| A4 | `lea` | không truy cập; chỉ tính loại mới của thanh ghi |
+| A5 | `rep movs`, `rep stos` | cả khoảng `rcx` phần tử nằm trong vùng; không cho `std` |
+| A6 | vector `movdqu`, `vmovdqu` (16, 32 byte) | như A1, A2 với `k` = 16 hoặc 32 |
+| A7 | lệnh đòi căn 16 byte (`movdqa`, toán hạng bộ nhớ của SSE cũ) | thêm: địa chỉ chia hết cho 16 |
+| A8 | SHA (`sha256rnds2`, `sha256msg1`, `sha256msg2`), AES | trên thanh ghi; toán hạng bộ nhớ theo A1, A7; CPU phải có lệnh (kiểm trước khi gọi) |
+| A9 | `push`, `pop`, `[rsp + d]` | chỉ trong khung stack đã khai; không dùng vùng dưới `rsp` |
+| A10 | `ret` | `rsp` về như lúc vào; `rbx`, `rbp`, `r12` đến `r15` được trả lại |
+| A11 | `jmp`, `jcc` | chỉ tới nhãn trong cùng hàm; không nhảy gián tiếp |
+| A12 | `call` | bản đầu: cấm. Sau: chỉ gọi hàm có hợp đồng, chứng minh `requires`, quên thanh ghi và độ dài có thể đổi |
+| A13 | `vpgather*`, `syscall`, `int`, lệnh đặc quyền, `fs:`/`gs:` | cấm trong bản đầu |
+| A14 | `lea reg, [rel bảng]` (bảng hằng) | `reg` là con trỏ vào bảng chỉ đọc, độ dài đã biết |
+| A15 | cất một con trỏ vào stack | khai ô cất; chỉ lệnh cất được ghi vào ô đó |
+
+## 4. Vòng lặp
+
+Mỗi nhãn được nhảy ngược tới phải có `invariant`: loại của các thanh ghi và điều kiện giữa chúng. Trình kiểm tra chứng minh nó đúng lúc vào và vẫn đúng sau mỗi vòng. Vòng lặp chạy con trỏ tới cuối viết được là `r <= rdi && rdi <= rsi`. Vòng lặp có dừng hay không thuộc phần không crash.
+
+## 5. Phần phải tin
+
+- **Bảng lệnh:** mỗi lệnh đọc gì, ghi gì, bao nhiêu byte, đổi thanh ghi và cờ nào. Sai một dòng là một lỗ.
+- Bộ đọc và bộ mã hóa assembly, trình kiểm tra, nhân chứng minh.
+- Nơi gọi trong Rux đưa đúng địa chỉ đầu và độ dài.
+- CPU và hệ điều hành.
+
+Bản này không nói gì về kết quả đúng hay sai, treo, chia cho 0, lệnh CPU không có, hay thời gian chạy cố định cho mã mật.
+
+## 6. Hiện trạng
+
+| Cần | Hôm nay |
+|---|---|
+| asm trong chương trình Rux | chưa có; trình biên dịch từ chối `asm { }` |
+| gọi asm qua `extern` | có; chỉ kiểm khoảng buffer ở nơi gọi |
+| chứng minh chỉ số, `requires`, `invariant`, nhân | có cho Rux; chưa thử dùng cho asm |
+| bộ đọc assembly x64, theo dõi thanh ghi, stack | chưa có |
+| số lớn hơn 2^24 | nhân chứng minh chỉ nhận số trong ±2^24, mà một vùng dài tới 2^28 byte; phải tính theo phần tử hoặc mở rộng nhân |
+
+## 7. Áp vào assembly có sẵn
+
+Với `assemblium`: phải viết thêm hợp đồng cho từng hàm. Khoảng 155 hàm dùng thanh ghi ngữ cảnh riêng (`rbx`, `r13`, `r15`) phải khai thêm đầu vào. Hàm có nhảy gián tiếp (ví dụ JIT) sẽ không qua bản đầu. Đây là ước lượng, chưa thử hàm nào.
+
+## 8. Các bước làm
+
+1. `asm fn`, lệnh số nguyên cơ bản, A1 đến A4, A10, A11, `invariant`; mỗi luật một chương trình phá luật phải bị từ chối.
+2. Stack (A9), `rep` (A5).
+3. Vector và SHA (A6 đến A8); thử trên `sha256` và `chacha20`.
+4. Gọi hàm (A12).
+
+## 9. Thử trên `sha256_compress`
+
+Hàm của `assemblium` (giấy phép MIT), bản ở `examples/assemblium/asm/kernels.asm`, 107 lệnh, 16 loại lệnh. Không đổi lệnh nào. Phần phải viết thêm, 7 dòng:
+
+```
+asm fn sha256_compress(h: mut arena u32, block: arena u8)      ; h ở rdi, block ở rsi
+  requires len(h) >= 8 && len(block) >= 64
+  const k: arena u32 = sha256_k                                 ; 64 từ
+  stack 264, spill [rsp + 256] = h
+...
+.load_w:    invariant 0 <= rcx && rcx <= 15
+.expand_w:  invariant 16 <= rcx && rcx <= 63
+.round:     invariant 0 <= rcx && rcx <= 63 && rbp == k
+```
+
+Kiểm bằng tay, khung stack 264 byte, `W[64]` ở 0 đến 255, con trỏ `h` cất ở 256 đến 263:
+
+| Chỗ | Truy cập | Byte xa nhất | Giới hạn |
+|---|---|---|---|
+| `.load_w` đọc | `[rsi + rcx*4]` | 4·15 + 4 = 64 | `block` 64 byte |
+| `.load_w` ghi | `[rsp + rcx*4]` | 64 | `W` 256 |
+| `.expand_w` đọc | `[rsp + rcx*4 - 64]` đến `- 8` | thấp nhất 4·16 − 64 = 0, cao nhất 248 | `W` 0 đến 256 |
+| `.expand_w` ghi | `[rsp + rcx*4]` | 4·63 + 4 = 256 | không chạm ô cất `h` ở 256 |
+| `.round` đọc | `[rbp + rcx*4]`, `[rsp + rcx*4]` | 256 | bảng `k` 256 byte, `W` 256 |
+| đọc và cộng vào `h` | `[rdi + 0]` đến `[rdi + 28]` | 32 | `h` ít nhất 32 byte, được ghi |
+| `push`, `pop`, `sub`, `add rsp` | 6 thanh ghi, 264 byte | cân bằng | `rsp` và thanh ghi được trả lại |
+
+Chỗ dễ sai nhất là vòng `.expand_w`: nếu chạy thêm một lượt (`rcx` = 64), lệnh ghi đè lên con trỏ `h` đã cất, và cuối hàm cộng kết quả vào một địa chỉ bậy. `invariant` cùng ô cất khai trước bắt được đúng lỗi này.
+
+Nhận xét: đáng làm tiếp cho các hàm băm và mã hóa cùng kiểu (vòng lặp đếm, chỉ số theo bộ đếm). Hàm chạy con trỏ, quét theo dữ liệu (giải nén, đọc từng bit) sẽ cần `invariant` dài hơn; chưa thử.
+

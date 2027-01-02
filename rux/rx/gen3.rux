@@ -275,6 +275,85 @@ fn slot_alloc(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: are
   return s
 }
 
+# slot_class(ty): the lane of a local of type ty. The verifier gives a slot one type for the whole fn, so a
+# slot that a finished scope gave back is taken again only by a local of the same class
+fn slot_class(ty: i64) -> i64 effects(none) {
+  if ty == defs::Y_F64 || ty == defs::Y_F32 {
+    return 2
+  }
+  if ty == defs::Y_BOOL {
+    return 3
+  }
+  if ty == defs::Y_U8 {
+    return 4
+  }
+  if ty == defs::Y_U32X4 || ty == defs::Y_VEC || ty == defs::Y_VMASK {
+    return ty
+  }
+  return 1
+}
+
+# slot_skip(cls): move the next free slot past those that had another class
+fn slot_skip(r_globals: arena i64, r_ob: arena i64, cls: i64) -> i64 {
+  var s = r_globals[defs::G_NSLOT]
+  while s < 64 && r_ob[defs::OB_SLC + (s & 63)] != 0 && r_ob[defs::OB_SLC + (s & 63)] != cls {
+    s += 1
+  }
+  r_globals[defs::G_NSLOT] = s
+  return 0
+}
+
+# slot_settle(n, e, at): the var e of node n has the slot written at byte `at` of the body and its type is now
+# known. When a local of another class had the slot, the var takes the next one that fits, and the number is
+# written again (a `@slot(N)` stays as written)
+fn slot_settle(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, n: i64, e: i64, at: i64) -> i64 {
+  let slot = r_vars[(e << 3) + defs::V_SLOT]
+  let cls = slot_class(r_vars[(e << 3) + defs::V_TYPE])
+  if !(0 <= slot && slot < 64) {
+    return 0
+  }
+  let had = r_ob[defs::OB_SLC + slot]
+  if had == 0 {
+    r_ob[defs::OB_SLC + slot] = cls
+    return 0
+  }
+  if had == cls || 0 < r_ast[(n << 3) + defs::A_C] || r_globals[defs::G_DST] != 1 {
+    return 0
+  }
+  slot_skip(r_globals, r_ob, cls)
+  let tok = r_ast[(n << 3) + defs::A_TOK]
+  let s = slot_alloc(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, tok)
+  r_ob[defs::OB_SLC + (s & 63)] = cls
+  r_vars[(e << 3) + defs::V_SLOT] = s
+  renumber(r_body, r_globals, at, s)
+  return 0
+}
+
+# renumber(at, s): write the slot s over the one or two digits at byte `at` of the body
+fn renumber(r_body: arena u8, r_globals: arena i64, at: i64, s: i64) -> i64 {
+  let end = r_globals[defs::G_BL]
+  if !(0 <= at && at + 1 < end && end + 1 < len(r_body)) {
+    return 0
+  }
+  let had = 1 + i64(48 <= i64(r_body[at + 1]) && i64(r_body[at + 1]) <= 57)
+  let now = 1 + i64(9 < s)
+  if had < now {
+    var i = end - 1
+    while at < i {
+      r_body[i + 1] = r_body[i]
+      i -= 1
+    }
+    r_globals[defs::G_BL] = end + 1
+  }
+  if now == 2 {
+    r_body[at] = truncate_u8(48 + s / 10)
+    r_body[at + 1] = truncate_u8(48 + s % 10)
+  } else {
+    r_body[at] = truncate_u8(48 + s)
+  }
+  return 0
+}
+
 # task_which(tok): 1 spawn, 2 join, 3 task_self, 4 cpu_count, else 0
 # (1 also for `res_spawn`, the spawn with a SysResult)
 fn task_which(r_src: arena u8, r_toks: arena i64, tok: i64) -> i64 {
@@ -910,9 +989,7 @@ fn scope_restore(r_globals: arena i64, p0: i64) -> i64 {
   let v = p0 & 4294967295
   let s = p0 >> 32
   r_globals[defs::G_VSP] = v
-  if r_globals[defs::G_VECFN] == 0 {
-    r_globals[defs::G_NSLOT] = s
-  }
+  r_globals[defs::G_NSLOT] = s
   return 0
 }
 

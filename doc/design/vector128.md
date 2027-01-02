@@ -58,6 +58,13 @@ Mỗi bước có gate riêng và dừng được ở đó.
 
 V2 và V3 là hai việc lớn nhất. V3 chạm `x6/oemit.rux`, file đã sát giới hạn 2000 dòng, nên mã vector nằm ở file mới `x6/ovec.rux`.
 
+### V3 đã làm
+
+- Giá trị `u32x4` không phải vreg. Mỗi giá trị có 16 byte trong khung hàm; `x6/ovec.rux` giữ các giá trị vừa dùng trong `xmm2` đến `xmm5` và những `xmm6` đến `xmm15` không có `f64` nào dùng. Giá trị được cất ngay khi tạo ra, trừ giá trị tạm đọc đúng một lần ngay sau đó. Gặp nhãn, nhảy, lời gọi thì quên hết thanh ghi.
+- Vì vậy `x6/ora` và các lượt vô hướng không đổi: với chúng `I_VEC` chỉ là một lệnh đọc chỉ số (hoặc số bit quay). Vòng lặp chỉ phải nạp lại các vector một lần mỗi vòng.
+- Đo trên một vòng lặp tám nửa vòng ChaCha (`u32x4`, 100 triệu vòng): bộ sinh mã cũ 5,4 s, bộ tối ưu 0,63 s.
+- Chưa làm: giữ vector trong thanh ghi qua nhãn (cần lớp vector trong `x6/ora`), và `shuffle32x4` (V4).
+
 ## 5. Rủi ro
 
 - Mười thanh ghi `xmm` là ít cho bốn khối ChaCha20 (16 vector sống cùng lúc). Phải đo xem cất ra stack ăn mất bao nhiêu; nếu nhiều thì cấp thêm `xmm2` đến `xmm5`.

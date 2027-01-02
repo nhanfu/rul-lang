@@ -1,0 +1,682 @@
+# rux/x6/ovec.rux: u32x4 in the optimizing generator (doc/design/vector128.md, V3). A u32x4 value is not a
+# vreg: it has a number and 16 bytes of the frame, below the vreg homes, and xmm registers hold the values last
+# used. A value is stored when it is made, so its home is right wherever the code is entered from; one that is
+# read once, right after it is made, is stored only when its register is wanted for another. The registers are
+# forgotten at a label, a jump, a call and every instruction not listed in keeps. Scalar passes see an I_VEC
+# as an instruction they do not know that reads a (the index of a load or store) and b (a rotate amount).
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.ocom
+use x6.oopt
+use x6.oenc
+use x6.osse
+use x6.v128
+
+# an I_VEC: a = index vreg, b = amount vreg (F_IMM: a number), c = dst + 1 | (src1 + 1) << 32, flags =
+# F_* | LAZY | kind << 12 | slot << 16 | (src2 + 1) << 32. The values are vregs after olow, numbers after number.
+const V_LOAD = 0
+const V_STORE = 1
+const V_ADD = 2
+const V_XOR = 3
+const V_ROTR = 4
+const V_MOVE = 5
+const LAZY = 256
+const LOW = 0xFFFFFFFF
+
+const MOVDQA = 0x66006F
+const LOADDQU = 0xF3006F
+const STOREDQU = 0xF3007F
+const PADDD = 0x6600FE
+const PXOR = 0x6600EF
+const POR = 0x6600EB
+const SHIFTD = 0x660072
+const PSHUFLW = 0xF20070
+const PSHUFHW = 0xF30070
+const MOVD = 0x66006E
+const PSRLD = 0x6600D2
+const PSLLD = 0x6600F2
+
+# r_vec: [0] the number of values, [1] the registers to use (bit k: xmm k), [2] a clock, from 3 what xmm k
+# holds (value + 1, 0 nothing), from 19 whether that is not stored, from 35 when it was last used, from COUNTS
+# 3 words for each value (count)
+const R_N = 0
+const R_POOL = 1
+const R_CLOCK = 2
+const R_HOLD = 3
+const R_DIRTY = 19
+const R_TICK = 35
+const COUNTS = 51
+
+fn kind(r_ir: arena i64, i: i64) -> i64 {
+  return (r_ir[i * 8 + 5] >> 12) & 15
+}
+
+fn dst(r_ir: arena i64, i: i64) -> i64 {
+  return (r_ir[i * 8 + 4] & LOW) - 1
+}
+
+fn src1(r_ir: arena i64, i: i64) -> i64 {
+  return (r_ir[i * 8 + 4] >> 32) - 1
+}
+
+fn src2(r_ir: arena i64, i: i64) -> i64 {
+  return (r_ir[i * 8 + 5] >> 32) - 1
+}
+
+fn set_dst(r_ir: arena i64, i: i64, v: i64) -> i64 {
+  r_ir[i * 8 + 4] = (r_ir[i * 8 + 4] & (LOW << 32)) | (v + 1)
+  return 0
+}
+
+fn set_src1(r_ir: arena i64, i: i64, v: i64) -> i64 {
+  r_ir[i * 8 + 4] = (r_ir[i * 8 + 4] & LOW) | ((v + 1) << 32)
+  return 0
+}
+
+fn set_src2(r_ir: arena i64, i: i64, v: i64) -> i64 {
+  r_ir[i * 8 + 5] = (r_ir[i * 8 + 5] & LOW) | ((v + 1) << 32)
+  return 0
+}
+
+# a new I_VEC of kind k that writes the value d (-1 none)
+fn put(r_globals: arena i64, r_ir: arena i64, k: i64, d: i64) -> i64 {
+  let at = ocom::put(r_globals, r_ir, ocom::I_VEC, -1)
+  r_ir[at * 8 + 5] = k << 12
+  set_dst(r_ir, at, d)
+  return at
+}
+
+fn move_of(r_globals: arena i64, r_ir: arena i64, d: i64, s: i64) -> i64 {
+  set_src1(r_ir, put(r_globals, r_ir, V_MOVE, d), s)
+  return 0
+}
+
+# 1 when node i has to do with a u32x4: a vector opcode, or LocalGet or LocalSet of one
+fn takes(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  if op == opcode::LOCALGET || op == opcode::LOCALSET {
+    return i64(base::nlane(r_image, r_globals, i) == 148)
+  }
+  return v128::is_vec(op)
+}
+
+# the instructions of such a node i, in a function (or a copy of one) whose vregs start at base_v
+fn lower(r_image: arena u8, r_globals: arena i64, r_ir: arena i64, i: i64, base_v: i64) -> i64 {
+  let op = base::nop(r_image, r_globals, i)
+  let a = base::na(r_image, r_globals, i)
+  let b = base::nb(r_image, r_globals, i)
+  let f = r_globals[defs::G_FSTART]
+  let nodes = base_v + 64
+  let d = nodes + (i - f)
+  if op == opcode::LOCALGET {
+    move_of(r_globals, r_ir, d, base_v + a)
+  }
+  if op == opcode::LOCALSET {
+    move_of(r_globals, r_ir, base_v + a, nodes + b)
+    move_of(r_globals, r_ir, d, nodes + b)
+  }
+  if op == opcode::VECLOAD {
+    let at = put(r_globals, r_ir, V_LOAD, d)
+    r_ir[at * 8 + 2] = nodes + b
+    r_ir[at * 8 + 5] = r_ir[at * 8 + 5] | (a << 16)
+  }
+  if op == opcode::VECSTORE {
+    let at = put(r_globals, r_ir, V_STORE, -1)
+    r_ir[at * 8 + 2] = nodes + (b & 0xFFFF)
+    r_ir[at * 8 + 5] = r_ir[at * 8 + 5] | (a << 16)
+    set_src1(r_ir, at, nodes + (b >> 16))
+    # the value of the node is 0
+    let z = ocom::put(r_globals, r_ir, ocom::I_CONST, d)
+    ocom::set(r_ir, z, 4, 0)
+  }
+  if op == opcode::VECADD || op == opcode::VECXOR {
+    var k = V_ADD
+    if op == opcode::VECXOR {
+      k = V_XOR
+    }
+    let at = put(r_globals, r_ir, k, d)
+    set_src1(r_ir, at, nodes + a)
+    set_src2(r_ir, at, nodes + b)
+  }
+  if op == opcode::VECROTR {
+    let at = put(r_globals, r_ir, V_ROTR, d)
+    set_src1(r_ir, at, nodes + a)
+    let n = f + b
+    if base::nop(r_image, r_globals, n) == opcode::CONSTI64 {
+      r_ir[at * 8 + 3] = base::na(r_image, r_globals, n) & 31
+      r_ir[at * 8 + 5] = r_ir[at * 8 + 5] | ocom::F_IMM
+    } else {
+      r_ir[at * 8 + 3] = nodes + b
+    }
+  }
+  return 0
+}
+
+# the instructions after which the code is not (only) the one that follows
+fn leaves(op: i64) -> i64 effects(none) {
+  return i64(op == ocom::I_LABEL || op == ocom::I_JMP || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC || op == ocom::I_SWITCH || op == ocom::I_CASE || op == ocom::I_RET || op == ocom::I_CALL || op == ocom::I_CALLI || op == ocom::I_OPAQUE)
+}
+
+# 1 when the code of op leaves xmm2 to xmm15 as they are and does not end a straight line
+fn keeps(op: i64) -> i64 effects(none) {
+  let plain = op == ocom::I_NOP || op == ocom::I_CONST || op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_DIV || op == ocom::I_CMP || op == ocom::I_NOT || op == ocom::I_CAST || op == ocom::I_SEL || op == ocom::I_LEA
+  let memory = op == ocom::I_RLOAD || op == ocom::I_RSTORE || op == ocom::I_RLEN || op == ocom::I_RBASE || op == ocom::I_CDLOAD || op == ocom::I_UNS || op == ocom::I_WIDE || op == ocom::I_WSTORE
+  let checks = op == ocom::I_GUARD || op == ocom::I_FUEL || op == ocom::I_STACK || op == ocom::I_BRZ || op == ocom::I_BRNZ || op == ocom::I_JCC
+  return i64(plain || memory || checks || op == ocom::I_VEC)
+}
+
+# 1 when instruction i is an I_VEC that reads the value v
+fn reads(r_ir: arena i64, i: i64, v: i64) -> i64 {
+  if r_ir[i * 8] != ocom::I_VEC {
+    return 0
+  }
+  return i64(src1(r_ir, i) == v || src2(r_ir, i) == v)
+}
+
+fn writes(r_ir: arena i64, i: i64, v: i64) -> i64 {
+  if r_ir[i * 8] != ocom::I_VEC {
+    return 0
+  }
+  return i64(dst(r_ir, i) == v)
+}
+
+# add d to the count at `at` of r_c, when there is one
+fn note(r_c: arena i64, at: i64, d: i64) -> i64 {
+  if 0 <= at {
+    r_c[at] = r_c[at] + d
+  }
+  return 0
+}
+
+# the counts of the values of all I_VEC into r_c: 3 words for each value from word `from`, its definitions, its
+# reads and (left 0 here) the definitions read once, right after
+fn count(r_globals: arena i64, r_ir: arena i64, r_c: arena i64, from: i64) -> i64 {
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_VEC {
+      let d = dst(r_ir, i)
+      if 0 <= d {
+        note(r_c, from + d * 3, 1)
+      }
+      let s = src1(r_ir, i)
+      if 0 <= s {
+        note(r_c, from + s * 3 + 1, 1)
+      }
+      let t = src2(r_ir, i)
+      if 0 <= t {
+        note(r_c, from + t * 3 + 1, 1)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# 1 when v has one definition and one read
+fn once(r_c: arena i64, v: i64) -> i64 {
+  return i64(r_c[v * 3] == 1 && r_c[v * 3 + 1] == 1)
+}
+
+fn is_move(r_ir: arena i64, i: i64) -> i64 {
+  return i64(r_ir[i * 8] == ocom::I_VEC && kind(r_ir, i) == V_MOVE)
+}
+
+# instruction i copies s into the temporary t: let the instruction that reads t, when it is on the same
+# straight line and s is not written before it, read s
+fn forward(r_globals: arena i64, r_ir: arena i64, i: i64) -> i64 {
+  let t = dst(r_ir, i)
+  let s = src1(r_ir, i)
+  var j = i + 1
+  while j < r_globals[ocom::G_NIR] {
+    if leaves(r_ir[j * 8]) == 1 {
+      return 0
+    }
+    if reads(r_ir, j, t) == 1 {
+      if src1(r_ir, j) == t {
+        set_src1(r_ir, j, s)
+      } else {
+        set_src2(r_ir, j, s)
+      }
+      oopt::drop(r_ir, i)
+      return 0
+    }
+    if writes(r_ir, j, s) == 1 {
+      return 0
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# instruction i makes the temporary that the next instruction only copies: let it write the target
+fn retarget(r_globals: arena i64, r_ir: arena i64, r_c: arena i64, i: i64) -> i64 {
+  let t = dst(r_ir, i)
+  if t < 0 {
+    return 0
+  }
+  if once(r_c, t) == 0 {
+    return 0
+  }
+  var j = i + 1
+  while j < r_globals[ocom::G_NIR] {
+    if r_ir[j * 8] != ocom::I_NOP {
+      if reads(r_ir, j, t) == 1 && kind(r_ir, j) == V_MOVE {
+        set_dst(r_ir, i, dst(r_ir, j))
+        oopt::drop(r_ir, j)
+      }
+      return 0
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# the number of vreg v, given it one when it has none: word 2 of its facts in r_vi is number + 1
+fn named(r_vi: arena i64, r_vec: arena i64, v: i64) -> i64 {
+  if v < 0 {
+    return -1
+  }
+  if r_vi[v * 8 + 2] == 0 {
+    r_vec[R_N] = r_vec[R_N] + 1
+    r_vi[v * 8 + 2] = r_vec[R_N]
+  }
+  return r_vi[v * 8 + 2] - 1
+}
+
+# Right after x6/olow: take out the copies that a tree of nodes needs and a value does not, and give the values
+# numbers of their own, so that the passes that rename vregs leave them alone. r_vi is free to use here.
+fn number(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_vec: arena i64) -> i64 {
+  if len(r_vec) < COUNTS {
+    grow(r_vec, COUNTS - len(r_vec))
+  }
+  r_vec[R_N] = 0
+  var any = 0
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    any = any | i64(r_ir[i * 8] == ocom::I_VEC)
+    i = i + 1
+  }
+  if any == 0 {
+    return 0
+  }
+  let nv = r_globals[ocom::G_NVR]
+  if len(r_vi) < nv * 8 {
+    grow(r_vi, nv * 8 - len(r_vi))
+  }
+  i = 0
+  while i < nv * 8 {
+    r_vi[i] = 0
+    i = i + 1
+  }
+  # r_vi: 3 words for each vreg (count)
+  count(r_globals, r_ir, r_vi, 0)
+  # a copy nobody reads (the value of a LocalSet); both sides of && are evaluated, so the ifs are nested
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if is_move(r_ir, i) == 1 {
+      if r_vi[dst(r_ir, i) * 3 + 1] == 0 {
+        note(r_vi, src1(r_ir, i) * 3 + 1, -1)
+        note(r_vi, dst(r_ir, i) * 3, -1)
+        oopt::drop(r_ir, i)
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if is_move(r_ir, i) == 1 {
+      if once(r_vi, dst(r_ir, i)) == 1 {
+        forward(r_globals, r_ir, i)
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_VEC && kind(r_ir, i) != V_STORE {
+      retarget(r_globals, r_ir, r_vi, i)
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < nv * 8 {
+    r_vi[i] = 0
+    i = i + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_VEC {
+      let d = named(r_vi, r_vec, dst(r_ir, i))
+      let s = named(r_vi, r_vec, src1(r_ir, i))
+      let t = named(r_vi, r_vec, src2(r_ir, i))
+      set_dst(r_ir, i, d)
+      set_src1(r_ir, i, s)
+      set_src2(r_ir, i, t)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# 1 when the value instruction i writes is read once by an instruction on the same straight line, before it is
+# written again
+fn read_next(r_globals: arena i64, r_ir: arena i64, i: i64) -> i64 {
+  let d = dst(r_ir, i)
+  var j = i + 1
+  while j < r_globals[ocom::G_NIR] {
+    if leaves(r_ir[j * 8]) == 1 {
+      return 0
+    }
+    if reads(r_ir, j, d) == 1 {
+      return i64(!(src1(r_ir, j) == d && src2(r_ir, j) == d))
+    }
+    if writes(r_ir, j, d) == 1 {
+      return 0
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+# mark the instructions whose value need not be stored: every definition of it is read once, right after, and it
+# has as many reads as definitions, so no read is of another value
+fn mark_short(r_globals: arena i64, r_ir: arena i64, r_vec: arena i64) -> i64 {
+  count(r_globals, r_ir, r_vec, COUNTS)
+  var i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_VEC {
+      if 0 <= dst(r_ir, i) {
+        if read_next(r_globals, r_ir, i) == 1 {
+          note(r_vec, COUNTS + dst(r_ir, i) * 3 + 2, 1)
+        }
+      }
+    }
+    i = i + 1
+  }
+  i = 0
+  while i < r_globals[ocom::G_NIR] {
+    if r_ir[i * 8] == ocom::I_VEC && 0 <= dst(r_ir, i) {
+      let at = COUNTS + dst(r_ir, i) * 3
+      if r_vec[at] == r_vec[at + 1] && r_vec[at] == r_vec[at + 2] {
+        r_ir[i * 8 + 5] = r_ir[i * 8 + 5] | LAZY
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+# Before the code of a function whose vregs take `fr` bytes: the registers to use (xmm2 to xmm5 and those of
+# xmm6 to xmm15 that no f64 has; xmm0 and xmm1 are scratch) and which values are not stored. The result is the
+# size of the frame with the 16 byte homes.
+fn frame(r_globals: arena i64, r_ir: arena i64, r_vec: arena i64, fr: i64) -> i64 {
+  let n = r_vec[R_N]
+  if n == 0 {
+    return fr
+  }
+  r_globals[base::G_VBASE] = fr
+  let end = COUNTS + n * 3
+  if len(r_vec) < end {
+    grow(r_vec, end - len(r_vec))
+  }
+  var k = R_CLOCK
+  while k < end {
+    r_vec[k] = 0
+    k = k + 1
+  }
+  r_vec[R_POOL] = 0x3C | (((-1 ^ (r_globals[ocom::G_MASK] >> 10)) & 0x3FF) << 6)
+  mark_short(r_globals, r_ir, r_vec)
+  return fr + n * 16
+}
+
+fn home(r_globals: arena i64, v: i64) -> i64 {
+  return 0 - (r_globals[base::G_VBASE] + (v + 1) * 16)
+}
+
+# the register that holds v, or -1
+fn find(r_vec: arena i64, v: i64) -> i64 {
+  var x = 2
+  while x < 16 {
+    if r_vec[R_HOLD + x] == v + 1 {
+      return x
+    }
+    x = x + 1
+  }
+  return -1
+}
+
+fn spill(r_out: arena u8, r_globals: arena i64, r_vec: arena i64, x: i64) -> i64 {
+  if r_vec[R_DIRTY + x] == 1 {
+    osse::reg_mem(r_out, r_globals, STOREDQU, x, home(r_globals, r_vec[R_HOLD + x] - 1))
+    r_vec[R_DIRTY + x] = 0
+  }
+  return 0
+}
+
+# a register for a new value, none of the bits of `pins`: an empty one, or the one used longest ago
+fn take(r_out: arena u8, r_globals: arena i64, r_vec: arena i64, pins: i64) -> i64 {
+  var best = -1
+  var x = 2
+  while x < 16 {
+    if ((r_vec[R_POOL] >> x) & 1) == 1 && ((pins >> x) & 1) == 0 {
+      if r_vec[R_HOLD + x] == 0 {
+        return x
+      }
+      if best < 0 || r_vec[R_TICK + x] < r_vec[R_TICK + best] {
+        best = x
+      }
+    }
+    x = x + 1
+  }
+  spill(r_out, r_globals, r_vec, best)
+  r_vec[R_HOLD + best] = 0
+  return best
+}
+
+fn touch(r_vec: arena i64, x: i64) -> i64 {
+  r_vec[R_CLOCK] = r_vec[R_CLOCK] + 1
+  r_vec[R_TICK + x] = r_vec[R_CLOCK]
+  return 0
+}
+
+# a register with the value v in it
+fn use_of(r_out: arena u8, r_globals: arena i64, r_vec: arena i64, v: i64, pins: i64) -> i64 {
+  var x = find(r_vec, v)
+  if x < 0 {
+    x = take(r_out, r_globals, r_vec, pins)
+    osse::reg_mem(r_out, r_globals, LOADDQU, x, home(r_globals, v))
+    r_vec[R_HOLD + x] = v + 1
+    r_vec[R_DIRTY + x] = 0
+  }
+  touch(r_vec, x)
+  return x
+}
+
+# forget x when it holds a value that nothing reads again
+fn done(r_vec: arena i64, x: i64) -> i64 {
+  if r_vec[R_DIRTY + x] == 1 {
+    r_vec[R_HOLD + x] = 0
+    r_vec[R_DIRTY + x] = 0
+  }
+  return 0
+}
+
+# register x now holds the new value of instruction i
+fn made(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vec: arena i64, i: i64, x: i64) -> i64 {
+  let v = dst(r_ir, i)
+  let old = find(r_vec, v)
+  if -1 < old {
+    r_vec[R_HOLD + old] = 0
+    r_vec[R_DIRTY + old] = 0
+  }
+  r_vec[R_HOLD + x] = v + 1
+  r_vec[R_DIRTY + x] = i64((r_ir[i * 8 + 5] & LAZY) != 0)
+  touch(r_vec, x)
+  if r_vec[R_DIRTY + x] == 0 {
+    osse::reg_mem(r_out, r_globals, STOREDQU, x, home(r_globals, v))
+  }
+  return 0
+}
+
+fn copy(r_out: arena u8, r_globals: arena i64, x: i64, from: i64) -> i64 {
+  if x != from {
+    osse::reg_reg(r_out, r_globals, MOVDQA, x, from)
+  }
+  return 0
+}
+
+# psrld (ext 2) or pslld (ext 6) x, k
+fn shift(r_out: arena u8, r_globals: arena i64, ext: i64, x: i64, k: i64) -> i64 {
+  osse::reg_reg(r_out, r_globals, SHIFTD, ext, x)
+  base::e1(r_out, r_globals, k)
+  return 0
+}
+
+# the target register x of a rotate gets `from` rotated right: by k, or by rcx when k < 0
+fn rotate(r_out: arena u8, r_globals: arena i64, x: i64, from: i64, k: i64) -> i64 {
+  if k == 0 || k == 16 {
+    copy(r_out, r_globals, x, from)
+    if k == 16 {
+      # the two halves of every element change places
+      osse::reg_reg(r_out, r_globals, PSHUFLW, x, x)
+      base::e1(r_out, r_globals, 0xB1)
+      osse::reg_reg(r_out, r_globals, PSHUFHW, x, x)
+      base::e1(r_out, r_globals, 0xB1)
+    }
+    return 0
+  }
+  if 0 < k {
+    copy(r_out, r_globals, 0, from)
+    shift(r_out, r_globals, 2, 0, k)
+    copy(r_out, r_globals, x, from)
+    shift(r_out, r_globals, 6, x, 32 - k)
+  } else {
+    # and ecx, 31; movd xmm1, ecx; mov edx, 32; sub edx, ecx
+    base::eh(r_out, r_globals, 0x83E11F, 3)
+    osse::reg_reg(r_out, r_globals, MOVD, 1, defs::RCX)
+    base::eh(r_out, r_globals, 0xBA20000000, 5)
+    base::eh(r_out, r_globals, 0x29CA, 2)
+    copy(r_out, r_globals, 0, from)
+    osse::reg_reg(r_out, r_globals, PSRLD, 0, 1)
+    # a shift by 32 is 0
+    osse::reg_reg(r_out, r_globals, MOVD, 1, defs::RDX)
+    copy(r_out, r_globals, x, from)
+    osse::reg_reg(r_out, r_globals, PSLLD, x, 1)
+  }
+  osse::reg_reg(r_out, r_globals, POR, x, 0)
+  return 0
+}
+
+# movdqu x, [rax + rcx] or [rax + rcx], x
+fn element(r_out: arena u8, r_globals: arena i64, ins: i64, x: i64) -> i64 {
+  osse::head(r_out, r_globals, ins, x)
+  base::e1(r_out, r_globals, 0x04 | ((x & 7) << 3))
+  base::e1(r_out, r_globals, 0x08)
+  return 0
+}
+
+# paddd or pxor: x = a op b
+fn pair(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vec: arena i64, i: i64) -> i64 {
+  var ins = PADDD
+  if kind(r_ir, i) == V_XOR {
+    ins = PXOR
+  }
+  let a = use_of(r_out, r_globals, r_vec, src1(r_ir, i), 0)
+  let b = use_of(r_out, r_globals, r_vec, src2(r_ir, i), 1 << a)
+  let last_a = r_vec[R_DIRTY + a]
+  let last_b = r_vec[R_DIRTY + b]
+  var x = find(r_vec, dst(r_ir, i))
+  var other = b
+  if -1 < x && x == b {
+    other = a
+  } else if x < 0 && last_a == 1 {
+    x = a
+  } else if x < 0 && last_b == 1 {
+    x = b
+    other = a
+  } else {
+    if x < 0 {
+      x = take(r_out, r_globals, r_vec, (1 << a) | (1 << b))
+    }
+    copy(r_out, r_globals, x, a)
+  }
+  osse::reg_reg(r_out, r_globals, ins, x, other)
+  if x != a {
+    done(r_vec, a)
+  }
+  if x != b {
+    done(r_vec, b)
+  }
+  made(r_out, r_globals, r_ir, r_vec, i, x)
+  return 0
+}
+
+fn emit(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_vec: arena i64, r_12: arena i64, i: i64) -> i64 {
+  let k = kind(r_ir, i)
+  let slot = (r_ir[i * 8 + 5] >> 16) & 255
+  if k == V_LOAD {
+    oenc::load(r_out, r_globals, r_vi, defs::RAX, r_ir[i * 8 + 2])
+    v128::range16(r_out, r_globals, r_12, slot)
+    let x = take(r_out, r_globals, r_vec, 0)
+    element(r_out, r_globals, LOADDQU, x)
+    made(r_out, r_globals, r_ir, r_vec, i, x)
+    return 0
+  }
+  if k == V_STORE {
+    let x = use_of(r_out, r_globals, r_vec, src1(r_ir, i), 0)
+    oenc::load(r_out, r_globals, r_vi, defs::RAX, r_ir[i * 8 + 2])
+    v128::range16(r_out, r_globals, r_12, slot)
+    element(r_out, r_globals, STOREDQU, x)
+    done(r_vec, x)
+    return 0
+  }
+  if k == V_ADD || k == V_XOR {
+    return pair(r_out, r_globals, r_ir, r_vec, i)
+  }
+  let a = use_of(r_out, r_globals, r_vec, src1(r_ir, i), 0)
+  let last = r_vec[R_DIRTY + a]
+  var x = find(r_vec, dst(r_ir, i))
+  if x < 0 {
+    if last == 1 {
+      x = a
+    } else {
+      x = take(r_out, r_globals, r_vec, 1 << a)
+    }
+  }
+  if k == V_MOVE {
+    copy(r_out, r_globals, x, a)
+  } else {
+    var by = r_ir[i * 8 + 3]
+    if (r_ir[i * 8 + 5] & ocom::F_IMM) == 0 {
+      oenc::load(r_out, r_globals, r_vi, defs::RCX, by)
+      by = -1
+    }
+    rotate(r_out, r_globals, x, a, by)
+  }
+  if x != a {
+    done(r_vec, a)
+  }
+  made(r_out, r_globals, r_ir, r_vec, i, x)
+  return 0
+}
+
+# before the code of instruction i, and that code when it is an I_VEC
+fn step(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_vec: arena i64, r_12: arena i64, i: i64) -> i64 {
+  if r_vec[R_N] == 0 {
+    return 0
+  }
+  let op = r_ir[i * 8]
+  if keeps(op) == 0 {
+    var x = 2
+    while x < 16 {
+      spill(r_out, r_globals, r_vec, x)
+      r_vec[R_HOLD + x] = 0
+      x = x + 1
+    }
+  }
+  if op == ocom::I_VEC {
+    emit(r_out, r_globals, r_ir, r_vi, r_vec, r_12, i)
+  }
+  return 0
+}

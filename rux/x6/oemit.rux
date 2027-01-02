@@ -10,6 +10,7 @@ use x6.defs
 use x6.base
 use x6.ovf
 use x6.ocom
+use x6.ovec
 use x6.oenc
 use x6.oevict
 use x6.ocall
@@ -1315,7 +1316,7 @@ fn bare(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
   var i = 0
   while i < r_globals[ocom::G_NIR] {
     let op = r_ir[i * 8]
-    if op == ocom::I_CALL || op == ocom::I_CALLI || op == ocom::I_OPAQUE || op == ocom::I_BCOPY || op == ocom::I_BFILL {
+    if op == ocom::I_CALL || op == ocom::I_CALLI || op == ocom::I_OPAQUE || op == ocom::I_BCOPY || op == ocom::I_BFILL || op == ocom::I_VEC {
       return 0
     }
     i = i + 1
@@ -1332,18 +1333,18 @@ fn bare(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64) -> i64 {
 
 # The frame, the checks of the call stack (those of the old prologue, in its order), the parameters. `keep`: a
 # function that counts itself is called from here, so the word has to have this frame.
-fn prologue(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_fi: arena i64, r_bb: arena i64, r_12: arena i64, fid: i64, keep: i64) -> i64 {
+fn prologue(r_out: arena u8, r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_vec: arena i64, r_fi: arena i64, r_bb: arena i64, r_12: arena i64, fid: i64, keep: i64) -> i64 {
   let nv = r_globals[ocom::G_NVR]
   r_globals[ocom::G_BARE] = bare(r_globals, r_ir, r_vi)
   if r_globals[ocom::G_BARE] == 0 {
     # nv homes and the saved RT_CUT
-    let fr = (((nv + 2) * 8) + 15) & -16
+    let fr = ovec::frame(r_globals, r_ir, r_vec, (((nv + 2) * 8) + 15) & -16)
     base::eh(r_out, r_globals, 0x554889E5, 4)
     base::eh(r_out, r_globals, 0x4881EC, 3)
     base::e4(r_out, r_globals, fr)
   }
   r_globals[base::G_SAVED] = oenc::home(nv)
-  let add = ocall::word(r_fi, fid)
+  let add = ocall::word(r_fi, fid) + 2 * r_vec[0]
   r_globals[base::G_UNITS] = add * keep
   if ocall::flag(r_fi, fid, ocall::F_NEED) == 1 {
     check(r_out, r_globals, r_bb, r_12, add, keep, ocall::flag(r_fi, fid, ocall::F_CUT))
@@ -1867,7 +1868,7 @@ fn to_ret(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, i: i64) -> i64
 }
 
 # the machine code of function `fid`
-fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_ctl: arena i64, r_fwd: arena i64, r_regdecl: arena i64, r_err: arena u8, r_10: arena i64, r_11: arena i64, r_12: arena i64, r_ir: arena i64, r_vi: arena i64, r_lab: arena i64, r_fix: arena i64, r_fi: arena i64, r_bb: arena i64, fid: i64) -> i64 {
+fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena i64, r_patches: arena i64, r_ctl: arena i64, r_fwd: arena i64, r_regdecl: arena i64, r_err: arena u8, r_10: arena i64, r_11: arena i64, r_12: arena i64, r_ir: arena i64, r_vi: arena i64, r_vec: arena i64, r_lab: arena i64, r_fix: arena i64, r_fi: arena i64, r_bb: arena i64, fid: i64) -> i64 {
   let f = base::ft(r_funcs, fid, 0)
   r_globals[defs::G_FSTART] = f
   r_globals[defs::G_PCA] = -1
@@ -1891,7 +1892,7 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
   oflow::label_at(r_globals, r_ir, r_lab)
   ocall::tails(r_globals, r_ir, r_lab, i64(keep == 0 && r_globals[defs::G_BOUND] == 0))
   reset_labels(r_globals, r_lab)
-  prologue(r_out, r_globals, r_ir, r_vi, r_fi, r_bb, r_12, fid, keep)
+  prologue(r_out, r_globals, r_ir, r_vi, r_vec, r_fi, r_bb, r_12, fid, keep)
   # past a tail call: the copies and jumps to the return that nothing runs
   var dead = 0
   var in_rax = -1
@@ -1905,6 +1906,7 @@ fn func(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_funcs: arena
       was = r_vi[d * 8 + ocom::V_REG]
       r_vi[d * 8 + ocom::V_REG] = IN_RAX
     }
+    ovec::step(r_out, r_globals, r_ir, r_vi, r_vec, r_12, i)
     if op == ocom::I_LABEL {
       dead = 0
     }
