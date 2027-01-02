@@ -42,6 +42,13 @@ vim.lsp.config("rux", {
 vim.lsp.enable("rux")
 ```
 
+## Hover and go to definition
+
+Both editors that use `lsp/rux_lsp.py` get them for `.rux` files. Hover on a name shows the signature and the contract of a function (or the declaration of a `const`, `arena`,
+`struct` or `enum`) and the comment above it; on a local, its declaration; on a built-in word, its group. Go to definition goes to a local, an item of the file or of a module, a
+field or an enum member, and from a `use` path to the module. It reads the text the editor has open, so a syntax error further down does not stop it. The lookup is in `lsp/index.py`
+(`doc/design/tooling-plan.md` 4.5 and 4.6).
+
 ## What the errors mean
 
 - A check runs when a file is saved, not when it is opened or edited.
@@ -75,6 +82,7 @@ The colors of some words are guesses from the same line, because Rux has no rese
 | `scopes` | the grammars split every file in the same way, and the samples have the expected scopes |
 | `vscode` | the files of the extension and the versions of its packages |
 | `diagnostics` | the server, through a small client |
+| `definition` | hover and go to definition, through the same client; the modules the server finds are those of `rux --units` |
 | `extension` | the same inside VS Code; needs `code` and `xvfb-run` |
 
 The first run fetches the npm packages.

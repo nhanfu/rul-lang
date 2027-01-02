@@ -80,3 +80,4 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | N3 B5: gate fuzz | 2.000 lượt mỗi tool, seed cố định | gate chạy nhanh và lặp lại được; lượt dài chạy tay | chạy 1 triệu lượt trong gate |
 | N1 P1: trang | tiếng Anh, sinh từ `site/demos` bằng `site/build.py`, file sinh ra được commit; không thêm workflow Pages | đăng là việc của chủ dự án; một workflow có sẵn có thể tự đăng khi bật Pages | thêm workflow nhưng tắt |
 | X (test và `cost`) | build test không đòi chứng minh `cost`, `iterations`, ghost function (build thường vẫn đòi) | trước đó file có `cost` không test được | bắt build test chạy kernel |
+| Editor E3, E4 | đọc token trong Python, không thêm chế độ compiler; test `unknown request` đổi sang `rename` vì `hover` nay có trả lời | đủ cho hover và nhảy tới định nghĩa, và file có lỗi cú pháp vẫn dùng được | chế độ `rux --index` |

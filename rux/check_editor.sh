@@ -1,7 +1,7 @@
 #!/bin/sh
 R=$(cd "$(dirname "$0")/.." && pwd)
 T=$R/tools/editors/tests
-PARTS="words tokens scopes vscode diagnostics extension"
+PARTS="words tokens scopes vscode diagnostics definition extension"
 export PYTHONDONTWRITEBYTECODE=1
 packages() {
   if [ -f "$1/package-lock.json" ] && [ ! "$1/node_modules/.package-lock.json" -nt "$1/package-lock.json" ]; then
@@ -10,7 +10,7 @@ packages() {
 }
 part() {
   case $1 in
-    words|tokens|vscode|diagnostics) python3 "$T/test_$1.py" ;;
+    words|tokens|vscode|diagnostics|definition) python3 "$T/test_$1.py" ;;
     scopes) packages "$T" && node "$T/scopes.mjs" ;;
     extension) packages "$R/tools/editors/vscode" && python3 "$T/test_extension.py" ;;
     --bless) packages "$T" && node "$T/scopes.mjs" "$@" ;;

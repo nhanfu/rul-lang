@@ -13,7 +13,7 @@
 | T7 | No formatter yet |
 | T8 | The extension is not published. Its license is the one decision still open for the user, and the work does not depend on it |
 
-Status: E0, E1 and E2 are built; E3 to E7 are not. Section 10 says where the result differs from the plan. Written 2026-12-26 on branch `rux-primitives`; the facts about the repository were read at heads `5a07c9b1` and `1b7caef9`
+Status: E0 to E4 are built (E3 hover and E4 go to definition on 2027-01-02, gate `check_editor.sh definition`, code `lsp/index.py`); E5 to E7 are not. Section 10 says where the result differs from the plan. Written 2026-12-26 on branch `rux-primitives`; the facts about the repository were read at heads `5a07c9b1` and `1b7caef9`
 (the second only adds sorting examples and their gate). Line numbers are those of these heads and will move; the name of the function or constant is given with each.
 
 ## 0. Summary and reading guide

@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlsplit
 
 sys.dont_write_bytecode = True
 from checks import Check, Stopped
+import index as names
 
 COMMAND = "sh rux/bootstrap.sh"
 SOURCES = {"rux": "rux/rux.rux", "oblig": "rux/proof/oblig.rux"}
@@ -27,6 +28,7 @@ class Server:
         self.write_lock, self.lock = threading.Lock(), threading.RLock()
         self.slots = threading.Semaphore(2)
         self.versions, self.running, self.threads, self.shown = {}, {}, set(), {}
+        self.texts, self.indexes = {}, {}
         self.state = "new"
 
     def log(self, text):
@@ -135,11 +137,34 @@ class Server:
         path = self.path_of(document["uri"])
         if path and method in ("textDocument/didOpen", "textDocument/didChange"):
             self.versions[path] = document.get("version")
+            text = document["text"] if method == "textDocument/didOpen" else params["contentChanges"][-1]["text"]
+            self.texts[path] = text.encode("utf-8", "replace")
         elif path and method == "textDocument/didClose":
             self.versions.pop(path, None)
+            self.texts.pop(path, None)
         elif path and method == "textDocument/didSave":
             self.save(path)
         return True
+
+    def read(self, path):
+        """the index of a file, of the open text when the editor has it; kept until the text changes"""
+        data = self.texts.get(path)
+        if data is None:
+            data = path.read_bytes()
+        kept = self.indexes.get(path)
+        if kept is None or kept.data != data:
+            kept = self.indexes[path] = names.Index(path, data)
+        return kept
+
+    def find(self, params):
+        path = self.path_of(params["textDocument"]["uri"])
+        if not path or path.suffix != ".rux":
+            return None
+        index = self.read(path)
+        search = self.libraries + [self.home / "stdlib", self.home / "rux/rux", self.home]
+        program = names.Program(self.read, search)
+        position = params["position"]
+        return program.lookup(index, index.offset(position["line"], position["character"]))
 
     def answer(self, method, params):
         if method == "initialize" and self.state == "new":
@@ -147,10 +172,18 @@ class Server:
             self.libraries = [Path(folder) for folder in options.get("libraries") or []]
             self.state = "ready"
             sync = {"openClose": True, "change": 1, "save": {"includeText": False}}
-            return {"result": {"capabilities": {"textDocumentSync": sync}, "serverInfo": {"name": "rux_lsp"}}}
+            capabilities = {"textDocumentSync": sync, "hoverProvider": True, "definitionProvider": True}
+            return {"result": {"capabilities": capabilities, "serverInfo": {"name": "rux_lsp"}}}
         if self.state != "ready":
             code = NOT_READY if self.state == "new" else BAD_REQUEST
             return {"error": {"code": code, "message": f"the server is {self.state}"}}
+        if method == "textDocument/hover":
+            found = self.find(params)
+            value = found and {"contents": {"kind": "markdown", "value": names.hover_text(found)}}
+            return {"result": value}
+        if method == "textDocument/definition":
+            place = names.place(self.find(params))
+            return {"result": place and {"uri": place[0].as_uri(), "range": place[1]}}
         if method == "shutdown":
             self.state = "stopped"
             self.stop()

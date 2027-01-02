@@ -333,7 +333,7 @@ def _():
 
 @case("an unknown request gets an error, and an unknown file is not checked")
 def _():
-    answer = client.request("textDocument/hover", {})
+    answer = client.request("textDocument/rename", {})  # hover and definition are answered now
     client.save(WORK / "notes.txt")
     return answer["error"]["code"] == -32601, answer
 
