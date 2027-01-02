@@ -72,7 +72,7 @@ def rux_grammar(words, punctuation):
         return one_of(w for g in groups for w in words[g]) + END
 
     fn = word("fn_item")
-    clause_words = word("requires", "ensures", "cost", "moves", "loop_clause", "loop_measure", "effects", "use_item")
+    clause_words = word("requires", "ensures", "cost", "moves", "loop_clause", "loop_measure", "effects", "fn_cap", "use_item")
     follows = r"(?=\s+(?!" + clause_words + r")(?:[A-Za-z0-9_(]|!(?!=)|-[^\s=]))"
     contract = "keyword.other.contract"
     item, modifier = "storage.type", "storage.modifier"
@@ -114,6 +114,12 @@ def rux_grammar(words, punctuation):
         b.block("extern", [(word("extern_item"), item), r"(?=\s*\")"], ["$"], [
             b.rule((word("ffi_kind", "mut", "ffi_word"), modifier)),
             b.rule((word("ffi_return"), "storage.type.primitive")),
+            everything,
+        ]),
+        # the limit of a function, `fn f() cap(FS_READ|STDIO)`: the capability words inside the parentheses
+        b.block("fn_cap", [(word("fn_cap"), contract), MAYBE, (r"\(", "punctuation.bracket.round")],
+                [(r"\)", "punctuation.bracket.round")], [
+            b.rule((word("capability"), "constant.language.capability")),
             everything,
         ]),
         b.block("effects", [(word("effects"), contract), MAYBE, (r"\(", "punctuation.bracket.round")],
