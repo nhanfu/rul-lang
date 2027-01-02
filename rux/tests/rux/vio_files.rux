@@ -1,0 +1,142 @@
+cap STDIO | FS_READ | FS_WRITE | DIVERGE
+
+# stdlib/rux/vio.rux (X3): the same calls on disk and on the memory file system, and the injected faults
+
+use rux.vio
+
+# The tests: the same calls give the same results on disk and in memory, and the injected faults reach the caller.
+arena t_path: u8 slot 0 len 8
+arena t_buf: u8 slot 1 len 16
+
+fn t_fill() -> i64 {
+  t_path[0] = u8(102)
+  var i = 0
+  while i < 16 @bound(16) {
+    t_buf[i] = u8(97 + i)
+    i += 1
+  }
+  return 0
+}
+
+# writes 8 bytes with write_all, reopens and reads them back: the number of bytes read that are right, or the error
+fn t_round(fs: i64) -> i64 {
+  t_fill()
+  let o = vio::open(fs, t_path, 0, 1, O_WRONLY | O_CREAT | O_TRUNC)
+  switch o {
+    SysResult.Err(e) => { return e }
+    SysResult.Ok(fd) => {
+      let w = vio::write_all(fs, fd, t_buf, 8)
+      var failed = 0
+      switch w {
+        SysResult.Ok(k) => {}
+        SysResult.Err(e) => {
+          if e < 0 {
+            failed = e
+          }
+        }
+      }
+      let c = vio::close(fs, fd)
+      switch c {
+        SysResult.Ok(k) => {}
+        SysResult.Err(e) => { return e }
+      }
+      if failed != 0 {
+        return failed
+      }
+    }
+  }
+  var i = 0
+  while i < 16 @bound(16) {
+    t_buf[i] = u8(0)
+    i += 1
+  }
+  let r = vio::open(fs, t_path, 0, 1, O_RDONLY)
+  switch r {
+    SysResult.Err(e) => { return e }
+    SysResult.Ok(fd) => {
+      let g = vio::read(fs, fd, mut t_buf, 0, 16)
+      switch g {
+        SysResult.Err(e) => { return e }
+        SysResult.Ok(got) => {
+          var right = 0
+          var k = 0
+          while k < got && k < 8 @bound(8) {
+            if 0 <= k && k < 16 {
+              if t_buf[k] == u8(97 + k) {
+                right += 1
+              }
+            }
+            k += 1
+          }
+          let c = vio::close(fs, fd)
+          switch c {
+            SysResult.Ok(n) => {}
+            SysResult.Err(e) => { return e }
+          }
+          return right * 100 + got
+        }
+      }
+    }
+  }
+  return -100
+}
+
+test "memory: write, reopen and read" cap(STDIO|FS_READ|FS_WRITE) {
+  expect_eq(t_round(vio::mem()), 808)
+}
+
+test "disk: write, reopen and read give the same" cap(STDIO|FS_READ|FS_WRITE) {
+  expect_eq(t_round(vio::disk()), 808)
+}
+
+test "a missing file is ENOENT on both, O_EXCL on an existing one is EEXIST" {
+  t_fill()
+  expect_err(vio::open(vio::mem(), t_path, 0, 1, O_RDONLY), ENOENT)
+  expect_err(vio::open(vio::disk(), t_path, 0, 1, O_RDONLY), ENOENT)
+  let fs = vio::mem()
+  expect_ok(vio::open(fs, t_path, 0, 1, O_WRONLY | O_CREAT))
+  expect_err(vio::open(fs, t_path, 0, 1, O_WRONLY | O_CREAT | O_EXCL), EEXIST)
+}
+
+test "size, a read-only descriptor and a closed one" {
+  t_fill()
+  let fs = vio::mem()
+  expect_ok(vio::open(fs, t_path, 0, 1, O_WRONLY | O_CREAT))
+  expect_err(vio::read(fs, 3, mut t_buf, 0, 4), EBADF)
+  expect_ok(vio::write(fs, 3, t_buf, 0, 5))
+  expect_ok(vio::close(fs, 3))
+  expect_err(vio::write(fs, 3, t_buf, 0, 5), EBADF)
+  expect_err(vio::close(fs, 3), EBADF)
+  expect_eq(t_size(fs), 5)
+}
+
+fn t_size(fs: i64) -> i64 {
+  let s = vio::size(fs, t_path, 0, 1)
+  switch s {
+    SysResult.Ok(k) => { return k }
+    SysResult.Err(e) => { return e }
+  }
+  return -100
+}
+
+test "write_all retries EINTR and continues a short write" {
+  let fs = vio::mem()
+  vio::fail(vio::WRITE, 1, EINTR)
+  vio::short(vio::WRITE, 2, 3)
+  expect_eq(t_round(fs), 808)
+}
+
+test "a full disk reaches the caller" {
+  let fs = vio::mem()
+  vio::fail(vio::WRITE, 1, ENOSPC)
+  expect_eq(t_round(fs), ENOSPC)
+}
+
+test "a failed open and a failed close reach the caller" {
+  let fs = vio::mem()
+  vio::fail(vio::OPEN, 2, EACCES)
+  expect_eq(t_round(fs), EACCES)
+  let gs = vio::mem()
+  vio::fail(vio::CLOSE, 1, -5)
+  expect_eq(t_round(gs), -5)
+}

@@ -26,6 +26,8 @@ rux/tests/ruxtest/fixtures/basic.rux
   FAIL  sys_exit without @exit fails: ended with exit code 6
   FAIL  @exit wants an end that does not come: ended normally, @exit wants 3
   skip  a skipped test does not run
+  FAIL  an index out of range stops the test: trap 71
+        trap 71: index out of range
 rux/tests/ruxtest/fixtures/broken.rux
   FAIL  the tests do not build:
         broken.rux:4:13: unknown function `nothing`
@@ -62,7 +64,7 @@ rux/tests/ruxtest/fixtures/prop.rux
         after 3 cases, shrunk in 21 runs to: gen 0..100 = 12
         replay with: rul test rux/tests/ruxtest/fixtures/prop.rux --filter 'up4 is the next multiple' --replay t1.c
   ok    a sum of two is proved
-10 passed, 11 failed, 1 skipped
+10 passed, 12 failed, 1 skipped
 END
 fail=0
 [ $code = 1 ] || { echo "FAIL rul test ended with $code, not 1"; fail=1; }

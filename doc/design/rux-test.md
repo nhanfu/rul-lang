@@ -418,6 +418,8 @@ test "save retries after EINTR" {
 | tag `Io.sim`, `io_sim()`, `sim_*` | chỉ trong `--test` | trạng thái sim nằm trong region của chương trình chạy test |
 | `expect_ok(r)`, `expect_err(r, E)` | thân `test` | tiêu thụ `r` như một `switch` (R2), nên giữ được R1 đến R7' |
 
+**Đã làm (X3, 2027-01-02), khác thiết kế ở trên:** một module thư viện `stdlib/rux/vio.rux` (`use rux.vio`) thay cho builtin `io_*` và tag `Io.sim`. Hàm cần test nhận `fs: i64` và gọi `vio::open`, `read`, `write`, `close`, `size`, `write_all`; `vio::disk()` là đĩa thật, `vio::mem()` là hệ file trong bộ nhớ, `vio::fail(OP, LẦN, E)` và `vio::short(OP, LẦN, K)` tiêm lỗi. Không đổi ISA, verifier hay `rux` cho phần I/O, và module được proof kernel chấp nhận (`tests/rux/vio_proved.rux`). Cái giá: build thường của chương trình dùng `vio` vẫn có nhánh bộ nhớ (1 MiB vùng zero), và cần quyền `FS_READ`/`FS_WRITE` cả khi chỉ dùng bộ nhớ. Chỉ có file: chưa có socket và đồng hồ ảo. `expect_ok(r)` và `expect_err(r, E)` có trong thân `test`. Test: `tests/rux/vio_files.rux` chạy cùng một hàm trên đĩa và trong bộ nhớ.
+
 ## 10. Chạy song song tất định khi test
 
 Ý lấy từ `Tasks.Deterministic` của Blood. Hôm nay `Io.blocking` tất định nhưng không chạy được `io_concurrent` (trả `ConcurrencyUnavailable`), còn `Io.threaded` chạy thật trên thread của OS nên thứ tự mỗi lần mỗi khác. Q3 của `rux-io.md` đã được trả lời bằng test (mục 18 của nó): thứ tự của từng bên gửi được giữ, còn thứ tự **giữa** các bên gửi thì không hứa. Một chương trình dựa vào thứ tự giữa các bên gửi là sai, nhưng hôm nay không test nào bắt được, vì thread thật hầu như luôn chạy theo cùng một kiểu (200 trên 200 lần trong test của Q3).

@@ -31,7 +31,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Cross-checker (Python, Lean) | `crosskernel-and-cost.md`, `crosskernel-lean.md` | DONE (P0 to P5) | none |
 | Math library | `math-library.md` | DONE; of the four needs of the proof tools three are DONE, the fourth partly | growth laws of `pow2`, `ilog2` |
 | Allocator, the other plan | `rux-allocator.md` on branch `rux-allocator-zig017` | kept unmerged as a reference (U4) | use it when allocator phase 3 is planned |
-| Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1, X2 DONE (on `claude/master-plan-next`); X3, X4 PLANNED | X3 |
+| Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1, X2, X3 (files, as the library `rux.vio`) DONE on `claude/master-plan-next`; X4 PLANNED | X4 |
 | Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 and `claude/blood-rest` (UI, libraries, refined types, `@derive(Json)`, typed holes) DONE on `develop` | see that document |
 | N1. Intro site and wasm fixes | `rux-site.md` | W1 to W5 and P1 (`site/`) DONE on `claude/master-plan-next`; not published | W6, W7, P2 to P6; publishing is the owner's |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
@@ -72,7 +72,7 @@ The owner asked to finish the plan without asking (decisions in `decisions-2027-
 
 | Item | Why not | What unblocks it |
 |---|---|---|
-| X3 `Io.sim`, X4 deterministic scheduler | large: the state of the sim must be reachable from any function of a program, which touches the region and effect checks and the proof; X4 changes the channel and task part of `rux/rt/sys.S`, the riskiest part of `rux-test.md` | a step of their own, X3 first |
+| X3 beyond files, X4 deterministic scheduler | X3 is done for files as the library `rux.vio` (sockets and a virtual clock are not); X4 changes the channel and task part of `rux/rt/sys.S`, the riskiest part of `rux-test.md` | a step of its own |
 | N1 W6, W7, P2 to P6 (channels in wasm, compiler in the browser, more demos) | not started | W6 shares its design with X4 |
 | N1 publishing, editor publishing, licence (T8) | the owner's | |
 | N2 `rux-anything`, N4 rewriting zlib and sqlite | B2 (buffer parameters of `@c_export`) is a language change not yet made; N4 needs N2 and a new repository (the owner's) | N2 B2 |

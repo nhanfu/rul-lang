@@ -83,3 +83,8 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | Editor E3, E4 | đọc token trong Python, không thêm chế độ compiler; test `unknown request` đổi sang `rename` vì `hover` nay có trả lời | đủ cho hover và nhảy tới định nghĩa, và file có lỗi cú pháp vẫn dùng được | chế độ `rux --index` |
 | Editor E5 | gợi ý chỉ dựa trên dòng đang gõ và chỉ mục token; module không có `export` nào thì gợi ý mọi mục (trừ arena) | file đang gõ thường chưa đúng cú pháp | chạy compiler để lấy phạm vi |
 | Editor E7 | chưa làm formatter | plan ghi rõ chỉ làm khi bạn muốn và đã chọn kiểu, và đề nghị chưa làm | tự chọn kiểu và format toàn bộ nguồn |
+| X3 hình thức | thư viện `rux.vio` với `fs: i64`, không thêm builtin `io_*` và tag `Io.sim` | không đụng `vfy`, ISA và chứng minh; test được ngay đường lỗi | builtin theo thiết kế 9.2 (còn có thể làm sau, `vio` dùng lại được) |
+| X3 phạm vi | chỉ file; 16 file 64 KiB, 32 descriptor, 16 lỗi tiêm | đủ cho các case của thiết kế | socket, đồng hồ ảo |
+| Hàm có tham số arena | được trả `SysResult` | `vio::open(fs, path, ..)` cần cả hai; bản sao theo arena xử lý như hàm thường | bắt mỗi chương trình dùng buffer chung của module |
+| Hằng có sẵn trong chứng minh | `ENOENT`, `EBADF`, `O_RDONLY`, ... giờ có giá trị trong proof | trước đó `return SysResult.Err(ENOENT)` bị từ chối | viết số trần |
+| `rul test` | test không `@proved` được build với `x64 --checks` | trước đó chỉ số sai trong test đọc/ghi bậy hoặc sập `Segmentation fault`; giờ là `trap 71` | build nhanh không kiểm |

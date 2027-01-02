@@ -1,0 +1,495 @@
+# stdlib/rux/vio.rux: files that a test can fake (doc/design/rux-test.md, section 9.2, X3).
+#
+# A function that does file I/O takes `fs: i64` and calls `vio::open`, `vio::read`, `vio::write`, `vio::close` and
+# `vio::size` with it. `vio::disk()` gives the real files; `vio::mem()` gives an empty file system in memory, where a
+# test can also make the k-th call of one operation fail (`vio::fail`) or move fewer bytes (`vio::short`).
+# The errors are the ones of Linux and negative, like those of `res_*`: compare them with ENOENT, EBADF, EINTR, ...
+# The memory files are a flat list of names (no directories): at most 16 files of 65536 bytes, 32 open descriptors
+# and 16 faults.
+# `&&` does not stop at a false left side, so every guard of an index here is an `if` of its own.
+
+const OPEN = 0
+const READ = 1
+const WRITE = 2
+const CLOSE = 3
+const SIZE = 4
+
+const FILES = 16
+const FILE_MAX = 65536
+const NAME_MAX = 255
+const FDS = 32
+const FAULTS = 16
+
+arena vio_names: [u8; 4096]
+arena vio_nlen: [i64; 16]
+arena vio_size: [i64; 16]
+arena vio_data: [u8; 1048576]
+arena vio_file: [i64; 32]
+arena vio_pos: [i64; 32]
+arena vio_flags: [i64; 32]
+arena vio_fop: [i64; 16]
+arena vio_fnth: [i64; 16]
+arena vio_ferr: [i64; 16]
+arena vio_fshort: [i64; 16]
+arena vio_nfault: [i64; 1]
+arena vio_calls: [i64; 5]
+arena vio_stat: [i64; 16]
+arena vio_path: [u8; 256]
+arena vio_io: [u8; 65536]
+
+fn disk() -> i64 {
+  return 0
+}
+
+# vio::mem(): an empty memory file system; no file, no open descriptor and no fault
+fn mem() -> i64 {
+  var i = 0
+  while i < FILES @bound(16) {
+    vio_nlen[i] = 0
+    vio_size[i] = 0
+    i += 1
+  }
+  var k = 0
+  while k < FDS @bound(32) {
+    vio_file[k] = 0
+    k += 1
+  }
+  vio_nfault[0] = 0
+  var c = 0
+  while c < 5 @bound(5) {
+    vio_calls[c] = 0
+    c += 1
+  }
+  return 1
+}
+
+fn add_fault(op: i64, nth: i64, err: i64, short: i64) -> i64 {
+  let n = vio_nfault[0]
+  if 0 <= n && n < FAULTS {
+    vio_fop[n] = op
+    vio_fnth[n] = nth
+    vio_ferr[n] = err
+    vio_fshort[n] = short
+    vio_nfault[0] = n + 1
+    return 1
+  }
+  return 0
+}
+
+# vio::fail(op, nth, err): the nth call (from 1) of `op` on a memory file system gives Err(err); 1, or 0 when full
+fn fail(op: i64, nth: i64, err: i64) -> i64 {
+  return add_fault(op, nth, err, 0)
+}
+
+# vio::short(op, nth, k): the nth read or write moves at most k bytes; 1, or 0 when full
+fn short(op: i64, nth: i64, k: i64) -> i64 {
+  return add_fault(op, nth, 0, k)
+}
+
+# counts a call of `op`; the index of the fault of this call, or -1
+fn hit(op: i64) -> i64 {
+  var nth = 0
+  if 0 <= op && op < 5 {
+    nth = vio_calls[op] + 1
+    vio_calls[op] = nth
+  }
+  var i = 0
+  while i < FAULTS && i < vio_nfault[0] @bound(16) {
+    if 0 <= i && i < FAULTS {
+      if vio_fop[i] == op && vio_fnth[i] == nth {
+        return i
+      }
+    }
+    i += 1
+  }
+  return -1
+}
+
+# the error of the fault f, negative, or 0
+fn fault_err(f: i64) -> i64 {
+  if 0 <= f && f < FAULTS {
+    let e = vio_ferr[f]
+    if e < 0 {
+      return e
+    }
+  }
+  return 0
+}
+
+fn fault_short(f: i64, n: i64) -> i64 {
+  if 0 <= f && f < FAULTS {
+    let k = vio_fshort[f]
+    if vio_ferr[f] == 0 && 0 <= k && k < n {
+      return k
+    }
+  }
+  return n
+}
+
+# the file with the name path[off..off+n], or -1
+fn find(path: arena u8, off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < FILES @bound(16) {
+    if vio_nlen[i] == n {
+      var j = 0
+      var same = 1
+      while j < n && j < NAME_MAX @bound(255) {
+        let at = (i << 8) + j
+        let src = off + j
+        if 0 <= at && at < 4096 && 0 <= src && src < len(path) {
+          if vio_names[at] != path[src] {
+            same = 0
+          }
+        }
+        j += 1
+      }
+      if same == 1 {
+        return i
+      }
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn create(path: arena u8, off: i64, n: i64) -> i64 {
+  var i = 0
+  while i < FILES @bound(16) {
+    if vio_nlen[i] == 0 {
+      var j = 0
+      while j < n && j < NAME_MAX @bound(255) {
+        let at = (i << 8) + j
+        let src = off + j
+        if 0 <= at && at < 4096 && 0 <= src && src < len(path) {
+          vio_names[at] = path[src]
+        }
+        j += 1
+      }
+      vio_nlen[i] = n
+      vio_size[i] = 0
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn open_mem(path: arena u8, off: i64, n: i64, flags: i64) -> SysResult {
+  if n <= 0 {
+    return SysResult.Err(ENOENT)
+  }
+  if NAME_MAX < n {
+    return SysResult.Err(-36)
+  }
+  var slot = -1
+  var k = 0
+  while k < FDS && slot < 0 @bound(32) {
+    if vio_file[k] == 0 {
+      slot = k
+    }
+    k += 1
+  }
+  if slot < 0 || FDS <= slot {
+    return SysResult.Err(-24)
+  }
+  var file = find(path, off, n)
+  if 0 <= file && (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) {
+    return SysResult.Err(-17)
+  }
+  if file < 0 {
+    if (flags & O_CREAT) == 0 {
+      return SysResult.Err(ENOENT)
+    }
+    file = create(path, off, n)
+    if file < 0 {
+      return SysResult.Err(-28)
+    }
+  }
+  if (flags & O_TRUNC) != 0 && (flags & 3) != 0 && 0 <= file && file < FILES {
+    vio_size[file] = 0
+  }
+  vio_file[slot] = file + 1
+  vio_pos[slot] = 0
+  vio_flags[slot] = flags
+  return SysResult.Ok(slot + 3)
+}
+
+# the path of a disk call is copied to vio_path, and the bytes of a disk read or write go through vio_io, so that the
+# range of the system call is known; 1, or 0 when path[off..off+n] is not inside the arena or longer than 255
+fn copy_path(path: arena u8, off: i64, n: i64) -> i64 {
+  if n < 0 || NAME_MAX < n {
+    return 0
+  }
+  var i = 0
+  while i < n && i < NAME_MAX @bound(255) {
+    let src = off + i
+    if !(0 <= src && src < len(path)) {
+      return 0
+    }
+    if 0 <= src && src < len(path) && 0 <= i && i < 256 {
+      vio_path[i] = path[src]
+    }
+    i += 1
+  }
+  return 1
+}
+
+# vio::open(fs, path, off, n, flags): the file named path[off..off+n]; a new file gets mode 0600
+fn open(fs: i64, path: arena u8, off: i64, n: i64, flags: i64) -> SysResult {
+  if fs == 0 {
+    if copy_path(path, off, n) == 0 || n < 0 || NAME_MAX < n {
+      return SysResult.Err(-14)
+    }
+    return res_open_at(AT_FDCWD, vio_path, 0, n, flags, 384)
+  }
+  let f = hit(OPEN)
+  let e = fault_err(f)
+  if e < 0 {
+    return SysResult.Err(e)
+  }
+  return open_mem(path, off, n, flags)
+}
+
+# the open descriptor entry of fd, or -1
+fn entry_of(fd: i64) -> i64 {
+  let slot = fd - 3
+  if 0 <= slot && slot < FDS {
+    if 0 < vio_file[slot] {
+      return slot
+    }
+  }
+  return -1
+}
+
+fn read_mem(slot: i64, buf: arena u8, off: i64, n: i64) -> SysResult {
+  if slot < 0 || FDS <= slot {
+    return SysResult.Err(EBADF)
+  }
+  let file = vio_file[slot] - 1
+  if file < 0 || FILES <= file || (vio_flags[slot] & 3) == O_WRONLY {
+    return SysResult.Err(EBADF)
+  }
+  let pos = vio_pos[slot]
+  var m = vio_size[file] - pos
+  if n < m {
+    m = n
+  }
+  if FILE_MAX < m {
+    m = FILE_MAX
+  }
+  var count = 0
+  while count < m && count < FILE_MAX @bound(65536) {
+    let src = (file << 16) + pos + count
+    let dst = off + count
+    if 0 <= src && src < 1048576 && 0 <= dst && dst < len(buf) {
+      buf[dst] = vio_data[src]
+    }
+    count += 1
+  }
+  vio_pos[slot] = pos + count
+  if count < 0 {
+    return SysResult.Err(-5)
+  }
+  return SysResult.Ok(count)
+}
+
+# read_disk: at most 65536 bytes of fd into buf[off..]
+fn read_disk(fd: i64, buf: arena u8, off: i64, n: i64) -> SysResult {
+  if off < 0 || n < 0 || len(buf) < n || len(buf) - n < off {
+    return SysResult.Err(-14)
+  }
+  var m = n
+  if FILE_MAX < m {
+    m = FILE_MAX
+  }
+  if m < 0 || FILE_MAX < m {
+    return SysResult.Err(-14)
+  }
+  let r = res_read(fd, vio_io, 0, m)
+  switch r {
+    SysResult.Err(e) => { return SysResult.Err(e) }
+    SysResult.Ok(got) => {
+      var i = 0
+      while i < got && i < FILE_MAX @bound(65536) {
+        let dst = off + i
+        if 0 <= i && i < 65536 && 0 <= dst && dst < len(buf) {
+          buf[dst] = vio_io[i]
+        }
+        i += 1
+      }
+      return SysResult.Ok(got)
+    }
+  }
+  return SysResult.Err(-14)
+}
+
+fn read(fs: i64, fd: i64, buf: arena u8, off: i64, n: i64) -> SysResult {
+  if fs == 0 {
+    return read_disk(fd, mut buf, off, n)
+  }
+  let f = hit(READ)
+  let e = fault_err(f)
+  if e < 0 {
+    return SysResult.Err(e)
+  }
+  return read_mem(entry_of(fd), mut buf, off, fault_short(f, n))
+}
+
+fn write_mem(slot: i64, buf: arena u8, off: i64, n: i64) -> SysResult {
+  if slot < 0 || FDS <= slot {
+    return SysResult.Err(EBADF)
+  }
+  let file = vio_file[slot] - 1
+  if file < 0 || FILES <= file || (vio_flags[slot] & 3) == 0 {
+    return SysResult.Err(EBADF)
+  }
+  var pos = vio_pos[slot]
+  if (vio_flags[slot] & O_APPEND) != 0 {
+    pos = vio_size[file]
+  }
+  var m = FILE_MAX - pos
+  if n < m {
+    m = n
+  }
+  if pos < 0 || FILE_MAX < m {
+    m = 0
+  }
+  var count = 0
+  while count < m && count < FILE_MAX @bound(65536) {
+    let dst = (file << 16) + pos + count
+    let src = off + count
+    if 0 <= dst && dst < 1048576 && 0 <= src && src < len(buf) {
+      vio_data[dst] = buf[src]
+    }
+    count += 1
+  }
+  if count == 0 && 0 < n {
+    return SysResult.Err(-28)
+  }
+  let end = pos + count
+  vio_pos[slot] = end
+  if vio_size[file] < end {
+    vio_size[file] = end
+  }
+  if count < 0 {
+    return SysResult.Err(-5)
+  }
+  return SysResult.Ok(count)
+}
+
+# write_disk: at most 65536 bytes of buf[off..] to fd
+fn write_disk(fd: i64, buf: arena u8, off: i64, n: i64) -> SysResult {
+  if off < 0 || n < 0 || len(buf) < n || len(buf) - n < off {
+    return SysResult.Err(-14)
+  }
+  var m = n
+  if FILE_MAX < m {
+    m = FILE_MAX
+  }
+  if m < 0 || FILE_MAX < m {
+    return SysResult.Err(-14)
+  }
+  var i = 0
+  while i < m && i < FILE_MAX @bound(65536) {
+    let src = off + i
+    if 0 <= i && i < 65536 && 0 <= src && src < len(buf) {
+      vio_io[i] = buf[src]
+    }
+    i += 1
+  }
+  return res_write(fd, vio_io, 0, m)
+}
+
+fn write(fs: i64, fd: i64, buf: arena u8, off: i64, n: i64) -> SysResult {
+  if fs == 0 {
+    return write_disk(fd, buf, off, n)
+  }
+  let f = hit(WRITE)
+  let e = fault_err(f)
+  if e < 0 {
+    return SysResult.Err(e)
+  }
+  return write_mem(entry_of(fd), buf, off, fault_short(f, n))
+}
+
+fn close(fs: i64, fd: i64) -> SysResult {
+  if fs == 0 {
+    return res_close(fd)
+  }
+  let f = hit(CLOSE)
+  let slot = entry_of(fd)
+  if slot < 0 || FDS <= slot {
+    return SysResult.Err(-9)
+  }
+  vio_file[slot] = 0
+  let e = fault_err(f)
+  if e < 0 {
+    return SysResult.Err(e)
+  }
+  return SysResult.Ok(0)
+}
+
+# vio::write_all(fs, fd, buf, n): all of buf[0..n]; a short write is continued and EINTR is tried again.
+# Ok(n), or the first other error.
+fn write_all(fs: i64, fd: i64, buf: arena u8, n: i64) -> SysResult {
+  if n < 0 {
+    return SysResult.Err(-22)
+  }
+  var done = 0
+  var tries = 0
+  while done < n && tries < 131072 @bound(131072) {
+    tries += 1
+    let w = write(fs, fd, buf, done, n - done)
+    switch w {
+      SysResult.Ok(k) => {
+        if k <= 0 {
+          return SysResult.Err(-5)
+        }
+        done += k
+      }
+      SysResult.Err(e) => {
+        if e != EINTR {
+          return SysResult.Err(e)
+        }
+      }
+    }
+  }
+  if done < 0 {
+    return SysResult.Err(-5)
+  }
+  return SysResult.Ok(done)
+}
+
+# vio::size(fs, path, off, n): the size in bytes of the file named path[off..off+n]
+fn size(fs: i64, path: arena u8, off: i64, n: i64) -> SysResult {
+  if fs == 0 {
+    if copy_path(path, off, n) == 0 || n < 0 || NAME_MAX < n {
+      return SysResult.Err(-14)
+    }
+    let r = res_stat(AT_FDCWD, vio_path, 0, n, 0, vio_stat, 0)
+    switch r {
+      SysResult.Ok(k) => {
+        let bytes = vio_stat[0]
+        if bytes < 0 {
+          return SysResult.Err(-5)
+        }
+        return SysResult.Ok(bytes)
+      }
+      SysResult.Err(e) => { return SysResult.Err(e) }
+    }
+  }
+  let f = hit(SIZE)
+  let e = fault_err(f)
+  if e < 0 {
+    return SysResult.Err(e)
+  }
+  let file = find(path, off, n)
+  if file < 0 || FILES <= file {
+    return SysResult.Err(ENOENT)
+  }
+  let bytes = vio_size[file]
+  if bytes < 0 {
+    return SysResult.Err(-5)
+  }
+  return SysResult.Ok(bytes)
+}
