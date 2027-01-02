@@ -4,7 +4,9 @@
 usage: run.py FTLC_CHECKOUT [--ftlc=PATH] [--reps=N] [--rux-build=DIR] [--only=a,b] [--ceiling] [--extra=NAME=DIR ...]
 
 Build the Rux toolchain first (sh rux/bootstrap.sh). The C++ side needs g++ 14 or later, or
-CXX=clang++ with clang 18 (ftlc's headers ask for it). --ftlc adds the ftlc compiler as a C++ column. --extra adds a column for another Rux
+CXX=clang++ with clang 18 (ftlc's headers ask for it). A module with asm/<module>.S (x86-64, needs gcc, AVX2
+and BMI2) gets an "asm" column, and "asm plain" when the source has a PLAIN variant: the same instructions
+as the C++ source asks for (doc/design/perf-asm.md). --ftlc adds the ftlc compiler as a C++ column. --extra adds a column for another Rux
 toolchain (a rux/build directory), so a change to the backend can be compared with the current one.
 --ceiling adds two columns for the .rul of the Rux program translated to C (tools/perf/rul2c.py) and built
 with clang -O2: "IR->C" as it is, and "IR->C+b" with the builtins that Rux lacks put in by
@@ -31,7 +33,7 @@ def main():
     build = os.path.abspath(opts.get("rux-build", os.path.join(repo, "rux", "build")))
     cxx = os.environ.get("CXX", "g++-14")
     mods = opts["only"].split(",") if "only" in opts else MODS
-    columns = None
+    columns = []
     rows = []
     for m in mods:
         d = os.path.join(here, m)
@@ -44,8 +46,15 @@ def main():
         if "ftlc" in opts:
             builds.append(("ftlc", [opts["ftlc"], "-std=c++23", "-O3", "-w"] + inc + [main_cpp]))
         src = os.path.join(d, m + ".rux")
+        asm = os.path.join(d, "asm", m + ".S")
         # the proved build; a port that the proof does not accept yet is built with --dev
         builds.append(("rux", [os.path.join(build, "ruxc"), src]))
+        if os.path.isfile(asm):
+            gas = ["gcc", "-nostdlib", "-static", "-no-pie", asm]
+            builds.append(("asm", gas))
+            with open(asm) as f:
+                if re.search(r"#ifn?def PLAIN", f.read()):
+                    builds.append(("asm plain", gas + ["-DPLAIN"]))
         for name, dirname in extra:
             builds.append((name, [os.path.join(os.path.abspath(dirname), "ruxc"), "--dev", src]))
         if ceiling:
@@ -81,7 +90,11 @@ def main():
         for name, o in outputs.items():
             if o != outputs[first]:
                 sys.exit(f"{m}: {name} prints {o!r}, {first} prints {outputs[first]!r}")
-        columns = columns or list(times)
+        at = 0
+        for c in times:
+            if c not in columns:
+                columns.insert(at, c)
+            at = columns.index(c) + 1
         rows.append((m, times, outputs[first].decode().strip()))
     print("| module | " + " | ".join(columns) + " | rux / C++ -O2 |")
     print("|---|" + "---:|" * (len(columns) + 1))
