@@ -35,7 +35,7 @@
   (#any-of? @type.builtin "BoolMask" "F64" "I64" "U8" "bool" "f64" "f64x1" "f64x4" "f64x8" "i64" "i64x1" "i64x4" "i64x8" "mask" "maskx1" "maskx4" "maskx8" "scalar" "u32x4" "u8" "u8x1" "u8x4" "u8x8"))
 
 ((word) @keyword.storage.modifier
-  (#any-of? @keyword.storage.modifier "AutoL1Tile" "GpuDma" "Input" "Leased" "Moved" "MultiCore" "Output" "Owned" "Plain" "PtrMut" "PtrNul" "PtrRo" "Scalar" "SimdStream" "gpudma" "input" "l1" "leased" "moved" "multicore" "output" "owned" "plain" "ptr_mut" "ptr_nul" "ptr_ro" "ptrmut" "ptrnul" "ptrro" "scalar" "simd"))
+  (#any-of? @keyword.storage.modifier "AutoL1Tile" "GpuDma" "Input" "Leased" "Moved" "MultiCore" "Output" "Owned" "Plain" "PtrMut" "PtrNul" "PtrRo" "Scalar" "SimdStream" "gpudma" "input" "l1" "leased" "moved" "multicore" "output" "owned" "plain" "ptr_mut" "ptr_nul" "ptr_ro" "ptrmut" "ptrnul" "ptrro" "scalar" "simd" "wrap"))
 
 ((statement . (word) @_cap (word) @constant.builtin)
   (#any-of? @_cap "cap")

@@ -66,6 +66,8 @@ step() { # asm vfy x64 name stage -> $O/name.<stage>; vfy may be "-" (no verifie
              case $5 in q) RUXC=$O/rux ;; s1) RUXC=$S/seed-rux/rux ;; s2) RUXC=$O/rux.s1 ;; *) RUXC=$O/rux.s2 ;; esac
            else RUXC=$O/rux.$5; fi
            quiet_mut "$RUXC" "$4.rux" "--lib=$S/../stdlib" "--lib=$S" < "$src" > "$O/$4.lowered.rul" || { echo "bootstrap: rux fails on $src"; exit 1; }
+           # the seed asm does not know the `wrap` mark (D-N54), and stage 1 tools run without --overflow-trap
+           if [ "$5" = s1 ]; then sed -i 's/ pol=wrap$//' "$O/$4.lowered.rul"; fi
            "$1" < "$O/$4.lowered.rul" > "$O/$4.rl"; rm -f "$O/$4.lowered.rul" ;;
     *) "$1" < "$src" > "$O/$4.rl" ;;
   esac
