@@ -4,7 +4,7 @@ Ngày 02/01/2027, nhánh `claude/mp-r2-audit`, trên `claude/master-plan-next` t
 
 ## Kết quả
 
-Tìm được **một lỗi**: chương trình được nhận là đã chứng minh nhưng ghi ra ngoài region. Ngoài ra chưa phá được luật nào trong các luật đã thử. Lỗi chưa sửa.
+Tìm được **một lỗi**: chương trình được nhận là đã chứng minh nhưng ghi ra ngoài region. Ngoài ra chưa phá được luật nào trong các luật đã thử. Lỗi đã sửa ngày 02/01/2027 (D-N51) trên `claude/master-plan-next`; `develop` còn lỗi cho tới khi được gộp.
 
 ## 1. Lỗi: chỉ số được chứng minh trước khi vế phải chạy
 
@@ -28,7 +28,7 @@ entry fn main() -> i64 {
 }
 ```
 
-`ruxc` nhận, chương trình chết vì segmentation fault (exit 139). Có trên `claude/master-plan-next` (`b77c7f90`) và `develop` (`92d38f40`). Test: `audit_bug_rhs_shrink`.
+Trước khi sửa, `ruxc` nhận và chương trình chết vì segmentation fault (exit 139). Có trên `claude/master-plan-next` (`b77c7f90`) và `develop` (`92d38f40`). Test: `audit_bug_rhs_shrink`.
 
 **Vì sao.** Nghĩa vụ `0 <= i < len(a)` được kiểm ở chỗ tính chỉ số, trước vế phải. Trong `.rul`, `RegionStore` đứng sau `Call swap()` và không được kiểm lại. Mã x86-64 không còn kiểm biên lúc chạy (quyết định 29/12/2026), nên không còn lớp nào chặn.
 
@@ -44,7 +44,7 @@ entry fn main() -> i64 {
 | `sys_write(1, a, 0, n)` với `n` tính từ `f()` | bị từ chối, đúng |
 | `if len(a) > i { f(); a[i] = 1 }` | bị từ chối, đúng |
 
-**Hướng sửa (chưa làm).** Tính vế phải trước rồi mới chứng minh chỉ số, hoặc chứng minh tại chỗ ghi, sau mọi lời gọi của câu lệnh. Khi sửa, đổi case của `audit_bug_rhs_shrink` thành `verify-refuse`.
+**Đã sửa (D-N51).** Khi vế phải làm độ dài bị quên, chỉ số được chứng minh lại sau vế phải. `audit_bug_rhs_shrink` giờ là `verify-refuse`. Bảng trên là kết quả trước khi sửa.
 
 ## 2. Dùng region sau khi giải phóng
 

@@ -94,11 +94,11 @@ The owner asked to have these in the plan. A proved build should neither touch m
 |---|---|---|
 | A write past a region after a called function grew it through a region parameter | FIXED (D-P127) on `claude/master-plan-next`; also present on `develop` until merged | merge |
 | An index into a `data` block, the indexes of a gather, the zero byte of `nul()` | FIXED on `claude/master-plan-next` with a run-time check (trap 71) that a proved build keeps; `rux/check_data_idx.sh`. Before, `d[100000]` ended with `Segmentation fault` | an obligation instead of the trap; review slices, `loadle64`/scan, column length, the function table |
-| `a[i] = f()`: `i` is checked before `f` runs, so an `f` that shrinks `a` makes the store write outside it (also `+=`, arena parameters; on `develop` too) | OPEN, reproduced by the audit (`safety-audit.md`, test `audit_bug_rhs_shrink`) | fix before any merge into `develop` (being fixed) |
+| `a[i] = f()`: `i` is checked before `f` runs, so an `f` that shrinks `a` makes the store write outside it (also `+=`, arena parameters; on `develop` too) | FIXED (D-N51) on `claude/master-plan-next`: the store is proved again after the right side (`safety-audit.md`) | merge into `develop`; built-ins whose bounds use an argument read before a later call are still to be tried |
 | Integer overflow in a function body wraps silently | OPEN, reproduced: `9223372036854775807 + 1` is negative in a proved build | a design step first (which operations, obligation or trap) |
 | Traps 75 (all tasks wait) and 77 (`recv_val` with no value) are found only at run time; recursion without `@depth` under `DIVERGE` can overflow the stack | OPEN (`crash-proof-plan.md` 5) | 77 first, then a stack bound for `DIVERGE` recursion |
 | `--shared`, `--allow-unverified` and `--dev` builds are not fully proved (`--shared` keeps run-time checks since 2027-01-02) | OPEN | obligations for exported functions |
-| Data races and use after free | AUDITED 2027-01-02 (`safety-audit.md`): one bug found (the row above); `drop`, lease, send, coroutines and threads held | FFI, `rux.vio`, task cancel, `aarch64` and Windows are not tried |
+| Data races and use after free | AUDITED 2027-01-02 (`safety-audit.md`): one bug found and fixed (the row above); `drop`, lease, send, coroutines and threads held | FFI, `rux.vio`, task cancel, `aarch64` and Windows are not tried |
 
 ## Compiler speed (added 2027-01-02)
 
