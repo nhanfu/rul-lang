@@ -107,3 +107,4 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | N6 (chuyển hàm Linux) | bỏ, theo lời chủ dự án; thay bằng N9: chuyển app assemblium sang Rux | N6 quá lớn; assemblium cho mốc so trực tiếp với assembly | không |
 | Thứ tự chuyển assemblium | kiểm kê, rồi băm/mã hoá/nén, PNG, tách từ HTML/CSS, H.264, máy ảo JS và phần còn lại; đặt ở `examples/assemblium/`, giữ giấy phép MIT | phần nóng và nhỏ cho biết sớm compiler thiếu gì | chuyển lần lượt theo thư mục từ đầu |
 | D-N51: `a[i] = f()` khi `f` làm region ngắn lại | chứng minh lại chỉ số sau vế phải khi độ dài bị quên | sửa đúng chỗ, chương trình cũ không đổi vẫn qua | luôn tính vế phải trước rồi mới chứng minh chỉ số |
+| Thứ tự tối ưu compiler sau A1 | S5 (lệnh vector, SHA, làm builtin) lên trước S2 (gộp hai bộ sinh mã) | assembly dùng lệnh đặc biệt nhanh hơn Rux 5 đến 7 lần, sinh mã thường chỉ kém khoảng 1,5 lần | gộp bộ sinh mã trước |

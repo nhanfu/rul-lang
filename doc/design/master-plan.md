@@ -131,7 +131,7 @@ The whole app is far larger than any item so far, so it goes hot kernels first; 
 | A4 | H.264 video decode | A0; vectors (S5) to come close |
 | A5 | The JavaScript virtual machine, then the DOM, layout and the rest of the app | a plan of its own after A1 to A3 |
 
-The inventory (`assemblium.md`) names integer vectors as the largest thing Rux lacks (inferred from the code; no kernel has been tried yet). If A1 confirms it, S5 moves before S2.
+The inventory (`assemblium.md`) names integer vectors as the largest thing Rux lacks (inferred from the code; no kernel has been tried yet). The first A1 kernels (SHA-256, ChaCha20, `examples/assemblium/`) confirm it, against OpenSSL as the hand-written assembly: 256 MiB take 971 and 650 ms in Rux, 848 and 564 ms in C (`-O2`), 660 and 409 ms in scalar assembly, 187 and 89 ms with the SHA and vector instructions. So S5 moves before S2 (decided 2027-01-02). The original assemblium routines are timed next (approved by the owner: read first, single routines only, none of the project's scripts).
 
 The safety gaps still come first.
 
