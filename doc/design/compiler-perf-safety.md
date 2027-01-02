@@ -84,3 +84,34 @@ A trước mọi thứ (N1, N2, N4 đều cần số của A). B chạy song son
 | D-C3 | Ngưỡng "đã tối ưu" | như mục 5, hoặc số khác | 1,5 lần C ở trung vị, 2 lần cho từng opcode |
 | D-C4 | Máy đo | container CI; máy Linux của chủ dự án | máy Linux của chủ dự án cho số công bố (có `perf`, CPU cố định); CI chỉ để phát hiện chậm đi |
 | D-C5 | Một input quá lớn làm `grow` vượt `max` trong compiler | (a) lỗi in ra, thoát 1; (b) tăng `max` | (a): đúng lớp B, input là dữ liệu từ bên ngoài |
+
+## 8. Trạng thái 2027-01-02 (trên `claude/master-plan-next`)
+
+| Bước | Trạng thái | Đo hoặc bằng chứng |
+|---|---|---|
+| A1, A5, A6, A2, A3 | DONE | |
+| B1, B2 | DONE | `ruxc --report-all` |
+| B3 | MỘT PHẦN | `ruxc` mặc định build được `vfy.rux` và `wasm.rux`. `asm.rux` còn 170 nghĩa vụ chưa chứng minh (chỉ số 160, `grow` 9, khác 1); `opt.rux` còn 4 (`grow`); `rux.rux` hết chỗ của lát chứng minh; `x64`, `aarch64`, `tier0`, `tier2`, `cli` bộ sinh chưa viết được nghĩa vụ (`cap`) |
+| B4 | CÒN MỞ | Thêm một chỗ hẹp: kernel chỉ nhận hằng số đến 2^24 = 16.777.216 (`LIMIT` trong `rux/proof/oblig.rux`), nên không chứng minh được `grow` của region có `max` 268.435.456 (bốn chỗ của `opt.rux`). Nâng giới hạn này là đổi kernel tin cậy; chưa làm |
+| B5 | DONE một phần | `rux/fuzz_tools.py` và gate `rux/check_fuzz.sh`. 40.000 lượt mỗi tool (`rux`, `asm`, `vfy`, `x64`, `wasm`), và 30.000 đến 40.000 lượt trên bản build có `x64 --checks` của `rux`, `asm`, `vfy`: tìm ra một lỗi sập của `rux` (đọc token trước đầu file khi kiểm arena `on gpu`), đã sửa, test `rux/tests/gpu/err_first_token.rux`. Chưa đạt 1 triệu input mỗi tool |
+| B6 | DONE | mục 9 |
+| C1 | DONE | front end dịch `rux.rux` mất 0,5 giây (mục 1 đo 24,6 giây) |
+| C2 | DONE | `x64` có backend tối ưu với cấp phát thanh ghi linear scan (`rux/x6/ora.rux`) |
+
+Chưa sửa, tìm được khi fuzz theo chuỗi (`fuzz_tools.py --tool chain`: chương trình `rux` nhận thì `asm`, `vfy`, `x64` phải nhận). Không phải lỗi sập, chương trình vẫn bị từ chối, nhưng lỗi ra từ `asm` hoặc `vfy` nên không có dòng nguồn:
+- tên trong `data` trùng từ khoá (`f64`) thì `asm` từ chối;
+- tên arena hay hằng trùng một số từ, và `/` trong hằng của `data`, thì `asm` từ chối;
+- `entry fn` có tham số, đọc local chưa gán, chỉ số hằng ngoài `max`, thiếu `cap`: `vfy` từ chối.
+
+## 9. Phần phải tin (B6)
+
+Những thứ không được chứng minh, và cái đứng ra kiểm thay:
+
+| Thành phần | Vì sao phải tin | Cái kiểm nó |
+|---|---|---|
+| seed nhị phân `rux/seed` | bootstrap bắt đầu từ nó | stage 2 bằng stage 3 |
+| runtime `rux/rt/sys.S` | assembly, không được chứng minh | `check_traps.sh`, `check_verify.sh`, test channel và task |
+| kernel `rux/proof/oblig.rux` và các giới hạn của nó | nó là thứ quyết định nghĩa vụ đúng | bộ kiểm chéo Python (`tools/crosskernel`) và mô hình Lean |
+| bộ sinh nghĩa vụ (`rux/rx/ob*.rux`) | kernel chỉ kiểm nghĩa vụ được viết ra | test tấn công `rux/tests/attack`, `tests/crash` |
+| backend (`x64`, `aarch64`, `wasm`) | mã máy phải làm đúng điều `.rl` nói | golden hành vi, Tier 0 so với native; fuzz giữa các backend chưa có |
+| `vfy` | cổng cuối trước backend; backend tin ảnh đã qua `vfy` (x64 có thể sập trên ảnh hỏng chưa qua `vfy`) | `check_vfy.sh`, fuzz B5 |

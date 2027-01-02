@@ -76,3 +76,5 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | N1 W2: module không dùng `stat` | giữ y nguyên từng byte, chỉ thêm hai import khi chương trình dùng `SysStat` | host cũ không có hai hàm đó vẫn chạy được module cũ | luôn thêm |
 | N1 W3: bit của NaN trên wasm | giống x86-64 từng bit (thêm vài lệnh sau mỗi phép f64) | cùng chương trình phải cho cùng kết quả trên mọi backend | để nguyên NaN của máy chạy wasm (khác nhau giữa x86 và ARM) |
 | N1 W3: chương trình không có hàm | backend wasm từ chối (`ERR unsupported opcode`) thay vì ghi ra module hỏng | lỗi phải nói rõ | gói phần thân vào một hàm |
+| N3 B3, B4: giới hạn 2^24 của kernel | chưa nâng, để compiler tự chứng minh phần còn lại sau | nâng giới hạn của kernel tin cậy cần phân tích tràn số trong cả ba bản (Rux, Python, Lean); không nên làm vội | nâng riêng giới hạn hằng số lên 2^30 |
+| N3 B5: gate fuzz | 2.000 lượt mỗi tool, seed cố định | gate chạy nhanh và lặp lại được; lượt dài chạy tay | chạy 1 triệu lượt trong gate |

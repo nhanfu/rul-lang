@@ -35,7 +35,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 and `claude/blood-rest` (UI, libraries, refined types, `@derive(Json)`, typed holes) DONE on `develop` | see that document |
 | N1. Intro site and wasm fixes | `rux-site.md` | PLANNED | D-S1, D-S2; W1, W4 |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
-| N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` | A1, A5, A6, B1 to B3 DONE on `develop`; A2, A3 (`x64 --map`, `rul prof`) DONE on `develop` (2027-01-01); B4 and C (speed) NOT STARTED; measured: front end 24.6 s on `rux.rux`, no register allocation in `x64` | C1 front end hot spots, C2 register allocation |
+| N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` (section 8) | A, B1, B2, C1, C2 DONE (front end 0.5 s on `rux.rux`, register allocation in `x64`); B5 (fuzz gate) and B6 DONE on `claude/master-plan-next`; B3 partly (`vfy`, `wasm` prove; `asm` 170 open), B4 open | B3, B4: the compiler's own proof |
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |
 | N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | PLANNED (future) | L0 any time; D-L1 to D-L6 |
 | N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | the rename is DONE on `develop`; `ArrowIPC` deferred; lanes PLANNED | A0; D-R, D-V, D-AW |
