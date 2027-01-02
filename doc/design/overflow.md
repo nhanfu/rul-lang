@@ -1,6 +1,6 @@
 # Tràn số nguyên
 
-Ngày 02/01/2027, nhánh `claude/mp-r2-audit`. Tài liệu này ghi hiện trạng, quyết định D-N53 và kết quả bước O1. O1 đã cài: `x64 --overflow-trap`, mặc định tắt. Ngoài cờ này, hiện trạng dưới đây vẫn đúng.
+Ngày 02/01/2027, nhánh `claude/mp-r2-audit`. Tài liệu này ghi hiện trạng, quyết định D-N53, D-N54 và kết quả các bước. Đã xong O1 (`x64 --overflow-trap`, mặc định tắt), O3 (biểu thức hằng tràn là lỗi biên dịch) và phần đầu của O2 (`wrapping_*` không bị trap).
 
 ## Hiện trạng
 
@@ -9,7 +9,7 @@ Ngày 02/01/2027, nhánh `claude/mp-r2-audit`. Tài liệu này ghi hiện trạ
 | Phép | Bây giờ |
 |---|---|
 | `+ - *`, `-x`, `+=`, `-=`, `*=` trên `i64` | quấn vòng, không báo. `9223372036854775807 + 1` ra số âm |
-| biểu thức hằng `9223372036854775807 + 1` | build được, quấn vòng |
+| biểu thức hằng `9223372036854775807 + 1` | không build: `arithmetic may overflow i64` (O3) |
 | `+ - *` trên `i8` đến `i32`, `u16` đến `u64`, `u8` | phải chứng minh không tràn, nếu không thì không build (`the value may not fit i32`, `arithmetic may overflow u64`) |
 | `wrapping_add`, `wrapping_sub`, `wrapping_mul` | quấn vòng, theo ý người viết |
 | `/`, `%` | có nghĩa vụ chứng minh: mẫu khác 0, và không phải số `i64` nhỏ nhất chia `-1` |
@@ -48,8 +48,8 @@ Một lợi ích có thể có: sau một phép có kiểm tràn mà chương tr
 | Bước | Việc | Xong khi |
 |---|---|---|
 | O1 | Cờ `--overflow-trap` cho x64 (`rux/x6/ovf.rux`), chạy test với cờ, liệt kê chỗ cố ý quấn vòng, đo giá | XONG, kết quả ở dưới |
-| O2 | Đánh dấu phép `wrapping_*` (D-N54), đổi các chỗ trong danh sách sang `wrapping_*`, thêm thông báo cho trap 79, rồi bật mặc định trên x64, sau đó `aarch64`, wasm, asm. Cột `i64` theo cùng luật | toàn bộ test và gate qua khi bật; mỗi backend có test trap 79 |
-| O3 | Lỗi biên dịch cho biểu thức hằng bị tràn | có test |
+| O2 | Đánh dấu phép `wrapping_*` (D-N54) và đổi các chỗ cố ý quấn vòng: XONG. Còn lại: thông báo cho trap 79, bật mặc định trên x64, sau đó `aarch64`, wasm, asm. Cột `i64` theo cùng luật | toàn bộ test và gate qua khi bật; mỗi backend có test trap 79 |
+| O3 | Lỗi biên dịch cho biểu thức hằng bị tràn | XONG |
 | O4 | Bỏ kiểm ở chỗ đã chứng minh | số đo tốt hơn O2 |
 | O5 | Nới D-M14 | rà soát kernel xong |
 
@@ -57,23 +57,21 @@ Một lợi ích có thể có: sau một phép có kiểm tràn mà chương tr
 
 ### Cách dùng và phạm vi
 
-`x64 --overflow-trap`: `+ - *` trên `i64` bị tràn thì thoát với mã 79, chưa in thông báo. Cờ áp dụng cho cả bộ sinh mã thường và bộ tối ưu. Ở bộ tối ưu, phép được kiểm không còn đổi thành `lea` hoặc `shl`, không được kéo ra khỏi vòng lặp hay chạy trước nhánh, và vòng lặp chứa nó không gộp thành lệnh khối.
+`x64 --overflow-trap`: `+ - *` trên `i64` bị tràn thì thoát với mã 79, chưa in thông báo. `wrapping_*` và `u64` không bị kiểm (D-N54, dưới đây). Cờ áp dụng cho cả bộ sinh mã thường và bộ tối ưu. Ở bộ tối ưu, phép được kiểm không còn đổi thành `lea` hoặc `shl`, không được kéo ra khỏi vòng lặp hay chạy trước nhánh, và vòng lặp chứa nó không gộp thành lệnh khối.
 
 Khi kèm `--map`, trước trap có một điểm dừng (`int3`) để tìm dòng bằng gdb.
 
-Chưa kiểm: phép trên cột và trong kernel, các backend khác, `--shared` và `--sched`. `u64` đi cùng lệnh máy với `i64`, nên một giá trị `u64` từ 2^63 trở lên có thể bị trap nhầm; chưa gặp trường hợp nào.
+Chưa kiểm: phép trên cột và trong kernel, các backend khác, `--shared` và `--sched`.
 
 Bộ tối ưu vẫn được bỏ một phép tính không ảnh hưởng tới giá trị nào, ví dụ `(y * z) * 0`. Khi đó chương trình không trap nhưng cũng không giữ giá trị sai. So 2500 chương trình ngẫu nhiên với một bản tham chiếu: không có kết quả sai, 701 trap đúng chỗ, 13 trường hợp không trap thuộc loại này (chạy riêng, không nằm trong repo).
 
-### D-N54: phân biệt `wrapping_*`
+### Test ở O1
 
-Front end hạ `wrapping_add`, `wrapping_sub`, `wrapping_mul` thành đúng lệnh `Add`, `Sub`, `Mul` như phép thường, nên với cờ bật chúng cũng trap. Vì vậy O1 không đổi mã nào sang `wrapping_*`. Quyết định: O2 đặt một bit đánh dấu trên node `Add`/`Sub`/`Mul` cho phép quấn vòng, không thêm opcode. `wrapping_mul` trên `u32` cũng cần bit này vì tích có thể quá 2^63.
-
-### Test
-
-`rul test rux/tests/rux` với chương trình được build bằng cờ: 1185 qua, 190 lỗi ở 156 file. Cả 156 file đều dừng ở trap 79. Không cờ: 1375 qua.
+Trước khi đổi sang `wrapping_*`: với cờ, `rul test rux/tests/rux` cho 1185 qua, 190 lỗi ở 156 file, cả 156 file đều dừng ở trap 79. Không cờ: 1375 qua.
 
 ### Chỗ cố ý quấn vòng
+
+Danh sách tìm được ở O1. Các chỗ này, cùng vài chỗ tìm thêm sau đó, nay đã viết bằng `wrapping_*`.
 
 Compiler (31 chỗ; tìm bằng cách build `rux`, `asm`, `vfy`, `x64`, `oblig` có kiểm, cho dịch chính các công cụ và 1180 file test, ghi lại mọi chỗ tràn rồi chạy tiếp):
 
@@ -98,7 +96,7 @@ Thư viện và test (chỗ tràn trong các chương trình test bị trap):
 | Tính rồi mới kiểm tràn | `zig::math::{add_ok,sub_ok,mul_ok}` |
 | Băm và phép thử riêng của test | các file `sz_*`, `x64_*`, `div_const.rux` |
 
-`zig::math::add_ok` và hai hàm cùng loại tính trước rồi mới kiểm, nên ở O2 phải viết bằng `wrapping_*`.
+Tìm thêm khi đổi: `rx/base.rux` (đọc số nguyên), `rl_reader.rux`, `tools/link/lk` và `opt/o/out.rux` (băm), `rux/zmath_fma.rux` (`(1 << k) - 1` với `k = 63`).
 
 ### Giá
 
@@ -114,3 +112,28 @@ Máy 4 vCPU x86_64, mỗi cột là trung vị của 41 lần chạy ghim vào m
 Mã máy của bốn công cụ lớn thêm 5 đến 8%.
 
 Ở `sha256` và `scan`, gần như toàn bộ giá là do lệnh `jo`. Ở `hasher` khoảng một nửa là do bộ tối ưu mất phép viết lại (69 ms khi tắt viết lại mà không có `jo`). O4 (bỏ kiểm ở chỗ đã chứng minh) lấy lại được cả hai phần.
+
+## D-N54: `wrapping_*` được đánh dấu trên node
+
+Front end hạ `wrapping_add`, `wrapping_sub`, `wrapping_mul` thành lệnh `Add`, `Sub`, `Mul` như phép thường, nên phải có dấu phân biệt. Dấu là `pol=wrap` (chính sách lịch số 8) trên node, không thêm opcode. `asm` nhận tên `wrap`, `vfy` và bộ đọc `.rl` cho phép giá trị 8, x64 đọc nó. Các backend khác không đọc byte này.
+
+- Phép `+ - *` trên `u64`, kể cả các phép bên trong chia `u64`, cũng được đánh dấu: chúng đã được chứng minh không tràn `u64` nhưng có thể vượt 2^63.
+- Với cờ bật, x64 không cho phép quấn vòng dùng chung giá trị với phép nào khác. Nếu không, `a + 5` có kiểm đứng sau `wrapping_add(a, 5)` sẽ lấy lại kết quả đã quấn và mất kiểm. `rux/check_overflow.sh` giữ trường hợp này.
+- `asm` trong `rux/seed` không biết tên `wrap`, nên `bootstrap.sh` bỏ dấu ở stage 1. `--quick` với công cụ cũ trong `rux/build` sẽ lỗi một lần; chạy bootstrap đầy đủ là hết.
+
+Cách viết khác đã cân nhắc: opcode mới (phải sửa mọi backend) và byte `proof` (đã có nghĩa ở lệnh khác).
+
+## O3: biểu thức hằng
+
+Số nguyên và tên hằng nối bằng `+ - *` và dấu trừ một ngôi. Nếu kết quả không vừa `i64` thì không build, trong cả khai báo `const` lẫn trong thân hàm. Phép dịch bit không tính. Một số viết thẳng quá lớn, như `9223372036854775808`, vẫn quấn vòng như trước.
+
+## Kết quả sau khi đổi
+
+- Không cờ và có cờ: toàn bộ `rul test rux/tests/rux` qua.
+- Compiler được build với cờ (`rux`, `asm`, `vfy`, `x64`, `oblig`, `link`) chạy hết bộ test và tự dịch lại ra đúng từng byte, không trap. Đây chỉ là những đường mà đầu vào đó đi tới.
+- IR của các file test đã đổi giống hệt trước, trừ dấu `pol=wrap`.
+
+## Còn lại
+
+- Thông báo cho trap 79 và bật mặc định (phần còn lại của O2).
+- `x64 --map=PATH` mà theo sau còn cờ khác thì đường dẫn bản đồ bị ghi đè (lỗi có từ trước, trong `x6/dyn.rux`).
