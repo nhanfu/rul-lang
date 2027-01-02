@@ -3,8 +3,10 @@
 # after its add, sub or imul. The optimizing generator marks the I_BIN of such an operation with F_OVF (x6/olow); the
 # rewrites that would drop its overflow flag (lea, shl for mul, code motion, speculation, loop bulk) leave it alone,
 # and x6/oemit calls `jo` after the instruction.
-# What it does not cover: columnar and kernel arithmetic, and an explicit wrapping_add, wrapping_sub or wrapping_mul,
-# which the front end lowers to the same Add, Sub and Mul and which therefore traps too.
+# wrapping_add, wrapping_sub, wrapping_mul and u64 arithmetic are the same Add, Sub and Mul with the schedule policy
+# `wrap` (8) on the node (D-N54): they are not checked. Their I_BIN gets F_WRAP, and x6/olocal shares their value with
+# no other operation, so that a checked one is never replaced by a wrapped result.
+# What it does not cover: columnar and kernel arithmetic.
 
 use rul.opcode
 use x6.defs
@@ -15,6 +17,8 @@ use x6.ocom
 const G_OVF = 104
 # bit of the flags word of an I_BIN: the operation is checked
 const F_OVF = 128
+# bit of the flags word of an I_BIN with the flag on: a wrapping operation, not checked
+const F_WRAP = 256
 
 data d_ovf {
 K_OVF_ARG = "--overflow-trap"
@@ -39,7 +43,7 @@ fn arg(r_globals: arena i64, r_13: arena u8, n: i64) -> i64 {
   return 1
 }
 
-# after an add, sub or imul of the node by node generator, but not of bytes. With --map a breakpoint comes first, so
+# after an add, sub or imul of the node by node generator, but not of bytes or a wrapping one (narrow = 1). With --map a breakpoint comes first, so
 # that a debugger stops at the place and the map names the node
 fn check(r_out: arena u8, r_globals: arena i64, r_12: arena i64, narrow: i64) -> i64 {
   if r_globals[G_OVF] != 1 || narrow == 1 {
@@ -55,12 +59,20 @@ fn check(r_out: arena u8, r_globals: arena i64, r_12: arena i64, narrow: i64) ->
   return 0
 }
 
-# the flags of the I_BIN of an Add, Sub or Mul node: F_OVF added when it is checked
-fn mark(r_globals: arena i64, flags: i64, op: i64) -> i64 {
+# 1 when node i carries the `wrap` mark
+fn wrapping(r_image: arena u8, r_globals: arena i64, i: i64) -> i64 {
+  return i64((base::in8(r_image, base::nbase(r_globals, i) + 2) & 8) != 0)
+}
+
+# the flags of the I_BIN of an Add, Sub or Mul node: F_OVF added when it is checked, F_WRAP when it wraps on purpose
+fn mark(r_globals: arena i64, flags: i64, op: i64, wrap: i64) -> i64 {
   if r_globals[G_OVF] != 1 || (flags & ocom::F_U8) != 0 {
     return flags
   }
   if op == opcode::ADD || op == opcode::SUB || op == opcode::MUL {
+    if wrap == 1 {
+      return flags | F_WRAP
+    }
     return flags | F_OVF
   }
   return flags
