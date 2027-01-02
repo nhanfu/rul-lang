@@ -112,8 +112,23 @@ rule, and the status (first draft, from documents and part of the checker code, 
    (M11, L6, L8, C4; `aarch64`, wasm, Windows, macOS).
 3. The same table for no-crash: division, overflow (D-N53, D-N55), traps 75 and 77, deadlock, deep recursion, libraries
    that are not proved.
-4. Memory-safety rules for x86-64 assembly itself: asked for by the owner on 2027-01-02, drafted in
-   `asm-memory-safety.md`.
+4. Memory safety for embedded x86-64 assembly: the section below.
+
+### Memory-safe embedded assembly (x86-64, added 2027-01-02)
+
+Goal set by the owner: embedded assembly is as memory-safe as Rux itself. **Done means:** every rule Rux enforces has an
+assembly counterpart or is listed as a gap, and each has a test that tries to break it. Design draft:
+`asm-memory-safety.md` (nothing is implemented yet).
+
+| Step | What | Gate |
+|---|---|---|
+| AS0 | A table: each row of `memory-safety-spec.md` (M, L, C, E, F, T) with its assembly counterpart, or marked as a gap | no row without an entry |
+| AS1 | `asm fn`, basic integer instructions, rules A1 to A4, A10, A11, A14, `invariant` | per rule, a program that breaks it is refused |
+| AS2 | Stack frame and saved pointers (A9, A15), `rep` (A5) | as AS1 |
+| AS3 | Vector and SHA instructions (A6 to A8); `sha256_compress` and `chacha20_block` accepted unchanged | as AS1, and both kernels give the same output |
+| AS4 | Calls (A12) | as AS1 |
+
+Order: starts after the L5 hole is closed. AS0 and AS1 go to one `rul-lang` helper once the overflow step O4 is merged.
 
 ## Compiler speed (added 2027-01-02)
 
