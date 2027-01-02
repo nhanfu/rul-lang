@@ -155,7 +155,7 @@ Mỗi dòng đã đối chiếu với code và chạy bằng một chương trì
 | 75 | Mọi luồng đều chờ (`recv`, `send`, `join`) | **Chưa kiểm chứng**: không có nghĩa vụ, chỉ lúc chạy. `rux` chỉ từ chối `recv` trên channel mà cả chương trình không `send` | `o75_recv_empty`, `o75_send_full` |
 | 76 | `call bảng[i]` với `i` ngoài bảng | **Đã chứng minh** (D-P114): `0 <= i < số hàm của bảng`, như chỉ số region; đối số phải thỏa `requires` của mọi hàm trong bảng | `c76_index`, `c76_below`, `s76_guarded`, `c63_table_requires` |
 | 77 | `recv_val` khi chưa nhận được giá trị | **Chưa kiểm chứng**: không có nghĩa vụ, chỉ lúc chạy | `o77_no_recv` |
-| 78 | Đệ quy không có `@depth` | Cần `DIVERGE` (`cap auto` tự thêm, không cảnh báo). File chạy Linux x86_64 so con trỏ stack ở mỗi khung (D-P129): đệ quy quá sâu thoát 78, không segfault. Đích khác: chưa | `memspec_f2_*` |
+| 78 | Đệ quy không có `@depth` | Cần `DIVERGE` (`cap auto` tự thêm, không cảnh báo). File chạy Linux x86_64 so con trỏ stack trong hàm đệ quy (D-P129): đệ quy quá sâu thoát 78, không segfault. Đích khác: chưa | `memspec_f2_*` |
 | 78 | Tổng độ sâu > 4096 khung dù mỗi `@depth` đều đúng | **Đã chứng minh** (D-P113): không có `DIVERGE` thì `vfy` từ chối chương trình có thể mở quá 4096 khung | `c78_depth_chain`, `s78_depth_full` |
 | 78 | Tổng khung > 1048576 đơn vị (mỗi khung = số nút của hàm + 72) | **Đã chứng minh** (D-P113): `vfy` tính cả kích thước khung, vòng đệ quy tính theo `@depth(N)` | `c78_frame_units`, `c78_wide_ring`, `s78_wide_leaf` |
 | 79 | `+`, `-`, `*` trên `i64` tràn | Chỉ lúc chạy, và chỉ khi build với `x64 --overflow-trap` (mặc định tắt: D-N53, D-N55, `overflow.md`). Tắt thì số quấn vòng, không trap | — |

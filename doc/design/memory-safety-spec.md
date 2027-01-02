@@ -70,7 +70,7 @@ Cột Test là file `rux/tests/rux/memspec_<tên>.rux`: một chương trình c�
 | # | Cách sai | Luật | Mức | Test |
 |---|---|---|---|---|
 | F1 | gọi qua bảng hàm với chỉ số ngoài bảng | phải chứng minh chỉ số nằm trong bảng | Chặn | `f1_table` |
-| F2 | đệ quy làm tràn stack | không có `DIVERGE`: đệ quy phải có `@depth(N)` và tổng stack được chứng minh. Có `DIVERGE` (kể cả do `cap auto` tự thêm): mỗi khung hàm so con trỏ stack với đáy được phép, sâu quá thì trap 78 (Linux x86-64; D-P129) | Chặn, hoặc Lúc chạy | `f2_deep`, `f2_task`, `f2_table`, `f2_within` |
+| F2 | đệ quy làm tràn stack | không có `DIVERGE`: đệ quy phải có `@depth(N)` và tổng stack được chứng minh. Có `DIVERGE` (kể cả do `cap auto` tự thêm): hàm đệ quy so con trỏ stack với đáy được phép, sâu quá thì trap 78 (Linux x86-64; D-P129) | Chặn, hoặc Lúc chạy | `f2_deep`, `f2_task`, `f2_table`, `f2_within` |
 | T1 | ép kiểu làm mất giá trị (`u8(x)`) | phải chứng minh `x` vừa kiểu. Riêng `f32(x)` làm tròn, số quá lớn thành vô cực | Chặn | `t1_cast` |
 | T2 | `f64` sang `i64` khi NaN hoặc quá lớn | bắt dùng `i64_sat` | Chặn | `t2_f64` |
 
