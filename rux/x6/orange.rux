@@ -1,0 +1,598 @@
+# rux/x6/orange.rux: `x64 --overflow-trap`, step O4 of doc/design/overflow.md: the check of a `+ - *` that cannot
+# overflow is dropped (F_OVF cleared), after x6/oopt and before every pass that moves code. One pass over a
+# function keeps a range [lo, hi] for each vreg. A checked operation that did not trap has its mathematical value,
+# so ranges follow from constants, from what a value is computed from, from the branch that was not taken, from an
+# index that passed its bounds check, and in a loop from counters that only go up or only go down.
+#
+# The joins are those of x6/olocal: all ways to a label pass the first jump to it, so the label gets the ranges of
+# that jump, but for the vregs written since; at the top of a loop the writes of the whole loop count.
+#
+# r_val: lo and hi of each vreg, then one word of marks per vreg for the loop being read. r_log: word 0 the length
+# of the undo log, then 4 words a change: vreg, old lo, old hi, 1 for a write (0 for what a branch says).
+# r_mark: at a jump, the length of the log. r_lb: x6/olocal `labels`.
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.ovf
+use x6.ocom
+use x6.olocal
+
+const HI = 9223372036854775807
+const LO = -9223372036854775807 - 1
+
+# what a write does to its vreg: never down, never up
+const S_UP = 1
+const S_DOWN = 2
+# marks of a vreg in a loop: written, and which side of its range is lost
+const M_WRITTEN = 1
+const M_LO = 2
+const M_HI = 4
+
+fn set(r_val: arena i64, r_log: arena i64, v: i64, lo: i64, hi: i64, wrote: i64) -> i64 {
+  if wrote == 0 && lo == r_val[v * 2] && hi == r_val[v * 2 + 1] {
+    return 0
+  }
+  let n = r_log[0]
+  olocal::need(r_log, n * 4 + 5)
+  r_log[n * 4 + 1] = v
+  r_log[n * 4 + 2] = r_val[v * 2]
+  r_log[n * 4 + 3] = r_val[v * 2 + 1]
+  r_log[n * 4 + 4] = wrote
+  r_log[0] = n + 1
+  r_val[v * 2] = lo
+  r_val[v * 2 + 1] = hi
+  return 0
+}
+
+# intersect the range of v with [lo, hi]; nothing when that is empty (no run gets there)
+fn refine(r_val: arena i64, r_log: arena i64, v: i64, lo: i64, hi: i64) -> i64 {
+  if v < 0 {
+    return 0
+  }
+  var a = r_val[v * 2]
+  var b = r_val[v * 2 + 1]
+  if a < lo {
+    a = lo
+  }
+  if hi < b {
+    b = hi
+  }
+  if a <= b {
+    set(r_val, r_log, v, a, b, 0)
+  }
+  return 0
+}
+
+fn reset(r_globals: arena i64, r_val: arena i64, r_log: arena i64) -> i64 {
+  var v = 0
+  while v < r_globals[ocom::G_NVR] {
+    set(r_val, r_log, v, LO, HI, 1)
+    v = v + 1
+  }
+  return 0
+}
+
+# the ranges as they were when the log had `mark` entries, then nothing known of what was written since
+fn back(r_val: arena i64, r_log: arena i64, mark: i64) -> i64 {
+  let end = r_log[0]
+  var k = end - 1
+  while mark <= k {
+    let v = r_log[k * 4 + 1]
+    r_val[v * 2] = r_log[k * 4 + 2]
+    r_val[v * 2 + 1] = r_log[k * 4 + 3]
+    k = k - 1
+  }
+  k = mark
+  while k < end {
+    if r_log[k * 4 + 4] == 1 {
+      let v = r_log[k * 4 + 1]
+      r_val[v * 2] = LO
+      r_val[v * 2 + 1] = HI
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# how the write at k changes v: 0 unknown, else S_UP or S_DOWN. Only `v = v + c` and
+# `v = v - c` with a check count, in one instruction or as `t = v + c` followed at once by `v = t`
+fn step_of(r_ir: arena i64, k: i64, v: i64) -> i64 {
+  var j = k
+  if r_ir[k * 8] == ocom::I_MOV {
+    let t = r_ir[k * 8 + 2]
+    j = k - 1
+    while 0 < j && r_ir[j * 8] == ocom::I_NOP {
+      j = j - 1
+    }
+    if j < 0 {
+      return 0
+    }
+    if r_ir[j * 8 + 1] != t {
+      return 0
+    }
+  }
+  let flags = r_ir[j * 8 + 5]
+  if r_ir[j * 8] != ocom::I_BIN || (flags & ovf::F_OVF) == 0 || (flags & ocom::F_IMM) == 0 || r_ir[j * 8 + 2] != v {
+    return 0
+  }
+  let kind = r_ir[j * 8 + 4]
+  let c = r_ir[j * 8 + 3]
+  if (kind == ocom::B_ADD && 0 <= c) || (kind == ocom::B_SUB && c <= 0) {
+    return S_UP
+  }
+  if (kind == ocom::B_ADD && c <= 0) || (kind == ocom::B_SUB && 0 <= c) {
+    return S_DOWN
+  }
+  return 0
+}
+
+# the top of the loop whose last back jump is at `last`: what it writes keeps only the side its writes keep
+fn loop_top(r_globals: arena i64, r_ir: arena i64, r_val: arena i64, r_log: arena i64, i: i64, last: i64) -> i64 {
+  let nvr = r_globals[ocom::G_NVR]
+  var k = i + 1
+  while k <= last {
+    let d = r_ir[k * 8 + 1]
+    if r_ir[k * 8] != ocom::I_NOP && -1 < d {
+      let s = step_of(r_ir, k, d)
+      var m = M_WRITTEN
+      if s != S_UP {
+        m = m | M_LO
+      }
+      if s != S_DOWN {
+        m = m | M_HI
+      }
+      r_val[nvr * 2 + d] = r_val[nvr * 2 + d] | m
+    }
+    k = k + 1
+  }
+  k = i + 1
+  while k <= last {
+    let d = r_ir[k * 8 + 1]
+    if r_ir[k * 8] != ocom::I_NOP && -1 < d {
+      let m = r_val[nvr * 2 + d]
+      if m != 0 {
+        var lo = r_val[d * 2]
+        var hi = r_val[d * 2 + 1]
+        if (m & M_LO) != 0 {
+          lo = LO
+        }
+        if (m & M_HI) != 0 {
+          hi = HI
+        }
+        set(r_val, r_log, d, lo, hi, 1)
+        r_val[nvr * 2 + d] = 0
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+# the ranges at the label at i (the walk of x6/olocal `join`)
+fn join(r_globals: arena i64, r_ir: arena i64, r_val: arena i64, r_log: arena i64, r_lb: arena i64, r_mark: arena i64, i: i64, falls: i64) -> i64 {
+  let l = r_ir[i * 8 + 4]
+  var from = r_lb[l * 3 + 1]
+  let last = r_lb[l * 3 + 2]
+  if from < 0 && falls == 0 {
+    return reset(r_globals, r_val, r_log)
+  }
+  if -1 < from {
+    var k = i - 1
+    while from < k {
+      if r_ir[k * 8] == ocom::I_LABEL {
+        let m = r_ir[k * 8 + 4]
+        if i < r_lb[m * 3 + 2] {
+          return reset(r_globals, r_val, r_log)
+        }
+        if -1 < r_lb[m * 3 + 1] && r_lb[m * 3 + 1] < from {
+          from = r_lb[m * 3 + 1]
+        }
+      }
+      k = k - 1
+    }
+    back(r_val, r_log, r_mark[from])
+  }
+  if i < last {
+    var k = i + 1
+    while k <= last {
+      if r_ir[k * 8] == ocom::I_LABEL {
+        let m = r_ir[k * 8 + 4]
+        if last < r_lb[m * 3 + 2] || (-1 < r_lb[m * 3 + 1] && r_lb[m * 3 + 1] < i) {
+          return reset(r_globals, r_val, r_log)
+        }
+      }
+      k = k + 1
+    }
+    loop_top(r_globals, r_ir, r_val, r_log, i, last)
+  }
+  return 0
+}
+
+# `x cc y` does not hold here: the branch that jumps when it does was not taken
+fn branch(r_ir: arena i64, r_val: arena i64, r_log: arena i64, i: i64) -> i64 {
+  let op = r_ir[i * 8]
+  let a = r_ir[i * 8 + 2]
+  if op == ocom::I_BRNZ {
+    return refine(r_val, r_log, a, 0, 0)
+  }
+  let flags = r_ir[i * 8 + 5]
+  if op != ocom::I_JCC || (flags & ocom::F_FLOAT) != 0 {
+    return 0
+  }
+  let cc = (flags >> 8) + 0x10
+  var b = r_ir[i * 8 + 3]
+  var bl = b
+  var bh = b
+  if (flags & ocom::F_IMM) != 0 {
+    b = -1
+  } else {
+    bl = r_val[b * 2]
+    bh = r_val[b * 2 + 1]
+  }
+  let al = r_val[a * 2]
+  let ah = r_val[a * 2 + 1]
+  # x < y
+  if cc == 0x9D {
+    if LO < bh {
+      refine(r_val, r_log, a, LO, bh - 1)
+    }
+    if al < HI {
+      refine(r_val, r_log, b, al + 1, HI)
+    }
+  }
+  # x <= y
+  if cc == 0x9F || cc == 0x95 {
+    refine(r_val, r_log, a, LO, bh)
+    refine(r_val, r_log, b, al, HI)
+  }
+  # x >= y
+  if cc == 0x9C || cc == 0x95 {
+    refine(r_val, r_log, a, bl, HI)
+    refine(r_val, r_log, b, LO, ah)
+  }
+  # x > y
+  if cc == 0x9E {
+    if bl < HI {
+      refine(r_val, r_log, a, bl + 1, HI)
+    }
+    if LO < ah {
+      refine(r_val, r_log, b, LO, ah - 1)
+    }
+  }
+  # unsigned x < y and x <= y, with y not below 0
+  if cc == 0x93 && 0 < bh && 0 <= bl {
+    refine(r_val, r_log, a, 0, bh - 1)
+  }
+  if cc == 0x97 && 0 <= bl {
+    refine(r_val, r_log, a, 0, bh)
+  }
+  return 0
+}
+
+fn add_sat(x: i64, y: i64) -> i64 effects(none) {
+  if ovf::wraps(ocom::B_ADD, x, y) == 0 {
+    return x + y
+  }
+  if 0 < y {
+    return HI
+  }
+  return LO
+}
+
+fn sub_sat(x: i64, y: i64) -> i64 effects(none) {
+  if ovf::wraps(ocom::B_SUB, x, y) == 0 {
+    return x - y
+  }
+  if y < 0 {
+    return HI
+  }
+  return LO
+}
+
+fn mul_sat(x: i64, y: i64) -> i64 effects(none) {
+  if ovf::wraps(ocom::B_MUL, x, y) == 0 {
+    return x * y
+  }
+  if i64(x < 0) == i64(y < 0) {
+    return HI
+  }
+  return LO
+}
+
+# the least (which = 0) or greatest (1) of al * b and ah * b
+fn corner(al: i64, ah: i64, b: i64, which: i64) -> i64 effects(none) {
+  let p = mul_sat(al, b)
+  let q = mul_sat(ah, b)
+  if i64(p < q) == i64(which == 0) {
+    return p
+  }
+  return q
+}
+
+# every bit below the highest one set in x
+fn fill(x: i64) -> i64 effects(none) {
+  var m = x | (x >> 1)
+  m = m | (m >> 2)
+  m = m | (m >> 4)
+  m = m | (m >> 8)
+  m = m | (m >> 16)
+  return m | (m >> 32)
+}
+
+# x >> k with the sign kept
+fn sar(x: i64, k: i64) -> i64 effects(none) {
+  if x < 0 {
+    return ((x ^ -1) >> k) ^ -1
+  }
+  return x >> k
+}
+
+# an I_BIN: drops its check when no values in the ranges overflow, and gives the range of d
+fn binary(r_ir: arena i64, r_val: arena i64, r_log: arena i64, i: i64) -> i64 {
+  let d = r_ir[i * 8 + 1]
+  var flags = r_ir[i * 8 + 5]
+  let kind = r_ir[i * 8 + 4]
+  if (flags & ocom::F_U8) != 0 {
+    return set(r_val, r_log, d, 0, 255, 1)
+  }
+  let a = r_ir[i * 8 + 2]
+  let c = r_ir[i * 8 + 3]
+  let al = r_val[a * 2]
+  let ah = r_val[a * 2 + 1]
+  var bl = c
+  var bh = c
+  if (flags & ocom::F_IMM) == 0 {
+    bl = r_val[c * 2]
+    bh = r_val[c * 2 + 1]
+  }
+  var lo = LO
+  var hi = HI
+  if kind == ocom::B_ADD || kind == ocom::B_SUB || kind == ocom::B_MUL {
+    var exact = 0 == 1
+    if kind == ocom::B_ADD {
+      lo = add_sat(al, bl)
+      hi = add_sat(ah, bh)
+      exact = ovf::wraps(kind, al, bl) == 0 && ovf::wraps(kind, ah, bh) == 0
+    }
+    if kind == ocom::B_SUB {
+      lo = sub_sat(al, bh)
+      hi = sub_sat(ah, bl)
+      exact = ovf::wraps(kind, al, bh) == 0 && ovf::wraps(kind, ah, bl) == 0
+    }
+    if kind == ocom::B_MUL {
+      let lb = corner(al, ah, bl, 0)
+      let hb = corner(al, ah, bl, 1)
+      lo = corner(al, ah, bh, 0)
+      hi = corner(al, ah, bh, 1)
+      if lb < lo {
+        lo = lb
+      }
+      if hi < hb {
+        hi = hb
+      }
+      exact = ovf::wraps(kind, al, bl) == 0 && ovf::wraps(kind, al, bh) == 0 && ovf::wraps(kind, ah, bl) == 0 && ovf::wraps(kind, ah, bh) == 0
+    }
+    if (flags & ovf::F_OVF) != 0 {
+      if exact {
+        r_ir[i * 8 + 5] = flags ^ ovf::F_OVF
+      }
+    } else {
+      # without a check the value may have wrapped
+      if !exact {
+        lo = LO
+        hi = HI
+      }
+    }
+    return set(r_val, r_log, d, lo, hi, 1)
+  }
+  if kind == ocom::B_AND {
+    if 0 <= al {
+      lo = 0
+      hi = ah
+    }
+    if 0 <= bl && (al < 0 || bh < ah) {
+      lo = 0
+      hi = bh
+    }
+  }
+  if (kind == ocom::B_OR || kind == ocom::B_XOR) && 0 <= al && 0 <= bl {
+    lo = 0
+    hi = fill(ah | bh)
+  }
+  if kind == ocom::B_SHR || kind == ocom::B_SAR || kind == ocom::B_SHL {
+    let k = c & 63
+    if (flags & ocom::F_IMM) == 0 {
+      if 0 <= al && kind != ocom::B_SHL {
+        lo = 0
+        hi = ah
+      }
+    } else {
+      if kind == ocom::B_SAR {
+        lo = sar(al, k)
+        hi = sar(ah, k)
+      }
+      if kind == ocom::B_SHR {
+        if 0 <= al {
+          lo = al >> k
+          hi = ah >> k
+        } else {
+          if 0 < k {
+            lo = 0
+            hi = -1 >> k
+          }
+        }
+      }
+      if kind == ocom::B_SHL && 0 <= al && ah <= (HI >> k) {
+        lo = al << k
+        hi = ah << k
+      }
+    }
+  }
+  return set(r_val, r_log, d, lo, hi, 1)
+}
+
+# a quotient (c = 0) or remainder (c = 1) by a constant above 1
+fn divide(r_ir: arena i64, r_val: arena i64, r_log: arena i64, i: i64) -> i64 {
+  let d = r_ir[i * 8 + 1]
+  let flags = r_ir[i * 8 + 5]
+  if (flags & ocom::F_U8) != 0 {
+    return set(r_val, r_log, d, 0, 255, 1)
+  }
+  let a = r_ir[i * 8 + 2]
+  let al = r_val[a * 2]
+  let ah = r_val[a * 2 + 1]
+  var lo = LO
+  var hi = HI
+  let k = r_ir[i * 8 + 3]
+  if (flags & ocom::F_IMM) != 0 && 1 < k {
+    if r_ir[i * 8 + 4] == 0 {
+      lo = al / k
+      hi = ah / k
+    } else {
+      lo = 1 - k
+      hi = k - 1
+      if 0 <= al {
+        lo = 0
+        if ah < hi {
+          hi = ah
+        }
+      }
+    }
+  }
+  return set(r_val, r_log, d, lo, hi, 1)
+}
+
+# an instruction with a value d, other than I_BIN and I_DIV
+fn value(r_globals: arena i64, r_ir: arena i64, r_regdecl: arena i64, r_val: arena i64, r_log: arena i64, i: i64) -> i64 {
+  let op = r_ir[i * 8]
+  let d = r_ir[i * 8 + 1]
+  let c = r_ir[i * 8 + 4]
+  let flags = r_ir[i * 8 + 5]
+  var lo = LO
+  var hi = HI
+  if op == ocom::I_CONST {
+    lo = c
+    hi = c
+  }
+  if op == ocom::I_MOV || (op == ocom::I_CAST && c == ocom::C_COPY) {
+    let a = r_ir[i * 8 + 2]
+    lo = r_val[a * 2]
+    hi = r_val[a * 2 + 1]
+  }
+  if op == ocom::I_CAST && c == ocom::C_ZEXT8 {
+    let a = r_ir[i * 8 + 2]
+    lo = 0
+    hi = 255
+    if 0 <= r_val[a * 2] && r_val[a * 2 + 1] <= 255 {
+      lo = r_val[a * 2]
+      hi = r_val[a * 2 + 1]
+    }
+  }
+  if op == ocom::I_CMP || (op == ocom::I_CAST && c == ocom::C_BOOL) {
+    lo = 0
+    hi = 1
+  }
+  # `&&` runs both sides: c is a slot only for a load
+  if op == ocom::I_RLOAD {
+    if base::res(r_regdecl, c) == 1 {
+      lo = 0
+      hi = 255
+    }
+  }
+  if op == ocom::I_CDLOAD && (flags >> 8) == 1 {
+    lo = 0
+    hi = 255
+  }
+  if op == ocom::I_RLEN {
+    lo = 0
+    let n = olocal::length(r_globals, r_regdecl, c)
+    if 0 <= n {
+      lo = n
+      hi = n
+    }
+  }
+  if (op == ocom::I_UNS && c == opcode::ROTR32) || (op == ocom::I_WIDE && (flags >> 8) != opcode::LOADLE64) {
+    lo = 0
+    hi = 0xFFFFFFFF
+  }
+  return set(r_val, r_log, d, lo, hi, 1)
+}
+
+# an index that passed its check is inside the arena
+fn indexed(r_globals: arena i64, r_ir: arena i64, r_regdecl: arena i64, r_val: arena i64, r_log: arena i64, i: i64) -> i64 {
+  if (r_ir[i * 8 + 5] & ocom::F_AIMM) != 0 {
+    return 0
+  }
+  let n = olocal::length(r_globals, r_regdecl, r_ir[i * 8 + 4])
+  var top = HI - 1
+  if 0 < n {
+    top = n - 1
+  }
+  return refine(r_val, r_log, r_ir[i * 8 + 2], 0, top)
+}
+
+# drop the checks of the function in r_ir that cannot fail
+fn prove(r_globals: arena i64, r_ir: arena i64, r_regdecl: arena i64, r_val: arena i64, r_log: arena i64, r_lb: arena i64, r_mark: arena i64) -> i64 {
+  if r_globals[base::G_OVF] != 1 {
+    return 0
+  }
+  let n = r_globals[ocom::G_NIR]
+  let nvr = r_globals[ocom::G_NVR]
+  if olocal::MAX_CODE < n {
+    return 0
+  }
+  olocal::labels(r_globals, r_ir, r_lb)
+  olocal::need(r_mark, n)
+  olocal::need(r_val, nvr * 3)
+  olocal::need(r_log, 1)
+  r_log[0] = 0
+  var v = 0
+  while v < nvr {
+    r_val[v * 2] = LO
+    r_val[v * 2 + 1] = HI
+    r_val[nvr * 2 + v] = 0
+    v = v + 1
+  }
+  var falls = 1
+  var i = 0
+  while i < n {
+    let op = r_ir[i * 8]
+    if op == ocom::I_NOP {
+      i = i + 1
+      continue
+    }
+    if olocal::jumps(op) == 1 {
+      r_mark[i] = r_log[0]
+    }
+    if op == ocom::I_LABEL {
+      join(r_globals, r_ir, r_val, r_log, r_lb, r_mark, i, falls)
+      falls = 1
+    }
+    if falls == 0 {
+      i = i + 1
+      continue
+    }
+    if op == ocom::I_RLOAD || op == ocom::I_RSTORE {
+      indexed(r_globals, r_ir, r_regdecl, r_val, r_log, i)
+    }
+    if -1 < r_ir[i * 8 + 1] {
+      if op == ocom::I_BIN {
+        binary(r_ir, r_val, r_log, i)
+      } else {
+        if op == ocom::I_DIV {
+          divide(r_ir, r_val, r_log, i)
+        } else {
+          value(r_globals, r_ir, r_regdecl, r_val, r_log, i)
+        }
+      }
+    }
+    if op == ocom::I_BRNZ || op == ocom::I_JCC {
+      branch(r_ir, r_val, r_log, i)
+    }
+    if op == ocom::I_RET || op == ocom::I_JMP {
+      falls = 0
+    }
+    i = i + 1
+  }
+  return 0
+}

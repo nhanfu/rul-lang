@@ -103,6 +103,7 @@ fn keyed(r_val: arena i64, r_fact: arena i64, op: i64, x: i64, y: i64) -> i64 {
 # keys other than those of ocom's instructions: a constant, a number plus a constant
 const K_CONST = 1
 const K_PLUS = 2
+const K_CHECKED = 4096
 
 fn constant(r_val: arena i64, r_fact: arena i64, c: i64) -> i64 {
   let n = keyed(r_val, r_fact, K_CONST, c, 0)
@@ -114,14 +115,19 @@ fn constant(r_val: arena i64, r_fact: arena i64, c: i64) -> i64 {
   return n
 }
 
-# the number of value n + c
-fn plus(r_val: arena i64, r_fact: arena i64, n: i64, c: i64) -> i64 {
-  let root = r_val[n * 10]
-  let off = r_val[n * 10 + 1] + c
+# the number of value n + c; key is K_PLUS, or K_CHECKED + K_PLUS for the result of a checked operation. A checked
+# one goes on only from a chain of checked ones: (x + 1) + -1 with a wrapping first step must not become x + 0
+fn plus(r_val: arena i64, r_fact: arena i64, n: i64, c: i64, key: i64) -> i64 {
+  var root = r_val[n * 10]
+  var off = r_val[n * 10 + 1] + c
+  if key != K_PLUS && r_val[n * 10 + 6] != key {
+    root = n
+    off = c
+  }
   if off == 0 {
     return root
   }
-  let m = keyed(r_val, r_fact, K_PLUS, root, off)
+  let m = keyed(r_val, r_fact, key, root, off)
   r_val[m * 10] = root
   r_val[m * 10 + 1] = off
   return m
@@ -253,7 +259,8 @@ fn stored(r_val: arena i64, r_fact: arena i64, slot: i64, n: i64) -> i64 {
       if n != 0 {
         let m = r_fact[k + 2]
         let both = r_val[n * 10 + 3] == 1 && r_val[m * 10 + 3] == 1
-        other = i64(m != n && (both || r_val[m * 10] == r_val[n * 10]))
+        # a checked and an unchecked p + c have two numbers with one root and one offset
+        other = i64((both && m != n) || (r_val[m * 10] == r_val[n * 10] && r_val[m * 10 + 1] != r_val[n * 10 + 1]))
       }
       if other == 0 {
         r_fact[k] = 0
@@ -500,6 +507,9 @@ fn commutes(kind: i64) -> i64 effects(none) {
 fn binary(r_ir: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r_fact: arena i64, r_log: arena i64, i: i64) -> i64 {
   let flags = r_ir[i * 8 + 5]
   var kind = r_ir[i * 8 + 4]
+  # a checked operation shares its value only with checked ones: one without a check may run where x6/orange did not
+  # prove it (x6/oflow, x6/oguard move it), and its value there may have wrapped
+  let checked = i64((flags & ovf::F_OVF) != 0)
   var imm = i64((flags & ocom::F_IMM) != 0)
   var c = r_ir[i * 8 + 3]
   var x = of(r_vn, r_val, r_fact, r_ir[i * 8 + 2])
@@ -548,9 +558,6 @@ fn binary(r_ir: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r
     let v = oopt::fold_bin(kind, r_val[x * 10 + 4], r_val[y * 10 + 4], 0)
     return give(r_ir, r_vn, r_val, r_fact, r_log, i, constant(r_val, r_fact, v))
   }
-  if (flags & ovf::F_WRAP) != 0 {
-    return give(r_ir, r_vn, r_val, r_fact, r_log, i, number(r_val, r_fact, 0, 0, 0))
-  }
   var count = -1
   if imm == 1 {
     count = c & 63
@@ -575,7 +582,7 @@ fn binary(r_ir: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r
       if kind == ocom::B_SUB {
         c = -c
       }
-      let n = plus(r_val, r_fact, x, c)
+      let n = plus(r_val, r_fact, x, c, K_PLUS + checked * K_CHECKED)
       # from the value the chain starts at, when only this reads the one before
       let root = holder(r_vn, r_val, r_val[n * 10])
       let off = r_val[n * 10 + 1]
@@ -595,7 +602,7 @@ fn binary(r_ir: arena i64, r_vi: arena i64, r_vn: arena i64, r_val: arena i64, r
     x = y
     y = t
   }
-  let n = keyed(r_val, r_fact, 48 + kind, x, y)
+  let n = keyed(r_val, r_fact, 48 + kind + checked * K_CHECKED, x, y)
   always_top(r_val, n, always)
   note(r_val, r_fact, n, hi)
   return give(r_ir, r_vn, r_val, r_fact, r_log, i, n)

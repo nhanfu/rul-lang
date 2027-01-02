@@ -1,6 +1,6 @@
 # Tràn số nguyên
 
-Ngày 02/01/2027, nhánh `claude/mp-r2-audit`. Tài liệu này ghi hiện trạng, quyết định D-N53, D-N54 và kết quả các bước. Đã xong O1 (`x64 --overflow-trap`, mặc định tắt), O3 (biểu thức hằng tràn là lỗi biên dịch) và phần đầu của O2 (`wrapping_*` không bị trap).
+Ngày 02/01/2027, nhánh `claude/mp-r2-audit`. Tài liệu này ghi hiện trạng, quyết định D-N53, D-N54 và kết quả các bước. Đã xong O1 (`x64 --overflow-trap`, mặc định tắt), O3 (biểu thức hằng tràn là lỗi biên dịch), O4 (bỏ kiểm ở chỗ không thể tràn) và một phần O2 (`wrapping_*` không bị trap, trap 79 có thông báo).
 
 ## Hiện trạng
 
@@ -39,7 +39,7 @@ Kết quả sai mà không có dấu hiệu gì. Dừng chương trình là mộ
 
 Thêm một lệnh `jo` sau mỗi phép `+ - *` trên `i64`, và bộ tối ưu phải bỏ một số phép viết lại. Số đo ở mục "Kết quả O1".
 
-Có thể bỏ kiểm ở những chỗ bộ sinh đã chứng minh được cận của hai toán hạng. Việc này cần một đường để báo cho bộ sinh mã biết phép nào đã được chứng minh; hiện chưa có.
+Chỗ nào không thể tràn thì bỏ kiểm (O4). Bộ sinh mã tự tính cận của toán hạng; nó chưa được nghe front end đã chứng minh những gì.
 
 Một lợi ích có thể có: sau một phép có kiểm tràn mà chương trình còn chạy, kết quả đúng bằng giá trị toán học, nên điều kiện ±2^24 của D-M14 có thể bỏ được cho `+`, `-` và nhân với hằng. Khi đó bớt phải viết `requires`. Cần rà soát kernel trước, chưa làm.
 
@@ -48,16 +48,16 @@ Một lợi ích có thể có: sau một phép có kiểm tràn mà chương tr
 | Bước | Việc | Xong khi |
 |---|---|---|
 | O1 | Cờ `--overflow-trap` cho x64 (`rux/x6/ovf.rux`), chạy test với cờ, liệt kê chỗ cố ý quấn vòng, đo giá | XONG, kết quả ở dưới |
-| O2 | Đánh dấu phép `wrapping_*` (D-N54) và đổi các chỗ cố ý quấn vòng: XONG. Còn lại: thông báo cho trap 79, bật mặc định trên x64, sau đó `aarch64`, wasm, asm. Cột `i64` theo cùng luật | toàn bộ test và gate qua khi bật; mỗi backend có test trap 79 |
+| O2 | Đánh dấu phép `wrapping_*` (D-N54) và đổi các chỗ cố ý quấn vòng: XONG, thông báo cho trap 79: XONG. Còn lại: bật mặc định trên x64, sau đó `aarch64`, wasm, asm. Cột `i64` theo cùng luật | toàn bộ test và gate qua khi bật; mỗi backend có test trap 79 |
 | O3 | Lỗi biên dịch cho biểu thức hằng bị tràn | XONG |
-| O4 | Bỏ kiểm ở chỗ đã chứng minh | số đo tốt hơn O2 |
+| O4 | Bỏ kiểm ở chỗ không thể tràn (`rux/x6/orange.rux`) | XONG, kết quả ở dưới |
 | O5 | Nới D-M14 | rà soát kernel xong |
 
 ## Kết quả O1
 
 ### Cách dùng và phạm vi
 
-`x64 --overflow-trap`: `+ - *` trên `i64` bị tràn thì thoát với mã 79, chưa in thông báo. `wrapping_*` và `u64` không bị kiểm (D-N54, dưới đây). Cờ áp dụng cho cả bộ sinh mã thường và bộ tối ưu. Ở bộ tối ưu, phép được kiểm không còn đổi thành `lea` hoặc `shl`, không được kéo ra khỏi vòng lặp hay chạy trước nhánh, và vòng lặp chứa nó không gộp thành lệnh khối.
+`x64 --overflow-trap`: `+ - *` trên `i64` bị tràn thì thoát với mã 79 và in `trap 79: the result of an i64 + - * does not fit` (thư viện `--shared` không in dòng này). `wrapping_*` và `u64` không bị kiểm (D-N54, dưới đây). Cờ áp dụng cho cả bộ sinh mã thường và bộ tối ưu. Ở bộ tối ưu, phép được kiểm không còn đổi thành `lea` hoặc `shl`, không được kéo ra khỏi vòng lặp hay chạy trước nhánh, và vòng lặp chứa nó không gộp thành lệnh khối.
 
 Khi kèm `--map`, trước trap có một điểm dừng (`int3`) để tìm dòng bằng gdb.
 
@@ -118,7 +118,7 @@ Mã máy của bốn công cụ lớn thêm 5 đến 8%.
 Front end hạ `wrapping_add`, `wrapping_sub`, `wrapping_mul` thành lệnh `Add`, `Sub`, `Mul` như phép thường, nên phải có dấu phân biệt. Dấu là `pol=wrap` (chính sách lịch số 8) trên node, không thêm opcode. `asm` nhận tên `wrap`, `vfy` và bộ đọc `.rl` cho phép giá trị 8, x64 đọc nó. Các backend khác không đọc byte này.
 
 - Phép `+ - *` trên `u64`, kể cả các phép bên trong chia `u64`, cũng được đánh dấu: chúng đã được chứng minh không tràn `u64` nhưng có thể vượt 2^63.
-- Với cờ bật, x64 không cho phép quấn vòng dùng chung giá trị với phép nào khác. Nếu không, `a + 5` có kiểm đứng sau `wrapping_add(a, 5)` sẽ lấy lại kết quả đã quấn và mất kiểm. `rux/check_overflow.sh` giữ trường hợp này.
+- Với cờ bật, phép có kiểm chỉ dùng chung giá trị với phép có kiểm khác. Nếu không, `a + 5` có kiểm đứng sau `wrapping_add(a, 5)` sẽ lấy lại kết quả đã quấn và mất kiểm. Phép quấn vòng được tối ưu như mọi phép không kiểm (từ O4). `rux/check_overflow.sh` giữ trường hợp này.
 - `asm` trong `rux/seed` không biết tên `wrap`, nên `bootstrap.sh` bỏ dấu ở stage 1. `--quick` với công cụ cũ trong `rux/build` sẽ lỗi một lần; chạy bootstrap đầy đủ là hết.
 
 Cách viết khác đã cân nhắc: opcode mới (phải sửa mọi backend) và byte `proof` (đã có nghĩa ở lệnh khác).
@@ -134,7 +134,55 @@ Số nguyên và tên hằng nối bằng `+ - *` và dấu trừ một ngôi. N
 - Compiler được build với cờ (`rux`, `asm`, `vfy`, `x64`, `oblig`, `link`) chạy hết bộ test và tự dịch lại ra đúng từng byte, không trap. Đây chỉ là những đường mà đầu vào đó đi tới.
 - IR của các file test đã đổi giống hệt trước, trừ dấu `pol=wrap`.
 
+## Kết quả O4
+
+### Cách làm
+
+`rux/x6/orange.rux` chạy sau `x6/oopt`, trước mọi bước dời lệnh, và chỉ khi có `--overflow-trap`. Nó đi một lượt qua từng hàm và giữ khoảng `[nhỏ nhất, lớn nhất]` cho mỗi biến. Nếu mọi giá trị trong khoảng của hai toán hạng đều cho kết quả vừa `i64` thì bỏ kiểm. Khoảng đến từ:
+
+- hằng, `&`, `>>`, `<<`, `/` và `%` cho hằng, byte, độ dài arena cố định;
+- nhánh không được đi (`while i < n` cho biết trong thân `i < n`);
+- chỉ số đã qua kiểm biên;
+- bộ đếm trong vòng lặp chỉ tăng (`i = i + c`) hoặc chỉ giảm.
+
+Giá trị đọc từ arena `i64`, tham số và kết quả gọi hàm không có khoảng, nên phép dùng chúng vẫn được kiểm. `invariant`, `requires` và chứng minh của front end chưa được dùng.
+
+### Quyết định
+
+- Phân tích nằm trong bộ sinh mã, không thêm đường truyền từ front end. Ít chỗ phải sửa hơn và không phải đổi định dạng `.rl`; đổi lại bỏ được ít kiểm hơn.
+- Phép có kiểm có số giá trị riêng trong `x6/olocal`. Phép đã bỏ kiểm có thể bị kéo ra trước nhánh, ở đó nó có thể quấn; phép có kiểm không được lấy kết quả đó.
+- Bỏ bit đánh dấu phép quấn vòng (`F_WRAP`): số giá trị riêng ở trên đã đủ, và phép quấn vòng lấy lại các phép viết lại.
+
+### Lỗi fuzz tìm ra khi làm, đã sửa
+
+- Hai số giá trị cho cùng một `p + 1` khiến `x6/olocal` coi là hai phần tử khác nhau, nên đọc lại giá trị cũ sau khi ghi.
+- Phép có kiểm được gộp xuyên qua một phép quấn vòng (`wrapping_add(x, 5) + 10` thành `x + 15` có kiểm), nên trap oan.
+
+`rux/check_overflow.sh` giữ cả hai, cùng hai trường hợp phải còn kiểm (bộ đếm sát `i64` lớn nhất, nhánh chừa chỗ cho `+ 1` mà không đủ cho `+ 2`).
+
+### Test
+
+- `rul test rux/tests/rux`: 1392 qua, 0 lỗi, cả khi có cờ và không cờ.
+- Khoảng 5800 chương trình ngẫu nhiên (vòng lặp sát biên `i64`, nhánh, phép bit, chỉ số), so với một mô hình bằng Python: bản cuối không có giá trị sai. Một số trường hợp không trap vì kết quả không được dùng (như ở O1). Bộ fuzz không nằm trong repo.
+- Không cờ, mã máy sinh ra cho ba bài đo giống từng byte so với trước.
+
+### Giá
+
+Cùng máy và cách đo như O1. `sha256`, `scan`, `hasher` build bằng `ruxc`; "trước" là compiler ở commit trước O4.
+
+| Chương trình | Tắt | Bật, trước | Bật, O4 |
+|---|---:|---:|---:|
+| `sha256` | 285 ms | 305 ms (+7%) | 293 ms (+3%) |
+| `scan` | 66 ms | 67 ms (+2%) | 66 ms (0%) |
+| `hasher` | 62 ms | 75 ms (+22%) | 73 ms (+18%) |
+| tự build (15 lần) | 2,09 s | 2,30 s (+10%) | 2,20 s (+6%) |
+
+Số lệnh `jo`: `sha256` từ 122 còn 106, `scan` 24 còn 19, `hasher` 69 còn 54, bốn công cụ giảm 11 đến 22%. Bản thân phân tích làm `x64` chạy lâu thêm khoảng 2% khi bật cờ.
+
+Giá còn lại ở `hasher` là các phép nhân cố ý tràn mà bài này chưa viết bằng `wrapping_*`. Thử viết lại `hasher` và `scan` như vậy (bản thử không nằm trong repo), trap thật: `hasher` +6% (trước O4 là +13%), `scan` không chênh (trước +3%).
+
 ## Còn lại
 
-- Thông báo cho trap 79 và bật mặc định (phần còn lại của O2).
+- Bật mặc định (phần còn lại của O2). Trước đó `examples/ftlc/hasher` và `scan` phải viết chỗ cố ý tràn bằng `wrapping_*`.
+- Cho bộ sinh mã nghe chứng minh của front end (`requires`, `invariant`, kiểu). Khi đó bỏ được thêm kiểm.
 - `x64 --map=PATH` mà theo sau còn cờ khác thì đường dẫn bản đồ bị ghi đè (lỗi có từ trước, trong `x6/dyn.rux`).
