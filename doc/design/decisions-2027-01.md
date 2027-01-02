@@ -104,3 +104,5 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | Tối ưu compiler: thứ tự | vá lỗ hổng an toàn trước; rồi đo `x64`, gộp hai bộ sinh mã x86_64, giảm spill và giữ thêm giá trị trong thanh ghi, builtin mặt nạ byte và `ctz`, cuối cùng vector và SHA | đúng trước nhanh sau; gộp trước để mỗi cải tiến viết một lần; bước lớn nhất để cuối | làm vector trước |
 | Chỉ số khối `data`, gather, `nul()` | kiểm lúc chạy (trap 71), giữ cả trong bản đã chứng minh; chưa thêm nghĩa vụ chứng minh | hàm đọc `d0[off+i]` sẽ không chứng minh được; kiểm lúc chạy đóng lỗ hổng ngay | bắt buộc chứng minh |
 | `rorx`, `andn` trong mã x64 | chưa dùng | cần CPU có BMI1/BMI2; CPU cũ chạy sẽ sập (SIGILL) | dùng sau khi có cờ chọn CPU |
+| N6 (chuyển hàm Linux) | bỏ, theo lời chủ dự án; thay bằng N9: chuyển app assemblium sang Rux | N6 quá lớn; assemblium cho mốc so trực tiếp với assembly | không |
+| Thứ tự chuyển assemblium | kiểm kê, rồi băm/mã hoá/nén, PNG, tách từ HTML/CSS, H.264, máy ảo JS và phần còn lại; đặt ở `examples/assemblium/`, giữ giấy phép MIT | phần nóng và nhỏ cho biết sớm compiler thiếu gì | chuyển lần lượt theo thư mục từ đầu |
