@@ -1,0 +1,49 @@
+# C3: an index computed from a length before a suspend point is not in range after it
+cap STDIO | NET | TASK | DIVERGE
+
+arena msg: u8 slot 2 min 8 max 8
+arena a: u8 slot 0 min 0 max 4194304
+arena b: u8 slot 1 min 0 max 1
+
+coro fn step(ep: i64, ev: i64) -> i64 {
+  let n = len(a)
+  if n <= 4000000 {
+    return 1
+  }
+  let i = n - 1
+  let w = io_await_fd(ep, ev)
+  if 0 <= i {
+    a[i] = u8(7)
+  }
+  return 5
+}
+
+worker fn finish(h: i64) -> i64 effects(slots 0 owned->owned) {
+  return coro_resume(h)
+}
+
+entry fn main() -> i64 effects(slot 0 owned->owned, slot 1 owned->owned, slot 2 owned->owned) {
+  new(a, 4194304)
+  new(b, 1)
+  let io = io_evented()
+  let ev = sys_eventfd(0, 0)
+  let ep = sys_epoll_create(0)
+  let ctl = sys_epoll_ctl(ep, 1, ev, 1, 777)
+  let h = io_coroutine(io, step, ep, ev)
+  drop(a)
+  move(b, a)
+  new(b, 1)
+  msg[0] = u8(1)
+  let w = sys_write(ev, msg, 0, 8)
+  let f = io_async(io, finish, h)
+  sys_exit(io_await(io, f))
+  return 0
+}
+
+# case
+# verify-refuse
+# --- stderr
+# error: index `i` may be out of range for `a` (length len(a))
+#   --> memspec_c3_length.rux:16:7
+#    | cannot show 0 <= i < len(a)
+#    = help: add a guard `if i < len(a) { ... }` or `requires 0 <= i && i < len(a)`

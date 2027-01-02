@@ -288,6 +288,23 @@ fn sched_call(r_out: arena u8, r_globals: arena i64, e: i64, s: i64) -> i64 {
   return gen::rtcall(r_out, r_globals, e)
 }
 
+# rax = the entry of a task of function fid when frames test the stack (defs::G_SPCHK): a few instructions that set
+# RT_LOW of the task's own runtime block from the top of its stack (8 MiB with a guard page), then the function
+fn spawn_low(r_out: arena u8, r_globals: arena i64, r_patches: arena i64, fid: i64) -> i64 {
+  let skip = base::jmp(r_out, r_globals)
+  let entry = base::pos(r_globals)
+  # lea rax, [rsp - (8 MiB - 4 KiB - 256 KiB)]
+  base::eh(r_out, r_globals, "0x488D8424", 4)
+  base::e4(r_out, r_globals, -8122368)
+  base::stg(r_out, r_globals, defs::RAX, defs::RT_LOW)
+  base::call_add(r_globals, r_patches, base::jmp(r_out, r_globals), fid)
+  base::patch_here(r_out, r_globals, skip)
+  base::eh(r_out, r_globals, "0x488D05", 3)
+  let at = base::pos(r_globals)
+  base::e4(r_out, r_globals, entry - (at + 4))
+  return 0
+}
+
 # g_spawn(i, r): TaskSpawn: the worker (function a) runs as a task. Args 0..1 come from node b and 2..3 from
 # the CallArg before it, as in g_call; missing args are 0. The entry address (lea, a call patch of function
 # a) goes to A0 and the args to A1..A4 of the runtime block; rt_task_spawn (rux/rt/sys.S) returns the handle.
@@ -320,10 +337,14 @@ fn g_spawn(r_image: arena u8, r_out: arena u8, r_globals: arena i64, r_patches: 
   base::stg(r_out, r_globals, defs::RSI, "RT_ARG2")
   base::stg(r_out, r_globals, defs::RDX, "RT_ARG3")
   base::stg(r_out, r_globals, defs::RCX, "RT_ARG4")
-  base::eh(r_out, r_globals, "0x488D05", 3)
-  let at = base::pos(r_globals)
-  base::e4(r_out, r_globals, 0)
-  base::call_add(r_globals, r_patches, at, fid)
+  if r_globals[defs::G_SPCHK] == 1 {
+    spawn_low(r_out, r_globals, r_patches, fid)
+  } else {
+    base::eh(r_out, r_globals, "0x488D05", 3)
+    let at = base::pos(r_globals)
+    base::e4(r_out, r_globals, 0)
+    base::call_add(r_globals, r_patches, at, fid)
+  }
   base::stg(r_out, r_globals, defs::RAX, defs::RT_ARG0)
   sched_call(r_out, r_globals, "RTE_TASK_SPAWN", "RTS_TASK_SPAWN")
   base::stn(r_out, r_globals, defs::RAX, r)
