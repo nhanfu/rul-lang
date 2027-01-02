@@ -28,6 +28,7 @@ K_ERR_SELF = ": task_self is not supported on x86-64 Windows"
 K_ERR_CPUS = ": cpu_count is not supported on x86-64 Windows"
 K_AT = " at node "
 K_STKMSG = "stack limit exceeded (call depth over 4096 or frame budget over 1048576)\x0a"
+K_DEEPMSG = "stack limit exceeded (recursion too deep for the stack)\x0a"
 K_TRAP70 = "trap 70: a loop bound, a requires or assert, or a depth bound does not hold\x0a"
 K_TRAP71 = "trap 71: index out of range\x0a"
 K_TRAP72 = "trap 72: integer division by zero, or the least i64 divided by -1\x0a"
@@ -839,6 +840,24 @@ fn stack_guard_if(r_out: arena u8, r_globals: arena i64, r_12: arena i64, cc: i6
   return 0
 }
 
+# F2 (D-P129): after a frame is taken, trap 78 when the stack pointer is below what the thread may use
+fn sp_check(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
+  var skip
+  if r_globals[defs::G_SPCHK] == 0 {
+    return 0
+  }
+  if r_globals[G_STKSTUB] == 0 {
+    skip = jmp(r_out, r_globals)
+    r_globals[G_STKSTUB] = pos(r_globals)
+    stack_stub(r_out, r_globals, r_12)
+    patch_here(r_out, r_globals, skip)
+  }
+  # cmp rsp, [r15 + RT_LOW]; jb
+  r15op(r_out, r_globals, "0x3B", 4, defs::RT_LOW)
+  patch(r_out, jcc(r_out, r_globals, "0x82"), r_globals[G_STKSTUB])
+  return 0
+}
+
 fn depth_guard(r_out: arena u8, r_globals: arena i64, r_12: arena i64) -> i64 {
   var keep
   if r_globals[defs::G_HASDEPTH] == 0 {
@@ -992,7 +1011,11 @@ fn trap_stub(r_out: arena u8, r_globals: arena i64) -> i64 {
   trap_case(r_out, r_globals, 75, "K_TRAP75.off", "K_TRAP75.len")
   trap_case(r_out, r_globals, 76, "K_TRAP76.off", "K_TRAP76.len")
   trap_case(r_out, r_globals, 77, "K_TRAP77.off", "K_TRAP77.len")
-  trap_case(r_out, r_globals, 78, "K_STKMSG.off", "K_STKMSG.len")
+  if r_globals[defs::G_SPCHK] == 1 {
+    trap_case(r_out, r_globals, 78, "K_DEEPMSG.off", "K_DEEPMSG.len")
+  } else {
+    trap_case(r_out, r_globals, 78, "K_STKMSG.off", "K_STKMSG.len")
+  }
   if r_globals[G_OVF] == 1 {
     trap_case(r_out, r_globals, 79, "K_TRAP79.off", "K_TRAP79.len")
   }
@@ -1086,6 +1109,7 @@ fn prologue(r_out: arena u8, r_globals: arena i64, r_12: arena i64, n: i64) -> i
   eh(r_out, r_globals, "0x554889E5", 4)
   eh(r_out, r_globals, "0x4881EC", 3)
   e4(r_out, r_globals, fr)
+  sp_check(r_out, r_globals, r_12)
   if r_globals[ocom::G_CHECKS] == 1 {
     count_checks(r_out, r_globals, r_12, units)
   } else {
