@@ -183,6 +183,6 @@ Giá còn lại ở `hasher` là các phép nhân cố ý tràn mà bài này ch
 
 ## Còn lại
 
-- Bật mặc định (phần còn lại của O2). Trước đó `examples/ftlc/hasher` và `scan` phải viết chỗ cố ý tràn bằng `wrapping_*`.
+- Bật mặc định (phần còn lại của O2), sau khi phần tối ưu compiler xong (D-N55). Trước đó `examples/ftlc/hasher` và `scan` phải viết chỗ cố ý tràn bằng `wrapping_*`.
 - Cho bộ sinh mã nghe chứng minh của front end (`requires`, `invariant`, kiểu). Khi đó bỏ được thêm kiểm.
 - `x64 --map=PATH` mà theo sau còn cờ khác thì đường dẫn bản đồ bị ghi đè (lỗi có từ trước, trong `x6/dyn.rux`).
