@@ -122,6 +122,13 @@ the bits, so a program with f64 and no f64 constant got a wrong result instead o
 Not yet (remaining): sockets, channels, tasks, FFI, f32, vector and column opcodes, c_export and shared
 libraries.
 
+## In a browser (`web/host.js`)
+
+`web/host.js` gives a module the same WASI imports in a page: standard input, arguments, a file system
+held in memory (paths below the program's directory only) and the exit code. `ruxRun(bytes, options)` is
+its one function; it uses only WebAssembly, TextEncoder and typed arrays. `check_wasm.sh` runs every
+program that `run.js` runs through it too, under node (`web/run_host.js`); a headless browser has not run it.
+
 ## Tests
 
 ```sh
@@ -151,8 +158,8 @@ cover the trap exit codes (72, 70).
 A `cap STDIO` program that returns normally makes the native AOT binary append the i64 result as 8
 little-endian bytes to stdout (see the `io` golden outputs). A program that ends with `SysExit` writes
 no such bytes. The W2 tests therefore all end with `SysExit`. `wasm.rux` ends with `SysExit 0`, so the
-module it writes is exact. The backend does not emit the 8 result bytes on a normal return; that is a
-remaining item. Writing to a growable region with SysWrite is not used by the tests.
+module it writes is exact. The backend emits the 8 result bytes on a normal return (W5 of `doc/design/rux-site.md`,
+checked 2027-01-02). Writing to a growable region with SysWrite is not used by the tests.
 
 ## Check status (WP-wasm, P9)
 

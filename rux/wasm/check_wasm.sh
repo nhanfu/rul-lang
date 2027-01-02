@@ -69,7 +69,13 @@ for t in "$S"/tests/*.rul; do
         traps=$((traps+1)) ;;
       esac
       if [ "$want" = "$got" ] && cmp -s "$G/$name.stdout" "$d/node.out"; then same=$((same+1))
-      else diff=$((diff+1)); echo "DIFF $name: oracle exit=$want node exit=$got"; fi ;;
+      else diff=$((diff+1)); echo "DIFF $name: oracle exit=$want node exit=$got"; continue; fi
+      # the same module with the host of the browser (web/host.js); its files start empty
+      mkdir "$d/web"
+      (cd "$d/web" && "$NODE" "$S/web/run_host.js" ../p.wasm -- $args < "$stdin" > ../host.out 2> ../herr); got=$?
+      if [ "$want" != "$got" ] || ! cmp -s "$G/$name.stdout" "$d/host.out"; then
+        same=$((same-1)); diff=$((diff+1)); echo "DIFF $name: web host exit=$got, want $want $(head -n 1 "$d/herr")"
+      fi ;;
   esac
 done
 # the front end itself as a wasm module: it must write the same text of itself as the native front end
