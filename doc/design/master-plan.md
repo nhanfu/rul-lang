@@ -37,9 +37,10 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
 | N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` (section 8) | A, B1, B2, C1, C2 DONE (front end 0.5 s on `rux.rux`, register allocation in `x64`); B5 (fuzz gate) and B6 DONE on `claude/master-plan-next`; B3 partly (`vfy`, `wasm` prove; `asm` 170 open), B4 open | B3, B4: the compiler's own proof |
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |
-| N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | PLANNED (future) | L0 any time; D-L1 to D-L6 |
+| N6. Move Linux kernel functions to Rux one at a time | `linux-migrate.md` | DROPPED by the owner (2027-01-02): too large; N9 takes its place | none |
 | N7. One memory concept `arena`, `ArrowIPC` (generic `Arrow<T>`, replaces `Arena<T>`), vector lanes | `arena-arrow-lanes.md` | the rename is DONE on `develop`; `ArrowIPC` deferred; lanes PLANNED | A0; D-R, D-V, D-AW |
 | N8. GPU, TPU and other accelerators, number types, matrix opcodes | `gpu.md`, `gpu-rux.md` | DONE in part on `develop`: kernel syntax, CPU simulator, WGSL, wgpu host through a C bridge, `gpu_sum`, workgroup memory and `gpu_barrier`, `gpu struct` with one layout for CPU and WGSL, SPIR-V run directly on Vulkan | a run on a real GPU; after N7 V1: real `f32` lanes; D-G3 to D-G12 |
+| N9. Port assemblium (a browser in x86-64 assembly) to Rux, to find what the compiler lacks | this file, section "Port of assemblium" | PLANNED (2027-01-02) | A0, the inventory |
 
 ## Colours
 
@@ -77,7 +78,7 @@ The owner asked to finish the plan without asking (decisions in `decisions-2027-
 | N1 publishing, editor publishing, licence (T8) | the owner's | |
 | N2 `rux-anything`, N4 rewriting zlib and sqlite | B2 exists for read-only buffers (`@c_export` with `buf_ro(slot)` takes pointer and length; writable buffers stay refused, `memsafe-complete.md`); B1 has a CRC-32 pilot and B3 an LZ4 block pilot (libraries with run-time checks, programs proved); the pipeline not started; N4 needs N2 and a new repository (the owner's) | N2 B1 |
 | N3 B3, B4 (the compiler proves itself) | partly: `asm`, `opt`, `vfy`, `wasm`, `aarch64` are proved (2027-01-02); `x64`, `tier0`, `tier2`, `cli` stop the proof generator ("does not support this expression"), `rux.rux` runs out of proof space | debugging the generator (`rx/obc.rux`); splitting the proof of `rux.rux` by module |
-| N6 Linux functions | future; needs a new repository (the owner's) | |
+| N6 Linux functions | dropped by the owner (2027-01-02, too large); replaced by N9 | |
 | N7 lanes, `ArrowIPC` | `ArrowIPC` put off by the owner (2026-12-28); lanes not started | |
 | N8 GPU | the rest needs a real GPU (renting is the owner's) | |
 | T6 data-dependent cost | not started | its design in `cost-t6.md` |
@@ -92,15 +93,16 @@ The owner asked to have these in the plan. A proved build should neither touch m
 | Gap | State | Next |
 |---|---|---|
 | A write past a region after a called function grew it through a region parameter | FIXED (D-P127) on `claude/master-plan-next`; also present on `develop` until merged | merge |
-| An index into a `data` block (`d[i]`) has no obligation and no run-time check | OPEN, reproduced: a proved build with `d[100000]` ends with `Segmentation fault`. Gather indexes and the zero byte of `nul()` are to be checked with it | an obligation, then a run-time check where there is no proof |
+| An index into a `data` block, the indexes of a gather, the zero byte of `nul()` | FIXED on `claude/master-plan-next` with a run-time check (trap 71) that a proved build keeps; `rux/check_data_idx.sh`. Before, `d[100000]` ended with `Segmentation fault` | an obligation instead of the trap; review slices, `loadle64`/scan, column length, the function table |
+| `a[i] = f()`: `i` is checked before `f` runs, so an `f` that shrinks `a` makes the store write outside it (also `+=`, arena parameters; on `develop` too) | OPEN, reproduced by the audit (`safety-audit.md`, test `audit_bug_rhs_shrink`) | fix before any merge into `develop` (being fixed) |
 | Integer overflow in a function body wraps silently | OPEN, reproduced: `9223372036854775807 + 1` is negative in a proved build | a design step first (which operations, obligation or trap) |
 | Traps 75 (all tasks wait) and 77 (`recv_val` with no value) are found only at run time; recursion without `@depth` under `DIVERGE` can overflow the stack | OPEN (`crash-proof-plan.md` 5) | 77 first, then a stack bound for `DIVERGE` recursion |
 | `--shared`, `--allow-unverified` and `--dev` builds are not fully proved (`--shared` keeps run-time checks since 2027-01-02) | OPEN | obligations for exported functions |
-| Data races and use after free | NOT AUDITED | an audit with small programs that try to break each rule, and record the result |
+| Data races and use after free | AUDITED 2027-01-02 (`safety-audit.md`): one bug found (the row above); `drop`, lease, send, coroutines and threads held | FFI, `rux.vio`, task cancel, `aarch64` and Windows are not tried |
 
 ## Compiler speed (added 2027-01-02)
 
-The owner's main aim is speed; a simpler compiler is a bonus. The gaps are measured in `perf-asm.md`: on `sha256`, `scan` and `hasher` hand-written assembly is 1.4 to 3.5 times as fast as Rux, and Rux is 4 to 14% behind `ftlc`. The `.rl` format and the opcodes stay. Order (decided 2027-01-02): the safety gaps above come first, then:
+The owner's main aim is speed; a simpler compiler is a bonus. The gaps are measured in `perf-asm.md`: on `sha256`, `scan` and `hasher` hand-written assembly is 1.4 to 3.5 times as fast as Rux, and Rux is 4 to 14% behind `ftlc`. The `.rl` format and the opcodes stay. The kernels of assemblium (N9) add further measurements. Order (decided 2027-01-02): the safety gaps above come first, then:
 
 | Step | What | Why here |
 |---|---|---|
@@ -112,9 +114,28 @@ The owner's main aim is speed; a simpler compiler is a bonus. The gaps are measu
 
 Library work that needs no compiler change runs beside these: the tail read in `hasher.rux` (57 to 41 ms in a draft, still proved). An optimizing `aarch64` backend is a separate question for the owner, not in this plan.
 
+## Port of assemblium (N9, added 2027-01-02)
+
+The owner dropped the Linux functions (N6, too large) and asked to convert this app instead, to see which compiler upgrades bring Rux close to assembly speed: <https://github.com/abedelez/assemblium>. It is a web browser written in x86-64 NASM under the MIT licence; its licence notice stays with everything ported. From a first shallow clone at commit `67c98aa` (A0 checks it): about 270k lines, the biggest parts `js/vm`, `dom/css`, `js/es_std`, `render/layout`, `render/h264`. The speed figures in its README are not verified; we measure ourselves.
+
+Method, for each kernel: write it in Rux (proved where the prover allows), run it and the original routine on the same input, require the same output, time both (one run at a time), and trace each part of the gap to something the compiler lacks. Each finding becomes a line under "Compiler speed". The port lives in `examples/assemblium/`. Read a routine before running it; run single routines through our own harness, not the project's scripts.
+
+The whole app is far larger than any item so far, so it goes hot kernels first; each stage gives findings even if the later ones wait.
+
+| Stage | What | Needs |
+|---|---|---|
+| A0 | Inventory: licence and sizes; the hot kernels with their files, routines, instructions used (SSE, AVX2, SHA), what they depend on, how to call each alone (`doc/design/assemblium.md`) | nothing |
+| A1 | Hashes, checksums, ciphers; DEFLATE | A0 |
+| A2 | PNG encode and decode | A1 |
+| A3 | HTML and CSS tokenizers and parsers | A0; byte masks (S4) to come close |
+| A4 | H.264 video decode | A0; vectors (S5) to come close |
+| A5 | The JavaScript virtual machine, then the DOM, layout and the rest of the app | a plan of its own after A1 to A3 |
+
+The safety gaps still come first.
+
 ## Order
 
-In short (detail and diagram in `roadmap.md`): first the owner reviews and the waiting branches merge; then the rename of N7 runs alone; then wave 1 (front end queue starting with the unsound cases of `chore-plan.md` (B1 to B3) and then `try`; the other chores in parallel; the compiler's own proof, measuring, wasm and site, skill, test extensions, ISA design of lanes, `ArrowIPC`), wave 2 (front end speed, buffer parameters, register allocation, library results, channels on wasm, GPU groundwork), wave 3 (sqlite and libraries with several agents, Linux functions, more lanes, accelerator backends).
+In short (detail and diagram in `roadmap.md`): first the owner reviews and the waiting branches merge; then the rename of N7 runs alone; then wave 1 (front end queue starting with the unsound cases of `chore-plan.md` (B1 to B3) and then `try`; the other chores in parallel; the compiler's own proof, measuring, wasm and site, skill, test extensions, ISA design of lanes, `ArrowIPC`), wave 2 (front end speed, buffer parameters, register allocation, library results, channels on wasm, GPU groundwork), wave 3 (sqlite and libraries with several agents, more lanes, accelerator backends). N9 (the port of assemblium) was added on 2027-01-02 and runs beside the speed steps.
 
 ## Open decisions for the owner
 
@@ -129,7 +150,6 @@ Each group is decided in its own document, with a recommendation:
 | D-S1 to D-S4 | site | `rux-site.md` 6 |
 | D-RA1 to D-RA4 | rux-anything | `rux-anything.md` 6 |
 | D-O1 to D-O7 | rewriting projects, libraries, GPU kernels | `rewrite-oss.md` 6 |
-| D-L1 to D-L6 | Linux functions | `linux-migrate.md` 7 |
 | D-R1 to D-R4, D-V1 to D-V4, D-AW1, D-AW2 | `arena`, lanes, `ArrowIPC` | `arena-arrow-lanes.md` 6 |
 | D-G1 to D-G12 | GPU and accelerators | `gpu.md` 12 |
 | package questions | manifest | `package-config.md` 5 and 6 |
