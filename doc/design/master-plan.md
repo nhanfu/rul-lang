@@ -107,9 +107,9 @@ rule, and the status (first draft, from documents and part of the checker code, 
 
 1. Test column: for each row, a program that breaks the rule and must be refused (or must trap). A row whose program is
    accepted is a hole: fix it before going on.
-2. Close the open rows, highest risk first: L5 (a proved build drops the capacity comparison after `move` and writes
-   out of bounds, reproduced 2027-01-02, being fixed), deep recursion under `DIVERGE` (F2), then the rows not yet audited
-   (M11, L6, L8, C4; `aarch64`, wasm, Windows, macOS).
+2. Close the open rows, highest risk first: deep recursion under `DIVERGE` (F2), then the rows not yet audited
+   (C4, `opaque` structs; `aarch64`, wasm, Windows, macOS). L5 (a proved build dropped the capacity comparison after
+   `move` and wrote out of bounds) is fixed (D-P128); M and L have their test programs (`rux/tests/rux/memspec_*`).
 3. The same table for no-crash: division, overflow (D-N53, D-N55), traps 75 and 77, deadlock, deep recursion, libraries
    that are not proved.
 4. Memory safety for embedded x86-64 assembly: the section below.
