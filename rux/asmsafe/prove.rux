@@ -1,0 +1,527 @@
+# rux/asmsafe/prove.rux: linear expressions over symbols, lists of facts and the solver (rux/asmsafe.rux).
+# Fourier-Motzkin elimination over the integers: it may fail to prove something true, never the other way.
+use asmsafe.text
+
+# linear expressions: constant, count, then (symbol, coefficient) in symbol order
+arena ex: i64 min 0 max 16000000
+
+# fact lists, 2 words a node: the constraint (an expression, <= 0) and the next node
+arena fl: i64 min 0 max 4000000
+
+# the solver's constraints and scratch
+arena work: i64 min 0 max 200000
+
+arena mark: i64 min 0 max 2000000
+
+
+
+# room for one more expression of n terms; -1 when there is none
+fn ex_new(n: i64) -> i64 {
+  let h = text::st_get(text::NEX)
+  if 15000000 < h + 2 * n + 2 {
+    text::limit()
+    return -1
+  }
+  return h
+}
+
+fn constant(c: i64) -> i64 {
+  if c < -text::BIG || text::BIG < c {
+    return -1
+  }
+  let h = ex_new(0)
+  if h < 0 {
+    return -1
+  }
+  ex_set(h, c)
+  ex_set(h + 1, 0)
+  text::set_st(text::NEX, h + 2)
+  return h
+}
+
+fn symbol(s: i64) -> i64 {
+  let h = ex_new(1)
+  if h < 0 {
+    return -1
+  }
+  ex_set(h, 0)
+  ex_set(h + 1, 1)
+  ex_set(h + 2, s)
+  ex_set(h + 3, 1)
+  text::set_st(text::NEX, h + 4)
+  return h
+}
+
+# x * k, or BIG * 2 when it does not fit
+fn times(x: i64, k: i64) -> i64 {
+  if k == 0 || x == 0 {
+    return 0
+  }
+  var ax = x
+  if ax < 0 {
+    ax = -ax
+  }
+  var ak = k
+  if ak < 0 {
+    ak = -ak
+  }
+  if k == 0 {
+    return 0
+  }
+  if ak <= 0 {
+    return 2 * text::BIG
+  }
+  if text::BIG / ak < ax {
+    return 2 * text::BIG
+  }
+  return x * k
+}
+
+# a + k * b; -1 when a value leaves the bounds of the solver, or when a or b is -1
+fn combine(a: i64, b: i64, k: i64) -> i64 {
+  if a < 0 || b < 0 {
+    return -1
+  }
+  let na = ex_at(a + 1)
+  let nb = ex_at(b + 1)
+  let h = ex_new(na + nb)
+  if h < 0 {
+    return -1
+  }
+  let ck = times(ex_at(b), k)
+  if ck < -text::BIG || text::BIG < ck {
+    return -1
+  }
+  let c = ex_at(a) + ck
+  if c < -text::BIG || text::BIG < c {
+    return -1
+  }
+  ex_set(h, c)
+  var i = 0
+  var j = 0
+  var n = 0
+  while i < na || j < nb {
+    var s = 0
+    var v = 0
+    var from = 0
+    if i < na {
+      s = ex_at(a + 2 + 2 * i)
+      from = 1
+    }
+    if j < nb {
+      let sb = ex_at(b + 2 + 2 * j)
+      if from == 0 || sb < s {
+        s = sb
+        from = 2
+      } else if sb == s {
+        from = 3
+      }
+    }
+    if from == 1 || from == 3 {
+      v = ex_at(a + 3 + 2 * i)
+      i += 1
+    }
+    if from == 2 || from == 3 {
+      let w = times(ex_at(b + 3 + 2 * j), k)
+      if w < -text::COEF || text::COEF < w {
+        return -1
+      }
+      v = v + w
+      j += 1
+    }
+    if v < -text::COEF || text::COEF < v {
+      return -1
+    }
+    if v != 0 {
+      ex_set(h + 2 + 2 * n, s)
+      ex_set(h + 3 + 2 * n, v)
+      n += 1
+    }
+  }
+  ex_set(h + 1, n)
+  text::set_st(text::NEX, h + 2 + 2 * n)
+  return h
+}
+
+fn plus(a: i64, c: i64) -> i64 {
+  return combine(a, constant(c), 1)
+}
+
+fn minus(a: i64, b: i64) -> i64 {
+  return combine(a, b, -1)
+}
+
+fn equal(a: i64, b: i64) -> i64 {
+  if a == b {
+    return 1
+  }
+  if a < 0 || b < 0 {
+    return 0
+  }
+  let n = ex_at(a + 1)
+  if ex_at(a) != ex_at(b) || ex_at(b + 1) != n {
+    return 0
+  }
+  var i = 0
+  while i < 2 * n {
+    if ex_at(a + 2 + i) != ex_at(b + 2 + i) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+
+# the list `head` with the fact e <= 0 in front
+fn fact(head: i64, e: i64) -> i64 {
+  if e < 0 {
+    return head
+  }
+  let n = text::st_get(text::NFL)
+  if 1900000 <= n {
+    text::limit()
+    return head
+  }
+  fl_set(n * 2, e)
+  fl_set(n * 2 + 1, head)
+  text::set_st(text::NFL, n + 1)
+  return n
+}
+
+fn wk(i: i64) -> i64 {
+  if 0 <= i && i < len(work) {
+    return work_at(i)
+  }
+  return -1
+}
+
+fn wk_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 200000 {
+    work_set(i, v)
+  }
+  return 0
+}
+
+fn marked(s: i64) -> i64 {
+  if 0 <= s && s < len(mark) {
+    return mark_at(s)
+  }
+  return 0
+}
+
+fn set_mark(s: i64, v: i64) -> i64 {
+  if 0 <= s && s < 2000000 {
+    mark_set(s, v)
+  }
+  return 0
+}
+
+# e <= 0 divided by the greatest common divisor of its coefficients, the constant rounded up
+fn tighten(e: i64) -> i64 {
+  if e < 0 {
+    return -1
+  }
+  let n = ex_at(e + 1)
+  var g = 0
+  var i = 0
+  while i < n {
+    var v = ex_at(e + 3 + 2 * i)
+    if v < 0 {
+      v = -v
+    }
+    while 0 < v {
+      let r = g % v
+      g = v
+      v = r
+    }
+    i += 1
+  }
+  if g <= 1 {
+    return e
+  }
+  let c = ex_at(e)
+  var q = c / g
+  if q * g < c {
+    q = q + 1
+  }
+  let h = ex_new(n)
+  if h < 0 {
+    return -1
+  }
+  ex_set(h, q)
+  ex_set(h + 1, n)
+  i = 0
+  while i < n {
+    ex_set(h + 2 + 2 * i, ex_at(e + 2 + 2 * i))
+    ex_set(h + 3 + 2 * i, ex_at(e + 3 + 2 * i) / g)
+    i += 1
+  }
+  text::set_st(text::NEX, h + 2 + 2 * n)
+  return h
+}
+
+fn coefficient(e: i64, s: i64) -> i64 {
+  let n = ex_at(e + 1)
+  var i = 0
+  while i < n {
+    if ex_at(e + 2 + 2 * i) == s {
+      return ex_at(e + 3 + 2 * i)
+    }
+    i += 1
+  }
+  return 0
+}
+
+# the facts that share symbols with `g`, directly or through other facts, into work[0..]; returns how many
+fn relevant(head: i64, g: i64) -> i64 {
+  var i = 0
+  while i < text::st_get(text::NSYM) {
+    set_mark(i, 0)
+    i += 1
+  }
+  i = 0
+  while i < ex_at(g + 1) {
+    set_mark(ex_at(g + 2 + 2 * i), 1)
+    i += 1
+  }
+  var count = 0
+  var changed = 1
+  while changed == 1 {
+    changed = 0
+    var f = head
+    while 0 <= f {
+      let e = fl_at(f * 2)
+      var touches = 0
+      var k = 0
+      while k < ex_at(e + 1) {
+        if marked(ex_at(e + 2 + 2 * k)) == 1 {
+          touches = 1
+        }
+        k += 1
+      }
+      if touches == 1 {
+        var have = 0
+        var j = 0
+        while j < count {
+          if wk(j) == e {
+            have = 1
+          }
+          j += 1
+        }
+        if have == 0 && count < 400 {
+          wk_set(count, e)
+          count += 1
+          changed = 1
+          k = 0
+          while k < ex_at(e + 1) {
+            set_mark(ex_at(e + 2 + 2 * k), 1)
+            k += 1
+          }
+        }
+      }
+      f = fl_at(f * 2 + 1)
+    }
+  }
+  return count
+}
+
+# the symbol of work[0..count] whose elimination makes the fewest constraints, or -1
+fn pick(count: i64) -> i64 {
+  var best = -1
+  var cost = text::BIG
+  var i = 0
+  while i < count {
+    let e = wk(i)
+    var k = 0
+    while k < ex_at(e + 1) {
+      let s = ex_at(e + 2 + 2 * k)
+      var pos = 0
+      var neg = 0
+      var j = 0
+      while j < count {
+        let c = coefficient(wk(j), s)
+        if 0 < c {
+          pos += 1
+        }
+        if c < 0 {
+          neg += 1
+        }
+        j += 1
+      }
+      if pos * neg < cost {
+        cost = pos * neg
+        best = s
+      }
+      k += 1
+    }
+    i += 1
+  }
+  return best
+}
+
+# 1 when the facts of the list show g <= 0
+fn prove(head: i64, g: i64) -> i64 {
+  if g < 0 {
+    return 0
+  }
+  if ex_at(g + 1) == 0 {
+    return i64(ex_at(g) <= 0)
+  }
+  let keep = text::st_get(text::NEX)
+  var count = relevant(head, g)
+  # the negation, 1 - g <= 0
+  let negation = tighten(combine(constant(1), g, -1))
+  if negation < 0 {
+    text::set_st(text::NEX, keep)
+    return 0
+  }
+  wk_set(count, negation)
+  count += 1
+  var result = 0
+  var rounds = 0
+  while result == 0 && rounds < 64 {
+    rounds += 1
+    var i = 0
+    while i < count {
+      let e = wk(i)
+      if ex_at(e + 1) == 0 && 0 < ex_at(e) {
+        result = 1
+      }
+      i += 1
+    }
+    let s = pick(count)
+    if result == 1 || s < 0 {
+      break
+    }
+    count = eliminate(s, count)
+  }
+  text::set_st(text::NEX, keep)
+  return result
+}
+
+# one Fourier-Motzkin step on work[0..count]: the constraints without s, and every pair of one with a positive and one
+# with a negative coefficient added so that s goes. A pair that does not fit the bounds is dropped: less is known
+fn eliminate(s: i64, count: i64) -> i64 {
+  var n = 0
+  var i = 0
+  while i < count {
+    if coefficient(wk(i), s) == 0 {
+      wk_set(count + n, wk(i))
+      n += 1
+    }
+    i += 1
+  }
+  i = 0
+  while i < count {
+    let p = wk(i)
+    let a = coefficient(p, s)
+    if 0 < a {
+      var j = 0
+      while j < count {
+        let q = wk(j)
+        let b = coefficient(q, s)
+        if b < 0 && n < 1000 {
+          let scaled = combine(constant(0), p, -b)
+          let r = tighten(combine(scaled, q, a))
+          if 0 <= r {
+            wk_set(count + n, r)
+            n += 1
+          }
+        }
+        j += 1
+      }
+    }
+    i += 1
+  }
+  i = 0
+  while i < n {
+    wk_set(i, wk(count + i))
+    i += 1
+  }
+  return n
+}
+
+# 1 when a <= b follows
+fn le(head: i64, a: i64, b: i64) -> i64 {
+  if a < 0 || b < 0 {
+    return 0
+  }
+  return prove(head, minus(a, b))
+}
+
+fn ex_at(i: i64) -> i64 {
+  if 0 <= i && i < len(ex) {
+    return ex[i]
+  }
+  return 0
+}
+
+fn ex_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 16000000 {
+    if len(ex) <= i {
+      grow(ex, i + 1 - len(ex))
+    }
+    if i < len(ex) {
+      ex[i] = v
+    }
+  }
+  return 0
+}
+
+fn fl_at(i: i64) -> i64 {
+  if 0 <= i && i < len(fl) {
+    return fl[i]
+  }
+  return -1
+}
+
+fn fl_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 4000000 {
+    if len(fl) <= i {
+      grow(fl, i + 1 - len(fl))
+    }
+    if i < len(fl) {
+      fl[i] = v
+    }
+  }
+  return 0
+}
+
+fn work_at(i: i64) -> i64 {
+  if 0 <= i && i < len(work) {
+    return work[i]
+  }
+  return 0
+}
+
+fn work_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 200000 {
+    if len(work) <= i {
+      grow(work, i + 1 - len(work))
+    }
+    if i < len(work) {
+      work[i] = v
+    }
+  }
+  return 0
+}
+
+fn mark_at(i: i64) -> i64 {
+  if 0 <= i && i < len(mark) {
+    return mark[i]
+  }
+  return 0
+}
+
+fn mark_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 2000000 {
+    if len(mark) <= i {
+      grow(mark, i + 1 - len(mark))
+    }
+    if i < len(mark) {
+      mark[i] = v
+    }
+  }
+  return 0
+}

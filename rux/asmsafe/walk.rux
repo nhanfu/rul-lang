@@ -1,0 +1,675 @@
+# rux/asmsafe/walk.rux: jumps, invariants and the walk over a function (rux/asmsafe.rux).
+use asmsafe.parse
+use asmsafe.prove
+use asmsafe.step
+use asmsafe.text
+
+# the condition of a jcc: 0 ==, 1 !=, 2 <u, 3 >=u, 4 <=u, 5 >u, 6 <, 7 >=, 8 <=, 9 >, 10 sign, 11 no sign
+fn condition(m: i64) -> i64 {
+  if m == 25 || m == 27 {
+    return 0
+  }
+  if m == 26 || m == 28 {
+    return 1
+  }
+  if 29 <= m && m <= 31 {
+    return 2
+  }
+  if 32 <= m && m <= 34 {
+    return 3
+  }
+  if m == 35 || m == 36 {
+    return 4
+  }
+  if m == 37 || m == 38 {
+    return 5
+  }
+  if m == 39 || m == 40 {
+    return 6
+  }
+  if m == 41 || m == 42 {
+    return 7
+  }
+  if m == 43 || m == 44 {
+    return 8
+  }
+  if m == 45 || m == 46 {
+    return 9
+  }
+  if m == 47 {
+    return 10
+  }
+  if m == 48 {
+    return 11
+  }
+  return -1
+}
+
+# know a != b: only when one order is already known
+fn know_ne(s: i64, a: i64, b: i64) -> i64 {
+  if prove::le(step::facts(s), a, b) == 1 {
+    return step::know_le(s, prove::plus(a, 1), b)
+  }
+  if prove::le(step::facts(s), b, a) == 1 {
+    return step::know_le(s, prove::plus(b, 1), a)
+  }
+  return 0
+}
+
+# add to s what the condition c says about the last flags
+fn assume(s: i64, c: i64) -> i64 {
+  let t = step::sv_get(s + step::S_FT)
+  let a = step::sv_get(s + step::S_FA)
+  var b = step::sv_get(s + step::S_FB)
+  let w = step::sv_get(s + step::S_FW)
+  if t == step::F_NONE || a < 0 {
+    return 0
+  }
+  if t == step::F_RESULT {
+    if c == 0 {
+      step::know_le(s, a, prove::constant(0))
+      return step::know_le(s, prove::constant(0), a)
+    }
+    if c == 1 {
+      return know_ne(s, a, prove::constant(0))
+    }
+    if c == 10 && w == 8 {
+      return step::know_le(s, a, prove::constant(-1))
+    }
+    if c == 11 && w == 8 {
+      return step::know_le(s, prove::constant(0), a)
+    }
+    return 0
+  }
+  if b < 0 {
+    return 0
+  }
+  if w == 4 {
+    if step::fits32(s, a) != 1 || step::fits32(s, b) != 1 {
+      return 0
+    }
+    # signed 32-bit conditions: only below 2^31, where they are the unsigned ones
+    if 6 <= c && c <= 9 {
+      if prove::le(step::facts(s), a, prove::constant(2147483647)) != 1 || prove::le(step::facts(s), b, prove::constant(2147483647)) != 1 {
+        return 0
+      }
+    }
+  }
+  if c == 0 {
+    step::know_le(s, a, b)
+    return step::know_le(s, b, a)
+  }
+  if c == 1 {
+    return know_ne(s, a, b)
+  }
+  if c == 2 || c == 4 {
+    # unsigned a < b (a <= b) with b not below 0: 0 <= a as well
+    if step::nonneg(s, b) == 1 {
+      step::know_le(s, prove::constant(0), a)
+      if c == 2 {
+        return step::know_le(s, prove::plus(a, 1), b)
+      }
+      return step::know_le(s, a, b)
+    }
+    return 0
+  }
+  if c == 3 || c == 5 {
+    if step::nonneg(s, a) == 1 && step::nonneg(s, b) == 1 {
+      if c == 3 {
+        return step::know_le(s, b, a)
+      }
+      return step::know_le(s, prove::plus(b, 1), a)
+    }
+    return 0
+  }
+  if c == 6 {
+    return step::know_le(s, prove::plus(a, 1), b)
+  }
+  if c == 7 {
+    return step::know_le(s, b, a)
+  }
+  if c == 8 {
+    return step::know_le(s, a, b)
+  }
+  if c == 9 {
+    return step::know_le(s, prove::plus(b, 1), a)
+  }
+  return 0
+}
+
+# the value of a sum in state s: st_get(42) its kind, st_get(43) its region, returns the expression or -1. A register not yet
+# typed (kind -1) makes the sum unknown
+fn evaluate(s: i64, at: i64) -> i64 {
+  var kind = step::K_NUM
+  var region = -1
+  var e = prove::constant(0)
+  var count = 0
+  if 0 <= at && at < 390000 {
+    count = parse::sum_at(at)
+  }
+  var i = 0
+  while i < count && i < 20 @bound(20) {
+    let p = at + 1 + 3 * i
+    var coef = 0
+    var tk = 0
+    var ref = 0
+    if 0 <= p && 0 <= p {
+      coef = parse::sum_at(p)
+      tk = parse::sum_at(p + 1)
+      ref = parse::sum_at(p + 2)
+    }
+    var k = step::K_NUM
+    var g = -1
+    var v = -1
+    if tk == parse::S_CONST {
+      v = prove::constant(ref)
+    }
+    if tk == parse::S_REG {
+      k = step::kind_of(s, ref)
+      g = step::region_of(s, ref)
+      v = step::value_of(s, ref)
+    }
+    if tk == parse::S_PARAM {
+      v = prove::symbol(entry_symbol(ref))
+    }
+    if tk == parse::S_LEN {
+      v = length_of(ref)
+    }
+    if tk == parse::S_REGION {
+      k = step::K_PTR
+      g = ref
+      v = prove::constant(0)
+    }
+    if k < 0 {
+      return -1
+    }
+    if k == step::K_PTR {
+      if coef == 1 && kind == step::K_NUM {
+        kind = step::K_PTR
+        region = g
+      } else if coef == -1 && kind == step::K_PTR && region == g {
+        kind = step::K_NUM
+        region = -1
+      } else {
+        return -1
+      }
+    }
+    e = prove::combine(e, v, coef)
+    i += 1
+  }
+  text::set_st(42, kind)
+  text::set_st(43, region)
+  return e
+}
+
+# the symbol of i64 parameter p at entry, and the length symbol of region g
+fn entry_symbol(p: i64) -> i64 {
+  if 0 <= p && p < 8 {
+    return text::st_get(32 + p)
+  }
+  return 0
+}
+
+fn length_of(g: i64) -> i64 {
+  if 0 <= g && g < 250 {
+    if parse::reg_at(g * 8 + 3) == 1 {
+      return prove::constant(parse::reg_at(g * 8 + 4))
+    }
+    return prove::symbol(parse::reg_at(g * 8 + 4))
+  }
+  return -1
+}
+
+# prove (want = 1) or assume (want = 0) comparison c in state s; 0 when it cannot be proven or typed
+fn comparison(s: i64, c: i64, want: i64) -> i64 {
+  var op = 0
+  var left = 0
+  var right = 0
+  if 0 <= c && c < text::st_get(text::NCMP) && c < 10000 {
+    op = parse::cmp_at(c * 4)
+    left = parse::cmp_at(c * 4 + 1)
+    right = parse::cmp_at(c * 4 + 2)
+    text::set_st(text::LINE, parse::cmp_at(c * 4 + 3))
+  }
+  let a = evaluate(s, left)
+  let ka = text::st_get(42)
+  let ga = text::st_get(43)
+  let b = evaluate(s, right)
+  if a < 0 || b < 0 || ka != text::st_get(42) || ga != text::st_get(43) {
+    text::refuse(text::E_TYPE)
+    return 0
+  }
+  if op == parse::R_LE {
+    return one(s, a, b, want)
+  }
+  if op == parse::R_LT {
+    return one(s, prove::plus(a, 1), b, want)
+  }
+  if op == parse::R_GE {
+    return one(s, b, a, want)
+  }
+  if op == parse::R_GT {
+    return one(s, prove::plus(b, 1), a, want)
+  }
+  let first = one(s, a, b, want)
+  let second = one(s, b, a, want)
+  return first & second
+}
+
+fn one(s: i64, a: i64, b: i64, want: i64) -> i64 {
+  if want == 1 {
+    return prove::le(step::facts(s), a, b)
+  }
+  step::know_le(s, a, b)
+  return 1
+}
+
+# the comparisons [first, first + count) proven in s
+fn holds(s: i64, first: i64, count: i64) -> i64 {
+  var i = 0
+  while i < count {
+    if comparison(s, first + i, 1) != 1 {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+# the states of label l: what the ways from above bring, and the state at its head
+fn joined(l: i64) -> i64 {
+  return step::LABELS + l * 2 * step::ST
+}
+
+fn head_of(l: i64) -> i64 {
+  return step::LABELS + l * 2 * step::ST + step::ST
+}
+
+# 1 when some instruction at or after `from` writes register r
+fn written_from(from: i64, r: i64) -> i64 {
+  var i = from
+  while i < text::st_get(text::NINS) {
+    let m = parse::get(i, 0)
+    let writes = i64(m != step::I_CMP && m != step::I_TEST && m < step::I_RET)
+    if writes == 1 {
+      if parse::get(i, 3) == parse::O_REG && parse::get(i, 5) == r {
+        return 1
+      }
+      if m == step::I_XCHG && parse::get(i, 10) == parse::O_REG && parse::get(i, 12) == r {
+        return 1
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+# bring state s to the label l from above
+fn arrive(s: i64, l: i64) -> i64 {
+  let j = joined(l)
+  if step::sv_get(j + step::S_LIVE) == 0 {
+    step::copy_state(j, s)
+    return step::sv_set(j + step::S_LIVE, 1)
+  }
+  var r = 0
+  while r < 16 {
+    if step::kind_of(j, r) != step::kind_of(s, r) || step::region_of(j, r) != step::region_of(s, r) || prove::equal(step::value_of(j, r), step::value_of(s, r)) != 1 {
+      step::set_reg(j, r, step::NUM, step::unknown())
+    }
+    r += 1
+  }
+  # the facts both ways share
+  var kept = text::st_get(text::GLOBAL)
+  var f = step::facts(j)
+  while 0 <= f && f != text::st_get(text::GLOBAL) {
+    let e = prove::fl_at(f * 2)
+    var g = step::facts(s)
+    var found = 0
+    while 0 <= g && found == 0 {
+      found = prove::equal(prove::fl_at(g * 2), e)
+      g = prove::fl_at(g * 2 + 1)
+    }
+    if found == 1 {
+      kept = prove::fact(kept, e)
+    }
+    f = prove::fl_at(f * 2 + 1)
+  }
+  return step::sv_set(j + step::S_FACTS, kept)
+}
+
+# types of the registers the invariant mentions: a register compared alone with a pointer points into that region
+fn typing(h: i64, first: i64, count: i64) -> i64 {
+  var changed = 1
+  var rounds = 0
+  while changed == 1 && rounds < 20 {
+    changed = 0
+    rounds += 1
+    var i = 0
+    while i < count {
+      let c = first + i
+      var left = 0
+      var right = 0
+      if 0 <= c && c < 10000 {
+        left = parse::cmp_at(c * 4 + 1)
+        right = parse::cmp_at(c * 4 + 2)
+      }
+      if lone(h, left) >= 0 {
+        changed = changed | type_from(h, lone(h, left), right)
+      }
+      if lone(h, right) >= 0 {
+        changed = changed | type_from(h, lone(h, right), left)
+      }
+      i += 1
+    }
+  }
+  return 0
+}
+
+# the register when the sum is one register without a type, else -1
+fn lone(h: i64, at: i64) -> i64 {
+  if at < 0 || 390000 <= at {
+    return -1
+  }
+  if parse::sum_at(at) != 1 {
+    return -1
+  }
+  let tk = parse::sum_at(at + 2)
+  let r = parse::sum_at(at + 3)
+  if parse::sum_at(at + 1) != 1 || tk != parse::S_REG {
+    return -1
+  }
+  if step::kind_of(h, r) >= 0 {
+    return -1
+  }
+  return r
+}
+
+fn type_from(h: i64, r: i64, other: i64) -> i64 {
+  let e = evaluate(h, other)
+  if e < 0 || text::st_get(42) != step::K_PTR {
+    return 0
+  }
+  step::set_reg(h, r, text::st_get(43), step::unknown())
+  return 1
+}
+
+# the state at the head of the cut label l
+fn open_head(l: i64) -> i64 {
+  let h = head_of(l)
+  let j = joined(l)
+  let at = lab_get(l, 1)
+  let above = step::sv_get(j + step::S_LIVE)
+  var r = 0
+  while r < 16 {
+    if above == 1 && written_from(at, r) == 0 {
+      step::set_reg(h, r, step::tag_of(j, r), step::value_of(j, r))
+    } else {
+      step::set_reg(h, r, step::UNTYPED, -1)
+    }
+    r += 1
+  }
+  var known = text::st_get(text::GLOBAL)
+  if above == 1 {
+    known = step::facts(j)
+  }
+  step::sv_set(h + step::S_FACTS, known)
+  step::flags(h, step::F_NONE, -1, -1)
+  step::sv_set(h + step::S_LIVE, 1)
+  let first = lab_get(l, 2)
+  let count = lab_get(l, 3)
+  typing(h, first, count)
+  r = 0
+  while r < 16 {
+    if step::kind_of(h, r) < 0 {
+      step::set_reg(h, r, step::NUM, step::unknown())
+    }
+    r += 1
+  }
+  var i = 0
+  while i < count {
+    comparison(h, first + i, 0)
+    i += 1
+  }
+  return 0
+}
+
+fn lab_get(l: i64, k: i64) -> i64 {
+  if 0 <= l && l < text::st_get(text::NLAB) && l < 1000 && 0 <= k && k < 8 {
+    return parse::lab_at(l * 8 + k)
+  }
+  return 0
+}
+
+# 1 when label l has an invariant or is jumped to from below
+fn cut(l: i64) -> i64 {
+  return i64(0 < lab_get(l, 3) || lab_get(l, 4) == 1)
+}
+
+# a way from instruction i with state s to label l
+fn go(s: i64, i: i64, l: i64) -> i64 {
+  let at = lab_get(l, 1)
+  let line = text::st_get(text::LINE)
+  if i < at {
+    if 0 < lab_get(l, 3) {
+      if holds(s, lab_get(l, 2), lab_get(l, 3)) != 1 {
+        text::set_st(text::LINE, line)
+        return text::refuse(text::E_ENTRY)
+      }
+    }
+    text::set_st(text::LINE, line)
+    return arrive(s, l)
+  }
+  # back: the invariant, the registers kept from above, and the facts from above
+  if holds(s, lab_get(l, 2), lab_get(l, 3)) != 1 {
+    text::set_st(text::LINE, line)
+    return text::refuse(text::E_ENTRY)
+  }
+  text::set_st(text::LINE, line)
+  let h = head_of(l)
+  let j = joined(l)
+  if step::sv_get(j + step::S_LIVE) == 0 {
+    return 0
+  }
+  var r = 0
+  while r < 16 {
+    if written_from(at, r) == 0 {
+      if step::kind_of(s, r) != step::kind_of(j, r) || step::region_of(s, r) != step::region_of(j, r) || prove::equal(step::value_of(s, r), step::value_of(j, r)) != 1 {
+        return text::refuse(text::E_KEEP)
+      }
+    }
+    r += 1
+  }
+  var f = step::facts(j)
+  while 0 <= f && f != text::st_get(text::GLOBAL) {
+    if prove::prove(step::facts(s), prove::fl_at(f * 2)) != 1 {
+      return text::refuse(text::E_KEEP)
+    }
+    f = prove::fl_at(f * 2 + 1)
+  }
+  return 0
+}
+
+# the label of the jump at i, or -1
+fn target(i: i64) -> i64 {
+  if parse::get(i, 2) != 1 || parse::get(i, 3) != parse::O_LABEL {
+    return -1
+  }
+  return parse::find_label(parse::get(i, 9))
+}
+
+fn saved_registers(s: i64) -> i64 {
+  var k = 0
+  while k < 6 {
+    var r = 3
+    if k == 1 {
+      r = 5
+    }
+    if 2 <= k {
+      r = 10 + k
+    }
+    if step::kind_of(s, r) != step::K_NUM || prove::equal(step::value_of(s, r), prove::symbol(text::st_get(text::ENTRY + k))) != 1 {
+      return text::refuse(text::E_SAVED)
+    }
+    k += 1
+  }
+  return 0
+}
+
+# the state at the start: the parameters in their registers, `requires` known
+fn entry() -> i64 {
+  text::set_st(text::NSYM, 0)
+  var r = 0
+  while r < 16 {
+    step::set_reg(step::CUR, r, step::NUM, step::unknown())
+    r += 1
+  }
+  step::sv_set(step::CUR + step::S_FACTS, -1)
+  step::flags(step::CUR, step::F_NONE, -1, -1)
+  var i = 0
+  while i < text::st_get(text::NPAR) && i < 6 @bound(6) {
+    var reg = 7
+    if i == 1 {
+      reg = 6
+    }
+    if i == 2 {
+      reg = 2
+    }
+    if i == 3 {
+      reg = 1
+    }
+    if i == 4 {
+      reg = 8
+    }
+    if i == 5 {
+      reg = 9
+    }
+    let g = parse::par_at(i * 4 + 1)
+    if 0 <= g && g < 250 {
+      let length = step::new_symbol()
+      parse::reg_set(g * 8 + 4, length)
+      var most = 268435456
+      let size = parse::reg_at(g * 8 + 1)
+      if 1 < size {
+        most = most / size
+      }
+      step::know_le(step::CUR, prove::constant(0), prove::symbol(length))
+      step::know_le(step::CUR, prove::symbol(length), prove::constant(most))
+      step::set_reg(step::CUR, reg, g, prove::constant(0))
+    } else {
+      text::set_st(32 + i, step::new_symbol())
+      step::set_reg(step::CUR, reg, step::NUM, prove::symbol(text::st_get(32 + i)))
+    }
+    i += 1
+  }
+  var k = 0
+  while k < 6 {
+    var s = 3
+    if k == 1 {
+      s = 5
+    }
+    if 2 <= k {
+      s = 10 + k
+    }
+    let sym = step::new_symbol()
+    text::set_st(text::ENTRY + k, sym)
+    step::set_reg(step::CUR, s, step::NUM, prove::symbol(sym))
+    k += 1
+  }
+  text::set_st(text::GLOBAL, -1)
+  i = 0
+  while i < text::st_get(text::NREQ) {
+    comparison(step::CUR, text::st_get(text::REQ0) + i, 0)
+    i += 1
+  }
+  text::set_st(text::GLOBAL, step::facts(step::CUR))
+  return 0
+}
+
+fn check_function() -> i64 {
+  var i = 0
+  # which labels are reached from below
+  while i < text::st_get(text::NINS) {
+    let m = parse::get(i, 0)
+    if step::I_JMP <= m && m < step::I_CALL {
+      text::set_st(text::LINE, parse::get(i, 1))
+      let l = target(i)
+      if l < 0 {
+        return text::refuse(text::E_TARGET)
+      }
+      if lab_get(l, 1) <= i && 0 <= l && l < 1000 {
+        parse::lab_set(l * 8 + 4, 1)
+        if parse::lab_at(l * 8 + 3) == 0 {
+          return text::refuse(text::E_NOINV)
+        }
+      }
+    }
+    i += 1
+  }
+  var l = 0
+  while l < text::st_get(text::NLAB) {
+    step::sv_set(joined(l) + step::S_LIVE, 0)
+    step::sv_set(head_of(l) + step::S_LIVE, 0)
+    l += 1
+  }
+  entry()
+  var reach = 1
+  i = 0
+  while i <= text::st_get(text::NINS) && text::st_get(text::ERR) == 0 {
+    text::set_st(text::LINE, parse::get(i, 1))
+    l = 0
+    while l < text::st_get(text::NLAB) {
+      if lab_get(l, 1) == i {
+        if reach == 1 {
+          go(step::CUR, i - 1, l)
+        }
+        if cut(l) == 1 {
+          open_head(l)
+          step::copy_state(step::CUR, head_of(l))
+          reach = 1
+        } else if step::sv_get(joined(l) + step::S_LIVE) == 1 {
+          step::copy_state(step::CUR, joined(l))
+          step::flags(step::CUR, step::F_NONE, -1, -1)
+          reach = 1
+        } else {
+          reach = 0
+        }
+      }
+      l += 1
+    }
+    if i == text::st_get(text::NINS) {
+      break
+    }
+    text::set_st(text::LINE, parse::get(i, 1))
+    if reach == 1 {
+      let m = parse::get(i, 0)
+      if m == step::I_RET {
+        if parse::get(i, 2) != 0 {
+          step::bad_operands()
+        }
+        saved_registers(step::CUR)
+        reach = 0
+      } else if m == step::I_JMP {
+        go(step::CUR, i, target(i))
+        reach = 0
+      } else if step::I_JMP < m && m < step::I_CALL {
+        let c = condition(m)
+        step::copy_state(step::TAKEN, step::CUR)
+        assume(step::TAKEN, c)
+        go(step::TAKEN, i, target(i))
+        text::set_st(text::LINE, parse::get(i, 1))
+        assume(step::CUR, c ^ 1)
+      } else {
+        step::execute(step::CUR, i)
+      }
+    }
+    i += 1
+  }
+  if reach == 1 && text::st_get(text::ERR) == 0 {
+    let n = text::st_get(text::NINS)
+    if 0 < n {
+      text::set_st(text::LINE, parse::get(n - 1, 1))
+    }
+    return text::refuse(text::E_END)
+  }
+  return 0
+}

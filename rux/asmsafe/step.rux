@@ -1,0 +1,922 @@
+# rux/asmsafe/step.rux: the state of the registers and what each instruction does to it (rux/asmsafe.rux).
+use asmsafe.parse
+use asmsafe.prove
+use asmsafe.text
+
+# states, ST words each: 16 registers of (kind, region, expression), facts, flags
+arena sv: i64 min 0 max 200000
+
+# state layout: 16 registers of 2 words, then the facts, the flags and whether the state is set
+const ST = 56
+
+const S_FACTS = 48
+const S_FT = 49
+const S_FA = 50
+const S_FB = 51
+const S_FW = 52
+const S_LIVE = 53
+const CUR = 0
+const TAKEN = 56
+const LABELS = 112
+
+# register kinds
+const K_NUM = 0
+
+const K_PTR = 1
+const NUM = -1
+const UNTYPED = -2
+
+fn sv_get(i: i64) -> i64 {
+  if 0 <= i && i < len(sv) {
+    return sv_at(i)
+  }
+  return 0
+}
+
+
+# the tag of a register: the region it points into, NUM for a number, UNTYPED at a head before the invariant types it
+fn tag_of(s: i64, r: i64) -> i64 {
+  return sv_get(s + 2 * r)
+}
+
+fn kind_of(s: i64, r: i64) -> i64 {
+  let t = tag_of(s, r)
+  if t == UNTYPED {
+    return -1
+  }
+  if t == NUM {
+    return K_NUM
+  }
+  return K_PTR
+}
+
+fn region_of(s: i64, r: i64) -> i64 {
+  return tag_of(s, r)
+}
+
+fn value_of(s: i64, r: i64) -> i64 {
+  return sv_get(s + 2 * r + 1)
+}
+
+fn set_reg(s: i64, r: i64, tag: i64, e: i64) -> i64 {
+  sv_set(s + 2 * r, tag)
+  sv_set(s + 2 * r + 1, e)
+  return 0
+}
+
+fn facts(s: i64) -> i64 {
+  return sv_get(s + S_FACTS)
+}
+
+fn know(s: i64, e: i64) -> i64 {
+  return sv_set(s + S_FACTS, prove::fact(facts(s), e))
+}
+
+# know a <= b
+fn know_le(s: i64, a: i64, b: i64) -> i64 {
+  if a < 0 || b < 0 {
+    return 0
+  }
+  return know(s, prove::minus(a, b))
+}
+
+fn copy_state(to: i64, from: i64) -> i64 {
+  var i = 0
+  while i < ST {
+    sv_set(to + i, sv_get(from + i))
+    i += 1
+  }
+  return 0
+}
+
+fn new_symbol() -> i64 {
+  let n = text::st_get(text::NSYM)
+  if 1900000 <= n {
+    text::limit()
+    return 0
+  }
+  text::set_st(text::NSYM, n + 1)
+  return n
+}
+
+# a value nothing is known about
+fn unknown() -> i64 {
+  return prove::symbol(new_symbol())
+}
+
+# a value in [lo, hi], known in the state s
+fn ranged(s: i64, lo: i64, hi: i64) -> i64 {
+  let e = unknown()
+  know_le(s, prove::constant(lo), e)
+  know_le(s, e, prove::constant(hi))
+  return e
+}
+
+# 1 when e is known to be within the bounds the checker keeps values in
+fn exact(s: i64, e: i64) -> i64 {
+  if e < 0 {
+    return 0
+  }
+  if prove::le(facts(s), e, prove::constant(text::EXACT)) != 1 {
+    return 0
+  }
+  return prove::le(facts(s), prove::constant(-text::EXACT), e)
+}
+
+# 1 when e is known to be in [0, 2^32)
+fn fits32(s: i64, e: i64) -> i64 {
+  if e < 0 {
+    return 0
+  }
+  if prove::le(facts(s), prove::constant(0), e) != 1 {
+    return 0
+  }
+  return prove::le(facts(s), e, prove::constant(text::W32))
+}
+
+fn nonneg(s: i64, e: i64) -> i64 {
+  return prove::le(facts(s), prove::constant(0), e)
+}
+
+# register r as a number of `size` bytes: its value when known to be that, else one that is any of that size
+fn number_of(s: i64, r: i64, size: i64) -> i64 {
+  if kind_of(s, r) == K_NUM {
+    let e = value_of(s, r)
+    if size == 8 {
+      return e
+    }
+    if size == 4 && fits32(s, e) == 1 {
+      return e
+    }
+  }
+  if size == 4 {
+    return ranged(s, 0, text::W32)
+  }
+  return unknown()
+}
+
+# write a number of `size` bytes to register r; a part of a register leaves it unknown
+fn write_number(s: i64, r: i64, size: i64, e: i64) -> i64 {
+  if size == 8 && 0 <= e {
+    return set_reg(s, r, NUM, e)
+  }
+  if size == 4 && 0 <= e && fits32(s, e) == 1 {
+    return set_reg(s, r, NUM, e)
+  }
+  if size == 4 {
+    return set_reg(s, r, NUM, ranged(s, 0, text::W32))
+  }
+  return set_reg(s, r, NUM, unknown())
+}
+
+# e when exact (for 64 bits) or a 32-bit value (for 32), else a new unknown of that size
+fn clamp(s: i64, e: i64, size: i64) -> i64 {
+  if size == 8 && exact(s, e) == 1 {
+    return e
+  }
+  if size == 4 && fits32(s, e) == 1 {
+    return e
+  }
+  if size == 4 {
+    return ranged(s, 0, text::W32)
+  }
+  return unknown()
+}
+
+fn region_bytes(g: i64) -> i64 {
+  if 0 <= g && g < 250 {
+    let n = parse::reg_at(g * 8 + 1)
+    if parse::reg_at(g * 8 + 3) == 1 {
+      return prove::constant(prove::times(parse::reg_at(g * 8 + 4), n))
+    }
+    return prove::combine(prove::constant(0), prove::symbol(parse::reg_at(g * 8 + 4)), n)
+  }
+  return -1
+}
+
+fn writable(g: i64) -> i64 {
+  if 0 <= g && g < 250 {
+    return parse::reg_at(g * 8 + 2)
+  }
+  return 0
+}
+
+# the address of the memory operand at o: sets st_get(40) = region and st_get(41) = offset; 0 when it is no pointer plus
+# numbers
+fn locate(s: i64, i: i64, o: i64) -> i64 {
+  let base = parse::get(i, o + 2)
+  let index = parse::get(i, o + 3)
+  let scale = parse::get(i, o + 4)
+  let ref = parse::get(i, o + 6)
+  var region = -1
+  var off = prove::constant(parse::get(i, o + 5))
+  if 0 <= ref {
+    text::set_st(40, ref)
+    text::set_st(41, off)
+    return 1
+  }
+  if 0 <= base {
+    if kind_of(s, base) == K_PTR {
+      region = region_of(s, base)
+      off = prove::combine(off, value_of(s, base), 1)
+    } else {
+      off = prove::combine(off, value_of(s, base), 1)
+    }
+  }
+  if 0 <= index {
+    if kind_of(s, index) == K_PTR {
+      if 0 <= region || scale != 1 {
+        return 0
+      }
+      region = region_of(s, index)
+      off = prove::combine(off, value_of(s, index), 1)
+    } else {
+      off = prove::combine(off, value_of(s, index), scale)
+    }
+  }
+  if region < 0 || off < 0 {
+    return 0
+  }
+  text::set_st(40, region)
+  text::set_st(41, off)
+  return 1
+}
+
+# an access of mode / 4 bytes: mode % 4 is 1 for a read, 2 for a write, 3 for both
+fn access(s: i64, i: i64, o: i64, mode: i64) -> i64 {
+  let k = mode / 4
+  let how = mode % 4
+  var why = text::E_READ
+  if how == 2 {
+    why = text::E_WRITE
+  }
+  if how == 3 {
+    why = text::E_RMW
+  }
+  if locate(s, i, o) != 1 {
+    return text::refuse(text::E_NOPTR)
+  }
+  let g = text::st_get(40)
+  let off = text::st_get(41)
+  if how != 1 && writable(g) != 1 {
+    return text::refuse(why)
+  }
+  if prove::le(facts(s), prove::constant(0), off) != 1 {
+    return text::refuse(why)
+  }
+  if prove::le(facts(s), prove::plus(off, k), region_bytes(g)) != 1 {
+    return text::refuse(why)
+  }
+  return 0
+}
+
+const I_MOV = 0
+const I_MOVZX = 1
+const I_LEA = 2
+const I_ADD = 3
+const I_SUB = 4
+const I_AND = 5
+const I_OR = 6
+const I_XOR = 7
+const I_NOT = 8
+const I_NEG = 9
+const I_INC = 10
+const I_DEC = 11
+const I_SHL = 12
+const I_SHR = 13
+const I_SAR = 14
+const I_ROR = 15
+const I_ROL = 16
+const I_IMUL = 17
+const I_CMP = 18
+const I_TEST = 19
+const I_BSWAP = 20
+const I_XCHG = 21
+const I_NOP = 22
+const I_RET = 23
+const I_JMP = 24
+const I_CALL = 49
+const I_SYSCALL = 50
+const I_PUSH = 51
+const I_POP = 52
+const F_NONE = 0
+const F_CMP = 1
+const F_RESULT = 2
+
+fn bad_operands() -> i64 {
+  return text::refuse(text::E_OPERAND)
+}
+
+# 1 when the source beside a memory destination is a register or a number
+fn plain_source(i: i64) -> i64 {
+  let k = parse::get(i, 10)
+  return i64(k == parse::O_REG || k == parse::O_IMM)
+}
+
+# the size of operand k: a register's, or a memory operand's own, or 0
+fn size_of(i: i64, k: i64) -> i64 {
+  let kind = parse::get(i, 3 + 7 * k)
+  var n = parse::get(i, 4 + 7 * k)
+  if n == 9 {
+    n = 1
+  }
+  if kind == parse::O_REG || kind == parse::O_MEM {
+    return n
+  }
+  return 0
+}
+
+# what the flags say: `how` is F_NONE, F_CMP (of a and b) or F_RESULT (of a) times 16, plus the width in bytes
+fn flags(s: i64, how: i64, a: i64, b: i64) -> i64 {
+  sv_set(s + S_FT, how >> 4)
+  sv_set(s + S_FA, a)
+  sv_set(s + S_FB, b)
+  sv_set(s + S_FW, how & 15)
+  return 0
+}
+
+# read operand k as a number of `size` bytes (a memory operand is checked and read)
+fn read(s: i64, i: i64, k: i64, size: i64) -> i64 {
+  let o = 3 + 7 * k
+  let kind = parse::get(i, o)
+  if kind == parse::O_IMM {
+    let v = parse::get(i, o + 5)
+    if size == 4 {
+      return prove::constant(v & text::W32)
+    }
+    if v < -text::BIG / 2 || text::BIG / 2 <= v {
+      return unknown()
+    }
+    return prove::constant(v)
+  }
+  if kind == parse::O_REG {
+    let n = size_of(i, k)
+    if n != size {
+      bad_operands()
+      return unknown()
+    }
+    if size < 4 {
+      return ranged(s, 0, 65535)
+    }
+    return number_of(s, parse::get(i, o + 2), size)
+  }
+  if kind == parse::O_MEM {
+    access(s, i, o, size * 4 + 1)
+    if size == 1 {
+      return ranged(s, 0, 255)
+    }
+    if size == 2 {
+      return ranged(s, 0, 65535)
+    }
+    if size == 4 {
+      return ranged(s, 0, text::W32)
+    }
+    return unknown()
+  }
+  bad_operands()
+  return unknown()
+}
+
+# 1 when register r of operand 0 holds a pointer and the operation is on 64 bits
+fn is_ptr(s: i64, i: i64, k: i64) -> i64 {
+  if parse::get(i, 3 + 7 * k) != parse::O_REG || size_of(i, k) != 8 {
+    return 0
+  }
+  return i64(kind_of(s, parse::get(i, 5 + 7 * k)) == K_PTR)
+}
+
+# the operation size: of the destination register, or else of the source
+fn op_size(i: i64) -> i64 {
+  let a = size_of(i, 0)
+  let b = size_of(i, 1)
+  if a != 0 && b != 0 && a != b {
+    bad_operands()
+  }
+  if a != 0 {
+    return a
+  }
+  if b == 0 {
+    bad_operands()
+    return 8
+  }
+  return b
+}
+
+fn move_ins(s: i64, i: i64) -> i64 {
+  if parse::get(i, 2) != 2 {
+    return bad_operands()
+  }
+  let size = op_size(i)
+  let dk = parse::get(i, 3)
+  if dk == parse::O_MEM {
+    if plain_source(i) != 1 {
+      return bad_operands()
+    }
+    access(s, i, 3, size * 4 + 2)
+    return 0
+  }
+  if dk != parse::O_REG {
+    return bad_operands()
+  }
+  let r = parse::get(i, 5)
+  if size == 8 && parse::get(i, 10) == parse::O_REG {
+    let q = parse::get(i, 12)
+    return set_reg(s, r, tag_of(s, q), value_of(s, q))
+  }
+  let v = read(s, i, 1, size)
+  return write_number(s, r, size, v)
+}
+
+fn movzx_ins(s: i64, i: i64) -> i64 {
+  let from = size_of(i, 1)
+  if parse::get(i, 2) != 2 || parse::get(i, 3) != parse::O_REG || size_of(i, 0) < 4 || (from != 1 && from != 2) {
+    return bad_operands()
+  }
+  read(s, i, 1, from)
+  var hi = 255
+  if from == 2 {
+    hi = 65535
+  }
+  return set_reg(s, parse::get(i, 5), NUM, ranged(s, 0, hi))
+}
+
+fn lea_ins(s: i64, i: i64) -> i64 {
+  let size = size_of(i, 0)
+  if parse::get(i, 2) != 2 || parse::get(i, 3) != parse::O_REG || size < 4 || parse::get(i, 10) != parse::O_MEM {
+    return bad_operands()
+  }
+  let r = parse::get(i, 5)
+  if locate(s, i, 10) == 1 {
+    let g = text::st_get(40)
+    let off = text::st_get(41)
+    if size == 8 && exact(s, off) == 1 {
+      return set_reg(s, r, g, off)
+    }
+    return write_number(s, r, size, -1)
+  }
+  # numbers only
+  var e = prove::constant(parse::get(i, 15))
+  let base = parse::get(i, 12)
+  let index = parse::get(i, 13)
+  if 0 <= base {
+    if kind_of(s, base) == K_PTR {
+      return write_number(s, r, size, -1)
+    }
+    e = prove::combine(e, value_of(s, base), 1)
+  }
+  if 0 <= index {
+    if kind_of(s, index) == K_PTR {
+      return write_number(s, r, size, -1)
+    }
+    e = prove::combine(e, value_of(s, index), parse::get(i, 14))
+  }
+  return write_number(s, r, size, clamp(s, e, size))
+}
+
+# add and sub, on 64 bits also on pointers
+fn add_ins(s: i64, i: i64, m: i64) -> i64 {
+  if parse::get(i, 2) != 2 {
+    return bad_operands()
+  }
+  let size = op_size(i)
+  var k = 1
+  if m == I_SUB {
+    k = -1
+  }
+  if parse::get(i, 3) == parse::O_MEM {
+    access(s, i, 3, size * 4 + 3)
+    if plain_source(i) != 1 {
+      return bad_operands()
+    }
+    return flags(s, F_NONE, -1, -1)
+  }
+  if parse::get(i, 3) != parse::O_REG {
+    return bad_operands()
+  }
+  let r = parse::get(i, 5)
+  if size < 4 {
+    read(s, i, 1, size)
+    write_number(s, r, size, -1)
+    return flags(s, F_NONE, -1, -1)
+  }
+  let pa = is_ptr(s, i, 0)
+  let pb = is_ptr(s, i, 1)
+  var a = value_of(s, r)
+  if pa == 0 {
+    a = number_of(s, r, size)
+  }
+  var b = -1
+  if pb == 1 {
+    b = value_of(s, parse::get(i, 12))
+  } else {
+    b = read(s, i, 1, size)
+  }
+  let e = prove::combine(a, b, k)
+  if pa == 0 && pb == 0 {
+    let v = clamp(s, e, size)
+    if m == I_SUB {
+      flags(s, F_CMP * 16 + size, a, b)
+    } else {
+      flags(s, F_RESULT * 16 + size, v, -1)
+    }
+    return set_reg(s, r, NUM, v)
+  }
+  flags(s, F_NONE, -1, -1)
+  if pa == 1 && pb == 0 {
+    if exact(s, e) == 1 {
+      return set_reg(s, r, region_of(s, r), e)
+    }
+  }
+  if pa == 0 && pb == 1 && m == I_ADD {
+    if exact(s, e) == 1 {
+      return set_reg(s, r, region_of(s, parse::get(i, 12)), e)
+    }
+  }
+  if pa == 1 && pb == 1 && m == I_SUB {
+    if region_of(s, r) == region_of(s, parse::get(i, 12)) && exact(s, e) == 1 {
+      return set_reg(s, r, NUM, e)
+    }
+  }
+  return set_reg(s, r, NUM, unknown())
+}
+
+# and, or, xor, not, neg
+fn logic_ins(s: i64, i: i64, m: i64) -> i64 {
+  var want = 2
+  if m == I_NOT || m == I_NEG {
+    want = 1
+  }
+  if parse::get(i, 2) != want {
+    return bad_operands()
+  }
+  var size = size_of(i, 0)
+  if want == 2 {
+    size = op_size(i)
+  }
+  if parse::get(i, 3) == parse::O_MEM {
+    access(s, i, 3, size * 4 + 3)
+    if want == 2 && plain_source(i) != 1 {
+      return bad_operands()
+    }
+    if m != I_NOT {
+      flags(s, F_NONE, -1, -1)
+    }
+    return 0
+  }
+  if parse::get(i, 3) != parse::O_REG || size == 0 {
+    return bad_operands()
+  }
+  let r = parse::get(i, 5)
+  if m != I_NOT {
+    flags(s, F_NONE, -1, -1)
+  }
+  if m == I_XOR && parse::get(i, 10) == parse::O_REG && parse::get(i, 12) == r && size_of(i, 0) >= 4 {
+    return set_reg(s, r, NUM, prove::constant(0))
+  }
+  var a = -1
+  if size >= 4 {
+    a = number_of(s, r, size)
+  }
+  var b = -1
+  if want == 2 {
+    b = read(s, i, 1, size)
+  }
+  if size < 4 {
+    return write_number(s, r, size, -1)
+  }
+  if m == I_NEG && size == 8 {
+    return set_reg(s, r, NUM, clamp(s, prove::combine(prove::constant(0), a, -1), 8))
+  }
+  var v = -1
+  if size == 4 {
+    v = ranged(s, 0, text::W32)
+  } else {
+    v = unknown()
+  }
+  if m == I_AND {
+    # with a side not below 0, the result is between 0 and it
+    if 0 <= a && nonneg(s, a) == 1 {
+      know_le(s, prove::constant(0), v)
+      know_le(s, v, a)
+    }
+    if 0 <= b && nonneg(s, b) == 1 {
+      know_le(s, prove::constant(0), v)
+      know_le(s, v, b)
+    }
+    flags(s, F_RESULT * 16 + size, v, -1)
+  }
+  return set_reg(s, r, NUM, v)
+}
+
+fn step_ins(s: i64, i: i64, m: i64) -> i64 {
+  let size = size_of(i, 0)
+  if parse::get(i, 2) != 1 || size == 0 {
+    return bad_operands()
+  }
+  var k = 1
+  if m == I_DEC {
+    k = -1
+  }
+  if parse::get(i, 3) == parse::O_MEM {
+    access(s, i, 3, size * 4 + 3)
+    return flags(s, F_NONE, -1, -1)
+  }
+  if parse::get(i, 3) != parse::O_REG {
+    return bad_operands()
+  }
+  let r = parse::get(i, 5)
+  if size < 4 {
+    write_number(s, r, size, -1)
+    return flags(s, F_NONE, -1, -1)
+  }
+  if is_ptr(s, i, 0) == 1 {
+    flags(s, F_NONE, -1, -1)
+    let e = prove::plus(value_of(s, r), k)
+    if exact(s, e) == 1 {
+      return set_reg(s, r, region_of(s, r), e)
+    }
+    return set_reg(s, r, NUM, unknown())
+  }
+  let v = clamp(s, prove::plus(number_of(s, r, size), k), size)
+  flags(s, F_RESULT * 16 + size, v, -1)
+  return set_reg(s, r, NUM, v)
+}
+
+fn shift_ins(s: i64, i: i64, m: i64) -> i64 {
+  let size = size_of(i, 0)
+  let n = parse::get(i, 2)
+  if size == 0 || n < 1 || 2 < n {
+    return bad_operands()
+  }
+  var k = 1
+  var known = 1
+  if n == 2 {
+    if parse::get(i, 10) == parse::O_IMM {
+      k = parse::get(i, 15)
+    } else if parse::get(i, 10) == parse::O_REG && parse::get(i, 11) == 1 && parse::get(i, 12) == 1 {
+      known = 0
+    } else {
+      return bad_operands()
+    }
+  }
+  flags(s, F_NONE, -1, -1)
+  if parse::get(i, 3) == parse::O_MEM {
+    access(s, i, 3, size * 4 + 3)
+    return 0
+  }
+  if parse::get(i, 3) != parse::O_REG {
+    return bad_operands()
+  }
+  let r = parse::get(i, 5)
+  if size < 4 {
+    return write_number(s, r, size, -1)
+  }
+  if size == 8 {
+    k = k & 63
+  } else {
+    k = k & 31
+  }
+  if known == 1 && k == 0 && size == 8 {
+    return 0
+  }
+  if known == 0 || k == 0 || m == I_ROR || m == I_ROL {
+    return write_number(s, r, size, -1)
+  }
+  let a = number_of(s, r, size)
+  if m == I_SHL {
+    if 20 < k {
+      return write_number(s, r, size, -1)
+    }
+    return set_reg(s, r, NUM, clamp(s, prove::combine(prove::constant(0), a, 1 << k), size))
+  }
+  # shr, and sar of a value not below 0: v * 2^k <= a <= v * 2^k + 2^k - 1
+  let pos = nonneg(s, a)
+  if m == I_SAR && pos != 1 {
+    return write_number(s, r, size, -1)
+  }
+  # on 32 bits `sar` copies bit 31, so there it must be below 2^31
+  if m == I_SAR && size == 4 && prove::le(facts(s), a, prove::constant(2147483647)) != 1 {
+    return write_number(s, r, size, -1)
+  }
+  var v = -1
+  if size == 4 {
+    v = ranged(s, 0, text::W32 >> k)
+  } else {
+    v = unknown()
+    know_le(s, prove::constant(0), v)
+  }
+  if pos == 1 && k <= 20 {
+    let low = prove::combine(prove::constant(0), v, 1 << k)
+    know_le(s, low, a)
+    know_le(s, a, prove::plus(low, (1 << k) - 1))
+  }
+  return set_reg(s, r, NUM, v)
+}
+
+# imul dst, src or imul dst, src, imm
+fn mul_ins(s: i64, i: i64) -> i64 {
+  let n = parse::get(i, 2)
+  let size = size_of(i, 0)
+  if n < 2 || size < 4 || parse::get(i, 3) != parse::O_REG {
+    return bad_operands()
+  }
+  flags(s, F_NONE, -1, -1)
+  let r = parse::get(i, 5)
+  var a = number_of(s, r, size)
+  var b = read(s, i, 1, size)
+  if n == 3 {
+    if parse::get(i, 17) != parse::O_IMM {
+      return bad_operands()
+    }
+    a = b
+    b = read(s, i, 2, size)
+  }
+  if 0 <= b && prove::ex_at(b + 1) == 0 {
+    return set_reg(s, r, NUM, clamp(s, prove::combine(prove::constant(0), a, prove::ex_at(b)), size))
+  }
+  if 0 <= a && prove::ex_at(a + 1) == 0 {
+    return set_reg(s, r, NUM, clamp(s, prove::combine(prove::constant(0), b, prove::ex_at(a)), size))
+  }
+  return write_number(s, r, size, -1)
+}
+
+# cmp and test
+fn compare_ins(s: i64, i: i64, m: i64) -> i64 {
+  if parse::get(i, 2) != 2 || (parse::get(i, 3) == parse::O_MEM && parse::get(i, 10) == parse::O_MEM) || parse::get(i, 3) == parse::O_IMM {
+    return bad_operands()
+  }
+  let size = op_size(i)
+  flags(s, F_NONE, -1, -1)
+  # two pointers into one region, both inside it: their offsets compare as they do
+  if m == I_CMP && is_ptr(s, i, 0) == 1 && is_ptr(s, i, 1) == 1 {
+    let p = parse::get(i, 5)
+    let q = parse::get(i, 12)
+    let g = region_of(s, p)
+    if region_of(s, q) == g {
+      let a = value_of(s, p)
+      let b = value_of(s, q)
+      let end = region_bytes(g)
+      if nonneg(s, a) == 1 && nonneg(s, b) == 1 && prove::le(facts(s), a, end) == 1 && prove::le(facts(s), b, end) == 1 {
+        flags(s, F_CMP * 16 + 8, a, b)
+      }
+    }
+    return 0
+  }
+  var a = -1
+  var b = -1
+  if parse::get(i, 3) == parse::O_MEM || is_ptr(s, i, 0) == 0 {
+    a = read(s, i, 0, size)
+  }
+  if parse::get(i, 10) != parse::O_REG || is_ptr(s, i, 1) == 0 {
+    b = read(s, i, 1, size)
+  }
+  if size < 4 || a < 0 || b < 0 {
+    return 0
+  }
+  if m == I_TEST {
+    if parse::get(i, 3) == parse::O_REG && parse::get(i, 10) == parse::O_REG && parse::get(i, 5) == parse::get(i, 12) {
+      flags(s, F_CMP * 16 + size, number_of(s, parse::get(i, 5), size), prove::constant(0))
+    }
+    return 0
+  }
+  return flags(s, F_CMP * 16 + size, a, b)
+}
+
+fn swap_ins(s: i64, i: i64) -> i64 {
+  if parse::get(i, 2) != 2 {
+    return bad_operands()
+  }
+  let size = op_size(i)
+  if parse::get(i, 3) == parse::O_MEM && parse::get(i, 10) == parse::O_REG {
+    access(s, i, 3, size * 4 + 3)
+    return write_number(s, parse::get(i, 12), size, -1)
+  }
+  if parse::get(i, 10) == parse::O_MEM && parse::get(i, 3) == parse::O_REG {
+    access(s, i, 10, size * 4 + 3)
+    return write_number(s, parse::get(i, 5), size, -1)
+  }
+  if parse::get(i, 3) != parse::O_REG || parse::get(i, 10) != parse::O_REG {
+    return bad_operands()
+  }
+  let p = parse::get(i, 5)
+  let q = parse::get(i, 12)
+  if size != 8 {
+    write_number(s, p, size, -1)
+    return write_number(s, q, size, -1)
+  }
+  let tag = tag_of(s, p)
+  let e = value_of(s, p)
+  set_reg(s, p, tag_of(s, q), value_of(s, q))
+  return set_reg(s, q, tag, e)
+}
+
+# 1 when every number written in the instruction fits the machine's form of it: 64 bits only for `mov` to a 64-bit
+# register, else 32 bits (sign extended on a 64-bit operation)
+fn numbers_fit(i: i64, m: i64) -> i64 {
+  var size = size_of(i, 0)
+  if size == 0 {
+    size = size_of(i, 1)
+  }
+  var k = 0
+  while k < 3 {
+    if k < parse::get(i, 2) && parse::get(i, 3 + 7 * k) == parse::O_IMM {
+      let v = parse::get(i, 8 + 7 * k)
+      var lo = -2147483648
+      var hi = 2147483647
+      if size == 4 {
+        hi = text::W32
+      }
+      if size == 2 {
+        lo = -32768
+        hi = 65535
+      }
+      if size == 1 {
+        lo = -128
+        hi = 255
+      }
+      if I_SHL <= m && m <= I_ROL {
+        lo = 0
+        hi = 63
+      }
+      let wide = m == I_MOV && size == 8 && parse::get(i, 3) == parse::O_REG
+      if !wide && (v < lo || hi < v) {
+        return 0
+      }
+    }
+    k += 1
+  }
+  return 1
+}
+
+# every instruction but the jumps and `ret`
+fn execute(s: i64, i: i64) -> i64 {
+  let m = parse::get(i, 0)
+  if numbers_fit(i, m) != 1 {
+    return bad_operands()
+  }
+  if m == I_MOV {
+    return move_ins(s, i)
+  }
+  if m == I_MOVZX {
+    return movzx_ins(s, i)
+  }
+  if m == I_LEA {
+    return lea_ins(s, i)
+  }
+  if m == I_ADD || m == I_SUB {
+    return add_ins(s, i, m)
+  }
+  if I_AND <= m && m <= I_NEG {
+    return logic_ins(s, i, m)
+  }
+  if m == I_INC || m == I_DEC {
+    return step_ins(s, i, m)
+  }
+  if I_SHL <= m && m <= I_ROL {
+    return shift_ins(s, i, m)
+  }
+  if m == I_IMUL {
+    return mul_ins(s, i)
+  }
+  if m == I_CMP || m == I_TEST {
+    return compare_ins(s, i, m)
+  }
+  if m == I_BSWAP {
+    if parse::get(i, 2) != 1 || parse::get(i, 3) != parse::O_REG || size_of(i, 0) < 4 {
+      return bad_operands()
+    }
+    return write_number(s, parse::get(i, 5), size_of(i, 0), -1)
+  }
+  if m == I_XCHG {
+    return swap_ins(s, i)
+  }
+  if m == I_NOP {
+    return 0
+  }
+  if m == I_PUSH || m == I_POP {
+    return text::refuse(text::E_RSP)
+  }
+  if m == I_CALL {
+    return text::refuse(text::E_CALL)
+  }
+  return text::refuse(text::E_UNKNOWN)
+}
+
+fn sv_at(i: i64) -> i64 {
+  if 0 <= i && i < len(sv) {
+    return sv[i]
+  }
+  return 0
+}
+
+fn sv_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 200000 {
+    if len(sv) <= i {
+      grow(sv, i + 1 - len(sv))
+    }
+    if i < len(sv) {
+      sv[i] = v
+    }
+  }
+  return 0
+}

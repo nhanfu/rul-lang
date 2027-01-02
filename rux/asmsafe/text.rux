@@ -1,0 +1,618 @@
+# rux/asmsafe/text.rux: the source, its tokens and what the checker says (rux/asmsafe.rux).
+
+const L_KW = 7
+const L_TYPES = 6
+const L_R8H = 5
+const L_R8 = 4
+const L_R16 = 3
+const L_R32 = 2
+const L_R64 = 1
+const L_MN = 0
+const E_LIMIT = 18
+const E_SYNTAX = 17
+const E_OPERAND = 16
+const E_TYPE = 15
+const E_KEEP = 14
+const E_ENTRY = 13
+const E_NOINV = 12
+const E_TABLE = 11
+const E_UNKNOWN = 10
+const E_CALL = 9
+const E_TARGET = 8
+const E_END = 7
+const E_SAVED = 6
+const E_RSP = 5
+const E_NOPTR = 4
+const E_RMW = 3
+const E_WRITE = 2
+const E_READ = 1
+
+# rux/asmsafe.rux: the memory-safety checker of `asm fn` (doc/design/asm-memory-safety.md, steps AS1 of
+# master-plan.md). asmsafe < file.rasm: each `asm fn` of the file is checked and reported; the exit status is 0 when
+# all are accepted, 1 when one is refused, 2 when the file cannot be read. Nothing is compiled or run.
+#
+# What it promises for an accepted function, when its caller keeps `requires`: every byte it reads or writes is in a
+# region it was given (a write: a `mut` one) or a `const` table (read), it leaves by `ret` with rbx, rbp and r12 to r15
+# as it found them, and it jumps only inside itself. Every instruction outside the list below is refused.
+#
+# How: one walk over the instructions in order. A register holds a number or a pointer into a region (its offset in
+# bytes); numbers and offsets are linear expressions over symbols, and what is known is a list of inequalities. A label
+# that some jump reaches from below needs an `invariant`: every way into it proves it, and after it only the invariant,
+# the registers nothing below writes, and the facts from above are kept. Goals are decided by Fourier-Motzkin
+# elimination over the integers: it may fail to prove something true, never the other way.
+arena src: u8 min 1048576 max 1048576
+
+# tokens, 4 words each: kind, start, length or value, line
+arena tok: i64 min 0 max 2000000
+
+arena st: i64 len 64
+arena out: u8 min 4096 max 4096
+
+# st: counters
+const NTOK = 0
+
+const TP = 1
+const NEX = 2
+const NFL = 3
+const NINS = 4
+const NLAB = 5
+const NCMP = 6
+const NSUM = 7
+const NREG = 8
+const NPAR = 9
+const NSYM = 10
+const ERR = 11
+const NCONST = 12
+const REQ0 = 13
+const NREQ = 14
+const NSRC = 15
+const LINE = 16
+const FNTOK = 17
+const REFUSED = 18
+const PARSEBAD = 19
+const GLOBAL = 20
+const CLOSED = 21
+
+# entry symbols of rbx rbp r12 r13 r14 r15: 24..29
+const ENTRY = 24
+
+# token kinds
+const T_NAME = 1
+
+const T_NUM = 2
+const T_PUNCT = 3
+const T_NL = 4
+const T_EOF = 5
+const BIG = 1125899906842624
+const COEF = 1073741824
+const EXACT = 1099511627776
+const W32 = 4294967295
+
+data names {
+  MN = "mov movzx lea add sub and or xor not neg inc dec shl shr sar ror rol imul cmp test bswap xchg nop ret jmp je jne jz jnz jb jc jnae jae jnb jnc jbe jna ja jnbe jl jnge jge jnl jle jng jg jnle js jns call syscall push pop "
+  R64 = "rax rcx rdx rbx rsp rbp rsi rdi r8 r9 r10 r11 r12 r13 r14 r15 "
+  R32 = "eax ecx edx ebx esp ebp esi edi r8d r9d r10d r11d r12d r13d r14d r15d "
+  R16 = "ax cx dx bx sp bp si di r8w r9w r10w r11w r12w r13w r14w r15w "
+  R8 = "al cl dl bl spl bpl sil dil r8b r9b r10b r11b r12b r13b r14b r15b "
+  R8H = "ah ch dh bh "
+  TYPES = "u8 u16 u32 u64 i64 "
+  KW = "asm fn const arena requires clobbers invariant len rel mut byte word dword qword ptr i64 "
+}
+
+data msg {
+  M_OK = ": accepted\x0a"
+  M_LINE = ": line "
+  M_COLON = ": "
+  M_NL = "\x0a"
+  D_READ = "A1: cannot show that the read stays inside its region"
+  D_WRITE = "A2: cannot show that the write stays inside a `mut` region"
+  D_RMW = "A3: cannot show that the read and write stay inside a `mut` region"
+  D_NOPTR = "A1: the address is not a pointer into a region plus numbers"
+  D_RSP = "A9: the stack is not supported yet"
+  D_SAVED = "A10: rbx, rbp and r12 to r15 must hold their value of the start at `ret`"
+  D_END = "A10: the function can run past its last instruction"
+  D_TARGET = "A11: a jump goes only to a label of the same function"
+  D_CALL = "A12: `call` is not supported yet"
+  D_UNKNOWN = "A13: this instruction is not in the list"
+  D_TABLE = "A14: `rel` names a `const` table, and a table is not written"
+  D_NOINV = "invariant: a label jumped to from below needs an `invariant`"
+  D_ENTRY = "invariant: not shown on a way into the label"
+  D_KEEP = "invariant: a way back to the label changes what is kept from above it"
+  D_TYPE = "invariant: a comparison mixes a pointer with a number or two regions"
+  D_OPERAND = "syntax: operands this instruction does not take"
+  D_SYNTAX = "syntax: not understood"
+  D_LIMIT = "syntax: too large for this checker"
+}
+
+fn put(n: i64, c: i64) -> i64 {
+  if 0 <= n && n < 4096 {
+    out[n] = u8(c & 255)
+    return n + 1
+  }
+  return n
+}
+
+fn say(n: i64, off: i64, k: i64) -> i64 {
+  var at = n
+  var i = 0
+  while i < k && i < 100 @bound(100) {
+    let c = i64(msg["M_OK.off" + off + i])
+    if c != 0 {
+      at = put(at, c)
+    }
+    i += 1
+  }
+  return at
+}
+
+fn say_src(n: i64, start: i64, k: i64) -> i64 {
+  var at = n
+  var i = 0
+  while i < k && i < 100 @bound(100) {
+    at = put(at, ch(start + i))
+    i += 1
+  }
+  return at
+}
+
+fn say_num(n: i64, x: i64) -> i64 {
+  var at = n
+  var p = 1
+  while p <= x / 10 {
+    p = p * 10
+  }
+  while 0 < p {
+    at = put(at, 48 + (x / p) % 10)
+    p = p / 10
+  }
+  return at
+}
+
+# report the refusal of the function being checked, once
+fn refuse(code: i64) -> i64 {
+  if st[ERR] != 0 {
+    return 0
+  }
+  st[ERR] = 1
+  st[REFUSED] = st[REFUSED] + 1
+  var n = say_src(0, tok_start(st[FNTOK]), tok_len(st[FNTOK]))
+  n = say(n, "M_LINE.off" - "M_OK.off", "M_LINE.len")
+  n = say_num(n, st[LINE])
+  n = say(n, "M_COLON.off" - "M_OK.off", "M_COLON.len")
+  if code == E_READ {
+    n = say(n, "D_READ.off" - "M_OK.off", "D_READ.len")
+  }
+  if code == E_WRITE {
+    n = say(n, "D_WRITE.off" - "M_OK.off", "D_WRITE.len")
+  }
+  if code == E_RMW {
+    n = say(n, "D_RMW.off" - "M_OK.off", "D_RMW.len")
+  }
+  if code == E_NOPTR {
+    n = say(n, "D_NOPTR.off" - "M_OK.off", "D_NOPTR.len")
+  }
+  if code == E_RSP {
+    n = say(n, "D_RSP.off" - "M_OK.off", "D_RSP.len")
+  }
+  if code == E_SAVED {
+    n = say(n, "D_SAVED.off" - "M_OK.off", "D_SAVED.len")
+  }
+  if code == E_END {
+    n = say(n, "D_END.off" - "M_OK.off", "D_END.len")
+  }
+  if code == E_TARGET {
+    n = say(n, "D_TARGET.off" - "M_OK.off", "D_TARGET.len")
+  }
+  if code == E_CALL {
+    n = say(n, "D_CALL.off" - "M_OK.off", "D_CALL.len")
+  }
+  if code == E_UNKNOWN {
+    n = say(n, "D_UNKNOWN.off" - "M_OK.off", "D_UNKNOWN.len")
+  }
+  if code == E_TABLE {
+    n = say(n, "D_TABLE.off" - "M_OK.off", "D_TABLE.len")
+  }
+  if code == E_NOINV {
+    n = say(n, "D_NOINV.off" - "M_OK.off", "D_NOINV.len")
+  }
+  if code == E_ENTRY {
+    n = say(n, "D_ENTRY.off" - "M_OK.off", "D_ENTRY.len")
+  }
+  if code == E_KEEP {
+    n = say(n, "D_KEEP.off" - "M_OK.off", "D_KEEP.len")
+  }
+  if code == E_TYPE {
+    n = say(n, "D_TYPE.off" - "M_OK.off", "D_TYPE.len")
+  }
+  if code == E_OPERAND {
+    n = say(n, "D_OPERAND.off" - "M_OK.off", "D_OPERAND.len")
+  }
+  if code == E_SYNTAX {
+    n = say(n, "D_SYNTAX.off" - "M_OK.off", "D_SYNTAX.len")
+  }
+  if code == E_LIMIT {
+    n = say(n, "D_LIMIT.off" - "M_OK.off", "D_LIMIT.len")
+  }
+  n = say(n, "M_NL.off" - "M_OK.off", "M_NL.len")
+  if 0 <= n && n <= 4096 {
+    let w = sys_write(2, out, 0, n)
+  }
+  return 0
+}
+
+fn accept() -> i64 {
+  var n = say_src(0, tok_start(st[FNTOK]), tok_len(st[FNTOK]))
+  n = say(n, "M_OK.off" - "M_OK.off", "M_OK.len")
+  if 0 <= n && n <= 4096 {
+    let w = sys_write(1, out, 0, n)
+  }
+  return 0
+}
+
+fn syntax() -> i64 {
+  st[PARSEBAD] = 1
+  return refuse(E_SYNTAX)
+}
+
+fn limit() -> i64 {
+  st[PARSEBAD] = 1
+  return refuse(E_LIMIT)
+}
+
+
+# standard input into src; returns its length
+fn read_all() -> i64 {
+  var total = 0
+  loop {
+    break if total < 0 || total >= 1048576
+    let got = sys_read(0, src, total, 1048576 - total)
+    break if got <= 0
+    total += got
+  }
+  return total
+}
+
+fn ch(i: i64) -> i64 {
+  if 0 <= i && i < st[NSRC] && i < 1048576 {
+    return i64(src[i])
+  }
+  return 0
+}
+
+fn is_alpha(c: i64) -> i64 {
+  if 97 <= c && c <= 122 {
+    return 1
+  }
+  if 65 <= c && c <= 90 {
+    return 1
+  }
+  return i64(c == 95 || c == 46)
+}
+
+fn is_digit(c: i64) -> i64 {
+  return i64(48 <= c && c <= 57)
+}
+
+fn add_tok(kind: i64, a: i64, b: i64, line: i64) -> i64 {
+  let n = st[NTOK]
+  if 400000 <= n {
+    return limit()
+  }
+  tok_set(n * 4, kind)
+  tok_set(n * 4 + 1, a)
+  tok_set(n * 4 + 2, b)
+  tok_set(n * 4 + 3, line)
+  st[NTOK] = n + 1
+  return 0
+}
+
+fn hex(c: i64) -> i64 {
+  if is_digit(c) == 1 {
+    return c - 48
+  }
+  if 97 <= c && c <= 102 {
+    return c - 87
+  }
+  if 65 <= c && c <= 70 {
+    return c - 55
+  }
+  return -1
+}
+
+fn lex() -> i64 {
+  var i = 0
+  var line = 1
+  while i < st[NSRC] {
+    let c = ch(i)
+    if c == 10 {
+      add_tok(T_NL, i, 1, line)
+      line += 1
+      i += 1
+    } else if c == 59 || c == 35 {
+      while i < st[NSRC] && ch(i) != 10 {
+        i += 1
+      }
+    } else if c == 32 || c == 9 || c == 13 {
+      i += 1
+    } else if is_alpha(c) == 1 {
+      var j = i
+      while j < st[NSRC] && (is_alpha(ch(j)) == 1 || is_digit(ch(j)) == 1) {
+        j += 1
+      }
+      add_tok(T_NAME, i, j - i, line)
+      i = j
+    } else if is_digit(c) == 1 {
+      i = number(i, line)
+    } else {
+      let d = ch(i + 1)
+      var two = 0
+      if (c == 60 && d == 61) || (c == 62 && d == 61) || (c == 61 && d == 61) || (c == 38 && d == 38) || (c == 45 && d == 62) {
+        two = 1
+      }
+      add_tok(T_PUNCT, i, 1 + two, line)
+      i += 1 + two
+    }
+  }
+  add_tok(T_NL, i, 1, line)
+  add_tok(T_EOF, i, 0, line)
+  return 0
+}
+
+# a number at i: its value goes in word 2; a value too large is remembered as BIG
+fn number(i: i64, line: i64) -> i64 {
+  var j = i
+  var v = 0
+  var base = 10
+  if ch(i) == 48 && (ch(i + 1) == 120 || ch(i + 1) == 88) {
+    base = 16
+    j = i + 2
+  }
+  var more = 1
+  while more == 1 && j < st[NSRC] {
+    let h = hex(ch(j))
+    if 0 <= h && h < base {
+      if v <= BIG / 16 {
+        v = v * base + h
+      } else {
+        v = BIG
+      }
+      j += 1
+    } else if ch(j) == 95 {
+      j += 1
+    } else {
+      more = 0
+    }
+  }
+  if j == i || (base == 16 && j == i + 2) || is_alpha(ch(j)) == 1 {
+    syntax()
+    return st[NSRC]
+  }
+  add_tok(T_NUM, i, v, line)
+  return j
+}
+
+fn kind_at(t: i64) -> i64 {
+  if 0 <= t && t < st[NTOK] {
+    return tok_at(t * 4)
+  }
+  return T_EOF
+}
+
+fn tok_start(t: i64) -> i64 {
+  if 0 <= t && t < st[NTOK] {
+    return tok_at(t * 4 + 1)
+  }
+  return 0
+}
+
+fn tok_len(t: i64) -> i64 {
+  if 0 <= t && t < st[NTOK] {
+    return tok_at(t * 4 + 2)
+  }
+  return 0
+}
+
+fn tok_line(t: i64) -> i64 {
+  if 0 <= t && t < st[NTOK] {
+    return tok_at(t * 4 + 3)
+  }
+  return 0
+}
+
+# 1 when the token at t is the punctuation c (two characters: c * 256 + d)
+fn punct(t: i64, c: i64) -> i64 {
+  if kind_at(t) != T_PUNCT {
+    return 0
+  }
+  let a = tok_start(t)
+  if 256 <= c {
+    return i64(tok_len(t) == 2 && ch(a) == c / 256 && ch(a + 1) == c % 256)
+  }
+  return i64(tok_len(t) == 1 && ch(a) == c)
+}
+
+# the index of the token at t among the words of names[off, off+k), or -1
+fn word(t: i64, list: i64) -> i64 {
+  var off = 0
+  var k = "MN.len"
+  if list == L_MN {
+    off = "MN.off" - "MN.off"
+    k = "MN.len"
+  }
+  if list == L_R64 {
+    off = "R64.off" - "MN.off"
+    k = "R64.len"
+  }
+  if list == L_R32 {
+    off = "R32.off" - "MN.off"
+    k = "R32.len"
+  }
+  if list == L_R16 {
+    off = "R16.off" - "MN.off"
+    k = "R16.len"
+  }
+  if list == L_R8 {
+    off = "R8.off" - "MN.off"
+    k = "R8.len"
+  }
+  if list == L_R8H {
+    off = "R8H.off" - "MN.off"
+    k = "R8H.len"
+  }
+  if list == L_TYPES {
+    off = "TYPES.off" - "MN.off"
+    k = "TYPES.len"
+  }
+  if list == L_KW {
+    off = "KW.off" - "MN.off"
+    k = "KW.len"
+  }
+  if kind_at(t) != T_NAME {
+    return -1
+  }
+  let a = tok_start(t)
+  let n = tok_len(t)
+  var i = 0
+  var index = 0
+  while i < k && index < 600 @bound(600) {
+    var j = 0
+    var same = 1
+    while i + j < k && j < 16 @bound(16) {
+      let c = i64(names["MN.off" + off + i + j])
+      if c == 32 {
+        break
+      }
+      if j >= n || ch(a + j) != c {
+        same = 0
+      }
+      j += 1
+    }
+    if same == 1 && j == n {
+      return index
+    }
+    i += j + 1
+    index += 1
+  }
+  return -1
+}
+
+# 1 when the names at tokens a and b are the same
+fn same_name(a: i64, b: i64) -> i64 {
+  let n = tok_len(a)
+  if tok_len(b) != n {
+    return 0
+  }
+  var i = 0
+  while i < n {
+    if ch(tok_start(a) + i) != ch(tok_start(b) + i) {
+      return 0
+    }
+    i += 1
+  }
+  return 1
+}
+
+fn kw(t: i64, which: i64) -> i64 {
+  return i64(word(t, L_KW) == which)
+}
+
+const W_ASM = 0
+const W_FN = 1
+const W_CONST = 2
+const W_ARENA = 3
+const W_REQUIRES = 4
+const W_CLOBBERS = 5
+const W_INVARIANT = 6
+const W_LEN = 7
+const W_REL = 8
+const W_MUT = 9
+const W_BYTE = 10
+const W_PTR = 14
+const W_I64 = 15
+
+# a register: id * 16 + size in bytes (high bytes: size 1 plus 8), or -1
+fn register(t: i64) -> i64 {
+  var r = word(t, L_R64)
+  if 0 <= r {
+    return r * 16 + 8
+  }
+  r = word(t, L_R32)
+  if 0 <= r {
+    return r * 16 + 4
+  }
+  r = word(t, L_R16)
+  if 0 <= r {
+    return r * 16 + 2
+  }
+  r = word(t, L_R8)
+  if 0 <= r {
+    return r * 16 + 1
+  }
+  r = word(t, L_R8H)
+  if 0 <= r {
+    return r * 16 + 9
+  }
+  return -1
+}
+
+fn peek() -> i64 {
+  return st[TP]
+}
+
+fn next() -> i64 {
+  let t = st[TP]
+  if t < st[NTOK] - 1 {
+    st[TP] = t + 1
+  }
+  return t
+}
+
+fn skip_nl() -> i64 {
+  while kind_at(peek()) == T_NL {
+    next()
+  }
+  return 0
+}
+
+fn expect(c: i64) -> i64 {
+  let t = next()
+  if punct(t, c) != 1 {
+    st[LINE] = tok_line(t)
+    return syntax()
+  }
+  return 0
+}
+
+# the counters, for the other modules
+fn st_get(i: i64) -> i64 {
+  if 0 <= i && i < 64 {
+    return st[i]
+  }
+  return 0
+}
+
+fn set_st(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 64 {
+    st[i] = v
+  }
+  return 0
+}
+
+fn tok_at(i: i64) -> i64 {
+  if 0 <= i && i < len(tok) {
+    return tok[i]
+  }
+  return 0
+}
+
+fn tok_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 2000000 {
+    if len(tok) <= i {
+      grow(tok, i + 1 - len(tok))
+    }
+    if i < len(tok) {
+      tok[i] = v
+    }
+  }
+  return 0
+}
