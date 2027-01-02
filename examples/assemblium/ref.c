@@ -1,6 +1,8 @@
 /* examples/assemblium/ref.c: the same two kernels in scalar C, as a yardstick for the times (bench.sh).
  * ref sha256 < file          prints the digest
- * ref chacha20 < hdr+file    the stream XOR, header as for chacha20.rux */
+ * ref chacha20 < hdr+file    the stream XOR, header as for chacha20.rux
+ * ref read < file            only reads it; ref copy < file only reads and writes it: what the input and output cost
+ * Built with -DASM and asm/kernels.asm, the two kernels are assemblium's own and the rest is the same. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +53,16 @@ static void compress(const uint8_t *p) {
     for (int i = 0; i < 8; i++) h[i] += s[i];
 }
 
+#ifdef ASM
+void sha256_compress(uint32_t *state, const uint8_t *block64);
+void chacha20_block(const void *key32, uint32_t counter, const void *nonce12, void *out64);
+#define COMPRESS(p) sha256_compress(h, p)
+#define BLOCK(ks) (chacha20_block(st + 4, st[12], st + 13, ks), st[12]++)
+#else
+#define COMPRESS(p) compress(p)
+#define BLOCK(ks) block(ks)
+#endif
+
 static void sha256(void) {
     uint64_t total = 0;
     size_t have = 0;
@@ -58,7 +70,7 @@ static void sha256(void) {
     while ((n = read(0, buf + have, 65536 - have)) > 0) {
         size_t end = have + n, at = 0;
         total += n;
-        for (; at + 64 <= end; at += 64) compress(buf + at);
+        for (; at + 64 <= end; at += 64) COMPRESS(buf + at);
         have = end - at;
         memmove(buf, buf + at, have);
     }
@@ -66,14 +78,20 @@ static void sha256(void) {
     memset(buf + have + 1, 0, 127 - have);
     size_t end = have >= 56 ? 128 : 64;
     for (int b = 0; b < 8; b++) buf[end - 8 + b] = (total * 8) >> (56 - 8 * b);
-    compress(buf);
-    if (end == 128) compress(buf + 64);
+    COMPRESS(buf);
+    if (end == 128) COMPRESS(buf + 64);
     for (int i = 0; i < 8; i++) printf("%08x", h[i]);
     printf("\n");
 }
 
 #define QR(a, b, c, d) \
     a += b; d = ROR(d ^ a, 16); c += d; b = ROR(b ^ c, 20); a += b; d = ROR(d ^ a, 24); c += d; b = ROR(b ^ c, 25);
+
+static void pass(int wr) {
+    ssize_t n;
+    while ((n = read(0, buf, 65536)) > 0)
+        if (wr && write(1, buf, n) != n) exit(1);
+}
 
 static uint32_t st[16] = {0x61707865, 0x3320646e, 0x79622d32, 0x6b206574};
 
@@ -99,7 +117,7 @@ static void chacha20(void) {
     while ((n = read(0, buf + have, 65536 - have)) > 0) {
         size_t end = have + n, at = 0;
         for (; at + 64 <= end; at += 64) {
-            block(ks);
+            BLOCK(ks);
             for (int j = 0; j < 16; j++) {
                 uint32_t v;
                 memcpy(&v, buf + at + 4 * j, 4);
@@ -112,7 +130,7 @@ static void chacha20(void) {
         memmove(buf, buf + at, have);
     }
     if (have) {
-        block(ks);
+        BLOCK(ks);
         for (size_t i = 0; i < have; i++) out[i] = buf[i] ^ (ks[i >> 2] >> (8 * (i & 3)));
         if (write(1, out, have) != (ssize_t)have) exit(1);
     }
@@ -121,6 +139,8 @@ static void chacha20(void) {
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "sha256")) sha256();
     else if (argc == 2 && !strcmp(argv[1], "chacha20")) chacha20();
+    else if (argc == 2 && !strcmp(argv[1], "read")) pass(0);
+    else if (argc == 2 && !strcmp(argv[1], "copy")) pass(1);
     else return 2;
     return 0;
 }
