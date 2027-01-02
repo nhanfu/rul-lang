@@ -66,6 +66,25 @@ Lanes under a black bar (fork) run at the same time; the next black bar (join) w
 
 ![Activity of the big items](../assets/plan/master-activity.svg)
 
+## What is left after the run of 2027-01-02
+
+The owner asked to finish the plan without asking (decisions in `decisions-2027-01.md`). The items below are not done; each has its reason.
+
+| Item | Why not | What unblocks it |
+|---|---|---|
+| X3 `Io.sim`, X4 deterministic scheduler | large: the state of the sim must be reachable from any function of a program, which touches the region and effect checks and the proof; X4 changes the channel and task part of `rux/rt/sys.S`, the riskiest part of `rux-test.md` | a step of their own, X3 first |
+| N1 W6, W7, P2 to P6 (channels in wasm, compiler in the browser, more demos) | not started | W6 shares its design with X4 |
+| N1 publishing, editor publishing, licence (T8) | the owner's | |
+| N2 `rux-anything`, N4 rewriting zlib and sqlite | B2 (buffer parameters of `@c_export`) is a language change not yet made; N4 needs N2 and a new repository (the owner's) | N2 B2 |
+| N3 B3, B4 (the compiler proves itself) | partly; see `compiler-perf-safety.md` section 8 | `asm`: guards at about 85 places; the kernel's constant limit 2^24; the generator on `cap` in `x64` and others |
+| N6 Linux functions | future; needs a new repository (the owner's) | |
+| N7 lanes, `ArrowIPC` | `ArrowIPC` put off by the owner (2026-12-28); lanes not started | |
+| N8 GPU | the rest needs a real GPU (renting is the owner's) | |
+| T6 data-dependent cost | not started | its design in `cost-t6.md` |
+| Growth laws of `pow2`, `ilog2` | they are Lean theorems and this machine has no Lean; installing it is the owner's | Lean 4 |
+| Package phase 3 | the plan starts it only when a real program needs it | |
+| Editor E5 to E7 | not started | |
+
 ## Order
 
 In short (detail and diagram in `roadmap.md`): first the owner reviews and the waiting branches merge; then the rename of N7 runs alone; then wave 1 (front end queue starting with the unsound cases of `chore-plan.md` (B1 to B3) and then `try`; the other chores in parallel; the compiler's own proof, measuring, wasm and site, skill, test extensions, ISA design of lanes, `ArrowIPC`), wave 2 (front end speed, buffer parameters, register allocation, library results, channels on wasm, GPU groundwork), wave 3 (sqlite and libraries with several agents, Linux functions, more lanes, accelerator backends).
