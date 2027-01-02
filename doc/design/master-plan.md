@@ -107,10 +107,13 @@ rule, and the status (first draft, from documents and part of the checker code, 
 
 1. Test column: for each row, a program that breaks the rule and must be refused (or must trap). A row whose program is
    accepted is a hole: fix it before going on.
-2. Close the open rows, highest risk first: deep recursion under `DIVERGE`, then the rows not yet audited.
+2. Close the open rows, highest risk first: L5 (a proved build drops the capacity comparison after `move` and writes
+   out of bounds, reproduced 2027-01-02, being fixed), deep recursion under `DIVERGE` (F2), then the rows not yet audited
+   (M11, L6, L8, C4; `aarch64`, wasm, Windows, macOS).
 3. The same table for no-crash: division, overflow (D-N53, D-N55), traps 75 and 77, deadlock, deep recursion, libraries
    that are not proved.
-4. Rules for assembly: a later, separate section. Estimate only, not designed: per-function contracts.
+4. Memory-safety rules for x86-64 assembly itself: asked for by the owner on 2027-01-02, drafted in
+   `asm-memory-safety.md`.
 
 ## Compiler speed (added 2027-01-02)
 
