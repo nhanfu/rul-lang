@@ -51,6 +51,8 @@ K_S530 = "func_region_effect func="
 K_S531 = "slot=none"
 K_S532 = "slots="
 K_S533 = " pre=owned post=owned"
+K_RP_LEASED = "leased"
+K_RP_LSUF = " pre=leased post=leased"
 K_S547 = "import func "
 K_DEPTH_R = "proof auto rule=depth_bound target="
 K_DEPTH_H = " lo=0 hi="
@@ -114,6 +116,137 @@ fn fn_id(r_globals: arena i64, r_ast: arena i64, r_funs: arena i64, r_ob: arena 
   return gen2::fn_dense(r_globals, r_ast, r_funs, r_ob, i)
 }
 
+# D-N34: a read-only buffer of @c_export is a leased region, and the proof checker wants a function and its caller to name a
+# region in the same state. So a copy takes the state of its callers: bit j of cell 31 of its record is set when a caller
+# holds region j leased. A copy that writes such a region is then refused by the checker, as any function would be.
+
+# rp_lmask(f): the regions (a bit for each) that the `effects` clause of f names as leased before the call
+fn rp_lmask(r_src: arena u8, r_globals: arena i64, r_toks: arena i64, r_funs: arena i64, r_regs: arena i64, f: i64) -> i64 {
+  var t = r_funs[(f << 4) + defs::FN_EFF]
+  let end = r_funs[(f << 4) + defs::FN_EFFN]
+  var m = 0
+  var g = 0
+  var j = 0
+  if t == 0 || base::tkeq(r_src, r_toks, t, "K_S219.off", "K_S219.len") == 1 {
+    return 0
+  }
+  # one group: `slots N, N pre->post`; the keyword is the first token of the group
+  t = t + 1
+  loop {
+    break if !(t < end)
+    if r_toks[(t << 2) + defs::TK_KIND] == defs::T_INT {
+      let v = base::tkint(r_src, r_toks, t)
+      j = 0
+      loop {
+        break if !(j < r_globals[defs::G_NREG])
+        if base::tkint(r_src, r_toks, r_regs[(j << 3) + defs::R_SLOT]) == v {
+          g = g | (1 << j)
+        }
+        j = j + 1
+      }
+      t = t + 1
+      continue
+    }
+    if r_toks[(t << 2) + defs::TK_KIND] != defs::T_IDENT {
+      t = t + 1
+      continue
+    }
+    if base::tkeq(r_src, r_toks, t, "K_RP_LEASED.off", "K_RP_LEASED.len") == 1 {
+      m = m | g
+    }
+    g = 0
+    # past the pre state, the arrow, the post state, then the comma and the keyword of the next group
+    t = t + 5
+  }
+  return m
+}
+
+# rp_lcalls(f, sp, lm): gives the leased regions lm of f, read as its copy sp, to the copies f calls; 1 when one changes
+fn rp_lcalls(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, f: i64, sp: i64, lm: i64) -> i64 {
+  let frec = r_funs[(f << 4) + defs::FN_NODE]
+  var more = 0
+  if lm == 0 || frec == 0 {
+    return 0
+  }
+  r_ob[defs::G_RSP] = sp
+  var n = r_ast[(frec << 3) + defs::A_A]
+  loop {
+    break if !(n < r_ast[(frec << 3) + defs::A_B])
+    if r_ast[(n << 3) + defs::A_KIND] == defs::E_CALL {
+      let g = base::fn_find(r_src, r_globals, r_toks, r_funs, r_ob, r_ast[(n << 3) + defs::A_TOK])
+      if 0 < gen2::rp_n(r_ob, g) {
+        if gen3::rp_regs(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, g, r_ast[(n << 3) + defs::A_A], 0) == 1 {
+          let c = gen3::rp_copy(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, g, r_ast[(n << 3) + defs::A_TOK], 0)
+          if 0 < c {
+            let b = defs::OB_RS + defs::RS_W * (c - 1)
+            let old = r_ob[b + 31]
+            r_ob[b + 31] = old | (lm & r_ob[b + 2])
+            if r_ob[b + 31] != old {
+              more = 1
+            }
+          }
+        }
+      }
+    }
+    n = n + 1
+  }
+  r_ob[defs::G_RSP] = 0
+  return more
+}
+
+# rp_leased(): the leased regions of every copy, from its callers, until nothing changes
+fn rp_leased(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
+  var s = 0
+  var f = 0
+  loop {
+    break if !(s < r_ob[defs::G_RSN])
+    r_ob[defs::OB_RS + defs::RS_W * s + 31] = 0
+    s = s + 1
+  }
+  if r_ob[defs::G_RSN] == 0 {
+    return 0
+  }
+  loop {
+    break if !(f < r_globals[defs::G_NFN])
+    if gen2::rp_n(r_ob, f) == 0 {
+      rp_lcalls(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, f, 0, rp_lmask(r_src, r_globals, r_toks, r_funs, r_regs, f))
+    }
+    f = f + 1
+  }
+  var more = 1
+  loop {
+    break if more == 0
+    more = 0
+    s = 0
+    loop {
+      break if !(s < r_ob[defs::G_RSN])
+      let b = defs::OB_RS + defs::RS_W * s
+      more = more | rp_lcalls(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ob[b], s + 1, r_ob[b + 31])
+      s = s + 1
+    }
+  }
+  return 0
+}
+
+# rp_slots(m): `slots=` and the slot numbers of the regions of m
+fn rp_slots(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_mod: arena i64, m: i64) -> i64 {
+  var j = 0
+  var cn = 0
+  base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S532.off", "K_S532.len")
+  loop {
+    break if !(j < r_globals[defs::G_NREG])
+    if (m & (1 << j)) != 0 {
+      if 0 < cn {
+        base::putc(r_hdr, r_body, r_globals, r_text, r_ob, defs::C_COMMA)
+      }
+      cn = cn + 1
+      base::putt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, r_regs[(j << 3) + defs::R_SLOT])
+    }
+    j = j + 1
+  }
+  return 0
+}
+
 fn put_fn_table(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_vars: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64) -> i64 {
   var i = 0
   var j = 0
@@ -124,6 +257,7 @@ fn put_fn_table(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: a
   cm::put_c_exports(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_vars, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
   parse3::spawn_reach(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
   let ranked = fn_ranks(r_globals, r_ast, r_funs, r_ob)
+  rp_leased(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod)
   i = 0 + 0
   let n = r_globals[defs::G_NFN]
   loop {
@@ -151,7 +285,7 @@ fn put_fn_table(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: a
       loop {
         break if !(s < r_ob[defs::G_RSN])
         if r_ob[defs::OB_RS + defs::RS_W * s] == i {
-          put_fn_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_mod, i, r_ob[defs::OB_RS + defs::RS_W * s + 1], fn_id(r_globals, r_ast, r_funs, r_ob, i, ranked) + c, r_ob[defs::OB_RS + defs::RS_W * s + 2])
+          put_fn_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_mod, i, r_ob[defs::OB_RS + defs::RS_W * s + 1], fn_id(r_globals, r_ast, r_funs, r_ob, i, ranked) + c, s + 1)
           c = c + 1
         }
         s = s + 1
@@ -163,8 +297,9 @@ fn put_fn_table(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: a
 }
 
 # put_fn_row(i, k, id): the table lines of function i (its copy k when k > 0) with the id id
-# msk: the regions of the effect of copy k (D-N32), unused for k = 0
-fn put_fn_row(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_mod: arena i64, i: i64, k: i64, id: i64, msk: i64) -> i64 {
+# cp: the record of copy k (+1), 0 for k = 0; its cell 2 has the regions of the effect (D-N32), cell 31 those its callers
+# hold leased (D-N34)
+fn put_fn_row(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_text: arena u8, r_ob: arena i64, r_mod: arena i64, i: i64, k: i64, id: i64, cp: i64) -> i64 {
   var j = 0
   var cn = 0
   let nt = r_funs[(i << 4) + defs::FN_TOK]
@@ -199,7 +334,24 @@ fn put_fn_row(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: are
     gen2::put_sname(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, nt, k)
     base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
     if 0 < k {
-      cs::rp_puteff(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, msk)
+      let msk = r_ob[defs::OB_RS + defs::RS_W * (cp - 1) + 2]
+      let lm = r_ob[defs::OB_RS + defs::RS_W * (cp - 1) + 31]
+      if (msk & lm) == 0 {
+        cs::rp_puteff(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, msk)
+      } else {
+        # one line for the slots that stay owned, then one for the leased ones
+        let own = msk - (msk & lm)
+        if own != 0 {
+          rp_slots(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, own)
+          base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S533.off", "K_S533.len")
+          base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
+          base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_S530.off", "K_S530.len")
+          gen2::put_sname(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, nt, k)
+          base::putsp(r_hdr, r_body, r_globals, r_text, r_ob)
+        }
+        rp_slots(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_mod, msk & lm)
+        base::puts(r_hdr, r_body, r_globals, r_text, r_ob, "K_RP_LSUF.off", "K_RP_LSUF.len")
+      }
       base::putnl(r_hdr, r_body, r_globals, r_text, r_ob)
       return 0
     }
