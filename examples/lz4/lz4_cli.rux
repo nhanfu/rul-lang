@@ -1,0 +1,79 @@
+# examples/lz4/lz4_cli.rux: the same decoder as a program (the bridge through a process). `lz4 CAPACITY < block > data`:
+# exit 0 and the bytes on stdout, 1 for a block that is refused, 2 for a wrong argument or a block over 4 MiB.
+cap STDIO | DIVERGE
+
+use lz4.block
+
+arena src: u8 slot 0 len 4194305
+arena dst: u8 slot 1 len 8388608
+arena arg: u8 slot 2 len 16
+
+# the first argument as a number up to 8388608, -1 when it is not one
+fn capacity() -> i64 {
+  if sys_argc() < 1 {
+    return -1
+  }
+  let n = sys_argv(0, arg, 0, 16)
+  if n < 1 || 8 < n {
+    return -1
+  }
+  var v = 0
+  var i = 0
+  while i < n && i < 16 @bound(16) {
+    let c = i64(arg[i])
+    if c < 48 || 57 < c {
+      return -1
+    }
+    if v < 100000000 {
+      v = v * 10 + (c - 48)
+    }
+    i += 1
+  }
+  if 8388608 < v {
+    return -1
+  }
+  return v
+}
+
+# the whole of stdin into src; its length, -1 when it does not fit in 4 MiB
+fn read_all() -> i64 {
+  var n = 0
+  var more = 1
+  while more == 1 && 0 <= n && n < 4194305 {
+    let got = sys_read(0, src, n, 4194305 - n)
+    if got <= 0 {
+      more = 0
+    } else {
+      n += got
+    }
+  }
+  if n < 0 || 4194304 < n {
+    return -1
+  }
+  return n
+}
+
+entry fn main() -> i64 {
+  let cap = capacity()
+  let n = read_all()
+  if cap < 0 || n < 0 {
+    sys_exit(2)
+    return 0
+  }
+  let size = block::decode(src, mut dst, n, cap)
+  if size < 0 || 8388608 < size {
+    sys_exit(1)
+    return 0
+  }
+  var at = 0
+  while at < size && 0 <= at && at < 8388608 {
+    let put = sys_write(1, dst, at, size - at)
+    if put <= 0 {
+      sys_exit(2)
+    }
+    at += put
+  }
+  # the value an entry returns is itself written to stdout (8 bytes); leaving through sys_exit writes nothing more
+  sys_exit(0)
+  return 0
+}

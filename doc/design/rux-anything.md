@@ -1,6 +1,6 @@
 # Kế hoạch: skill `rux-anything`, chuyển dần một codebase bất kỳ sang Rux
 
-Trạng thái: PLANNED (2026-12-28). Chưa có code. Mục N2 của `doc/design/master-plan.md`. Viết trên `develop` tại `2b9af35`.
+Trạng thái: PLANNED (2026-12-28), skill chưa có; hai pilot B1 và B3 đã có code (2027-01-02, mục 5). Mục N2 của `doc/design/master-plan.md`. Viết trên `develop` tại `2b9af35`.
 
 Yêu cầu của chủ dự án: một skill tên `rux-anything` để chuyển codebase của dự án bất kỳ sang Rux, theo cách của `rust-anything`: tìm đoạn code cũ dễ làm chậm app nhất, thay dần bằng code mới, có gate kiểm đầu ra (binary hoặc test case) ở mỗi bước, rồi mới thay hết.
 
@@ -78,6 +78,17 @@ Một unit chỉ được bật (A9) khi mọi dòng sau qua:
 | B5 | `rxa app` cho cả app | pilot B3 thành chương trình Rux thuần, kiểm bằng replay | B3 |
 
 **B1, phần đã làm (2027-01-02):** `examples/crc32` qua cả hai đường (`@c_export` và process), so với zlib trên 65 input ngẫu nhiên qua thư viện và 12 qua chương trình (`rux/check_anything.sh`). Chương trình được chứng minh. Thư viện `--shared` chưa sinh được nghĩa vụ nên phải build bằng `--allow-unverified` và giữ kiểm tra lúc chạy, nên mục 4 ý 4 chưa đạt. Tốc độ: 1 MB mất khoảng 3 ms, zlib 0,2 ms, nên mục 4 ý 6 chưa đạt. Chưa có: A0 đến A9 dạng skill, ca canary, ghi và phát lại.
+
+**B3, phần đã làm (2027-01-02):** pilot thứ hai, `examples/lz4`: giải nén block LZ4 (`LZ4_decompress_safe`). Bộ giải mã là module `lz4.block` (build với `--lib=examples`), dùng chung cho thư viện `--shared` và chương trình. So từng byte với liblz4 1.9.4 (`rux/check_anything.sh`): 3158 block hợp lệ phải cho đúng byte, và 110000 block hỏng hoặc sinh sát biên phải được nhận hay từ chối đúng như bản gốc. Chương trình được chứng minh. Một chỗ khác, cố ý: offset 0 (định dạng cấm, liblz4 chép byte rác) bị từ chối.
+
+Điều pilot này dạy, cần cho A4 và A6:
+- "Đầu ra giống nhau" gồm cả việc từ chối cùng input. Fuzz đột biến từ block hợp lệ không đủ: 30000 ca đầu không thấy lỗi nào, trong khi bộ sinh dựng block sát biên thì thấy 327 chỗ khác (giới hạn độ dài match sai một đơn vị). A4 cần bộ sinh theo cấu trúc của định dạng.
+- Ba đường của liblz4 (vòng nhanh, đường tắt, đường kiểm đủ) kiểm quy tắc cuối block khác nhau, nên bản port phải giữ cả ba.
+- Module không nhận được region chỉ đọc của `@c_export`: hàm có tham số region yêu cầu region `owned`, còn `buf_ro` là `leased`. Thư viện phải chép input trước (tốn thêm một lượt chép).
+- `@bound` tối đa 1000000, nên vòng lặp theo độ dài input phải bỏ `@bound` và cần `DIVERGE`.
+- Tốc độ: 4 MB mất khoảng 14 ms (gồm chép input và output), liblz4 4,5 ms, nên mục 4 ý 6 chưa đạt. Thư viện vẫn build bằng `--allow-unverified` (mục 4 ý 4 chưa đạt).
+
+Chưa có: A0 đến A2 (đo và chọn unit nóng), ca canary, ghi và phát lại, unit thứ hai và thứ ba của cùng thư viện.
 
 ## 6. Quyết định cho chủ dự án
 
