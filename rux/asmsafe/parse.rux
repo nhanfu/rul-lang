@@ -20,6 +20,10 @@ arena reg_: i64 min 0 max 2048
 arena par: i64 min 0 max 64
 
 # operand kinds
+# the numbers of the string instructions, after those of the mnemonics (step.rux)
+const I_MOVS = 53
+const I_STOS = 54
+
 const O_NONE = 0
 
 const O_REG = 1
@@ -413,9 +417,6 @@ fn address(i: i64, o: i64) -> i64 {
         if r < 0 || r % 16 != 8 || sign < 0 {
           return text::syntax()
         }
-        if r / 16 == 4 {
-          return text::refuse(text::E_RSP)
-        }
         var k = 1
         var scaled = 0
         if text::punct(text::peek(), 42) == 1 {
@@ -425,6 +426,10 @@ fn address(i: i64, o: i64) -> i64 {
           scaled = 1
           if text::kind_at(n) != text::T_NUM || (k != 1 && k != 2 && k != 4 && k != 8) {
             return text::syntax()
+          }
+          # the machine has no scaled `rsp`
+          if r / 16 == 4 {
+            return text::refuse(text::E_RSP)
           }
         }
         if base < 0 && scaled == 0 {
@@ -497,9 +502,6 @@ fn operand(i: i64, k: i64) -> i64 {
   }
   let r = text::register(t)
   if 0 <= r {
-    if r / 16 == 4 {
-      return text::refuse(text::E_RSP)
-    }
     put_ins(i, o, O_REG)
     put_ins(i, o + 1, r % 16)
     put_ins(i, o + 2, r / 16)
@@ -541,7 +543,39 @@ fn add_label(t: i64) -> i64 {
   return 0
 }
 
+# after `rep`: the string instruction, its element size in word 4 (the size of operand 0, which it does not have)
+fn repeated(t: i64) -> i64 {
+  let w = text::word(text::next(), text::L_STR)
+  let i = text::st_get(text::NINS)
+  if w < 0 {
+    return text::refuse(text::E_UNKNOWN)
+  }
+  if 19999 <= i {
+    return text::limit()
+  }
+  var k = 0
+  while k < 24 {
+    ins_set(i * 24 + k, 0)
+    k += 1
+  }
+  var m = I_MOVS
+  if 4 <= w {
+    m = I_STOS
+  }
+  put_ins(i, 0, m)
+  put_ins(i, 1, text::tok_line(t))
+  put_ins(i, 4, 1 << (w & 3))
+  text::set_st(text::NINS, i + 1)
+  if text::kind_at(text::peek()) != text::T_NL && text::punct(text::peek(), 125) != 1 {
+    return text::syntax()
+  }
+  return 0
+}
+
 fn instruction(t: i64) -> i64 {
+  if text::kw(t, text::W_REP) == 1 {
+    return repeated(t)
+  }
   let m = text::word(t, text::L_MN)
   if m < 0 {
     return text::refuse(text::E_UNKNOWN)

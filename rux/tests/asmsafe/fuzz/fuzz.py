@@ -25,6 +25,8 @@ class Prog:
         self.nreg = None
         self.reqs = []
         self.table = None
+        self.frame = 0
+        self.pushed = []
         self.pending = []
         self.tops = []
 
@@ -255,6 +257,137 @@ class Prog:
             self.lines.append('mov %s, %s %s' % (pick, WORD[size], ad))
         self.lines.append(skip + ':')
 
+    def slot(self):
+        r = self.r
+        words = self.frame // 8 + len(self.pushed)
+        if words == 0 or r.random() < 0.06:
+            return r.choice([-8, self.frame, self.frame + 8 * len(self.pushed), 8, 0])
+        return 8 * r.randrange(words)
+
+    def stack(self):
+        r = self.r
+        x = r.random()
+        c = self.slot()
+        at = '[rsp + %d]' % c if c >= 0 else '[rsp - %d]' % -c
+        reg = r.choice(NUM)
+        ptr = r.choice([g for (_, g, _, _, _) in self.regions] + ['rbx', 'r12', self.nreg])
+        if x < 0.14:
+            self.lines.append('mov %s, %s' % (at, ptr))
+        elif x < 0.28:
+            # read a slot back and go through it
+            q = r.choice(['rbx', 'r12', 'rbp', reg])
+            self.lines.append('mov %s, %s' % (q, at))
+            if r.random() < 0.7:
+                idx = r.choice(NUM)
+                skip = self.lab()
+                self.lines.append('cmp %s, %d' % (idx, r.choice([1, 4, 8])))
+                self.lines.append('jae %s' % skip)
+                self.lines.append('mov %s, %s [%s + %s*%d]' % (R32[r.choice(NUM)], 'dword', q, idx, r.choice([1, 4])))
+                self.lines.append(skip + ':')
+        elif x < 0.38:
+            idx = r.choice(NUM)
+            self.lines.append('and %s, %d' % (R32[idx], r.choice([0, 1, 3, 7, 15, 31, 33])))
+            size = r.choice([1, 2, 4, 8])
+            ad = '%s [rsp + %s*%d + %d]' % (WORD[size], idx, size, r.choice([0, 0, 8, 16]))
+            if size >= 4:
+                pick = r.choice(['rax', 'r9', 'rdi']) if size == 8 else r.choice(['eax', 'r9d'])
+                if r.random() < 0.6:
+                    self.lines.append('mov %s, %s' % (ad, pick))
+                else:
+                    self.lines.append('mov %s, %s' % (pick, ad))
+            else:
+                self.lines.append('movzx eax, %s' % ad if r.random() < 0.5 else 'mov %s, %d' % (ad, r.choice([0, 1])))
+        elif x < 0.50:
+            a = r.choice(NUM + ['rbx', 'r12', 'rdi', 'rsi'])
+            self.lines.append(r.choice(['push %s' % a, 'push %s' % a, 'push qword %s' % at, 'push %d' % self.imm()]))
+            depth = self.frame
+            self.frame += 8
+            self.block(r.randint(0, 2), 2)
+            self.frame = depth
+            if r.random() < 0.95:
+                self.lines.append('pop %s' % r.choice([a, a, a, reg, 'rbx']))
+        elif x < 0.58:
+            q = r.choice(['rbx', 'r12', 'rbp', reg])
+            self.lines.append('lea %s, %s' % (q, at))
+            self.lines.append(r.choice(['mov [%s], %s' % (q, ptr), 'mov %s, [%s]' % (reg, q), 'mov qword [%s + 8], 1' % q,
+                                        'add [%s], %s' % (q, reg), 'xchg [%s], %s' % (q, reg)]))
+        elif x < 0.64:
+            self.lines.append(r.choice(['add rsp, %d', 'sub rsp, %d']) % r.choice([8, 8, 16]))
+        elif x < 0.70:
+            self.lines.append('mov %s %s, %s' % (r.choice(['dword', 'byte', 'word']), at, r.choice(['0', '1', '7'])))
+        else:
+            self.rep()
+
+    def rep(self):
+        r = self.r
+        if r.random() < 0.6:
+            return self.close_rep()
+        size, suf = r.choice([(1, 'b'), (2, 'w'), (4, 'd'), (8, 'q')])
+        def point(to):
+            if r.random() < 0.35 and self.frame:
+                c = self.slot()
+                return 'lea %s, [rsp + %d]' % (to, max(c, 0))
+            g = r.choice(self.regions)
+            if r.random() < 0.2:
+                return 'lea %s, [%s + %d]' % (to, g[1], r.choice([size, 1, 8]))
+            return 'mov %s, %s' % (to, g[1])
+        # the sources first: they live in the registers that are about to be set
+        kind = r.choice(['movs', 'stos'])
+        take = []
+        if kind == 'movs':
+            take.append(point('r10'))
+        take.append(point('r11'))
+        self.lines += take
+        x = r.random()
+        if x < 0.5:
+            count = 'mov ecx, %d' % r.choice([0, 1, 2, 4, 8, 16, 64, 65])
+        elif x < 0.75:
+            count = 'mov rcx, %s' % self.nreg
+        elif x < 0.85:
+            count = 'lea rcx, [%s %s 1]' % (self.nreg, r.choice(['+', '-']))
+        else:
+            count = 'and ecx, %d' % r.choice([3, 7, 63])
+        self.lines.append(count)
+        if kind == 'movs':
+            self.lines.append('mov rsi, r10')
+        self.lines.append('mov rdi, r11')
+        self.lines.append('rep %s%s' % (kind, suf))
+        if r.random() < 0.3:
+            self.lines.append('mov eax, dword [rdi %s]' % r.choice(['- 4', '+ 0', '- 8']))
+
+    def close_rep(self):
+        # a `rep` that fits, or misses by one element
+        r = self.r
+        name, reg, t, mut, minlen = r.choice(self.regions)
+        size = SIZES[t]
+        suf = {1: 'b', 2: 'w', 4: 'd', 8: 'q'}[size]
+        room = self.frame // size
+        stack = room and r.random() < 0.4
+        off = r.choice([0, 0, 0, 1, -1])
+        if stack:
+            n = r.choice([room, room, room // 2, 1]) + r.choice([0, 0, 0, 1])
+            if minlen:
+                n = min(n, minlen + r.choice([0, 0, 1]))
+        else:
+            n = minlen
+        if not stack and self.nbound == 'len' and name == 'a' and r.random() < 0.6:
+            count = 'mov rcx, %s' % self.nreg if off == 0 else 'lea rcx, [%s %s 1]' % (self.nreg, '+' if off > 0 else '-')
+        else:
+            count = 'mov ecx, %d' % max(n + off, 0)
+        kind = r.choice(['movs', 'stos'])
+        here = 'lea r11, [rsp]' if stack else 'mov r11, %s' % reg
+        if kind == 'movs':
+            if stack and r.random() < 0.5:
+                # out of the frame into a region
+                self.lines += ['lea r10, [rsp]', 'mov r11, %s' % reg]
+            else:
+                other = r.choice(self.regions)[1]
+                self.lines += ['mov r10, %s' % other, here]
+            self.lines += [count, 'mov rsi, r10', 'mov rdi, r11']
+        else:
+            self.lines += [here, count, 'mov rdi, r11']
+        self.lines.append('rep %s%s' % (kind, suf))
+
     def edge(self):
         # an index held against the very end of a region: the compare and the access differ by little or nothing
         r = self.r
@@ -308,6 +441,10 @@ class Prog:
                 self.bounded(depth)
             elif x < 0.50:
                 self.edge()
+            elif x < 0.72 and self.frame + 8 * len(self.pushed):
+                self.stack()
+            elif x < 0.74:
+                self.rep()
             elif x < 0.58:
                 self.lines.append(self.access())
             elif x < 0.62 and depth > 0:
@@ -372,8 +509,19 @@ class Prog:
     def make(self, name):
         params = self.header()
         r = self.r
+        if r.random() < 0.6:
+            self.pushed = r.sample(['rbx', 'rbp', 'r12', 'r13'], r.randint(0, 3))
+            self.lines += ['push %s' % p for p in self.pushed]
+            n = r.choice([0, 8, 16, 32, 64, 264])
+            if n:
+                self.lines.append('sub rsp, %d' % n)
+            self.frame = n
+        frame = self.frame
         self.block(r.randint(2, 7), 0)
         self.lines += [l + ':' for l in self.pending]
+        if frame:
+            self.lines.append('add rsp, %d' % (frame if r.random() < 0.97 else frame - 8))
+        self.lines += ['pop %s' % p for p in reversed(self.pushed)]
         text = ''
         if self.table:
             text += 'const k: arena %s[%d]\n' % (self.table[1], self.table[0])

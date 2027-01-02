@@ -3,11 +3,12 @@ use asmsafe.parse
 use asmsafe.prove
 use asmsafe.text
 
-# states, ST words each: 16 registers of (kind, region, expression), facts, flags
-arena sv: i64 min 0 max 200000
+# states, ST words each: 16 registers of (region or NUM, expression), facts, flags, the depth of the stack frame and what
+# its slots hold
+arena sv: i64 min 0 max 400000
 
-# state layout: 16 registers of 2 words, then the facts, the flags and whether the state is set
-const ST = 56
+# state layout: 16 registers of 2 words, the facts, the flags, whether the state is set, the depth and the slots
+const ST = 128
 
 const S_FACTS = 48
 const S_FT = 49
@@ -15,9 +16,18 @@ const S_FA = 50
 const S_FB = 51
 const S_FW = 52
 const S_LIVE = 53
+# `rsp` is the entry value less the depth; a slot is (offset from the entry `rsp`, tag, value)
+const S_DEPTH = 54
+const S_NSLOT = 55
+const S_SLOTS = 56
+const SLOTS = 24
+# the region number of the stack frame, and its largest size: less than a page, so no guard page is jumped over
+const STACK = 250
+const FRAME = 4096
+const RSP = 4
 const CUR = 0
-const TAKEN = 56
-const LABELS = 112
+const TAKEN = 128
+const LABELS = 256
 
 # register kinds
 const K_NUM = 0
@@ -201,6 +211,117 @@ fn writable(g: i64) -> i64 {
   return 0
 }
 
+fn depth_of(s: i64) -> i64 {
+  return sv_get(s + S_DEPTH)
+}
+
+fn slots(s: i64) -> i64 {
+  return sv_get(s + S_NSLOT)
+}
+
+# word j of slot k
+fn slot(s: i64, k: i64, j: i64) -> i64 {
+  return sv_get(s + S_SLOTS + 3 * k + j)
+}
+
+fn drop_slot(s: i64, k: i64) -> i64 {
+  let last = slots(s) - 1
+  var j = 0
+  while j < 3 {
+    sv_set(s + S_SLOTS + 3 * k + j, slot(s, last, j))
+    j += 1
+  }
+  return sv_set(s + S_NSLOT, last)
+}
+
+fn find_slot(s: i64, off: i64) -> i64 {
+  var k = 0
+  while k < slots(s) && k < SLOTS @bound(24) {
+    if slot(s, k, 0) == off {
+      return k
+    }
+    k += 1
+  }
+  return -1
+}
+
+# a slot not recorded is only forgotten
+fn put_slot(s: i64, off: i64, tag: i64, e: i64) -> i64 {
+  var k = find_slot(s, off)
+  if k < 0 {
+    k = slots(s)
+    if SLOTS <= k {
+      return 0
+    }
+    sv_set(s + S_NSLOT, k + 1)
+  }
+  sv_set(s + S_SLOTS + 3 * k, off)
+  sv_set(s + S_SLOTS + 3 * k + 1, tag)
+  sv_set(s + S_SLOTS + 3 * k + 2, e)
+  return 0
+}
+
+# set the depth of the frame: `rsp` follows, and what lies below it is gone
+fn set_depth(s: i64, d: i64) -> i64 {
+  sv_set(s + S_DEPTH, d)
+  set_reg(s, RSP, STACK, prove::constant(-d))
+  var k = 0
+  var rounds = 0
+  while k < slots(s) && rounds < 2 * SLOTS @bound(48) {
+    if slot(s, k, 0) < -d {
+      drop_slot(s, k)
+    } else {
+      k += 1
+    }
+    rounds += 1
+  }
+  return 0
+}
+
+# forget every slot that a write to [lo, hi) of the frame may touch
+fn kill_slots(s: i64, lo: i64, hi: i64) -> i64 {
+  var k = 0
+  var rounds = 0
+  while k < slots(s) && rounds < 2 * SLOTS @bound(48) {
+    let at = prove::constant(slot(s, k, 0))
+    if prove::le(facts(s), hi, at) == 1 || prove::le(facts(s), prove::plus(at, 8), lo) == 1 {
+      k += 1
+    } else {
+      drop_slot(s, k)
+    }
+    rounds += 1
+  }
+  return 0
+}
+
+# the value of an expression without symbols, else BIG
+fn constant_of(e: i64) -> i64 {
+  if 0 <= e && prove::ex_at(e + 1) == 0 {
+    return prove::ex_at(e)
+  }
+  return text::BIG
+}
+
+# 1 when [lo, hi) is inside the frame: at or above `rsp` and below the return address
+fn in_frame(s: i64, lo: i64, hi: i64) -> i64 {
+  if prove::le(facts(s), prove::constant(-depth_of(s)), lo) != 1 {
+    return 0
+  }
+  return prove::le(facts(s), hi, prove::constant(0))
+}
+
+# the slot that the memory operand at o is exactly, or -1
+fn slot_under(s: i64, i: i64, o: i64) -> i64 {
+  if locate(s, i, o) != 1 || text::st_get(40) != STACK {
+    return -1
+  }
+  let off = constant_of(text::st_get(41))
+  if off == text::BIG {
+    return -1
+  }
+  return find_slot(s, off)
+}
+
 # the address of the memory operand at o: sets st_get(40) = region and st_get(41) = offset; 0 when it is no pointer plus
 # numbers
 fn locate(s: i64, i: i64, o: i64) -> i64 {
@@ -258,6 +379,16 @@ fn access(s: i64, i: i64, o: i64, mode: i64) -> i64 {
   }
   let g = text::st_get(40)
   let off = text::st_get(41)
+  if g == STACK {
+    let end = prove::plus(off, k)
+    if in_frame(s, off, end) != 1 {
+      return text::refuse(text::E_STACK)
+    }
+    if how != 1 {
+      kill_slots(s, off, end)
+    }
+    return 0
+  }
   if how != 1 && writable(g) != 1 {
     return text::refuse(why)
   }
@@ -371,6 +502,10 @@ fn read(s: i64, i: i64, k: i64, size: i64) -> i64 {
     if size == 4 {
       return ranged(s, 0, text::W32)
     }
+    let k = slot_under(s, i, o)
+    if 0 <= k && slot(s, k, 1) == NUM {
+      return slot(s, k, 2)
+    }
     return unknown()
   }
   bad_operands()
@@ -413,6 +548,18 @@ fn move_ins(s: i64, i: i64) -> i64 {
       return bad_operands()
     }
     access(s, i, 3, size * 4 + 2)
+    # a whole word written at a known place of the frame is remembered
+    if size == 8 && locate(s, i, 3) == 1 && text::st_get(40) == STACK {
+      let off = constant_of(text::st_get(41))
+      if off != text::BIG && off & 7 == 0 {
+        if parse::get(i, 10) == parse::O_REG {
+          let q = parse::get(i, 12)
+          put_slot(s, off, tag_of(s, q), value_of(s, q))
+        } else {
+          put_slot(s, off, NUM, prove::constant(parse::get(i, 15)))
+        }
+      }
+    }
     return 0
   }
   if dk != parse::O_REG {
@@ -422,6 +569,15 @@ fn move_ins(s: i64, i: i64) -> i64 {
   if size == 8 && parse::get(i, 10) == parse::O_REG {
     let q = parse::get(i, 12)
     return set_reg(s, r, tag_of(s, q), value_of(s, q))
+  }
+  if size == 8 && parse::get(i, 10) == parse::O_MEM {
+    access(s, i, 10, 33)
+    # what a slot holds comes back whole, a pointer still a pointer
+    let k = slot_under(s, i, 10)
+    if 0 <= k {
+      return set_reg(s, r, slot(s, k, 1), slot(s, k, 2))
+    }
+    return set_reg(s, r, NUM, unknown())
   }
   let v = read(s, i, 1, size)
   return write_number(s, r, size, v)
@@ -810,6 +966,161 @@ fn swap_ins(s: i64, i: i64) -> i64 {
   return set_reg(s, q, tag, e)
 }
 
+fn writes_rsp(i: i64, m: i64) -> i64 {
+  let first = parse::get(i, 3) == parse::O_REG && parse::get(i, 5) == RSP
+  if m == I_XCHG && parse::get(i, 10) == parse::O_REG && parse::get(i, 12) == RSP {
+    return 1
+  }
+  let writes = (m != I_CMP && m != I_TEST && m < I_RET) || m == I_POP
+  return i64(first && writes)
+}
+
+# `add rsp, N`, `sub rsp, N` and `mov rsp, reg` with reg a known place of the frame; anything else that writes `rsp`
+# is refused
+fn rsp_ins(s: i64, i: i64, m: i64) -> i64 {
+  if parse::get(i, 2) != 2 || size_of(i, 0) != 8 {
+    return text::refuse(text::E_RSP)
+  }
+  if (m == I_ADD || m == I_SUB) && parse::get(i, 10) == parse::O_IMM {
+    let v = parse::get(i, 15)
+    if 0 <= v && v <= FRAME && v & 7 == 0 {
+      var d = depth_of(s) - v
+      if m == I_SUB {
+        d = depth_of(s) + v
+      }
+      if 0 <= d && d <= FRAME {
+        flags(s, F_NONE, -1, -1)
+        return set_depth(s, d)
+      }
+    }
+    return text::refuse(text::E_RSP)
+  }
+  if m == I_MOV && parse::get(i, 10) == parse::O_REG && size_of(i, 1) == 8 {
+    let q = parse::get(i, 12)
+    if tag_of(s, q) == STACK {
+      let off = constant_of(value_of(s, q))
+      if -FRAME <= off && off <= 0 && off & 7 == 0 {
+        return set_depth(s, -off)
+      }
+    }
+  }
+  return text::refuse(text::E_RSP)
+}
+
+fn push_ins(s: i64, i: i64) -> i64 {
+  if parse::get(i, 2) != 1 {
+    return bad_operands()
+  }
+  let d = depth_of(s) + 8
+  if FRAME < d {
+    return text::refuse(text::E_RSP)
+  }
+  let kind = parse::get(i, 3)
+  var tag = NUM
+  var e = -1
+  if kind == parse::O_REG {
+    if size_of(i, 0) != 8 {
+      return bad_operands()
+    }
+    let q = parse::get(i, 5)
+    tag = tag_of(s, q)
+    e = value_of(s, q)
+  } else if kind == parse::O_IMM {
+    e = prove::constant(parse::get(i, 8))
+  } else if kind == parse::O_MEM && (size_of(i, 0) == 8 || size_of(i, 0) == 0) {
+    access(s, i, 3, 33)
+    let k = slot_under(s, i, 3)
+    if 0 <= k {
+      tag = slot(s, k, 1)
+      e = slot(s, k, 2)
+    } else {
+      e = unknown()
+    }
+  } else {
+    return bad_operands()
+  }
+  set_depth(s, d)
+  return put_slot(s, -d, tag, e)
+}
+
+fn pop_ins(s: i64, i: i64) -> i64 {
+  if parse::get(i, 2) != 1 || parse::get(i, 3) != parse::O_REG || size_of(i, 0) != 8 {
+    return bad_operands()
+  }
+  let d = depth_of(s)
+  if d < 8 {
+    return text::refuse(text::E_STACK)
+  }
+  let r = parse::get(i, 5)
+  var tag = NUM
+  var e = -1
+  let k = find_slot(s, -d)
+  if 0 <= k {
+    tag = slot(s, k, 1)
+    e = slot(s, k, 2)
+  } else {
+    e = unknown()
+  }
+  set_depth(s, d - 8)
+  return set_reg(s, r, tag, e)
+}
+
+# 1 when register r points at `bytes` bytes that may be read, or with write = 1 written
+fn range_ok(s: i64, r: i64, bytes: i64, write: i64) -> i64 {
+  if kind_of(s, r) != K_PTR {
+    return 0
+  }
+  let g = region_of(s, r)
+  let off = value_of(s, r)
+  let end = prove::combine(off, bytes, 1)
+  if g == STACK {
+    return in_frame(s, off, end)
+  }
+  if write == 1 && writable(g) != 1 {
+    return 0
+  }
+  if prove::le(facts(s), prove::constant(0), off) != 1 {
+    return 0
+  }
+  return prove::le(facts(s), end, region_bytes(g))
+}
+
+fn advance(s: i64, r: i64, bytes: i64) -> i64 {
+  let e = prove::combine(value_of(s, r), bytes, 1)
+  if exact(s, e) == 1 {
+    return set_reg(s, r, region_of(s, r), e)
+  }
+  return set_reg(s, r, NUM, unknown())
+}
+
+# `rep movs` and `rep stos`: rcx elements from rsi (movs) to rdi, upwards (the direction flag is clear on entry and
+# `std` is not in the list)
+fn rep_ins(s: i64, i: i64, m: i64) -> i64 {
+  let size = parse::get(i, 4)
+  if kind_of(s, 1) != K_NUM {
+    return text::refuse(text::E_REP)
+  }
+  let count = value_of(s, 1)
+  if prove::le(facts(s), prove::constant(0), count) != 1 || prove::le(facts(s), count, prove::constant(268435456)) != 1 {
+    return text::refuse(text::E_REP)
+  }
+  let bytes = prove::combine(prove::constant(0), count, size)
+  if range_ok(s, 7, bytes, 1) != 1 {
+    return text::refuse(text::E_REP)
+  }
+  if m == parse::I_MOVS && range_ok(s, 6, bytes, 0) != 1 {
+    return text::refuse(text::E_REP)
+  }
+  if region_of(s, 7) == STACK {
+    kill_slots(s, value_of(s, 7), prove::combine(value_of(s, 7), bytes, 1))
+  }
+  advance(s, 7, bytes)
+  if m == parse::I_MOVS {
+    advance(s, 6, bytes)
+  }
+  return set_reg(s, 1, NUM, prove::constant(0))
+}
+
 # 1 when every number written in the instruction fits the machine's form of it: 64 bits only for `mov` to a 64-bit
 # register, else 32 bits (sign extended on a 64-bit operation)
 fn numbers_fit(i: i64, m: i64) -> i64 {
@@ -854,6 +1165,9 @@ fn execute(s: i64, i: i64) -> i64 {
   if numbers_fit(i, m) != 1 {
     return bad_operands()
   }
+  if writes_rsp(i, m) == 1 {
+    return rsp_ins(s, i, m)
+  }
   if m == I_MOV {
     return move_ins(s, i)
   }
@@ -893,8 +1207,14 @@ fn execute(s: i64, i: i64) -> i64 {
   if m == I_NOP {
     return 0
   }
-  if m == I_PUSH || m == I_POP {
-    return text::refuse(text::E_RSP)
+  if m == I_PUSH {
+    return push_ins(s, i)
+  }
+  if m == I_POP {
+    return pop_ins(s, i)
+  }
+  if m == parse::I_MOVS || m == parse::I_STOS {
+    return rep_ins(s, i, m)
   }
   if m == I_CALL {
     return text::refuse(text::E_CALL)
@@ -910,7 +1230,7 @@ fn sv_at(i: i64) -> i64 {
 }
 
 fn sv_set(i: i64, v: i64) -> i64 {
-  if 0 <= i && i < 200000 {
+  if 0 <= i && i < 400000 {
     if len(sv) <= i {
       grow(sv, i + 1 - len(sv))
     }

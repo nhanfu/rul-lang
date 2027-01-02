@@ -1,10 +1,10 @@
 # Rux: an toàn bộ nhớ cho assembly x64 (bản nháp 1, 02/01/2027)
 
-**Bước AS1 đã có trình kiểm tra riêng (mục 11); phần còn lại là đề xuất.** Hôm nay chương trình Rux chưa nhận khối `asm { }` hay `asm fn`. Assembly chỉ vào được qua `extern` (thư viện ngoài): Rux chứng minh khoảng buffer đưa vào, còn bên trong hàm thì tin hoàn toàn.
+**Bước AS1 và AS2 đã có trong trình kiểm tra riêng (mục 11); phần còn lại là đề xuất.** Hôm nay chương trình Rux chưa nhận khối `asm { }` hay `asm fn`. Assembly chỉ vào được qua `extern` (thư viện ngoài): Rux chứng minh khoảng buffer đưa vào, còn bên trong hàm thì tin hoàn toàn.
 
 Mục tiêu: hàm assembly được nhận thì mọi lần đọc, ghi của nó nằm trong vùng được đưa cho nó hoặc trong stack của chính nó, và nó trả quyền chạy về đúng chỗ. Lệnh nào không có trong danh sách cho phép thì bị từ chối.
 
-**Khả thi không:** khả thi với hàm không gọi hàm khác, không nhảy gián tiếp, vùng nhớ khai trước. Thử trên `sha256_compress` (mục 9): 107 lệnh cần thêm 7 dòng khai báo. Mình kiểm bằng tay; trình kiểm tra ở mục 11 chưa nhận stack nên chưa nhận hàm này.
+**Khả thi không:** khả thi với hàm không gọi hàm khác, không nhảy gián tiếp, vùng nhớ khai trước. Thử trên `sha256_compress` (mục 9): 107 lệnh cần thêm 7 dòng khai báo. Mình kiểm bằng tay; trình kiểm tra ở mục 11 chưa được thử trên hàm này (việc của bước AS3).
 
 ## 1. Khai báo
 
@@ -79,7 +79,7 @@ Bản này không nói gì về kết quả đúng hay sai, treo, chia cho 0, l�
 | asm trong chương trình Rux | chưa có; trình biên dịch từ chối `asm { }` |
 | gọi asm qua `extern` | có; chỉ kiểm khoảng buffer ở nơi gọi |
 | chứng minh chỉ số, `requires`, `invariant`, nhân | có cho Rux; chưa thử dùng cho asm |
-| bộ đọc assembly x64, theo dõi thanh ghi | có cho lệnh số nguyên (mục 11); stack chưa có |
+| bộ đọc assembly x64, theo dõi thanh ghi, stack | có cho lệnh số nguyên, stack và `rep` (mục 11) |
 | số lớn hơn 2^24 | nhân chứng minh chỉ nhận số trong ±2^24, mà một vùng dài tới 2^28 byte; phải tính theo phần tử hoặc mở rộng nhân |
 
 ## 7. Áp vào assembly có sẵn
@@ -133,7 +133,7 @@ Mỗi dòng của `memory-safety-spec.md`: trong `asm fn` luật đó thành gì
 |---|---|---|---|
 | M1 | chỉ số ngoài vùng | mọi toán hạng bộ nhớ: cả khoảng byte nằm trong vùng (A1, A2, A3) | AS1 |
 | M2 | đọc, ghi nhiều byte | như trên, `k` = 1, 2, 4, 8; 16 và 32 byte (A6) | AS1; vector: AS3 |
-| M3 | khoảng đưa cho `sys_*`, `find_byte`, `extern` | không gọi được gì (`call`, `syscall` bị từ chối); `rep` (A5) | AS1 cấm; `rep`: AS2; gọi: AS4 |
+| M3 | khoảng đưa cho `sys_*`, `find_byte`, `extern` | không gọi được gì (`call`, `syscall` bị từ chối); `rep` (A5) | `rep`: AS2; `call`, `syscall` cấm; gọi: AS4 |
 | M4 | `a[i] = f()` mà `f` làm `a` ngắn lại | không đổi được độ dài vùng; không gọi hàm | AS1 cấm; AS4 phải quên độ dài |
 | M5 | hàm được gọi đổi độ dài | như M4 | AS4 |
 | M6 | chỉ số bị tràn số | một giá trị chỉ được tin khi chứng minh được nó không vượt ±2^40; còn lại là không biết | AS1 |
@@ -147,7 +147,7 @@ Mỗi dòng của `memory-safety-spec.md`: trong `asm fn` luật đó thành gì
 | L3 | ghi vùng đang cho mượn | nơi gọi quyết định | lỗ: như L1 |
 | L4 | `new`, `grow` quá kích thước | asm không cấp vùng | không xảy ra |
 | L5 | `new`, `grow` sau `move` | asm không cấp vùng | không xảy ra |
-| L6 | đọc ô chưa ghi | trong vùng thì như Rux (chưa rà); đọc stack chưa ghi | stack: AS2 |
+| L6 | đọc ô chưa ghi | trong vùng thì như Rux (chưa rà); ô stack chưa ghi đọc ra một số bất kỳ, không dùng làm địa chỉ được | stack: AS2 |
 | L7 | dùng lại chỉ số của pool | lỗi logic, không ra ngoài vùng | như Rux: chưa |
 | L8 | arena record, `opaque`, `own` | chỉ nhận arena `u8`, `u16`, `u32`, `u64`, `i64` | lỗ |
 | C1 | hai task cùng ghi | `asm fn` không tạo task; vùng ghi phải khai `mut`, nơi gọi giữ độc quyền | lỗ: như L1 |
@@ -159,13 +159,13 @@ Mỗi dòng của `memory-safety-spec.md`: trong `asm fn` luật đó thành gì
 | E3 | `--shared`: C đưa buffer vào | `asm fn` không export | không xảy ra |
 | E4 | `--shared`: hàm export | như E3 | không xảy ra |
 | F1 | gọi qua bảng ngoài bảng | không có nhảy, gọi gián tiếp (A11) | AS1 cấm |
-| F2 | đệ quy tràn stack | không gọi hàm; khung stack cố định (A9) | AS1 cấm; stack: AS2 |
+| F2 | đệ quy tràn stack | không gọi hàm; khung stack tối đa 4096 byte (A9) | AS2 |
 | T1 | ép kiểu mất giá trị | lệnh 32 bit cắt giá trị theo định nghĩa; trình kiểm tra chỉ giữ giá trị khi nó vừa 32 bit | AS1 |
 | T2 | `f64` sang `i64` | không có lệnh số thực | không xảy ra |
 
-Riêng của assembly, Rux không có: trả quyền chạy đúng chỗ và trả lại thanh ghi (A10, AS1), chỉ nhảy trong hàm (A11, AS1), ô cất con trỏ trên stack (A15, AS2).
+Riêng của assembly, Rux không có: trả quyền chạy đúng chỗ và trả lại thanh ghi (A10, AS1), chỉ nhảy trong hàm (A11, AS1), con trỏ cất trên stack (A15, AS2).
 
-## 11. Trình kiểm tra của bước AS1 (`rux/asmsafe.rux`)
+## 11. Trình kiểm tra của bước AS1, AS2 (`rux/asmsafe.rux`)
 
 Chạy: `rux/build/ruxc rux/asmsafe.rux asmsafe && ./asmsafe < file.rasm`. Nó báo từng hàm `accepted`, hoặc dòng và luật bị vi phạm. Mã thoát 0 khi mọi hàm được nhận, 1 khi có hàm bị từ chối, 2 khi không đọc được file. Nó không biên dịch hay chạy hàm.
 
@@ -173,12 +173,12 @@ Viết bằng Rux trong `rux/asmsafe.rux` và `rux/asmsafe/`. `ruxc` chứng min
 
 File gồm các bảng `const k: arena u32[64]` và các hàm `asm fn tên(r: [mut] arena T, n: i64) [-> T]`, rồi `requires`, `clobbers`, thân trong `{ }`. Chú thích bắt đầu bằng `;` hoặc `#`.
 
-Lệnh được nhận: `mov movzx lea add sub and or xor not neg inc dec shl shr sar ror rol imul cmp test bswap xchg nop ret jmp` và mọi `jcc`. Còn lại bị từ chối.
+Lệnh được nhận: `mov movzx lea add sub and or xor not neg inc dec shl shr sar ror rol imul cmp test bswap xchg nop ret jmp push pop`, mọi `jcc`, `rep movs[bwdq]` và `rep stos[bwdq]`. Còn lại bị từ chối.
 
 Kiểm thử:
 
 - `rux/check_asmsafe.sh`: các file `rux/tests/asmsafe/*.rasm`, mỗi luật có chương trình phá luật và có chương trình đúng phải được nhận.
-- `python3 rux/tests/asmsafe/fuzz/fuzz.py asmsafe SEED SỐ`: sinh hàm ngẫu nhiên, hàm được nhận thì dịch bằng `gcc` và chạy giữa hai trang cấm. Nó cần `gcc`, không nằm trong gate. Nó bắt được các lỗi cài thử (cho phép lố 1 byte, xử lý sai `sar` 32 bit). Một lỗi cài thử khác (bỏ kiểm thanh ghi giữ từ trên vòng lặp) nó không bắt được, chỉ ca `inv_kept.rasm` bắt.
+- `python3 rux/tests/asmsafe/fuzz/fuzz.py asmsafe SEED SỐ`: sinh hàm ngẫu nhiên, hàm được nhận thì dịch bằng `gcc` và chạy giữa hai trang cấm. Nó cần `gcc`, không nằm trong gate. Nó bắt được các lỗi cài thử (cho phép lố 1 byte, xử lý sai `sar` 32 bit, cho ghi đè địa chỉ về, không quên ô stack khi bị ghi). Một lỗi cài thử khác (bỏ kiểm thanh ghi giữ từ trên vòng lặp) nó không bắt được, chỉ ca `inv_kept.rasm` bắt.
 
 Quyết định ở bước này:
 
@@ -189,4 +189,11 @@ Quyết định ở bước này:
 5. So hai con trỏ cùng vùng bằng cách so khoảng cách từ đầu vùng. Điều này giả sử địa chỉ là của chương trình người dùng (dưới 2^63).
 6. Nhãn được nhảy ngược tới phải có `invariant`. Thanh ghi không bị ghi từ nhãn đó tới cuối hàm giữ giá trị mang từ trên xuống; đường nhảy về phải trả đúng giá trị ấy.
 7. `sar` 32 bit chỉ suy ra được giới hạn khi giá trị dưới 2^31. So có dấu 32 bit cũng vậy.
-8. `push`, `pop`, `rsp` bị từ chối với A9 (bước AS2). `call` bị từ chối với A12 (bước AS4).
+8. `call` bị từ chối với A12 (bước AS4).
+
+Quyết định ở bước AS2:
+
+9. **Không phải khai khung stack.** Trình kiểm tra tự tính độ sâu qua `push`, `pop`, `sub rsp, N`, `add rsp, N` và `mov rsp, reg` (reg là một chỗ biết trước trong khung). Khung tối đa 4096 byte, `N` chia hết cho 8. Mọi đường vào một nhãn phải cùng độ sâu; `ret` phải ở độ sâu 0.
+10. Truy cập stack phải nằm trong `[rsp, rsp lúc vào)`: không đụng địa chỉ về, không dùng vùng dưới `rsp`.
+11. **Không phải khai ô cất (thay A15 trong bản đề xuất).** Một ô 8 byte ghi ở chỗ biết trước thì được nhớ (con trỏ vẫn là con trỏ khi đọc lại) cho tới khi có lệnh ghi có thể chạm nó, hoặc `rsp` lên trên nó. Qua nhãn nhảy ngược, ô từ trên xuống được giữ; đường nhảy về phải trả đúng giá trị. Tối đa 24 ô; ô thứ 25 trở đi không được nhớ.
+12. `rep movs`, `rep stos` cần chứng minh `0 <= rcx` và cả `rcx` phần tử nằm trong vùng ở `rsi`, `rdi` (kể cả khi `rcx = 0`). Cờ hướng luôn xóa vì `std` không có trong danh sách.

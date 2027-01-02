@@ -290,7 +290,13 @@ fn written_from(from: i64, r: i64) -> i64 {
   var i = from
   while i < text::st_get(text::NINS) {
     let m = parse::get(i, 0)
-    let writes = i64(m != step::I_CMP && m != step::I_TEST && m < step::I_RET)
+    if m == parse::I_MOVS && (r == 1 || r == 6 || r == 7) {
+      return 1
+    }
+    if m == parse::I_STOS && (r == 1 || r == 7) {
+      return 1
+    }
+    let writes = i64((m != step::I_CMP && m != step::I_TEST && m < step::I_RET) || m == step::I_POP)
     if writes == 1 {
       if parse::get(i, 3) == parse::O_REG && parse::get(i, 5) == r {
         return 1
@@ -304,12 +310,56 @@ fn written_from(from: i64, r: i64) -> i64 {
   return 0
 }
 
+# 1 when some instruction at or after `from` stores through `rsp` on the slot at off, the frame being d deep there. A
+# write that this misses is found on the way back to the label
+fn stored_from(from: i64, d: i64, off: i64) -> i64 {
+  var i = from
+  while i < text::st_get(text::NINS) {
+    let m = parse::get(i, 0)
+    let writes = m != step::I_CMP && m != step::I_TEST && m < step::I_RET
+    if writes && parse::get(i, 3) == parse::O_MEM && parse::get(i, 5) == step::RSP && parse::get(i, 6) < 0 {
+      let at = parse::get(i, 8) - d
+      var size = parse::get(i, 4)
+      if size == 0 {
+        size = 8
+      }
+      if at < off + 8 && off < at + size {
+        return 1
+      }
+    }
+    i += 1
+  }
+  return 0
+}
+
+# 1 when slot k of state a is in state b with the same value
+fn same_slot(a: i64, k: i64, b: i64) -> i64 {
+  let n = step::find_slot(b, step::slot(a, k, 0))
+  if n < 0 || step::slot(b, n, 1) != step::slot(a, k, 1) {
+    return 0
+  }
+  return prove::equal(step::slot(b, n, 2), step::slot(a, k, 2))
+}
+
 # bring state s to the label l from above
 fn arrive(s: i64, l: i64) -> i64 {
   let j = joined(l)
   if step::sv_get(j + step::S_LIVE) == 0 {
     step::copy_state(j, s)
     return step::sv_set(j + step::S_LIVE, 1)
+  }
+  if step::depth_of(j) != step::depth_of(s) {
+    return text::refuse(text::E_DEPTH)
+  }
+  var k = 0
+  var rounds = 0
+  while k < step::slots(j) && rounds < 48 @bound(48) {
+    if same_slot(j, k, s) == 1 {
+      k += 1
+    } else {
+      step::drop_slot(j, k)
+    }
+    rounds += 1
   }
   var r = 0
   while r < 16 {
@@ -409,8 +459,21 @@ fn open_head(l: i64) -> i64 {
     r += 1
   }
   var known = text::st_get(text::GLOBAL)
+  var depth = 0
   if above == 1 {
     known = step::facts(j)
+    depth = step::depth_of(j)
+  }
+  step::sv_set(h + step::S_NSLOT, 0)
+  step::set_depth(h, depth)
+  if above == 1 {
+    var k = 0
+    while k < step::slots(j) && k < 24 @bound(24) {
+      if stored_from(at, depth, step::slot(j, k, 0)) == 0 {
+        step::put_slot(h, step::slot(j, k, 0), step::slot(j, k, 1), step::slot(j, k, 2))
+      }
+      k += 1
+    }
   }
   step::sv_set(h + step::S_FACTS, known)
   step::flags(h, step::F_NONE, -1, -1)
@@ -467,6 +530,16 @@ fn go(s: i64, i: i64, l: i64) -> i64 {
   text::set_st(text::LINE, line)
   let h = head_of(l)
   let j = joined(l)
+  if step::depth_of(s) != step::depth_of(h) && step::sv_get(h + step::S_LIVE) == 1 {
+    return text::refuse(text::E_DEPTH)
+  }
+  var k = 0
+  while k < step::slots(h) && k < 24 @bound(24) {
+    if same_slot(h, k, s) != 1 {
+      return text::refuse(text::E_KEEP)
+    }
+    k += 1
+  }
   if step::sv_get(j + step::S_LIVE) == 0 {
     return 0
   }
@@ -525,6 +598,8 @@ fn entry() -> i64 {
   }
   step::sv_set(step::CUR + step::S_FACTS, -1)
   step::flags(step::CUR, step::F_NONE, -1, -1)
+  step::sv_set(step::CUR + step::S_NSLOT, 0)
+  step::set_depth(step::CUR, 0)
   var i = 0
   while i < text::st_get(text::NPAR) && i < 6 @bound(6) {
     var reg = 7
@@ -645,6 +720,9 @@ fn check_function() -> i64 {
       if m == step::I_RET {
         if parse::get(i, 2) != 0 {
           step::bad_operands()
+        }
+        if step::depth_of(step::CUR) != 0 {
+          text::refuse(text::E_RETSP)
         }
         saved_registers(step::CUR)
         reach = 0
