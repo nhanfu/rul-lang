@@ -1,6 +1,6 @@
 # Đề xuất: vector số nguyên và lệnh SHA cho Rux
 
-Ngày 02/01/2027. Đề xuất. Mục 3 (`sha256_try`) đã làm; phần còn lại chưa sửa compiler.
+Ngày 02/01/2027. Đề xuất. Đã làm: `sha256_try` (mục 3) và `store_le32`, `store_le64`. Kiểu 128 bit: kế hoạch ở `vector128.md`.
 
 ## 1. Số đo
 
@@ -76,7 +76,7 @@ Front end (`rux/rx`: kiểu và builtin), opcode `.rl` mới, `vfy` và Tier 0, 
 | # | Việc | Cỡ | Được |
 |---|---|---|---|
 | 1 | `sha256_try` | đã làm | SHA-256 nhanh hơn 4,2 lần (đo) |
-| 2 | `store_le32`, `store_le64` | nhỏ | bớt ghi từng byte |
+| 2 | `store_le32`, `store_le64` | đã làm | ChaCha20 bớt khoảng 6% thời gian (đo) |
 | 3 | kiểu 128 bit, phép SSE2 | lớn | điểm ảnh, IDCT, ChaCha20 nhiều khối |
 | 4 | AVX2 qua `cpu_has`, AES-NI, PCLMULQDQ | vừa | khi (3) đã đo xong |
 

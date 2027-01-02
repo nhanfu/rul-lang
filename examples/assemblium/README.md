@@ -16,20 +16,19 @@ sh examples/assemblium/bench.sh   # 256 MiB, cần gcc, nasm và openssl
 
 | | SHA-256 (ms) | ChaCha20 (ms) |
 |---|---:|---:|
-| Rux | 230 | 672 |
-| Rux, không dùng `sha256_try` | 970 | |
-| hàm của `assemblium`, gọi từ `ref.c` | 995 | 596 |
-| C, `gcc -O2` (`ref.c`) | 845 | 654 |
-| OpenSSL, assembly chỉ dùng lệnh vô hướng | 689 | 416 |
-| OpenSSL, assembly dùng SHA-NI hoặc vector | 184 | 91 |
+| Rux | 224 | 616 |
+| Rux, không dùng `sha256_try` | 977 | |
+| hàm của `assemblium`, gọi từ `ref.c` | 991 | 576 |
+| C, `gcc -O2` (`ref.c`) | 840 | 555 |
+| OpenSSL, assembly chỉ dùng lệnh vô hướng | 660 | 406 |
+| OpenSSL, assembly dùng SHA-NI hoặc vector | 184 | 88 |
 
-- SHA-256: `sha256_try` làm Rux nhanh hơn 4 lần trên CPU có SHA-NI, còn chậm hơn OpenSSL khoảng 1,25 lần. Không có SHA-NI thì ngang hàm của `assemblium`.
-- ChaCha20: chậm hơn hàm của `assemblium` khoảng 1,1 lần (phần XOR của họ trong bảng này là C, không phải `chacha20_xor`), và hơn OpenSSL vector 7 lần.
-- Đề xuất tiếp: `doc/design/simd-builtins.md`.
+- SHA-256: `sha256_try` làm Rux nhanh hơn 4 lần trên CPU có SHA-NI, còn chậm hơn OpenSSL khoảng 1,2 lần. Không có SHA-NI thì ngang hàm của `assemblium`.
+- ChaCha20: chậm hơn hàm của `assemblium` khoảng 1,07 lần (phần XOR của họ trong bảng này là C, không phải `chacha20_xor`), và hơn OpenSSL vector 7 lần. Đổi từ ghi từng byte sang `store_le64` bớt khoảng 6%.
+- Đề xuất tiếp: `doc/design/vector128.md`.
 
 ## Chỗ Rux phải viết vòng
 
-- Không có `store_le32`: ChaCha20 ghi kết quả từng byte.
 - Không có `u32`: mỗi phép cộng phải `& MASK32`.
 - Không có vector: mười sáu từ của ChaCha20 là mười sáu biến `i64`.
 - Không có mảng cục bộ: lịch thông điệp của SHA-256 là một vùng `arena`.
