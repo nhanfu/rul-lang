@@ -122,9 +122,9 @@ Checked by `rux/check_rux_coverage.sh`: every opcode of `rux/asm/opcodes.txt` ha
 | LoadLE64 | `load_le64(r, i)` | v12_wide |
 | LoadBE32 | `load_be32(r, i)` | v12_wide |
 | RotR32 | `rotr32(x, n)` | v12_wide |
-| Sha256Try | `sha256_try(h, r, at)` | wide_low |
-| StoreLE32 | `store_le32(r, i, v)` | wide_low |
-| StoreLE64 | `store_le64(r, i, v)` | wide_low |
+| Sha256Try | `sha256_try(h, r, at)` | sha256_try |
+| StoreLE32 | `store_le32(r, i, v)` | store_le |
+| StoreLE64 | `store_le64(r, i, v)` | store_le |
 | VecLoad | `load_u32x4(r, i)` | wide_low |
 | VecStore | `store_u32x4(r, i, v)` | wide_low |
 | VecAdd | `wrapping_add(v, w)` on two `u32x4` | wide_low |
