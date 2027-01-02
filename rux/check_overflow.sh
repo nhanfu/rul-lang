@@ -37,6 +37,19 @@ entry fn main() -> i64 {
   return 0
 }
 RUX
+# two wrapping operations on the same values must stay two: x6/oguard reuses a value by a key made of its flags
+cat > "$W/two.rux" <<'RUX'
+cap STDIO
+
+fn f(y: i64, z: i64) -> i64 {
+  return wrapping_sub(y, z) + wrapping_add(y, z)
+}
+
+entry fn main() -> i64 {
+  sys_exit(f(sys_argc() - 9, sys_argc() - 84) & 63)
+  return 0
+}
+RUX
 sed 's/wrapping_add(a, 5)/wrapping_mul(a, 3)/; s/c = a + 5/c = a * 3/' "$W/add.rux" > "$W/mul.rux"
 run() { # run NAME FLAG WANT: build NAME.rux, with FLAG to x64, and compare the exit code
   if ! "$B/rux" "$1.rux" < "$W/$1.rux" > "$W/$1.rul" 2> "$W/err" || ! "$B/asm" < "$W/$1.rul" > "$W/$1.rl" ||
@@ -51,5 +64,7 @@ run wrap "" 15
 run add --overflow-trap 79
 run add "" 3
 run mul --overflow-trap 79
+run two --overflow-trap 46
+run two "" 46
 echo "overflow: pass=$pass fail=$fail"
 [ $fail = 0 ]

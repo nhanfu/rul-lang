@@ -129,7 +129,8 @@ Số nguyên và tên hằng nối bằng `+ - *` và dấu trừ một ngôi. N
 
 ## Kết quả sau khi đổi
 
-- Không cờ và có cờ: toàn bộ `rul test rux/tests/rux` qua.
+- Không cờ và có cờ: `rul test rux/tests/rux` cho 1386 qua, 0 lỗi.
+- 2984 chương trình ngẫu nhiên trộn phép thường với `wrapping_*`, build có cờ, không có giá trị sai. Lượt đầu tìm ra một lỗi: `x6/oguard` ghép loại phép tính lên trên byte cờ khi tìm giá trị dùng lại, nên bit của phép quấn vòng phải nhỏ hơn 256; đã sửa và `rux/check_overflow.sh` giữ trường hợp này.
 - Compiler được build với cờ (`rux`, `asm`, `vfy`, `x64`, `oblig`, `link`) chạy hết bộ test và tự dịch lại ra đúng từng byte, không trap. Đây chỉ là những đường mà đầu vào đó đi tới.
 - IR của các file test đã đổi giống hệt trước, trừ dấu `pol=wrap`.
 
