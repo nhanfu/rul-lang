@@ -399,7 +399,8 @@ fi
 if [ -n "$NV" ]; then
   if [ -z "$AU" ]; then
     echo "ruxc: NOT VERIFIED: $1: $NV" >&2
-    echo "ruxc: nothing is written; --allow-unverified builds it without a proof; the code has no run-time checks" >&2
+    if [ -n "$SH" ]; then W="a library keeps the run-time checks (a trap is the status of the call)"; else W="the code has no run-time checks"; fi
+    echo "ruxc: nothing is written; --allow-unverified builds it without a proof; $W" >&2
     exit 1
   fi
   echo "ruxc: warning: NOT VERIFIED: $1: $NV" >&2
@@ -413,7 +414,8 @@ if [ -n "$WG$SPV$GPU" ] && [ -z "$PR" ]; then
   echo "ruxc: --wgsl, --spirv and --gpu need a proved .rux program: the GPU does not check an index" >&2
   exit 1
 fi
-"$D/x64" $SH < "$V" > "$2"
+# a library gets no proof obligations, so it keeps the run-time checks: a wrong index is a status, not a wild access
+"$D/x64" $SH ${SH:+--checks} < "$V" > "$2"
 chmod +x "$2"
 if [ -n "$WG" ]; then rux "$1" --wgsl < "$1" > "$WG" 2> "$E" || { cat "$E" >&2; exit 1; }; fi
 if [ -n "$SPV" ]; then rux "$1" --spirv < "$1" > "$SPV" 2> "$E" || { cat "$E" >&2; exit 1; }; fi

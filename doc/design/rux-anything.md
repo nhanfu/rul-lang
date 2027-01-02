@@ -77,6 +77,8 @@ Một unit chỉ được bật (A9) khi mọi dòng sau qua:
 | B4 | Ngôn ngữ gốc thứ hai (Python qua `ctypes` gọi `.so`; hoặc TypeScript qua wasm từ backend wasm) | một dự án nhỏ | B3; wasm cần W1, W3 của `rux-site.md` |
 | B5 | `rxa app` cho cả app | pilot B3 thành chương trình Rux thuần, kiểm bằng replay | B3 |
 
+**B1, phần đã làm (2027-01-02):** `examples/crc32` qua cả hai đường (`@c_export` và process), so với zlib trên 65 input ngẫu nhiên qua thư viện và 12 qua chương trình (`rux/check_anything.sh`). Chương trình được chứng minh. Thư viện `--shared` chưa sinh được nghĩa vụ nên phải build bằng `--allow-unverified` và giữ kiểm tra lúc chạy, nên mục 4 ý 4 chưa đạt. Tốc độ: 1 MB mất khoảng 3 ms, zlib 0,2 ms, nên mục 4 ý 6 chưa đạt. Chưa có: A0 đến A9 dạng skill, ca canary, ghi và phát lại.
+
 ## 6. Quyết định cho chủ dự án
 
 | Nr | Câu hỏi | Lựa chọn | Đề xuất |
