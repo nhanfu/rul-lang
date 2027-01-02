@@ -1,0 +1,727 @@
+# rux/asmsafe/parse.rux: the `const` tables, the header and the instructions of an `asm fn` (rux/asmsafe.rux).
+use asmsafe.text
+
+# instructions, 24 words: mnemonic, line, operand count, then 3 operands of 7: kind, size, base, index, scale, disp, ref
+arena ins: i64 min 0 max 480000
+
+# labels, 8 words: token, instruction, invariant first, invariant count, jumped to from below
+arena lab: i64 min 0 max 8000
+
+# comparisons of invariants and requires, 4 words: relop, left sum, right sum, line
+arena cmps: i64 min 0 max 40000
+
+# sums: count, then (coefficient, term kind, reference) triples
+arena sums: i64 min 0 max 400000
+
+# regions and tables, 8 words: token, element bytes, writable, table, length symbol or count
+arena reg_: i64 min 0 max 2048
+
+# parameters, 4 words: token, region (-1 for i64), register
+arena par: i64 min 0 max 64
+
+# operand kinds
+const O_NONE = 0
+
+const O_REG = 1
+const O_IMM = 2
+const O_MEM = 3
+const O_LABEL = 4
+
+# term kinds of a sum
+const S_CONST = 0
+
+const S_REG = 1
+const S_PARAM = 2
+const S_LEN = 3
+const S_REGION = 4
+
+# relops
+const R_LE = 0
+
+const R_LT = 1
+const R_GE = 2
+const R_GT = 3
+const R_EQ = 4
+
+fn find_param(t: i64) -> i64 {
+  var i = 0
+  while i < text::st_get(text::NPAR) && i < 16 @bound(16) {
+    if text::same_name(par_at(i * 4), t) == 1 {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+# a region of a parameter or a table, by name; -1
+fn find_region(t: i64) -> i64 {
+  let last = text::st_get(text::NREG) - 1
+  var j = 0
+  while j < 256 @bound(256) {
+    let i = last - j
+    if i < 0 {
+      break
+    }
+    if text::same_name(reg_at(i * 8), t) == 1 {
+      return i
+    }
+    j += 1
+  }
+  return -1
+}
+
+fn elem_bytes(t: i64) -> i64 {
+  let k = text::word(t, text::L_TYPES)
+  if k == 0 {
+    return 1
+  }
+  if k == 1 {
+    return 2
+  }
+  if k == 2 {
+    return 4
+  }
+  if k == 3 || k == 4 {
+    return 8
+  }
+  return 0
+}
+
+# how: 1 for a `mut` region, 2 for a `const` table
+fn add_region(name: i64, bytes: i64, how: i64, count: i64) -> i64 {
+  let n = text::st_get(text::NREG)
+  if 250 <= n {
+    return text::limit()
+  }
+  reg_set(n * 8, name)
+  reg_set(n * 8 + 1, bytes)
+  reg_set(n * 8 + 2, how & 1)
+  reg_set(n * 8 + 3, how >> 1)
+  reg_set(n * 8 + 4, count)
+  text::set_st(text::NREG, n + 1)
+  return n
+}
+
+# const NAME: arena TYPE[N]
+fn table() -> i64 {
+  text::next()
+  let name = text::next()
+  text::set_st(text::LINE, text::tok_line(name))
+  text::expect(58)
+  if text::kw(text::next(), text::W_ARENA) != 1 {
+    return text::syntax()
+  }
+  let bytes = elem_bytes(text::next())
+  text::expect(91)
+  let num = text::next()
+  text::expect(93)
+  if bytes == 0 || 0 <= find_region(name) || text::kind_at(name) != text::T_NAME || text::kind_at(num) != text::T_NUM || 268435456 < text::tok_len(num) {
+    return text::syntax()
+  }
+  add_region(name, bytes, 2, text::tok_len(num))
+  return 0
+}
+
+fn add_par(name: i64, region: i64) -> i64 {
+  let n = text::st_get(text::NPAR)
+  if 6 <= n {
+    return text::limit()
+  }
+  par_set(n * 4, name)
+  par_set(n * 4 + 1, region)
+  text::set_st(text::NPAR, n + 1)
+  return 0
+}
+
+# one parameter: NAME: [mut] arena TYPE, or NAME: i64
+fn param() -> i64 {
+  let name = text::next()
+  text::set_st(text::LINE, text::tok_line(name))
+  text::expect(58)
+  var writable = 0
+  if text::kw(text::peek(), text::W_MUT) == 1 {
+    text::next()
+    writable = 1
+  }
+  let t = text::next()
+  if text::kind_at(name) != text::T_NAME || 0 <= text::register(name) || 0 <= find_param(name) || 0 <= find_region(name) {
+    return text::syntax()
+  }
+  if text::kw(t, text::W_ARENA) == 1 {
+    let bytes = elem_bytes(text::next())
+    if bytes == 0 {
+      return text::syntax()
+    }
+    add_par(name, add_region(name, bytes, writable, 0))
+  } else if text::kw(t, text::W_I64) == 1 && writable == 0 {
+    add_par(name, -1)
+  } else {
+    return text::syntax()
+  }
+  return 0
+}
+
+# a factor of a sum: a number, len(NAME), a register, a parameter or a table; appends (coef, kind, ref)
+fn factor(coef: i64) -> i64 {
+  let t = text::next()
+  text::set_st(text::LINE, text::tok_line(t))
+  var kind = S_CONST
+  var ref = 0
+  if text::kind_at(t) == text::T_NUM {
+    ref = text::tok_len(t)
+    if text::COEF < ref {
+      return text::syntax()
+    }
+  } else if text::kw(t, text::W_LEN) == 1 && text::punct(text::peek(), 40) == 1 {
+    text::next()
+    let name = text::next()
+    ref = find_region(name)
+    text::expect(41)
+    kind = S_LEN
+  } else if 0 <= text::register(t) {
+    let r = text::register(t)
+    if r % 16 != 8 || r / 16 == 4 {
+      return text::syntax()
+    }
+    ref = r / 16
+    kind = S_REG
+  } else if 0 <= find_param(t) {
+    ref = find_param(t)
+    kind = S_PARAM
+    let p = par_at((ref & 15) * 4 + 1)
+    if 0 <= p {
+      ref = p
+      kind = S_REGION
+    }
+  } else if 0 <= find_region(t) {
+    ref = find_region(t)
+    kind = S_REGION
+  } else {
+    return text::syntax()
+  }
+  if ref < 0 {
+    return text::syntax()
+  }
+  let n = text::st_get(text::NSUM)
+  if 390000 <= n {
+    return text::limit()
+  }
+  sum_set(n, coef)
+  sum_set(n + 1, kind)
+  sum_set(n + 2, ref)
+  text::set_st(text::NSUM, n + 3)
+  return 0
+}
+
+# term {(+|-) term}; term := NUMBER [* factor] | factor. Returns where the sum starts
+fn sum() -> i64 {
+  let at = text::st_get(text::NSUM)
+  if 390000 <= at {
+    return text::limit()
+  }
+  text::set_st(text::NSUM, at + 1)
+  var sign = 1
+  var count = 0
+  loop {
+    let t = text::peek()
+    if text::kind_at(t) == text::T_NUM && text::punct(t + 1, 42) == 1 {
+      text::next()
+      text::next()
+      let k = text::tok_len(t)
+      if text::COEF < k {
+        return text::syntax()
+      }
+      factor(sign * k)
+    } else {
+      factor(sign)
+    }
+    count += 1
+    if text::st_get(text::ERR) != 0 || 16 < count {
+      break
+    }
+    if text::punct(text::peek(), 43) == 1 {
+      sign = 1
+      text::next()
+    } else if text::punct(text::peek(), 45) == 1 {
+      sign = -1
+      text::next()
+    } else {
+      break
+    }
+  }
+  if 16 < count {
+    return text::syntax()
+  }
+  if 0 <= at && at < 390001 {
+    sum_set(at, count)
+  }
+  return at
+}
+
+# comparisons joined by &&; appends them and returns how many
+fn conditions() -> i64 {
+  var count = 0
+  loop {
+    let line = text::tok_line(text::peek())
+    let left = sum()
+    let t = text::next()
+    var op = -1
+    if text::punct(t, 15421) == 1 {
+      op = R_LE
+    }
+    if text::punct(t, 60) == 1 {
+      op = R_LT
+    }
+    if text::punct(t, 15933) == 1 {
+      op = R_GE
+    }
+    if text::punct(t, 62) == 1 {
+      op = R_GT
+    }
+    if text::punct(t, 15677) == 1 {
+      op = R_EQ
+    }
+    if op < 0 {
+      text::set_st(text::LINE, line)
+      return text::syntax()
+    }
+    let right = sum()
+    let n = text::st_get(text::NCMP)
+    if 9999 <= n {
+      return text::limit()
+    }
+    cmp_set(n * 4, op)
+    cmp_set(n * 4 + 1, left)
+    cmp_set(n * 4 + 2, right)
+    cmp_set(n * 4 + 3, line)
+    text::set_st(text::NCMP, n + 1)
+    count += 1
+    if text::st_get(text::ERR) != 0 || text::punct(text::peek(), 9766) != 1 {
+      break
+    }
+    text::next()
+  }
+  return count
+}
+
+# the part of a function before its body
+fn header() -> i64 {
+  text::set_st(text::NPAR, 0)
+  text::expect(40)
+  while text::punct(text::peek(), 41) != 1 && text::st_get(text::ERR) == 0 {
+    param()
+    if text::punct(text::peek(), 44) == 1 {
+      text::next()
+    } else {
+      break
+    }
+  }
+  text::expect(41)
+  if text::punct(text::peek(), 11582) == 1 {
+    text::next()
+    text::next()
+  }
+  text::set_st(text::REQ0, text::st_get(text::NCMP))
+  text::set_st(text::NREQ, 0)
+  while text::st_get(text::ERR) == 0 {
+    text::skip_nl()
+    if text::kw(text::peek(), text::W_REQUIRES) == 1 {
+      text::next()
+      text::set_st(text::NREQ, text::st_get(text::NREQ) + conditions())
+    } else if text::kw(text::peek(), text::W_CLOBBERS) == 1 {
+      text::next()
+      text::expect(40)
+      loop {
+        if text::register(text::next()) < 0 {
+          text::syntax()
+        }
+        if text::st_get(text::ERR) != 0 || text::punct(text::peek(), 44) != 1 {
+          break
+        }
+        text::next()
+      }
+      text::expect(41)
+    } else if text::kw(text::peek(), text::W_CONST) == 1 {
+      table()
+    } else {
+      break
+    }
+  }
+  return 0
+}
+
+fn put_ins(i: i64, k: i64, v: i64) -> i64 {
+  if 0 <= i && i < 20000 && 0 <= k && k < 24 {
+    ins_set(i * 24 + k, v)
+  }
+  return 0
+}
+
+fn get(i: i64, k: i64) -> i64 {
+  if 0 <= i && i < text::st_get(text::NINS) && i < 20000 && 0 <= k && k < 24 {
+    return ins_at(i * 24 + k)
+  }
+  return 0
+}
+
+# an address after `[`: rel NAME [+|- N], or registers, each maybe * N, and numbers
+fn address(i: i64, o: i64) -> i64 {
+  var base = -1
+  var index = -1
+  var scale = 1
+  var disp = 0
+  var ref = -1
+  var sign = 1
+  if text::kw(text::peek(), text::W_REL) == 1 {
+    text::next()
+    let name = text::next()
+    ref = find_region(name)
+    if ref < 0 {
+      return text::refuse(text::E_TABLE)
+    }
+    if 0 <= ref && ref < 250 {
+      if reg_at(ref * 8 + 3) != 1 {
+        return text::refuse(text::E_TABLE)
+      }
+    }
+    if text::punct(text::peek(), 43) == 1 || text::punct(text::peek(), 45) == 1 {
+      if text::punct(text::next(), 45) == 1 {
+        sign = -1
+      }
+      let n = text::next()
+      if text::kind_at(n) != text::T_NUM || text::COEF < text::tok_len(n) {
+        return text::syntax()
+      }
+      disp = sign * text::tok_len(n)
+    }
+  } else {
+    var parts = 0
+    loop {
+      let t = text::next()
+      parts += 1
+      if text::kind_at(t) == text::T_NUM {
+        if text::COEF < text::tok_len(t) || text::COEF < disp || disp < -text::COEF {
+          return text::syntax()
+        }
+        disp = disp + sign * text::tok_len(t)
+        if text::COEF < disp || disp < -text::COEF {
+          return text::syntax()
+        }
+      } else {
+        let r = text::register(t)
+        if r < 0 || r % 16 != 8 || sign < 0 {
+          return text::syntax()
+        }
+        if r / 16 == 4 {
+          return text::refuse(text::E_RSP)
+        }
+        var k = 1
+        var scaled = 0
+        if text::punct(text::peek(), 42) == 1 {
+          text::next()
+          let n = text::next()
+          k = text::tok_len(n)
+          scaled = 1
+          if text::kind_at(n) != text::T_NUM || (k != 1 && k != 2 && k != 4 && k != 8) {
+            return text::syntax()
+          }
+        }
+        if base < 0 && scaled == 0 {
+          base = r / 16
+        } else if index < 0 {
+          index = r / 16
+          scale = k
+        } else {
+          return text::syntax()
+        }
+      }
+      if text::st_get(text::ERR) != 0 || 4 < parts {
+        break
+      }
+      if text::punct(text::peek(), 43) == 1 {
+        text::next()
+        sign = 1
+      } else if text::punct(text::peek(), 45) == 1 {
+        text::next()
+        sign = -1
+      } else {
+        break
+      }
+    }
+    if 4 < parts {
+      return text::syntax()
+    }
+  }
+  text::expect(93)
+  put_ins(i, o + 2, base)
+  put_ins(i, o + 3, index)
+  put_ins(i, o + 4, scale)
+  put_ins(i, o + 5, disp)
+  put_ins(i, o + 6, ref)
+  return 0
+}
+
+fn operand(i: i64, k: i64) -> i64 {
+  let o = 3 + k * 7
+  var t = text::next()
+  var size = 0
+  let w = text::word(t, text::L_KW)
+  if text::W_BYTE <= w && w < text::W_PTR {
+    size = 1 << (w - text::W_BYTE)
+    t = text::next()
+    if text::kw(t, text::W_PTR) == 1 {
+      t = text::next()
+    }
+    if text::punct(t, 91) != 1 {
+      return text::syntax()
+    }
+  }
+  if text::punct(t, 91) == 1 {
+    put_ins(i, o, O_MEM)
+    put_ins(i, o + 1, size)
+    return address(i, o)
+  }
+  var sign = 1
+  if text::punct(t, 45) == 1 {
+    sign = -1
+    t = text::next()
+  }
+  if text::kind_at(t) == text::T_NUM {
+    put_ins(i, o, O_IMM)
+    put_ins(i, o + 5, sign * text::tok_len(t))
+    return 0
+  }
+  if sign < 0 {
+    return text::syntax()
+  }
+  let r = text::register(t)
+  if 0 <= r {
+    if r / 16 == 4 {
+      return text::refuse(text::E_RSP)
+    }
+    put_ins(i, o, O_REG)
+    put_ins(i, o + 1, r % 16)
+    put_ins(i, o + 2, r / 16)
+    return 0
+  }
+  if text::kind_at(t) == text::T_NAME {
+    put_ins(i, o, O_LABEL)
+    put_ins(i, o + 6, t)
+    return 0
+  }
+  return text::syntax()
+}
+
+fn find_label(t: i64) -> i64 {
+  var i = 0
+  while i < text::st_get(text::NLAB) && i < 1000 @bound(1000) {
+    if text::same_name(lab_at(i * 8), t) == 1 {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+fn add_label(t: i64) -> i64 {
+  let n = text::st_get(text::NLAB)
+  if 999 <= n {
+    return text::limit()
+  }
+  if 0 <= find_label(t) {
+    return text::syntax()
+  }
+  lab_set(n * 8, t)
+  lab_set(n * 8 + 1, text::st_get(text::NINS))
+  lab_set(n * 8 + 2, text::st_get(text::NCMP))
+  lab_set(n * 8 + 3, 0)
+  lab_set(n * 8 + 4, 0)
+  text::set_st(text::NLAB, n + 1)
+  return 0
+}
+
+fn instruction(t: i64) -> i64 {
+  let m = text::word(t, text::L_MN)
+  if m < 0 {
+    return text::refuse(text::E_UNKNOWN)
+  }
+  let i = text::st_get(text::NINS)
+  if 19999 <= i {
+    return text::limit()
+  }
+  var k = 0
+  while k < 24 {
+    ins_set(i * 24 + k, 0)
+    k += 1
+  }
+  put_ins(i, 0, m)
+  put_ins(i, 1, text::tok_line(t))
+  text::set_st(text::NINS, i + 1)
+  var n = 0
+  while text::kind_at(text::peek()) != text::T_NL && text::kind_at(text::peek()) != text::T_EOF && text::punct(text::peek(), 125) != 1 && text::st_get(text::ERR) == 0 && n < 3 {
+    operand(i, n)
+    n += 1
+    if text::punct(text::peek(), 44) == 1 {
+      text::next()
+    } else {
+      break
+    }
+  }
+  put_ins(i, 2, n)
+  if text::st_get(text::ERR) == 0 && text::kind_at(text::peek()) != text::T_NL && text::punct(text::peek(), 125) != 1 {
+    return text::syntax()
+  }
+  return 0
+}
+
+fn body() -> i64 {
+  text::set_st(text::NINS, 0)
+  text::set_st(text::NLAB, 0)
+  text::expect(123)
+  while text::st_get(text::ERR) == 0 {
+    text::skip_nl()
+    let t = text::next()
+    text::set_st(text::LINE, text::tok_line(t))
+    if text::punct(t, 125) == 1 {
+      text::set_st(text::CLOSED, 1)
+      break
+    }
+    if text::kind_at(t) != text::T_NAME {
+      return text::syntax()
+    }
+    if text::punct(text::peek(), 58) == 1 {
+      text::next()
+      add_label(t)
+    } else if text::kw(t, text::W_INVARIANT) == 1 {
+      let l = text::st_get(text::NLAB) - 1
+      if l < 0 || 999 < l {
+        return text::syntax()
+      }
+      if lab_at(l * 8 + 1) != text::st_get(text::NINS) {
+        return text::syntax()
+      }
+      if lab_at(l * 8 + 3) == 0 {
+        lab_set(l * 8 + 2, text::st_get(text::NCMP))
+      }
+      lab_set(l * 8 + 3, lab_at(l * 8 + 3) + conditions())
+    } else {
+      instruction(t)
+    }
+  }
+  return 0
+}
+
+fn ins_at(i: i64) -> i64 {
+  if 0 <= i && i < len(ins) {
+    return ins[i]
+  }
+  return 0
+}
+
+fn ins_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 480000 {
+    if len(ins) <= i {
+      grow(ins, i + 1 - len(ins))
+    }
+    if i < len(ins) {
+      ins[i] = v
+    }
+  }
+  return 0
+}
+
+fn lab_at(i: i64) -> i64 {
+  if 0 <= i && i < len(lab) {
+    return lab[i]
+  }
+  return 0
+}
+
+fn lab_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 8000 {
+    if len(lab) <= i {
+      grow(lab, i + 1 - len(lab))
+    }
+    if i < len(lab) {
+      lab[i] = v
+    }
+  }
+  return 0
+}
+
+fn cmp_at(i: i64) -> i64 {
+  if 0 <= i && i < len(cmps) {
+    return cmps[i]
+  }
+  return 0
+}
+
+fn cmp_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 40000 {
+    if len(cmps) <= i {
+      grow(cmps, i + 1 - len(cmps))
+    }
+    if i < len(cmps) {
+      cmps[i] = v
+    }
+  }
+  return 0
+}
+
+fn sum_at(i: i64) -> i64 {
+  if 0 <= i && i < len(sums) {
+    return sums[i]
+  }
+  return 0
+}
+
+fn sum_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 400000 {
+    if len(sums) <= i {
+      grow(sums, i + 1 - len(sums))
+    }
+    if i < len(sums) {
+      sums[i] = v
+    }
+  }
+  return 0
+}
+
+fn reg_at(i: i64) -> i64 {
+  if 0 <= i && i < len(reg_) {
+    return reg_[i]
+  }
+  return 0
+}
+
+fn reg_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 2048 {
+    if len(reg_) <= i {
+      grow(reg_, i + 1 - len(reg_))
+    }
+    if i < len(reg_) {
+      reg_[i] = v
+    }
+  }
+  return 0
+}
+
+fn par_at(i: i64) -> i64 {
+  if 0 <= i && i < len(par) {
+    return par[i]
+  }
+  return 0
+}
+
+fn par_set(i: i64, v: i64) -> i64 {
+  if 0 <= i && i < 64 {
+    if len(par) <= i {
+      grow(par, i + 1 - len(par))
+    }
+    if i < len(par) {
+      par[i] = v
+    }
+  }
+  return 0
+}

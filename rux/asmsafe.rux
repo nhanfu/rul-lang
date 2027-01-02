@@ -1,0 +1,96 @@
+# rux/asmsafe.rux: the memory-safety checker of `asm fn` (doc/design/asm-memory-safety.md, steps AS1 of
+# master-plan.md). asmsafe < file.rasm: each `asm fn` of the file is checked and reported; the exit status is 0 when
+# all are accepted, 1 when one is refused, 2 when the file cannot be read. Nothing is compiled or run.
+#
+# What it promises for an accepted function, when its caller keeps `requires`: every byte it reads or writes is in a
+# region it was given (a write: a `mut` one) or a `const` table (read), it leaves by `ret` with rbx, rbp and r12 to r15
+# as it found them, and it jumps only inside itself. Every instruction outside the list below is refused.
+#
+# How: one walk over the instructions in order. A register holds a number or a pointer into a region (its offset in
+# bytes); numbers and offsets are linear expressions over symbols, and what is known is a list of inequalities. A label
+# that some jump reaches from below needs an `invariant`: every way into it proves it, and after it only the invariant,
+# the registers nothing below writes, and the facts from above are kept. Goals are decided by Fourier-Motzkin
+# elimination over the integers: it may fail to prove something true, never the other way.
+cap STDIO|DIVERGE
+
+use asmsafe.parse
+use asmsafe.text
+use asmsafe.walk
+
+# asm fn NAME(params) [-> TYPE] clauses { body }
+fn function() -> i64 {
+  text::next()
+  if text::kw(text::next(), text::W_FN) != 1 {
+    return text::syntax()
+  }
+  let name = text::next()
+  text::set_st(text::FNTOK, name)
+  text::set_st(text::LINE, text::tok_line(name))
+  text::set_st(text::ERR, 0)
+  text::set_st(text::NEX, 0)
+  text::set_st(text::NFL, 0)
+  text::set_st(text::NCMP, 0)
+  text::set_st(text::NSUM, 0)
+  text::set_st(text::NREG, text::st_get(text::NCONST))
+  text::set_st(text::CLOSED, 0)
+  parse::header()
+  if text::st_get(text::ERR) == 0 {
+    parse::body()
+  }
+  if text::st_get(text::ERR) == 0 {
+    walk::check_function()
+  }
+  if text::st_get(text::ERR) == 0 {
+    text::accept()
+  } else if text::st_get(text::CLOSED) == 0 {
+    # on to the `}` that closes the body
+    while text::kind_at(text::peek()) != text::T_EOF {
+      if text::punct(text::next(), 125) == 1 {
+        break
+      }
+    }
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  let total = text::read_all()
+  text::set_st(text::NSRC, total)
+  text::set_st(text::ERR, 0)
+  text::set_st(text::FNTOK, -1)
+  if 1048576 <= total {
+    text::limit()
+    sys_exit(2)
+  }
+  text::lex()
+  var checked = 0
+  while text::st_get(text::PARSEBAD) == 0 {
+    text::skip_nl()
+    let t = text::peek()
+    text::set_st(text::LINE, text::tok_line(t))
+    text::set_st(text::ERR, 0)
+    if text::kind_at(t) == text::T_EOF {
+      break
+    }
+    if text::kw(t, text::W_ASM) == 1 {
+      function()
+      checked += 1
+    } else if text::kw(t, text::W_CONST) == 1 {
+      text::set_st(text::NREG, text::st_get(text::NCONST))
+      text::set_st(text::NPAR, 0)
+      parse::table()
+      text::set_st(text::NCONST, text::st_get(text::NREG))
+    } else {
+      text::syntax()
+    }
+  }
+  if text::st_get(text::PARSEBAD) != 0 {
+    sys_exit(2)
+  }
+  if 0 < text::st_get(text::REFUSED) || checked == 0 {
+    sys_exit(1)
+  }
+  # a value returned by `main` is written to standard output; leave before that
+  sys_exit(0)
+  return 0
+}

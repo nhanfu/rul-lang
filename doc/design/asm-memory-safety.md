@@ -1,10 +1,10 @@
 # Rux: an toàn bộ nhớ cho assembly x64 (bản nháp 1, 02/01/2027)
 
-**Đây là đề xuất, chưa cài đặt gì.** Hôm nay Rux không nhận khối `asm { }`. Assembly chỉ vào được qua `extern` (thư viện ngoài): Rux chứng minh khoảng buffer đưa vào, còn bên trong hàm thì tin hoàn toàn.
+**Bước AS1 đã có trình kiểm tra riêng (mục 11); phần còn lại là đề xuất.** Hôm nay chương trình Rux chưa nhận khối `asm { }` hay `asm fn`. Assembly chỉ vào được qua `extern` (thư viện ngoài): Rux chứng minh khoảng buffer đưa vào, còn bên trong hàm thì tin hoàn toàn.
 
 Mục tiêu: hàm assembly được nhận thì mọi lần đọc, ghi của nó nằm trong vùng được đưa cho nó hoặc trong stack của chính nó, và nó trả quyền chạy về đúng chỗ. Lệnh nào không có trong danh sách cho phép thì bị từ chối.
 
-**Khả thi không:** khả thi với hàm không gọi hàm khác, không nhảy gián tiếp, vùng nhớ khai trước. Thử trên `sha256_compress` (mục 9): 107 lệnh cần thêm 7 dòng khai báo. Mình mới kiểm bằng tay, chưa có trình kiểm tra.
+**Khả thi không:** khả thi với hàm không gọi hàm khác, không nhảy gián tiếp, vùng nhớ khai trước. Thử trên `sha256_compress` (mục 9): 107 lệnh cần thêm 7 dòng khai báo. Mình kiểm bằng tay; trình kiểm tra ở mục 11 chưa nhận stack nên chưa nhận hàm này.
 
 ## 1. Khai báo
 
@@ -79,7 +79,7 @@ Bản này không nói gì về kết quả đúng hay sai, treo, chia cho 0, l�
 | asm trong chương trình Rux | chưa có; trình biên dịch từ chối `asm { }` |
 | gọi asm qua `extern` | có; chỉ kiểm khoảng buffer ở nơi gọi |
 | chứng minh chỉ số, `requires`, `invariant`, nhân | có cho Rux; chưa thử dùng cho asm |
-| bộ đọc assembly x64, theo dõi thanh ghi, stack | chưa có |
+| bộ đọc assembly x64, theo dõi thanh ghi | có cho lệnh số nguyên (mục 11); stack chưa có |
 | số lớn hơn 2^24 | nhân chứng minh chỉ nhận số trong ±2^24, mà một vùng dài tới 2^28 byte; phải tính theo phần tử hoặc mở rộng nhân |
 
 ## 7. Áp vào assembly có sẵn
@@ -164,3 +164,29 @@ Mỗi dòng của `memory-safety-spec.md`: trong `asm fn` luật đó thành gì
 | T2 | `f64` sang `i64` | không có lệnh số thực | không xảy ra |
 
 Riêng của assembly, Rux không có: trả quyền chạy đúng chỗ và trả lại thanh ghi (A10, AS1), chỉ nhảy trong hàm (A11, AS1), ô cất con trỏ trên stack (A15, AS2).
+
+## 11. Trình kiểm tra của bước AS1 (`rux/asmsafe.rux`)
+
+Chạy: `rux/build/ruxc rux/asmsafe.rux asmsafe && ./asmsafe < file.rasm`. Nó báo từng hàm `accepted`, hoặc dòng và luật bị vi phạm. Mã thoát 0 khi mọi hàm được nhận, 1 khi có hàm bị từ chối, 2 khi không đọc được file. Nó không biên dịch hay chạy hàm.
+
+Viết bằng Rux trong `rux/asmsafe.rux` và `rux/asmsafe/`. `ruxc` chứng minh được nó: không có truy cập ngoài vùng trong chính trình kiểm tra. Điều đó chưa chứng minh các luật của nó đúng.
+
+File gồm các bảng `const k: arena u32[64]` và các hàm `asm fn tên(r: [mut] arena T, n: i64) [-> T]`, rồi `requires`, `clobbers`, thân trong `{ }`. Chú thích bắt đầu bằng `;` hoặc `#`.
+
+Lệnh được nhận: `mov movzx lea add sub and or xor not neg inc dec shl shr sar ror rol imul cmp test bswap xchg nop ret jmp` và mọi `jcc`. Còn lại bị từ chối.
+
+Kiểm thử:
+
+- `rux/check_asmsafe.sh`: các file `rux/tests/asmsafe/*.rasm`, mỗi luật có chương trình phá luật và có chương trình đúng phải được nhận.
+- `python3 rux/tests/asmsafe/fuzz/fuzz.py asmsafe SEED SỐ`: sinh hàm ngẫu nhiên, hàm được nhận thì dịch bằng `gcc` và chạy giữa hai trang cấm. Nó cần `gcc`, không nằm trong gate. Nó bắt được các lỗi cài thử (cho phép lố 1 byte, xử lý sai `sar` 32 bit). Một lỗi cài thử khác (bỏ kiểm thanh ghi giữ từ trên vòng lặp) nó không bắt được, chỉ ca `inv_kept.rasm` bắt.
+
+Quyết định ở bước này:
+
+1. **Trình kiểm tra đứng riêng.** Chưa nối vào trình biên dịch, nên front end và `x64` không đổi. Nối `asm fn` vào chương trình Rux là việc còn lại.
+2. **Bộ giải riêng** (khử Fourier-Motzkin trên số nguyên), không dùng nhân: nhân chỉ nhận số trong ±2^24. Bộ giải này thuộc phần phải tin. Nó có thể không chứng minh được điều đúng; khi tràn giới hạn nó bỏ sự kiện.
+3. **Một vùng dài tối đa 2^28 byte.**
+4. `requires` được coi là đúng. Chưa có nơi gọi nào chứng minh nó. `clobbers` được đọc rồi bỏ qua.
+5. So hai con trỏ cùng vùng bằng cách so khoảng cách từ đầu vùng. Điều này giả sử địa chỉ là của chương trình người dùng (dưới 2^63).
+6. Nhãn được nhảy ngược tới phải có `invariant`. Thanh ghi không bị ghi từ nhãn đó tới cuối hàm giữ giá trị mang từ trên xuống; đường nhảy về phải trả đúng giá trị ấy.
+7. `sar` 32 bit chỉ suy ra được giới hạn khi giá trị dưới 2^31. So có dấu 32 bit cũng vậy.
+8. `push`, `pop`, `rsp` bị từ chối với A9 (bước AS2). `call` bị từ chối với A12 (bước AS4).
