@@ -208,6 +208,21 @@ fn free_bytes<T>(p: StrPool<T>) -> i64 ensures 0 <= result && result <= 65536
 fn largest_free<T>(p: StrPool<T>) -> i64 ensures 0 <= result && result <= 131072
 ```
 
+## rux.vio
+
+```
+fn disk() -> i64
+fn mem() -> i64
+fn fail(op: i64, nth: i64, err: i64) -> i64
+fn short(op: i64, nth: i64, k: i64) -> i64
+fn open(fs: i64, path: arena u8, off: i64, n: i64, flags: i64) -> SysResult
+fn read(fs: i64, fd: i64, buf: arena u8, off: i64, n: i64) -> SysResult
+fn write(fs: i64, fd: i64, buf: arena u8, off: i64, n: i64) -> SysResult
+fn close(fs: i64, fd: i64) -> SysResult
+fn write_all(fs: i64, fd: i64, buf: arena u8, n: i64) -> SysResult
+fn size(fs: i64, path: arena u8, off: i64, n: i64) -> SysResult
+```
+
 ## sha256
 
 ```

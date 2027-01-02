@@ -88,3 +88,4 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | Hàm có tham số arena | được trả `SysResult` | `vio::open(fs, path, ..)` cần cả hai; bản sao theo arena xử lý như hàm thường | bắt mỗi chương trình dùng buffer chung của module |
 | Hằng có sẵn trong chứng minh | `ENOENT`, `EBADF`, `O_RDONLY`, ... giờ có giá trị trong proof | trước đó `return SysResult.Err(ENOENT)` bị từ chối | viết số trần |
 | `rul test` | test không `@proved` được build với `x64 --checks` | trước đó chỉ số sai trong test đọc/ghi bậy hoặc sập `Segmentation fault`; giờ là `trap 71` | build nhanh không kiểm |
+| Ngân sách tài liệu | `rux-stdlib.md` từ 46000 lên 47000 byte | module `rux.vio` thêm 10 hàm công khai | cắt mô tả của module khác |
