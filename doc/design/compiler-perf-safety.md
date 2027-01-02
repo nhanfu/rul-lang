@@ -91,7 +91,7 @@ A trước mọi thứ (N1, N2, N4 đều cần số của A). B chạy song son
 |---|---|---|
 | A1, A5, A6, A2, A3 | DONE | |
 | B1, B2 | DONE | `ruxc --report-all` |
-| B3 | MỘT PHẦN | `ruxc` mặc định build được `vfy.rux` và `wasm.rux`. `asm.rux` còn 170 nghĩa vụ chưa chứng minh (chỉ số 160, `grow` 9, khác 1); `opt.rux` còn 4 (`grow`); `rux.rux` hết chỗ của lát chứng minh; `x64`, `aarch64`, `tier0`, `tier2`, `cli` bộ sinh chưa viết được nghĩa vụ (`cap`) |
+| B3 | MỘT PHẦN | `ruxc` mặc định build được `vfy.rux`, `wasm.rux` và từ 2027-01-02 `asm.rux` (cả 1458 nghĩa vụ; chỉ số đi qua `base::ix` hoặc guard tại chỗ, `grow` qua `base::grow_*`; cùng output byte, chậm hơn khoảng 55 ms khi dịch `.rul` 3 MB của compiler, 83 ms thành 140 ms); `opt.rux` còn 4 (`grow`); `rux.rux` hết chỗ của lát chứng minh; `x64`, `aarch64`, `tier0`, `tier2`, `cli` bộ sinh chưa viết được nghĩa vụ (`cap`) |
 | B4 | CÒN MỞ | Thêm một chỗ hẹp: kernel chỉ nhận hằng số đến 2^24 = 16.777.216 (`LIMIT` trong `rux/proof/oblig.rux`), nên không chứng minh được `grow` của region có `max` 268.435.456 (bốn chỗ của `opt.rux`). Nâng giới hạn này là đổi kernel tin cậy; chưa làm |
 | B5 | DONE một phần | `rux/fuzz_tools.py` và gate `rux/check_fuzz.sh`. 40.000 lượt mỗi tool (`rux`, `asm`, `vfy`, `x64`, `wasm`), và 30.000 đến 40.000 lượt trên bản build có `x64 --checks` của `rux`, `asm`, `vfy`: tìm ra một lỗi sập của `rux` (đọc token trước đầu file khi kiểm arena `on gpu`), đã sửa, test `rux/tests/gpu/err_first_token.rux`. Chưa đạt 1 triệu input mỗi tool |
 | B6 | DONE | mục 9 |

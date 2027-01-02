@@ -40,6 +40,9 @@ K_LINESARG = "--lines"
 
 # proof_line(rule, tb): parse proof attributes from token `tb` (rule 0: SliceBounds unless
 # changed by rule=)
+# The guards on r_out here are the proof that no write goes outside it: asm.rux has grown r_out to the size of the image
+# before, so they do not fire. They exit 1 without a text, because a call before the exit would lose what the proof knows
+# about the length.
 fn proof_line(r_src: arena u8, r_globals: arena i64, r_proofs: arena i64, r_strpool: arena u8, r_symtab: arena i64, r_toks: arena i64, r_errmsg: arena u8, r_funsigs: arena i64, p0: i64, tb: i64) -> i64 {
   var rule = 0
   var t = 0
@@ -431,7 +434,7 @@ fn ins_nodes(r_out: arena u8, r_nodes: arena i64, p0: i64, p1: i64) -> i64 {
   k = 0
   loop {
     break if k == p1
-    let w = r_nodes[k]
+    let w = r_nodes[base::ix(k, len(r_nodes))]
     o64(r_out, p0 + (k << 3), w)
     k = k + 1
   }
@@ -443,7 +446,7 @@ fn ins_arenas(r_out: arena u8, r_arenas: arena i64, p0: i64, p1: i64) -> i64 {
   k = 0
   loop {
     break if k == p1
-    let w = r_arenas[k]
+    let w = r_arenas[base::ix(k, len(r_arenas))]
     o64(r_out, p0 + (k << 3), w)
     k = k + 1
   }
@@ -455,7 +458,7 @@ fn ins_proofs(r_out: arena u8, r_proofs: arena i64, p0: i64, p1: i64) -> i64 {
   k = 0
   loop {
     break if k == p1
-    let w = r_proofs[k]
+    let w = r_proofs[base::ix(k, len(r_proofs))]
     o64(r_out, p0 + (k << 3), w)
     k = k + 1
   }
@@ -468,8 +471,12 @@ fn ins_cdata(r_out: arena u8, r_cdata: arena u8, p0: i64, p1: i64) -> i64 {
   k = 0
   loop {
     break if k == p1
-    let b = r_cdata[k]
-    r_out[p0 + k] = b
+    let b = r_cdata[base::ix(k, len(r_cdata))]
+    let at = p0 + k
+    if at < 0 || len(r_out) <= at {
+      sys_exit(1)
+    }
+    r_out[at] = b
     k = k + 1
   }
   return 0
@@ -480,8 +487,12 @@ fn ins_link(r_out: arena u8, r_linkmeta: arena u8, p0: i64, p1: i64) -> i64 {
   k = 0
   loop {
     break if k == p1
-    let b = r_linkmeta[k]
-    r_out[p0 + k] = b
+    let b = r_linkmeta[base::ix(k, len(r_linkmeta))]
+    let at = p0 + k
+    if at < 0 || len(r_out) <= at {
+      sys_exit(1)
+    }
+    r_out[at] = b
     k = k + 1
   }
   return 0
@@ -495,7 +506,11 @@ fn fnv(r_out: arena u8, p0: i64, s: i64, n: i64) -> i64 {
   k = 0
   loop {
     break if k == n
-    h = (h ^ i64(r_out[s + k])) * defs::FNV_PRIME
+    let at = s + k
+    if at < 0 || len(r_out) <= at {
+      sys_exit(1)
+    }
+    h = (h ^ i64(r_out[at])) * defs::FNV_PRIME
     k = k + 1
   }
   return h
@@ -521,11 +536,11 @@ fn rlff2(r_globals: arena i64, r_rawffi: arena u8) -> i64 {
   if r_globals[defs::G_RAWFL] < 5 {
     return 0
   }
-  let b0 = r_rawffi[0]
-  let b1 = r_rawffi[1]
-  let b2 = r_rawffi[2]
-  let b3 = r_rawffi[3]
-  let b4 = r_rawffi[4]
+  let b0 = r_rawffi[base::ix(0, len(r_rawffi))]
+  let b1 = r_rawffi[base::ix(1, len(r_rawffi))]
+  let b2 = r_rawffi[base::ix(2, len(r_rawffi))]
+  let b3 = r_rawffi[base::ix(3, len(r_rawffi))]
+  let b4 = r_rawffi[base::ix(4, len(r_rawffi))]
   let v0 = i64(b0)
   let v1 = i64(b1)
   let v2 = i64(b2)
@@ -571,20 +586,19 @@ fn put_lines(r_out: arena u8, r_globals: arena i64, r_srcline: arena i64) -> i64
   var d = 0
   var k = 0
   n = r_globals[defs::G_NN]
-  let len = len(r_out)
-  let need = n * 24
-  if len < need {
-    grow(r_out, need - len)
-  }
+  base::grow_to(mut r_out, n * 24)
   loop {
     break if i == n
-    v = r_srcline[i]
+    v = r_srcline[base::ix(i, len(r_srcline))]
     # digits backwards into region 1 [p+20 .. ), then copied forward
     d = 0 + 0
     loop {
       let q = v / 10
       let ch = (v % 10) + 48
       let at = (p + 20) - d
+      if at < 0 || len(r_out) <= at {
+        sys_exit(1)
+      }
       r_out[at] = truncate_u8(ch)
       d = d + 1
       v = q + 0
@@ -593,14 +607,28 @@ fn put_lines(r_out: arena u8, r_globals: arena i64, r_srcline: arena i64) -> i64
     k = 0 + 0
     loop {
       break if k == d
-      let bb = r_out[((p + 21) - d) + k]
-      r_out[p + k] = bb
+      let from_at = ((p + 21) - d) + k
+      if from_at < 0 || len(r_out) <= from_at {
+        sys_exit(1)
+      }
+      let bb = r_out[from_at]
+      let to_at = p + k
+      if to_at < 0 || len(r_out) <= to_at {
+        sys_exit(1)
+      }
+      r_out[to_at] = bb
       k = k + 1
     }
     p = p + d
+    if p < 0 || len(r_out) <= p {
+      sys_exit(1)
+    }
     r_out[p] = u8(10)
     p = p + 1
     i = i + 1
+  }
+  if p < 0 || len(r_out) < p {
+    sys_exit(1)
   }
   sys_write(1, r_out, 0, p)
   return 0

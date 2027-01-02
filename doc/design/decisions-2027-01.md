@@ -89,3 +89,6 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | Hằng có sẵn trong chứng minh | `ENOENT`, `EBADF`, `O_RDONLY`, ... giờ có giá trị trong proof | trước đó `return SysResult.Err(ENOENT)` bị từ chối | viết số trần |
 | `rul test` | test không `@proved` được build với `x64 --checks` | trước đó chỉ số sai trong test đọc/ghi bậy hoặc sập `Segmentation fault`; giờ là `trap 71` | build nhanh không kiểm |
 | Ngân sách tài liệu | `rux-stdlib.md` từ 46000 lên 47000 byte | module `rux.vio` thêm 10 hàm công khai | cắt mô tả của module khác |
+| N3 B3: `asm` | chỉ số đi qua `base::ix(i, len)` (thoát 1 kèm thông báo) thay vì chứng minh từng bất biến; hai chỗ đọc nóng nhất và các chỗ ghi `r_out` guard tại chỗ | đủ để kernel nhận, không đổi output, dễ soát | viết `requires`/`invariant` cho từng hàm |
+| N3 B3: giới hạn của `asm` | bộ đệm của section không quá khoảng 16 MiB (link_meta, ffi khoảng 4 MiB; export, pool khoảng 1,9 MiB), image ra không quá 16 MiB; trước đó đến max của arena (tới 256 MiB) | kernel chỉ nhận hằng đến 2^24 và quyết định trước là không nâng | nâng `LIMIT` của kernel |
+| Phát hiện khi làm B3 | lời gọi hàm đứng trước `sys_exit` trong một nhánh làm proof mất thông tin độ dài của arena sau `if`; chưa sửa bộ sinh nghĩa vụ | bảo thủ (chỉ từ chối nhầm, không chấp nhận nhầm) | sửa bộ sinh, cần soát kỹ vì là phần tin cậy |
