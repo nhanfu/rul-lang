@@ -117,7 +117,7 @@ Byte:  0          1            2            3            4..7 (32-bit)
 Byte:  8..11 (32-bit)                       12..15 (32-bit)
 ```
 
-- **`type_lane (u8)`**: High 4 bits (`ElemType`): `0x1 = F64`, `0x2 = I64`, `0x3 = BoolMask`, `0x5 = U8`. Low 4 bits (`SimdWidth`): `0x1 = Scalar`, `0x4 = Lane4`, `0x8 = Lane8`.
+- **`type_lane (u8)`**: High 4 bits (`ElemType`): `0x1 = F64`, `0x2 = I64`, `0x3 = BoolMask`, `0x5 = U8`. Low 4 bits (`SimdWidth`): `0x1 = Scalar`, `0x4 = Lane4`, `0x8 = Lane8`. The 128 bit types of `v1.2` add codes (Section 2.4.1).
 - **`schedule_hint (u8)`**: High 4 bits = `fusion_group` (`0` = unfused, `1..15` = fusion group ID). Low 4 bits = `exec_policy` (`0 = AutoL1Tile`, `1 = SimdStream`, `2 = MultiCore`, `3 = GpuDma`).
 - **`token_op (u32)`**: High 2 bits (`TokenMode`): `0b00 = PureValue`, `0b01 = ReadLease`, `0b10 = AffineConsume` (checked `+1` with `TokenVersionOverflow` on `u16::MAX`); middle 14 bits = `arena_id`; low 16 bits = `version`.
 
@@ -169,7 +169,7 @@ Byte:  8..11 (32-bit)                       12..15 (32-bit)
    - `0x2F` `Rem`: Checked scalar `I64`/`U8` remainder (traps with exit `72`).
    - `0x38` `ShrS`: Scalar `I64` arithmetic shift right (`& 63`).
    - `0x39` `CmpLtU`: Scalar `I64` unsigned less-than comparison (`(a as u64) < (b as u64)`).
-   - `v1.2` (an image that uses one of these has minor version `2`; `x86_64` only, the other backends refuse them): `0x3B` `MulHiU` (high 64 bits of the unsigned 128-bit product); `0x3C` `DivU` and `0x3D` `RemU` (unsigned, exit `72` on a zero divisor); `0x3E` `LoadLE32`, `0x3F` `LoadLE64`, `0x41` `LoadBE32` (read 4 or 8 bytes of a `u8` arena, `0 <= i <= len - width`, else exit `71`); `0x45` `RotR32` (the low 32 bits of `a` rotated right by `b & 31`, the high half 0); `0x42` `FindByte`, `0x43` `CountByte`, `0x44` `FindByte3` (scan `[from, to)` of a `u8` arena, `0 <= from <= to <= len`, else exit `71`; the find forms give the first index or `to`).
+   - `v1.2` (an image that uses one of these has minor version `2`; `x86_64` only, the other backends refuse them): `0x3B` `MulHiU` (high 64 bits of the unsigned 128-bit product); `0x3C` `DivU` and `0x3D` `RemU` (unsigned, exit `72` on a zero divisor); `0x3E` `LoadLE32`, `0x3F` `LoadLE64`, `0x41` `LoadBE32` (read 4 or 8 bytes of a `u8` arena, `0 <= i <= len - width`, else exit `71`); `0x45` `RotR32` (the low 32 bits of `a` rotated right by `b & 31`, the high half 0); `0x42` `FindByte`, `0x43` `CountByte`, `0x44` `FindByte3` (scan `[from, to)` of a `u8` arena, `0 <= from <= to <= len`, else exit `71`; the find forms give the first index or `to`). `0x46` `Sha256Try` (one SHA-256 block with the SHA instructions of the CPU: region `h` of `i64`, region `r` of `u8`, offset `at`; `0` and nothing written when the CPU has none; `len(h) >= 8` and `0 <= at <= len(r) - 64`, else exit `71`, checked in proved builds too); `0x47` `StoreLE32` and `0x48` `StoreLE64` (write 4 or 8 bytes of a `u8` arena, `0 <= i <= len - width`, else exit `71`).
 
 3. **Hardware I/O & Contract (`0x30`, `0x40` — 2 opcodes)**:
    - `0x30` `RingEnqueue`: Enqueue output to hardware ring buffer (requires `CAP_NET_RING = 0x01`).
@@ -252,6 +252,43 @@ Byte:  8..11 (32-bit)                       12..15 (32-bit)
 
 11. **Post-`v1.0` Region Receives with an Error (`0x94..=0x95` — 2 opcodes)**:
    - `0x94` `ChanRecvRes`, `0x95` `ChanTryRecvRes`: `ChanRecv` and `ChanTryRecv` of a `Region` channel (a scalar channel is refused), same operands, capabilities and typestate (`Moved -> Owned`). When the system refuses the memory for the destination region they yield `-12` (`-ENOMEM`) instead of trap 74: no item is taken from the channel and the region has length 0. `rux` writes them for `res_recv` and `res_try_recv` (`doc/design/error-handling.md`, phase Q5) and drops the region on that path with `RegionDrop`.
+
+
+#### 2.4.1. Vector lanes and vector opcodes (`v1.2`)
+
+A `type_lane` byte is an element code (high 4 bits) and a width code (low 4 bits). The codes are one table for the 128 bit vectors of `fn` and for the column lanes planned in `doc/design/arena-arrow-lanes.md` Section 3.2, so that one type never has two encodings.
+
+| Element code | Element | Element code | Element |
+|---|---|---|---|
+| `0x1` | `F64` | `0x7` | `I16` |
+| `0x2` | `I64` | `0x8` | `U16` |
+| `0x3` | `BoolMask` | `0x9` | `U32` |
+| `0x4` | `I32` | `0xA` | `U64` |
+| `0x5` | `U8` | `0xB` | `F32` |
+| `0x6` | `I8` | `0xC` | `F16` |
+
+`0xD` to `0xF` are reserved. Width codes: `0x1` scalar, `0x2`, `0x4`, `0x8` that many lanes, `0x9` 16 lanes, `0xA` 32 lanes, `0xB` 64 lanes. The 128 bit types are `u32x4` = `0x94`, `i32x4` = `0x44`, `u8x16` = `0x59`, `i8x16` = `0x69`, `i16x8` = `0x78`, `u16x8` = `0x88`, `u64x2` = `0xA2`, `i64x2` = `0x22`, `f32x4` = `0xB4`, `f64x2` = `0x12`.
+
+**Accepted today:** `u32x4` (`0x94`), in an image of minor version `2`, on the opcodes below and on `LocalGet` and `LocalSet` (which then read and write a 16 byte local). The other 128 bit codes are reserved. A vector node is read only by a vector opcode or by `LocalSet`; the verifier refuses every other use of it, so a vector never becomes a parameter, a return value, a record field or an arena element.
+
+| Opcode | Name | Operands | Meaning | State |
+|---|---|---|---|---|
+| `0xA0` | `VecLoad` | `in_a` = `u8` arena, `in_b` = index `i` | 16 bytes from `i`, little endian, lane 0 first; any alignment; `0 <= i <= len - 16`, else exit `71` | implemented |
+| `0xA1` | `VecStore` | `in_a` = `u8` arena, `in_b` = `i \| (v << 16)` | writes the 16 bytes of `v` at `i`, same range; result `I64` `0` | implemented |
+| `0xA2` | `VecSplat` | `in_a` = scalar | every lane is the low 32 bits | reserved |
+| `0xA3` | `VecPack` | `in_a` = `a \| (b << 16)`, `in_b` = `c \| (d << 16)` | lanes 0 to 3 | reserved |
+| `0xA4` | `VecLane` | `in_a` = vector, `in_b` = lane number (a constant) | one lane as `I64` | reserved |
+| `0xA5` | `VecAdd` | two vectors | lane by lane addition, wrapping | implemented |
+| `0xA6` | `VecSub` | two vectors | lane by lane subtraction, wrapping | reserved |
+| `0xA7` | `VecAnd` | two vectors | bitwise and | reserved |
+| `0xA8` | `VecOr` | two vectors | bitwise or | reserved |
+| `0xA9` | `VecXor` | two vectors | bitwise exclusive or | implemented |
+| `0xAA` | `VecShl` | `in_a` = vector, `in_b` = count | each lane shifted left by `count & 31` | reserved |
+| `0xAB` | `VecShrU` | `in_a` = vector, `in_b` = count | each lane shifted right by `count & 31` | reserved |
+| `0xAC` | `VecRotr` | `in_a` = vector, `in_b` = count (`I64`) | each lane rotated right by `count & 31` | implemented |
+| `0xAD` | `VecShuffle` | `in_a` = vector, `in_b` = pattern `0..=255` (an immediate) | lane `k` is lane `(pattern >> 2k) & 3` of `in_a` | reserved |
+
+`0xAE` and `0xAF` are kept for the comparisons of `u8x16`. A reserved opcode is refused by the verifier. The range check of `VecLoad` and `VecStore` is left out of a proved build, like that of `LoadLE64`. Only `x86_64` runs vector opcodes; the instructions are SSE2, which every `x86_64` CPU has.
 
 ### 2.5. Sections 5a (`const_data`), 5b (`RLMK` v1) & 5c (`RLFF` v1)
 

@@ -1,0 +1,92 @@
+cap STDIO
+
+arena a: u8 slot 1 len 64
+arena b: u8 slot 2 len 64
+
+# one lane of the scalar version of each operation
+fn add32(x: i64, y: i64) -> i64 {
+  return wrapping_add(x, y) & 4294967295
+}
+
+# one vector step through region parameters: out = rotr((a[at] + a[at2]) ^ a[at], n)
+fn mix(r: arena u8, out: arena u8, n: i64) -> i64 {
+  if len(r) >= 40 && len(out) >= 16 {
+    let v = load_u32x4(r, 3)
+    let w = load_u32x4(r, 20)
+    var s = wrapping_add(v, w)
+    s ^= v
+    store_u32x4(out, 0, rotr32x4(s, n))
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  var i = 0
+  var x = 2463534242
+  while i < 8 @bound(8) invariant 0 <= i && i <= 8 {
+    x = wrapping_mul(x, 6364136223846793005) ^ i
+    store_le64(a, i * 8, x)
+    i += 1
+  }
+  # each operation, on unaligned loads, against the scalar one lane by lane
+  var n = 0
+  while n < 40 @bound(40) invariant 0 <= n && n <= 40 {
+    mix(a, mut b, n)
+    var k = 0
+    while k < 4 @bound(4) invariant 0 <= k && k <= 4 {
+      let p = load_le32(a, 3 + 4 * k)
+      let q = load_le32(a, 20 + 4 * k)
+      if load_le32(b, 4 * k) != rotr32(add32(p, q) ^ p, n) {
+        sys_exit(1)
+      }
+      k += 1
+    }
+    n += 1
+  }
+  # the store is 16 bytes and no more
+  store_le64(b, 0, 0)
+  store_le64(b, 8, 0)
+  store_le64(b, 16, 0)
+  store_le64(b, 24, 0)
+  store_u32x4(b, 5, load_u32x4(a, 48))
+  if load_le32(b, 0) != 0 || i64(b[4]) != 0 || i64(b[21]) != 0 || load_le64(b, 5) != load_le64(a, 48) || load_le64(b, 13) != load_le64(a, 56) {
+    sys_exit(2)
+  }
+  # a u32x4 variable carried round a loop, against four scalar words
+  var acc = load_u32x4(a, 0)
+  let key = load_u32x4(a, 16)
+  var s0 = load_le32(a, 0)
+  var s3 = load_le32(a, 12)
+  var j = 0
+  while j < 1000 @bound(1000) invariant 0 <= j && j <= 1000 {
+    let q = j % 48
+    acc = wrapping_add(acc, key)
+    acc ^= load_u32x4(a, q)
+    acc = rotr32x4(acc, j)
+    s0 = rotr32(add32(s0, load_le32(a, 16)) ^ load_le32(a, q), j)
+    s3 = rotr32(add32(s3, load_le32(a, 28)) ^ load_le32(a, q + 12), j)
+    j += 1
+  }
+  store_u32x4(b, 0, acc)
+  if load_le32(b, 0) != s0 || load_le32(b, 12) != s3 {
+    sys_exit(3)
+  }
+  # chosen by a condition, and copied from one variable to another
+  var c = 0
+  while c < 2 @bound(2) invariant 0 <= c && c <= 2 {
+    var pick = load_u32x4(a, 0)
+    if c == 1 {
+      pick = load_u32x4(a, 32)
+    }
+    let same = pick
+    store_u32x4(b, 32, same)
+    if load_le64(b, 32) != load_le64(a, c * 32) || load_le64(b, 40) != load_le64(a, c * 32 + 8) {
+      sys_exit(4)
+    }
+    c += 1
+  }
+  sys_exit(0)
+}
+
+# case
+# exit: 0
