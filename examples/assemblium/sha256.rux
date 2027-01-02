@@ -1,0 +1,200 @@
+# SHA-256 (FIPS 180-4) of stdin, in hex on stdout. The first kernel of the port of assemblium
+# (https://github.com/abedelez/assemblium, MIT, see LICENSE here): the shape follows sha256_init, sha256_compress,
+# sha256_update and sha256_final of src/net/tls13.asm. Rux has no u32, so a word is an i64 masked to 32 bits; it has
+# no local arrays, so the schedule is an arena. The 64 rounds are unrolled by 8, which renames the working words
+# instead of moving them.
+cap STDIO | DIVERGE
+
+arena buf: u8 slot 0 len 65664
+arena h: i64 slot 1 len 8
+arena w: i64 slot 2 len 64
+arena k: i64 slot 3 len 64
+arena out: u8 slot 4 len 65
+
+const MASK32 = 4294967295
+const CHUNK = 65536
+
+data kt {
+  K = hex "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca63511429296727b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa07019a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
+}
+
+fn k_word(i: i64) -> i64
+  requires 0 <= i && i < 64
+{
+  let p = i * 4
+  return (i64(kt[p]) << 24) | (i64(kt[p + 1]) << 16) | (i64(kt[p + 2]) << 8) | i64(kt[p + 3])
+}
+
+fn init() -> i64 {
+  var t = 0
+  while t < 64 @bound(64) invariant 0 <= t {
+    k[t] = k_word(t)
+    t += 1
+  }
+  h[0] = 1779033703
+  h[1] = 3144134277
+  h[2] = 1013904242
+  h[3] = 2773480762
+  h[4] = 1359893119
+  h[5] = 2600822924
+  h[6] = 528734635
+  h[7] = 1541459225
+  return 0
+}
+
+# compress(at): the block of 64 bytes at buf[at] goes into h
+fn compress(at: i64) -> i64
+  requires 0 <= at && at <= 65600
+{
+  var j = 0
+  while j < 16 @bound(16) invariant 0 <= j && j <= 16 {
+    let p = at + j * 4
+    w[j] = load_be32(buf, p)
+    j += 1
+  }
+  while j < 64 @bound(48) invariant 16 <= j && j <= 64 {
+    let x = w[j - 15]
+    let y = w[j - 2]
+    let small0 = rotr32(x, 7) ^ rotr32(x, 18) ^ (x >> 3)
+    let small1 = rotr32(y, 17) ^ rotr32(y, 19) ^ (y >> 10)
+    w[j] = (w[j - 16] + w[j - 7] + small0 + small1) & MASK32
+    j += 1
+  }
+  var s0 = h[0]
+  var s1 = h[1]
+  var s2 = h[2]
+  var s3 = h[3]
+  var s4 = h[4]
+  var s5 = h[5]
+  var s6 = h[6]
+  var s7 = h[7]
+  var r = 0
+  while r < 64 @bound(8) invariant 0 <= r {
+    if r <= 56 {
+      let t0 = s7 + (rotr32(s4, 6) ^ rotr32(s4, 11) ^ rotr32(s4, 25)) + (((s5 ^ s6) & s4) ^ s6) + k[r] + w[r]
+      s3 = (s3 + t0) & MASK32
+      s7 = (t0 + (rotr32(s0, 2) ^ rotr32(s0, 13) ^ rotr32(s0, 22)) + ((s0 & s1) | (s2 & (s0 | s1)))) & MASK32
+      let t1 = s6 + (rotr32(s3, 6) ^ rotr32(s3, 11) ^ rotr32(s3, 25)) + (((s4 ^ s5) & s3) ^ s5) + k[r + 1] + w[r + 1]
+      s2 = (s2 + t1) & MASK32
+      s6 = (t1 + (rotr32(s7, 2) ^ rotr32(s7, 13) ^ rotr32(s7, 22)) + ((s7 & s0) | (s1 & (s7 | s0)))) & MASK32
+      let t2 = s5 + (rotr32(s2, 6) ^ rotr32(s2, 11) ^ rotr32(s2, 25)) + (((s3 ^ s4) & s2) ^ s4) + k[r + 2] + w[r + 2]
+      s1 = (s1 + t2) & MASK32
+      s5 = (t2 + (rotr32(s6, 2) ^ rotr32(s6, 13) ^ rotr32(s6, 22)) + ((s6 & s7) | (s0 & (s6 | s7)))) & MASK32
+      let t3 = s4 + (rotr32(s1, 6) ^ rotr32(s1, 11) ^ rotr32(s1, 25)) + (((s2 ^ s3) & s1) ^ s3) + k[r + 3] + w[r + 3]
+      s0 = (s0 + t3) & MASK32
+      s4 = (t3 + (rotr32(s5, 2) ^ rotr32(s5, 13) ^ rotr32(s5, 22)) + ((s5 & s6) | (s7 & (s5 | s6)))) & MASK32
+      let t4 = s3 + (rotr32(s0, 6) ^ rotr32(s0, 11) ^ rotr32(s0, 25)) + (((s1 ^ s2) & s0) ^ s2) + k[r + 4] + w[r + 4]
+      s7 = (s7 + t4) & MASK32
+      s3 = (t4 + (rotr32(s4, 2) ^ rotr32(s4, 13) ^ rotr32(s4, 22)) + ((s4 & s5) | (s6 & (s4 | s5)))) & MASK32
+      let t5 = s2 + (rotr32(s7, 6) ^ rotr32(s7, 11) ^ rotr32(s7, 25)) + (((s0 ^ s1) & s7) ^ s1) + k[r + 5] + w[r + 5]
+      s6 = (s6 + t5) & MASK32
+      s2 = (t5 + (rotr32(s3, 2) ^ rotr32(s3, 13) ^ rotr32(s3, 22)) + ((s3 & s4) | (s5 & (s3 | s4)))) & MASK32
+      let t6 = s1 + (rotr32(s6, 6) ^ rotr32(s6, 11) ^ rotr32(s6, 25)) + (((s7 ^ s0) & s6) ^ s0) + k[r + 6] + w[r + 6]
+      s5 = (s5 + t6) & MASK32
+      s1 = (t6 + (rotr32(s2, 2) ^ rotr32(s2, 13) ^ rotr32(s2, 22)) + ((s2 & s3) | (s4 & (s2 | s3)))) & MASK32
+      let t7 = s0 + (rotr32(s5, 6) ^ rotr32(s5, 11) ^ rotr32(s5, 25)) + (((s6 ^ s7) & s5) ^ s7) + k[r + 7] + w[r + 7]
+      s4 = (s4 + t7) & MASK32
+      s0 = (t7 + (rotr32(s1, 2) ^ rotr32(s1, 13) ^ rotr32(s1, 22)) + ((s1 & s2) | (s3 & (s1 | s2)))) & MASK32
+    }
+    r += 8
+  }
+  h[0] = (h[0] + s0) & MASK32
+  h[1] = (h[1] + s1) & MASK32
+  h[2] = (h[2] + s2) & MASK32
+  h[3] = (h[3] + s3) & MASK32
+  h[4] = (h[4] + s4) & MASK32
+  h[5] = (h[5] + s5) & MASK32
+  h[6] = (h[6] + s6) & MASK32
+  h[7] = (h[7] + s7) & MASK32
+  return 0
+}
+
+fn hex_digit(d: i64) -> u8
+  requires 0 <= d && d < 16
+{
+  if d < 10 {
+    return u8(48 + d)
+  }
+  return u8(87 + d)
+}
+
+fn print_digest() -> i64 {
+  var i = 0
+  while i < 64 @bound(64) invariant 0 <= i && i <= 64 {
+    let word = h[(i >> 3) & 7]
+    let d = (word >> (28 - 4 * (i & 7))) & 15
+    out[i] = hex_digit(d)
+    i += 1
+  }
+  out[64] = u8(10)
+  sys_write(1, out, 0, 65)
+  return 0
+}
+
+# pad(have, total): the last block or two; buf[0 .. have] holds the bytes not yet hashed
+fn pad(have: i64, total: i64) -> i64
+  requires 0 <= have && have < 64
+{
+  var end = 64
+  if have >= 56 {
+    end = 128
+  }
+  buf[have] = u8(128)
+  var i = have + 1
+  while i < 128 @bound(128) invariant 0 < i {
+    buf[i] = u8(0)
+    i += 1
+  }
+  let bits = total * 8
+  var b = 0
+  while b < 8 @bound(8) invariant 0 <= b {
+    if end >= 8 && end <= 128 {
+      let at = end - 8 + b
+      if at >= 0 && at < 128 {
+        buf[at] = truncate_u8(bits >> (56 - 8 * b))
+      }
+    }
+    b += 1
+  }
+  compress(0)
+  if end == 128 {
+    compress(64)
+  }
+  return 0
+}
+
+entry fn main() -> i64 {
+  init()
+  var have = 0
+  var total = 0
+  var more = 1
+  while more == 1 invariant 0 <= have && have < 64 {
+    let n = sys_read(0, buf, have, CHUNK - have)
+    if n <= 0 || n > CHUNK - have {
+      more = 0
+    } else {
+      total += n
+      let end = have + n
+      var at = 0
+      while at + 64 <= end invariant 0 <= at && at <= end && end <= 65536 {
+        compress(at)
+        at += 64
+      }
+      let rest = end - at
+      var i = 0
+      while i < rest @bound(64) invariant 0 <= i && 0 <= at && at <= 65536 {
+        if i < 64 && at + i < 65664 {
+          buf[i] = buf[at + i]
+        }
+        i += 1
+      }
+      have = 0
+      if rest >= 0 && rest < 64 {
+        have = rest
+      }
+    }
+  }
+  pad(have, total)
+  print_digest()
+  sys_exit(0)
+}
