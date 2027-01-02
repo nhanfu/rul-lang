@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from grammar import rul_grammar, rux_grammar
+from treesitter import for_helix, rul_highlights, rux_highlights
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -193,14 +194,26 @@ def collect(root, config):
 
 def outputs(words):
     rux = dict(words["rux"], effect_state=words["rul"]["state"])
-    return {
+    queries = {
+        "rux": rux_highlights(rux, words["punctuation"], node_types("tree-sitter-rux")),
+        "rul": rul_highlights(words["rul"]),
+    }
+    trees = {f"tree-sitter-{name}/queries/highlights.scm": text for name, text in queries.items()}
+    trees |= {f"tree-sitter-{name}/queries/helix/highlights.scm": for_helix(text) for name, text in queries.items()}
+    return trees | {
         "generated.json": words,
         "vscode/syntaxes/rux.tmLanguage.json": rux_grammar(rux, words["punctuation"]),
         "vscode/syntaxes/rul.tmLanguage.json": rul_grammar(words["rul"]),
     }
 
 
+def node_types(grammar):
+    return json.loads((HERE / grammar / "src/node-types.json").read_text())
+
+
 def render(value):
+    if isinstance(value, str):
+        return value
     return json.dumps(value, indent=1, ensure_ascii=False) + "\n"
 
 

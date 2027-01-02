@@ -48,6 +48,7 @@ K_TST_NONE = "NONE"
 K_TST_RETURN = "return"
 K_TST_PROVED = "proved"
 K_TST_SKIP = "skip"
+K_TST_SCHED = "sched"
 K_TST_EXIT = "exit"
 K_TST_SFN = "fn __rux_test_"
 K_TST_SSIG = "() -> i64"
@@ -72,7 +73,7 @@ K_TST_SMAIN_END = "__rux_rt::done(__rux_r) sys_exit(0) return 0 }"
 K_TST_E_RETURN = "a test ends at its last line, `return` is not allowed in a test"
 K_TST_E_NAME = "this file already has a test with this name"
 K_TST_E_BODY = "a test is written `test \x22NAME\x22 { .. }`: the block after this name is missing or not closed"
-K_TST_E_ATTR = "a test takes only the attributes @proved, @skip, @exit(N), @cases(N) and `(g: Gen)`"
+K_TST_E_ATTR = "a test takes only the attributes @proved, @skip, @exit(N), @cases(N), @sched(N) and `(g: Gen)`"
 K_TST_E_EXPECT = "`expect` and `expect_eq` take their arguments in parentheses"
 K_TST_E_BIG = "the tokens of a file with tests do not fit"
 K_TST_PFX = "__rux_"
@@ -83,6 +84,8 @@ K_TST_SGENINT = "__rux_rt::gen_int"
 K_TST_SLET = "let "
 K_TST_SZERO = "= 0"
 K_TST_E_CASES = "@cases(N) takes 1 to 1000000"
+K_TST_E_SCHED = "@sched(N) takes 1 to 10000"
+K_TST_E_SCHEDGEN = "no @sched with `(g: Gen)` yet"
 K_TST_E_NOGEN = "@cases is only for a test with a generator, `(g: Gen)`"
 }
 
@@ -340,11 +343,13 @@ fn expect_res(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: are
 }
 
 # attrs(s, b, info): read the attributes of the test whose name is scratch token s and whose `{` is b; info is the word
-# where the 4 words of the test start: name token, line, flags (1 @proved, 2 @skip), exit code (-1 without @exit)
+# where the 4 words of the test start: name token, line, flags (1 @proved, 2 @skip, 8 (g: Gen), 16 @sched, from bit 8 the
+# number of cases or of schedules), exit code (-1 without @exit)
 fn attrs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_text: arena u8, r_ob: arena i64, r_path: arena u8, r_mod: arena i64, s: i64, b: i64, info: i64) -> i64 {
   var fl = 0
   var ex = 0 - 1
   var cases = 0
+  var scheds = 0
   var i = s + 1
   loop {
     break if !(i < b)
@@ -376,6 +381,17 @@ fn attrs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i6
       }
       cases = n
       i = i + 5
+    } else if base::tkeq(r_src, r_toks, a, "K_TST_SCHED.off", "K_TST_SCHED.len") == 1 {
+      # `@sched` or `@sched(N)`: the test runs under the deterministic scheduler (doc/design/rux-test.md, section 10)
+      scheds = 50
+      i = i + 2
+      if kind(r_toks, i) == defs::T_LPAREN && kind(r_toks, i + 1) == defs::T_INT && kind(r_toks, i + 2) == defs::T_RPAREN {
+        scheds = base::tkint(r_src, r_toks, i + 1)
+        if scheds < 1 || 10000 < scheds {
+          base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, i + 1, "K_TST_E_SCHED.off", "K_TST_E_SCHED.len")
+        }
+        i = i + 3
+      }
     } else if base::tkeq(r_src, r_toks, a, "K_TST_EXIT.off", "K_TST_EXIT.len") == 1 && kind(r_toks, i + 2) == defs::T_LPAREN && kind(r_toks, i + 3) == defs::T_INT && kind(r_toks, i + 4) == defs::T_RPAREN {
       ex = base::tkint(r_src, r_toks, i + 3)
       i = i + 5
@@ -388,10 +404,16 @@ fn attrs(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i6
       base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s, "K_TST_E_NOGEN.off", "K_TST_E_NOGEN.len")
     }
   } else {
+    if 0 < scheds {
+      base::fail(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, s, "K_TST_E_SCHEDGEN.off", "K_TST_E_SCHEDGEN.len")
+    }
     if cases == 0 {
       cases = 100
     }
     fl = fl | (cases << 8)
+  }
+  if 0 < scheds {
+    fl = fl | 16 | (scheds << 8)
   }
   r_toks[info] = s
   r_toks[info + 1] = line(r_toks, s)
@@ -429,8 +451,9 @@ fn list(r_src: arena u8, r_body: arena u8, r_toks: arena i64, nt: i64, ib: i64) 
     r_body[o] = u8(32)
     o = put_num(r_body, o + 1, (r_toks[info + 2] >> 1) & 1)
     r_body[o] = u8(32)
-    # 1 for @proved, plus twice the number of cases of a test of a property (0 for a plain test)
-    o = put_num(r_body, o + 1, (r_toks[info + 2] & 1) + 2 * (r_toks[info + 2] >> 8))
+    # 1 for @proved, plus twice the number of cases of a test of a property or of schedules of a @sched test (0 for a
+    # plain test), plus 4194304 for @sched
+    o = put_num(r_body, o + 1, (r_toks[info + 2] & 1) + 2 * (r_toks[info + 2] >> 8) + ((r_toks[info + 2] >> 4) & 1) * 4194304)
     r_body[o] = u8(32)
     o = o + 1
     let s = r_toks[(r_toks[info] << 2) + defs::TK_START] + 1

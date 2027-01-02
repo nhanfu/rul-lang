@@ -26,12 +26,12 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Crash-proof: prove the absence of program crashes | `crash-proof-plan.md` | DONE on `develop` (`claude/chore` merged 2026-12-29): `@bound` and `@depth` proved, 78 closed without DIVERGE, `mem N`, `trap NN:` on every backend, the trap table (P4) | 75, 76, 77 have no obligation yet |
 | Kernel proof gap: `!=` on integers in contracts | `rux-proof.md`, `chore-plan.md` B1 | DONE on `develop` | none |
 | Chore: open bugs, coroutine cancellation, module gaps, crash-proof leftovers, stale gates and docs | `chore-plan.md` | DONE on `develop` (CI dropped, ArrowIPC deferred by the owner, 2026-12-28) | open: growth laws of `pow2`, `ilog2`; D-CH7 (O2) put off |
-| Editor support | `tooling-plan.md` | E0 to E5 DONE (E3 to E5 on `claude/master-plan-next`); E6, E7 PLANNED; not published until the licence is decided (U5, T8) | E6 |
+| Editor support | `tooling-plan.md` | E0 to E6 DONE (E3 to E6 on `claude/master-plan-next`); E7 PLANNED; not published until the licence is decided (U5, T8) | E7 |
 | Package manifest | `package-config.md`, `package-plan-2-3.md` | phase 1 DONE; phase 2 (`rux.lock`) DONE on `claude/master-plan-next`; phase 3 PLANNED | P1: seccomp filter from `caps` |
 | Cross-checker (Python, Lean) | `crosskernel-and-cost.md`, `crosskernel-lean.md` | DONE (P0 to P5) | none |
 | Math library | `math-library.md` | DONE; of the four needs of the proof tools three are DONE, the fourth partly | growth laws of `pow2`, `ilog2` |
 | Allocator, the other plan | `rux-allocator.md` on branch `rux-allocator-zig017` | kept unmerged as a reference (U4) | use it when allocator phase 3 is planned |
-| Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1, X2, X3 (files, as the library `rux.vio`) DONE on `claude/master-plan-next`; X4 PLANNED | X4 |
+| Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1, X2, X3 (files, as the library `rux.vio`), X4 (`@sched`) DONE on `claude/master-plan-next` | virtual clock |
 | Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 and `claude/blood-rest` (UI, libraries, refined types, `@derive(Json)`, typed holes) DONE on `develop` | see that document |
 | N1. Intro site and wasm fixes | `rux-site.md` | W1 to W5 and P1 (`site/`) DONE on `claude/master-plan-next`; not published | W6, W7, P2 to P6; publishing is the owner's |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
@@ -72,8 +72,8 @@ The owner asked to finish the plan without asking (decisions in `decisions-2027-
 
 | Item | Why not | What unblocks it |
 |---|---|---|
-| X3 beyond files, X4 deterministic scheduler | X3 is done for files as the library `rux.vio` (sockets and a virtual clock are not); X4 changes the channel and task part of `rux/rt/sys.S`, the riskiest part of `rux-test.md` | a step of its own |
-| N1 W6, W7, P2 to P6 (channels in wasm, compiler in the browser, more demos) | not started | W6 shares its design with X4 |
+| X3 beyond files, a virtual clock | X3 is done for files as the library `rux.vio` (sockets and a virtual clock are not); under `@sched` a task blocked in a system call times out | a step of its own |
+| N1 W6, W7, P2 to P6 (channels in wasm, compiler in the browser, more demos) | not started | W6 can build on X4 |
 | N1 publishing, editor publishing, licence (T8) | the owner's | |
 | N2 `rux-anything`, N4 rewriting zlib and sqlite | B2 exists for read-only buffers (`@c_export` with `buf_ro(slot)` takes pointer and length; writable buffers stay refused, `memsafe-complete.md`); B1 has a CRC-32 pilot (library with run-time checks, program proved); B3 and the pipeline not started; N4 needs N2 and a new repository (the owner's) | N2 B1 |
 | N3 B3, B4 (the compiler proves itself) | partly: `asm`, `opt`, `vfy`, `wasm` are proved (2027-01-02); `x64`, `aarch64`, `tier0`, `tier2`, `cli` stop the proof generator ("does not support this expression"), `rux.rux` runs out of proof space | debugging the generator (`rx/obc.rux`); splitting the proof of `rux.rux` by module |
@@ -83,7 +83,7 @@ The owner asked to finish the plan without asking (decisions in `decisions-2027-
 | T6 data-dependent cost | not started | its design in `cost-t6.md` |
 | Growth laws of `pow2`, `ilog2` | they are Lean theorems and this machine has no Lean; installing it is the owner's | Lean 4 |
 | Package phase 3 | the plan starts it only when a real program needs it | |
-| Editor E6, E7 | E6 (colors through tree-sitter for Neovim, Helix, Zed) not started; E7 (formatter) waits until someone wants one, as its own entry condition says | |
+| Editor E7 | E6 (colors through tree-sitter) is done on `claude/master-plan-next`, not tried in Helix, Zed or VS Code; E7 (formatter) waits until someone wants one, as its own entry condition says | |
 
 ## Order
 

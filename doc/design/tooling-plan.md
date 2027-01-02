@@ -13,7 +13,7 @@
 | T7 | No formatter yet |
 | T8 | The extension is not published. Its license is the one decision still open for the user, and the work does not depend on it |
 
-Status: E0 to E5 are built (E3 hover, E4 go to definition and E5 completion on 2027-01-02, gates `check_editor.sh definition` and `completion`, code `lsp/index.py`, `lsp/complete.py`); E6 and E7 are not. Section 10 says where the result differs from the plan. Written 2026-12-26 on branch `rux-primitives`; the facts about the repository were read at heads `5a07c9b1` and `1b7caef9`
+Status: E0 to E5 are built (E3 hover, E4 go to definition and E5 completion on 2027-01-02, gates `check_editor.sh definition` and `completion`, code `lsp/index.py`, `lsp/complete.py`); E6 is built on branch `claude/master-plan-w3` (2027-01-02, gates `check_editor.sh treesitter` and `neovim`); E7 is not. Section 10 says where the result differs from the plan. Written 2026-12-26 on branch `rux-primitives`; the facts about the repository were read at heads `5a07c9b1` and `1b7caef9`
 (the second only adds sorting examples and their gate). Line numbers are those of these heads and will move; the name of the function or constant is given with each.
 
 ## 0. Summary and reading guide
@@ -842,3 +842,16 @@ Facts found while building:
 - `rux` gives no place when `asm` refuses the lowered text (`ERR line 2: ...`). This line number is not one of the `.rux` file, so the message is shown on line 1.
 - `rux/issue/parts/*.rux` are pieces of one program. Saved alone, each is checked as a module and can show errors that the joined program does not have.
 - VS Code starts the extension when the first `.rux` or `.rul` file is opened. A save before the server runs, about a second, is not checked; the next save is.
+
+E6, built on 2027-01-02:
+
+| Point | In the plan | As built | Reason |
+|---|---|---|---|
+| Words in the grammar | generated word lists | `grammar.js` writes each keyword where it stands and refuses one that `words.json` does not have; `gen.py` writes the highlight queries from the lists | a grammar needs `if` and `while` as different places. `gpu`, `on` and `workgroup` are not in `words.json` and are listed in `grammar.js` |
+| Tokens that need the next character | none | `src/scanner.c` reads comments, string content, `<u`, `>u` and `>>s` | a comment may hold NUL bytes, and `Str<u8>` must not read `<u` |
+| Queries for Helix | one file for each language | also `queries/helix/highlights.scm` | Helix themes have other scope names |
+| Colors | the same groups as TextMate | the differences of the samples are listed in `tests/treesitter.differences` and read by a person | in most of them TextMate guesses from one line and the tree is right |
+| Files that must parse | every `.rux` file that `rux` lowers | the same, and every `.rul` file that `asm` accepts | |
+| Neovim | 0.11 | tried with 0.9.5 of Ubuntu 24.04, the server started with `vim.lsp.start` | the version the machine could install from its package list |
+| Helix, Zed | settings | settings in the README, not tried | not installed. The `path` key of a Zed grammar is not in Zed's page on languages |
+

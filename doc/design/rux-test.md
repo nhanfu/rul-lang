@@ -1,6 +1,6 @@
 # Thiết kế: test trong source cho Rux (kiểu Zig), và bỏ test golden file
 
-Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S7 đã làm (mục 14 đến 18): cách test cũ đã bị xoá; X1 đến X4 chưa làm. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
+Trạng thái: chủ dự án đồng ý cả 16 đề xuất của mục 13 ngày 2026-12-27. S1 đến S7 đã làm (mục 14 đến 18): cách test cũ đã bị xoá; X1, X2, X3 (phần file) và X4 đã làm ngày 2027-01-02. Phần dưới là thiết kế như đã duyệt. Viết ngày 2026-12-27 tại `develop` `91e6a0df`. Chủ dự án yêu cầu: có khối `test` trong source như Zig, rồi refactor và xoá hẳn cách test cũ (`rux/check_rux.sh` và các file đi kèm trong `rux/tests/rux`). Các quyết định còn mở ở mục 13, mỗi cái có đề xuất.
 
 Bổ sung cùng ngày, theo yêu cầu của chủ dự án: ba ý lấy từ ngôn ngữ Blood, viết lại theo những gì Rux đã có: test theo tính chất có tự thu nhỏ (mục 8), effect khai báo theo hàm và thay được khi test (mục 9), chạy song song tất định khi test (mục 10).
 
@@ -421,6 +421,16 @@ test "save retries after EINTR" {
 **Đã làm (X3, 2027-01-02), khác thiết kế ở trên:** một module thư viện `stdlib/rux/vio.rux` (`use rux.vio`) thay cho builtin `io_*` và tag `Io.sim`. Hàm cần test nhận `fs: i64` và gọi `vio::open`, `read`, `write`, `close`, `size`, `write_all`; `vio::disk()` là đĩa thật, `vio::mem()` là hệ file trong bộ nhớ, `vio::fail(OP, LẦN, E)` và `vio::short(OP, LẦN, K)` tiêm lỗi. Không đổi ISA, verifier hay `rux` cho phần I/O, và module được proof kernel chấp nhận (`tests/rux/vio_proved.rux`). Cái giá: build thường của chương trình dùng `vio` vẫn có nhánh bộ nhớ (1 MiB vùng zero), và cần quyền `FS_READ`/`FS_WRITE` cả khi chỉ dùng bộ nhớ. Chỉ có file: chưa có socket và đồng hồ ảo. `expect_ok(r)` và `expect_err(r, E)` có trong thân `test`. Test: `tests/rux/vio_files.rux` chạy cùng một hàm trên đĩa và trong bộ nhớ.
 
 ## 10. Chạy song song tất định khi test
+
+**Đã làm (X4, 2027-01-02), gate `rux/check_sched.sh`.** Khác với bản thiết kế dưới đây:
+
+- Cách dùng: `@sched` hoặc `@sched(N)` trên test (mặc định 50 lịch), `rul test --sched N` đổi số lịch, `--replay t1.H.H..` chạy lại một lịch. Lịch đầu tiên là băng rỗng (chỉ chuyển task khi task đang chạy phải chờ), nên lỗi không phụ thuộc thứ tự lộ ra ngay.
+- `rul test` dựng thêm một chương trình bằng `x64 --sched`. Bộ lập lịch là blob thứ hai (`K_RTSCHED`, phần cuối của `rux/rt/sys.S`), chỉ chương trình đó có; chương trình build không có `--sched` giống từng byte với trước.
+- Băng là đối số thứ hai của process, không đi qua stdin. Vì vậy `@sched` chưa dùng chung được với `(g: Gen)` (lỗi compile).
+- Chọn task: danh sách task chạy được xếp theo số slot, bắt đầu từ task đang chạy (khi nó được đi tiếp) hoặc task sau nó (khi nó chờ hay `try_*` không được gì). Số 0 nghĩa là không chuyển task; `try_*` thất bại luôn nhường, nên vòng polling không bỏ đói ai.
+- Điểm đồng bộ: trước mỗi thao tác channel, sau `spawn`, trước `join`, khi task kết thúc. Mọi task đều chờ thì thoát 75.
+- Băng dài tối đa 64 lựa chọn; sau đó là số 0.
+- Chưa làm: đồng hồ ảo (`sys_clock` vẫn là đồng hồ thật, Rux chưa có `io_sleep`); syscall chặn trong kernel (`sys_read`, `sys_epoll_wait`, `sys_accept`, ...) giữ quyền chạy, test như vậy báo quá thời gian kèm gợi ý. Muốn có phải chuyển lời gọi của `rux/x6/gen.rux` qua bộ lập lịch.
 
 Ý lấy từ `Tasks.Deterministic` của Blood. Hôm nay `Io.blocking` tất định nhưng không chạy được `io_concurrent` (trả `ConcurrencyUnavailable`), còn `Io.threaded` chạy thật trên thread của OS nên thứ tự mỗi lần mỗi khác. Q3 của `rux-io.md` đã được trả lời bằng test (mục 18 của nó): thứ tự của từng bên gửi được giữ, còn thứ tự **giữa** các bên gửi thì không hứa. Một chương trình dựa vào thứ tự giữa các bên gửi là sai, nhưng hôm nay không test nào bắt được, vì thread thật hầu như luôn chạy theo cùng một kiểu (200 trên 200 lần trong test của Q3).
 
