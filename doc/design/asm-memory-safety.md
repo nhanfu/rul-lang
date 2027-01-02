@@ -197,3 +197,18 @@ Quyết định ở bước AS2:
 10. Truy cập stack phải nằm trong `[rsp, rsp lúc vào)`: không đụng địa chỉ về, không dùng vùng dưới `rsp`.
 11. **Không phải khai ô cất (thay A15 trong bản đề xuất).** Một ô 8 byte ghi ở chỗ biết trước thì được nhớ (con trỏ vẫn là con trỏ khi đọc lại) cho tới khi có lệnh ghi có thể chạm nó, hoặc `rsp` lên trên nó. Qua nhãn nhảy ngược, ô từ trên xuống được giữ; đường nhảy về phải trả đúng giá trị. Tối đa 24 ô; ô thứ 25 trở đi không được nhớ.
 12. `rep movs`, `rep stos` cần chứng minh `0 <= rcx` và cả `rcx` phần tử nằm trong vùng ở `rsi`, `rdi` (kể cả khi `rcx = 0`). Cờ hướng luôn xóa vì `std` không có trong danh sách.
+
+## 12. Mã máy, và việc còn dở: dùng `asm fn` trong chương trình Rux
+
+Đã có: `rux/asmsafe/encode.rux` viết mã x86-64 cho hàm được nhận (`./asmsafe hex < file.rasm` in ra dạng hex). `python3 rux/tests/asmsafe/fuzz/enc.py asmsafe SEED SỐ` so từng byte với GNU `as`: 205.000 lệnh, không khác lệnh nào. `enc.py` cần `as` và `objdump`, không nằm trong gate.
+
+Chưa có: chương trình Rux chưa viết được `asm fn`. Chưa file nào của trình biên dịch được sửa cho việc này. Dừng ngày 02/01/2027 để chuyển sang FTLC.
+
+Cách làm đã chọn (mới khảo sát mã, chưa thử):
+
+1. Bộ tách từ (`rx/base.rux`) gặp `asm fn` thì lấy cả thân `{ }` làm một từ. Một lượt viết lại, như `rx/synth.rux`, đổi mỗi `asm fn` thành `extern "asm" fn TÊN__asm(...)` và một hàm Rux cùng đầu hàm, thân là `return TÊN__asm(mut(d, 0, len(d)), ...)`. Nhờ vậy `requires` được chứng minh ở nơi gọi, và được kiểm lúc chạy khi build không chứng minh, mà không cần mã mới.
+2. Dòng `ffi` của `.rul` mang `lib="asm"` và `sym="<dòng>:<mã nguồn đã thoát ký tự>"`. `am` và `vfy` hiện giới hạn `sym` là tên C tối đa 128 byte: phải nới cho `lib="asm"`. Lời gọi cần `cap ffi` (`cap auto` tự thêm).
+3. **D-N56 (đã quyết, chưa làm):** `requires` của `asm fn` được dùng `len(r)` của tham số vùng. Sửa `rp_ctr` và `ob_reg_arg`. Chỗ nguy hiểm: ở nơi gọi, tên tham số phải được đổi sang vùng thật của đối số. Nếu không, nó có thể trùng tên một vùng của người gọi và chứng minh sai mà không báo gì.
+4. Từ chối vùng có `max * cỡ phần tử` quá 2^28 byte (giả thiết 3 ở mục 11), và vùng có kiểu phần tử khác khai báo của `asm fn`.
+5. `x64`: kiểm tra lại mã nguồn bằng `asmsafe`, so số và loại tham số với dòng `ffi`, mã hóa, gọi bằng `call rel32`, không thêm `DT_NEEDED`. PE, `--shared` và các backend khác từ chối.
+6. Ca thử cần có: `requires n + 1 <= len(r)` với `n` rất lớn; vùng của người gọi trùng tên tham số; cùng một vùng vừa `mut` vừa chỉ đọc; sai kiểu phần tử. Build không chứng minh chỉ kiểm `requires` lúc chạy, với số học quay vòng, nên không nằm trong phạm vi an toàn.
