@@ -33,7 +33,7 @@ Status words: DONE (on `develop`, checked by its gate), BUILT (finished on a bra
 | Allocator, the other plan | `rux-allocator.md` on branch `rux-allocator-zig017` | kept unmerged as a reference (U4) | use it when allocator phase 3 is planned |
 | Zig-style tests in source | `rux-test.md` | S1 to S7 DONE; X1, X2 DONE (on `claude/master-plan-next`); X3, X4 PLANNED | X3 |
 | Lessons from Blood | `learn-from-blood.md` | waves 1 to 3 and `claude/blood-rest` (UI, libraries, refined types, `@derive(Json)`, typed holes) DONE on `develop` | see that document |
-| N1. Intro site and wasm fixes | `rux-site.md` | PLANNED | D-S1, D-S2; W1, W4 |
+| N1. Intro site and wasm fixes | `rux-site.md` | W1 to W5 and P1 (`site/`) DONE on `claude/master-plan-next`; not published | W6, W7, P2 to P6; publishing is the owner's |
 | N2. Skill `rux-anything` | `rux-anything.md` | PLANNED | D-RA1, D-RA2; B1 |
 | N3. Compiler speed, generated code, the compiler's own proof | `compiler-perf-safety.md` (section 8) | A, B1, B2, C1, C2 DONE (front end 0.5 s on `rux.rux`, register allocation in `x64`); B5 (fuzz gate) and B6 DONE on `claude/master-plan-next`; B3 partly (`vfy`, `wasm` prove; `asm` 170 open), B4 open | B3, B4: the compiler's own proof |
 | N4. Rewrite zlib, sqlite, then C/C++ libraries and GPU kernels | `rewrite-oss.md` | PLANNED; no agent started | after N2 B2 and N3 C2; D-O1 to D-O7 |

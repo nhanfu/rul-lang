@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rux: programs that are proved not to crash</title>
+<style>
+:root { color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --muted: #5f6368; --panel: #f4f4f6; --line: #ddd; --err: #a3262a; --accent: #0a5bd3; }
+@media (prefers-color-scheme: dark) { :root { --bg: #141416; --fg: #ececee; --muted: #a0a4aa; --panel: #1f2023; --line: #333; --err: #ff8a8a; --accent: #7fb0ff; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 system-ui, sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { font-size: 2rem; margin: 24px 0 8px; }
+h2 { margin: 48px 0 8px; font-size: 1.35rem; }
+a { color: var(--accent); }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; overflow-x: auto; font-size: 13.5px; line-height: 1.45; }
+pre.out:empty { display: none; }
+pre.err { color: var(--err); white-space: pre-wrap; }
+button { font: inherit; padding: 6px 18px; border-radius: 6px; border: 1px solid var(--line); background: var(--accent); color: var(--bg); cursor: pointer; }
+input { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); }
+.note { color: var(--muted); border-left: 3px solid var(--line); padding-left: 12px; }
+</style>
+</head>
+<body>
+<main>
+<h1>Rux</h1>
+<p>A small systems language whose compiler proves, before a program is built, that it cannot crash: no index out of range, no division by zero, no unbounded loop unless the program says so. No garbage collector, no heap.</p>
+<p class="note">Rux is early and changing. The compiler runs on Linux x86_64. The demos on this page are compiled ahead of time to WebAssembly and run in your browser.</p>
+<pre><code>git clone https://github.com/nhanfu/rul-lang.git
+sh rul-lang/install.sh
+ruxc hello.rux hello && ./hello
+rul test hello.rux</code></pre>
+<section id="divide">
+<h2>A crash is a compile error</h2>
+<p>Division by zero, an index out of range, a region past its size: the compiler proves that none of them can happen, or it refuses the program and says why. Here the divisor comes from the input, so the program has to test it.</p>
+<pre><code># Two numbers on standard input; the division is behind a guard, so it cannot stop the program.
+cap STDIO|DIVERGE
+
+arena inp: u8 slot 0 len 64
+
+arena dec: u8 slot 1 len 24
+
+# print(v): the decimal digits of v and a space
+fn print(v: i64) -&gt; i64 {
+  var q = v
+  var n = 23
+  dec[23] = truncate_u8(32)
+  var k = 0
+  while k &lt; 20 &amp;&amp; 1 &lt;= n &amp;&amp; n &lt;= 23 @bound(20) invariant 0 &lt;= k {
+    n -= 1
+    dec[n] = truncate_u8(q % 10 + 48)
+    q = q / 10
+    k += 1
+    if q &lt;= 0 {
+      k = 20
+    }
+  }
+  if 0 &lt;= n &amp;&amp; n &lt; 24 {
+    sys_write(1, dec, n, 24 - n)
+  }
+  return 0
+}
+
+fn number(at: i64, n: i64) -&gt; i64
+  requires 0 &lt;= at &amp;&amp; n &lt;= 64
+{
+  var v = 0
+  var i = at
+  while 0 &lt;= i &amp;&amp; i &lt; n @bound(64) {
+    let c = i64(inp[i])
+    break if c &lt; 48 || c &gt; 57
+    if v &lt; 1000000 {
+      v = v * 10 + c - 48
+    }
+    i += 1
+  }
+  return v
+}
+
+
+entry fn main() -&gt; i64 {
+  let n = sys_read(0, inp, 0, 64)
+  if n &lt; 0 || n &gt; 64 {
+    return 0
+  }
+  var sp = 0
+  while 0 &lt;= sp &amp;&amp; sp &lt; 64 @bound(64) invariant 0 &lt;= sp {
+    break if sp &gt;= n || i64(inp[sp]) == 32
+    sp += 1
+  }
+  let a = number(0, n)
+  var b = 0
+  if sp &lt; n {
+    b = number(sp + 1, n)
+  }
+  if b &gt; 0 {
+    print(a / b)
+  } else {
+    dec[0] = truncate_u8(63)
+    sys_write(1, dec, 0, 1)
+  }
+  return 0
+}</code></pre>
+<p><label>Input <input id="in-divide" value="100 7"></label> <button data-demo="divide">Run</button></p>
+<pre class="out" id="out-divide" aria-live="polite"></pre>
+<p>Without the test, the program does not build:</p>
+<pre><code>cap STDIO|DIVERGE
+
+entry fn main() -&gt; i64 {
+  var b = 0
+  b = sys_argc() - 1
+  sys_exit(100 / b)
+  return 0
+}</code></pre>
+<pre class="err"><code>error: the divisor of this division or remainder may be zero
+  --&gt; divide.rux:6:16
+   | cannot show divisor &gt;= 1 or divisor &lt;= -1
+   = help: add a guard such as `if d != 0 { ... }` before it, or `requires d != 0`, where d is the divisor</code></pre>
+</section>
+<section id="month">
+<h2>Types with conditions</h2>
+<p>A value of <code>Month</code> is proved to be from 1 to 12 wherever one is made. There is no check left in the program.</p>
+<pre><code># A type with a condition: every value of Month is proved to be from 1 to 12.
+cap STDIO|DIVERGE
+
+type Month = i64 where self &gt;= 1 &amp;&amp; self &lt;= 12
+
+arena dec: u8 slot 0 len 24
+
+# print(v): the decimal digits of v and a space
+fn print(v: i64) -&gt; i64 {
+  var q = v
+  var n = 23
+  dec[23] = truncate_u8(32)
+  var k = 0
+  while k &lt; 20 &amp;&amp; 1 &lt;= n &amp;&amp; n &lt;= 23 @bound(20) invariant 0 &lt;= k {
+    n -= 1
+    dec[n] = truncate_u8(q % 10 + 48)
+    q = q / 10
+    k += 1
+    if q &lt;= 0 {
+      k = 20
+    }
+  }
+  if 0 &lt;= n &amp;&amp; n &lt; 24 {
+    sys_write(1, dec, n, 24 - n)
+  }
+  return 0
+}
+
+fn quarter(m: Month) -&gt; i64
+  ensures 1 &lt;= result &amp;&amp; result &lt;= 4
+{
+  if m &lt;= 3 {
+    return 1
+  }
+  if m &lt;= 6 {
+    return 2
+  }
+  if m &lt;= 9 {
+    return 3
+  }
+  return 4
+}
+
+entry fn main() -&gt; i64 {
+  var m = 1
+  while m &lt;= 12 @bound(12) invariant 1 &lt;= m {
+    print(quarter(m))
+    m += 1
+  }
+  return 0
+}</code></pre>
+<p><button data-demo="month">Run</button></p>
+<pre class="out" id="out-month" aria-live="polite"></pre>
+<p>A caller that cannot prove it is refused:</p>
+<pre><code>cap STDIO|DIVERGE
+
+type Month = i64 where self &gt;= 1 &amp;&amp; self &lt;= 12
+
+fn late(m: Month) -&gt; i64 {
+  return m * 10
+}
+
+entry fn main() -&gt; i64 {
+  sys_exit(late(13))
+  return 0
+}</code></pre>
+<pre class="err"><code>error: call to `late` may not meet its requires
+  --&gt; month.rux:10:12
+   | cannot show self &gt;= 1 &amp;&amp; self &lt;= 12 for this argument
+   = help: pass an argument that is provably in range, or add a `requires` clause to the caller</code></pre>
+</section>
+<section id="sort">
+<h2>Proved cost</h2>
+<p>A function may state an upper bound on the steps it takes. The compiler proves the bound, with the loop invariants that the proof needs.</p>
+<pre><code># Insertion sort with a proved upper bound on its cost: 6n^2 - 2n + 3 steps.
+cap STDIO|DIVERGE
+
+arena a: i64 slot 0 len 8
+
+arena dec: u8 slot 1 len 24
+
+# print(v): the decimal digits of v and a space
+fn print(v: i64) -&gt; i64 {
+  var q = v
+  var n = 23
+  dec[23] = truncate_u8(32)
+  var k = 0
+  while k &lt; 20 &amp;&amp; 1 &lt;= n &amp;&amp; n &lt;= 23 @bound(20) invariant 0 &lt;= k {
+    n -= 1
+    dec[n] = truncate_u8(q % 10 + 48)
+    q = q / 10
+    k += 1
+    if q &lt;= 0 {
+      k = 20
+    }
+  }
+  if 0 &lt;= n &amp;&amp; n &lt; 24 {
+    sys_write(1, dec, n, 24 - n)
+  }
+  return 0
+}
+
+fn insertion(n: i64) -&gt; i64
+  requires 1 &lt;= n &amp;&amp; n &lt;= 8
+  cost 6 * n * n - 2 * n + 3
+{
+  var i = 0
+  while i &lt; n @bound(8) iterations k &lt;= n invariant 0 &lt;= i &amp;&amp; k == i {
+    var j = i
+    while 0 &lt; j @bound(8) iterations q &lt;= i invariant 0 &lt;= j &amp;&amp; j + q == i {
+      break if a[j - 1] &lt;= a[j]
+      let t = a[j]
+      a[j] = a[j - 1]
+      a[j - 1] = t
+      j -= 1
+    }
+    i += 1
+  }
+  return 0
+}
+
+entry fn main() -&gt; i64 {
+  a[0] = 5
+  a[1] = 2
+  a[2] = 9
+  a[3] = 1
+  a[4] = 7
+  a[5] = 3
+  a[6] = 8
+  a[7] = 4
+  let sorted = insertion(8)
+  var i = 0
+  while i &lt; 8 @bound(8) invariant 0 &lt;= i {
+    let v = a[i]
+    if 0 &lt;= v {
+      print(v)
+    }
+    i += 1
+  }
+  return 0
+}
+
+test &quot;insertion sorts&quot; {
+  a[0] = 3
+  a[1] = 1
+  let r = insertion(2)
+  expect_eq(a[0], 1)
+  expect_eq(a[1], 3)
+}</code></pre>
+<p><button data-demo="sort">Run</button></p>
+<pre class="out" id="out-sort" aria-live="polite"></pre>
+</section>
+<section id="files">
+<h2>Errors from outside are values</h2>
+<p>A file that is missing is not a crash: <code>res_open_at</code> gives a <code>SysResult</code> that the program has to look at. In this page the files live in memory.</p>
+<pre><code># An error from outside is a value: a missing file is created, not a crash.
+cap STDIO|FS_READ|FS_WRITE|DIVERGE
+
+data names {
+  K_NAME = &quot;notes.txt&quot;
+  K_TEXT = &quot;created; &quot;
+  K_READ = &quot;read back: &quot;
+}
+
+arena path: u8 slot 0 len 16
+arena buf: u8 slot 1 len 64
+arena line: u8 slot 2 len 64
+
+fn say(off: i64, len: i64) -&gt; i64
+{
+  if off &lt; 0 || off &gt; 64 || len &lt; 0 || len &gt; 64 {
+    return 0
+  }
+  var i = 0
+  while i &lt; len @bound(64) invariant 0 &lt;= i {
+    let j = off + i
+    if 0 &lt;= j &amp;&amp; j &lt; 30 {
+      line[i] = names[j]
+    }
+    i += 1
+  }
+  let w = sys_write(1, line, 0, len)
+  return w
+}
+
+entry fn main() -&gt; i64 {
+  var i = 0
+  while i &lt; K_NAME.len @bound(16) invariant 0 &lt;= i {
+    path[i] = names[K_NAME.off + i]
+    i += 1
+  }
+  let r = res_open_at(AT_FDCWD, path, 0, K_NAME.len, O_RDONLY, 0)
+  switch r {
+    SysResult.Ok(fd) =&gt; {
+      sys_close(fd)
+    }
+    SysResult.Err(e) =&gt; {
+      if e != ENOENT {
+        sys_exit(1)
+      }
+      let c = res_open_at(AT_FDCWD, path, 0, K_NAME.len, O_WRONLY | O_CREAT, 420)
+      switch c {
+        SysResult.Ok(fd) =&gt; {
+          let w = say(K_TEXT.off, K_TEXT.len)
+          sys_write(fd, path, 0, K_NAME.len)
+          sys_close(fd)
+        }
+        SysResult.Err(e2) =&gt; {
+          sys_exit(2)
+        }
+      }
+    }
+  }
+  let again = res_open_at(AT_FDCWD, path, 0, K_NAME.len, O_RDONLY, 0)
+  switch again {
+    SysResult.Ok(fd) =&gt; {
+      let got = sys_read(fd, buf, 0, 64)
+      sys_close(fd)
+      let s = say(K_READ.off, K_READ.len)
+      if 0 &lt;= got &amp;&amp; got &lt;= 64 {
+        sys_write(1, buf, 0, got)
+      }
+    }
+    SysResult.Err(e) =&gt; {
+      sys_exit(3)
+    }
+  }
+  return 0
+}</code></pre>
+<p><button data-demo="files">Run</button></p>
+<pre class="out" id="out-files" aria-live="polite"></pre>
+<p>An error that nobody looks at does not build:</p>
+<pre><code>cap STDIO|FS_READ|DIVERGE
+
+arena path: u8 slot 0 len 16
+
+entry fn main() -&gt; i64 {
+  path[0] = truncate_u8(46)
+  let r = res_open_at(AT_FDCWD, path, 0, 1, O_RDONLY, 0)
+  switch r {
+    SysResult.Ok(fd) =&gt; {
+      sys_close(fd)
+    }
+    SysResult.Err(e) =&gt; {
+    }
+  }
+  return 0
+}</code></pre>
+<pre class="err"><code>files.rux:12:5: the Err arm must look at its error (in a condition, as an argument of a call or in a return) or end in sys_exit, in a call of a noreturn function or in `return SysResult.Err(..)`: `SysResult.Err`</code></pre>
+</section>
+<section id="tests">
+<h2>Tests in the source</h2>
+<p>A <code>test</code> block stands beside the code it tests; a normal build leaves it out. <code>rul test</code> runs the ones of the sort above:</p>
+<pre><code>sort.rux
+  ok    insertion sorts
+1 passed, 0 failed, 0 skipped</code></pre>
+</section>
+<p class="note">Source, language guide and design documents: <a href="https://github.com/nhanfu/rul-lang">github.com/nhanfu/rul-lang</a>.</p>
+</main>
+<script src="host.js"></script>
+<script>
+const decode = (bytes) => new TextDecoder().decode(bytes);
+document.querySelectorAll('button[data-demo]').forEach((button) => {
+  button.addEventListener('click', async () => {
+    const name = button.dataset.demo;
+    const out = document.getElementById('out-' + name);
+    const input = document.getElementById('in-' + name);
+    out.textContent = 'running…';
+    try {
+      const wasm = await (await fetch('wasm/' + name + '.wasm')).arrayBuffer();
+      const r = await ruxRun(wasm, { stdin: input ? input.value : '' });
+      out.textContent = decode(r.stdout) + decode(r.stderr) + (r.code ? '\nexit code ' + r.code : '');
+    } catch (e) {
+      out.textContent = String(e);
+    }
+  });
+});
+</script>
+</body>
+</html>

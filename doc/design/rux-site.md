@@ -1,6 +1,6 @@
 # Kế hoạch: trang giới thiệu Rux, và những gì backend wasm phải sửa cho nó
 
-Trạng thái: PLANNED (2026-12-28); W1, W2 và W3 của backend wasm đã xong (2027-01-02, trên `claude/master-plan-next`). Chưa có trang nào được đăng. Mục N1 của `doc/design/master-plan.md`. Viết trên `develop` tại `2b9af35`.
+Trạng thái: PLANNED (2026-12-28); W1, W2 và W3 của backend wasm đã xong (2027-01-02, trên `claude/master-plan-next`). Trang (P1, phần S0, S1, S2, S4, S5, S6) nằm ở `site/`, chưa đăng. Mục N1 của `doc/design/master-plan.md`. Viết trên `develop` tại `2b9af35`.
 
 Yêu cầu của chủ dự án: một trang GitHub Pages giới thiệu Rux, ấn tượng như https://blood-lang.org/, có các tính năng mới của Rux; có thể phải sửa backend wasm.
 
@@ -74,7 +74,7 @@ Chưa làm trong mục này: cột và SIMD trên wasm, socket, FFI, thư viện
 
 | Bước | Việc | Gate | Phụ thuộc |
 |---|---|---|---|
-| P1 | Khung trang, S0, S1, S2, S4, S5, S6, S8 với code thật, demo dịch sẵn chỉ dùng i64 | `check_site.sh` qua; xem trên máy local | W1, W4 (cho demo chạy trong trang) |
+| P1 | Khung trang, S0, S1, S2, S4, S5, S6, S8 với code thật, demo dịch sẵn chỉ dùng i64. XONG trừ S8 (2027-01-02): `site/build.py` sinh trang từ `site/demos`, gate `rux/check_site.sh`. Chưa xem bằng trình duyệt thật (máy này không mở được trang local) | `check_site.sh` qua; xem trên máy local | W1, W4 (cho demo chạy trong trang) |
 | P2 | S10 (demo wasm có f64), S7 | | W3, W6 |
 | P3 | S9 benchmark | mọi số có lệnh chạy lại trong repo | N3 giai đoạn A |
 | P4 | Đăng | chủ dự án đồng ý | P1; quyết định D-S1 |

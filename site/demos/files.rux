@@ -1,0 +1,74 @@
+# An error from outside is a value: a missing file is created, not a crash.
+cap STDIO|FS_READ|FS_WRITE|DIVERGE
+
+data names {
+  K_NAME = "notes.txt"
+  K_TEXT = "created; "
+  K_READ = "read back: "
+}
+
+arena path: u8 slot 0 len 16
+arena buf: u8 slot 1 len 64
+arena line: u8 slot 2 len 64
+
+fn say(off: i64, len: i64) -> i64
+{
+  if off < 0 || off > 64 || len < 0 || len > 64 {
+    return 0
+  }
+  var i = 0
+  while i < len @bound(64) invariant 0 <= i {
+    let j = off + i
+    if 0 <= j && j < 30 {
+      line[i] = names[j]
+    }
+    i += 1
+  }
+  let w = sys_write(1, line, 0, len)
+  return w
+}
+
+entry fn main() -> i64 {
+  var i = 0
+  while i < K_NAME.len @bound(16) invariant 0 <= i {
+    path[i] = names[K_NAME.off + i]
+    i += 1
+  }
+  let r = res_open_at(AT_FDCWD, path, 0, K_NAME.len, O_RDONLY, 0)
+  switch r {
+    SysResult.Ok(fd) => {
+      sys_close(fd)
+    }
+    SysResult.Err(e) => {
+      if e != ENOENT {
+        sys_exit(1)
+      }
+      let c = res_open_at(AT_FDCWD, path, 0, K_NAME.len, O_WRONLY | O_CREAT, 420)
+      switch c {
+        SysResult.Ok(fd) => {
+          let w = say(K_TEXT.off, K_TEXT.len)
+          sys_write(fd, path, 0, K_NAME.len)
+          sys_close(fd)
+        }
+        SysResult.Err(e2) => {
+          sys_exit(2)
+        }
+      }
+    }
+  }
+  let again = res_open_at(AT_FDCWD, path, 0, K_NAME.len, O_RDONLY, 0)
+  switch again {
+    SysResult.Ok(fd) => {
+      let got = sys_read(fd, buf, 0, 64)
+      sys_close(fd)
+      let s = say(K_READ.off, K_READ.len)
+      if 0 <= got && got <= 64 {
+        sys_write(1, buf, 0, got)
+      }
+    }
+    SysResult.Err(e) => {
+      sys_exit(3)
+    }
+  }
+  return 0
+}

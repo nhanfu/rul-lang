@@ -78,3 +78,5 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | N1 W3: chương trình không có hàm | backend wasm từ chối (`ERR unsupported opcode`) thay vì ghi ra module hỏng | lỗi phải nói rõ | gói phần thân vào một hàm |
 | N3 B3, B4: giới hạn 2^24 của kernel | chưa nâng, để compiler tự chứng minh phần còn lại sau | nâng giới hạn của kernel tin cậy cần phân tích tràn số trong cả ba bản (Rux, Python, Lean); không nên làm vội | nâng riêng giới hạn hằng số lên 2^30 |
 | N3 B5: gate fuzz | 2.000 lượt mỗi tool, seed cố định | gate chạy nhanh và lặp lại được; lượt dài chạy tay | chạy 1 triệu lượt trong gate |
+| N1 P1: trang | tiếng Anh, sinh từ `site/demos` bằng `site/build.py`, file sinh ra được commit; không thêm workflow Pages | đăng là việc của chủ dự án; một workflow có sẵn có thể tự đăng khi bật Pages | thêm workflow nhưng tắt |
+| X (test và `cost`) | build test không đòi chứng minh `cost`, `iterations`, ghost function (build thường vẫn đòi) | trước đó file có `cost` không test được | bắt build test chạy kernel |
