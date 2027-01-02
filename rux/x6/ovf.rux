@@ -1,0 +1,126 @@
+# rux/x6/ovf.rux: `x64 --overflow-trap` (doc/design/overflow.md, step O1): a signed i64 `+ - *` whose result does not
+# fit stops the program with trap 79. The flag is off by default. The node by node generator (x6/gen) calls `check`
+# after its add, sub or imul. The optimizing generator marks the I_BIN of such an operation with F_OVF (x6/olow); the
+# rewrites that would drop its overflow flag (lea, shl for mul, code motion, speculation, loop bulk) leave it alone,
+# and x6/oemit calls `jo` after the instruction.
+# What it does not cover: columnar and kernel arithmetic, and an explicit wrapping_add, wrapping_sub or wrapping_mul,
+# which the front end lowers to the same Add, Sub and Mul and which therefore traps too.
+
+use rul.opcode
+use x6.defs
+use x6.base
+use x6.ocom
+
+# the word of r_globals that is 1 with the flag (x64.rux declares one word more for it)
+const G_OVF = 104
+# bit of the flags word of an I_BIN: the operation is checked
+const F_OVF = 128
+
+data d_ovf {
+K_OVF_ARG = "--overflow-trap"
+}
+
+# 1 when the argument of n bytes in r_13 is --overflow-trap; sets the flag
+fn arg(r_globals: arena i64, r_13: arena u8, n: i64) -> i64 {
+  if n != 15 {
+    return 0
+  }
+  var i = 0
+  while i < 15 {
+    if i >= len(r_13) {
+      return 0
+    }
+    if r_13[i] != d_ovf["K_OVF_ARG.off" + i] {
+      return 0
+    }
+    i = i + 1
+  }
+  r_globals[G_OVF] = 1
+  return 1
+}
+
+# after an add, sub or imul of the node by node generator, but not of bytes. With --map a breakpoint comes first, so
+# that a debugger stops at the place and the map names the node
+fn check(r_out: arena u8, r_globals: arena i64, r_12: arena i64, narrow: i64) -> i64 {
+  if r_globals[G_OVF] != 1 || narrow == 1 {
+    return 0
+  }
+  # jno over the trap
+  let over = base::jcc(r_out, r_globals, 0x81)
+  if r_globals[defs::G_MAPON] == 1 {
+    base::e1(r_out, r_globals, 0xCC)
+  }
+  base::trap(r_out, r_globals, r_12, 79)
+  base::patch_here(r_out, r_globals, over)
+  return 0
+}
+
+# the flags of the I_BIN of an Add, Sub or Mul node: F_OVF added when it is checked
+fn mark(r_globals: arena i64, flags: i64, op: i64) -> i64 {
+  if r_globals[G_OVF] != 1 || (flags & ocom::F_U8) != 0 {
+    return flags
+  }
+  if op == opcode::ADD || op == opcode::SUB || op == opcode::MUL {
+    return flags | F_OVF
+  }
+  return flags
+}
+
+# after the instruction of a checked I_BIN: jo to a trap stub at the end of the function (as x6/oemit `later`)
+fn jo(r_out: arena u8, r_globals: arena i64, r_bb: arena i64, flags: i64) -> i64 {
+  if (flags & F_OVF) == 0 {
+    return 0
+  }
+  let n = r_globals[ocom::G_NBB]
+  if len(r_bb) < n * 2 + 2 {
+    grow(r_bb, n * 2 + 2 - len(r_bb))
+  }
+  r_bb[n * 2] = base::jcc(r_out, r_globals, 0x80)
+  r_bb[n * 2 + 1] = 79
+  r_globals[ocom::G_NBB] = n + 1
+  return 0
+}
+
+# 1 when the I_BIN of `kind` on the constants x and y does not fit i64: such an operation is not folded, the program
+# computes it and traps. No step here overflows
+fn wraps(kind: i64, x: i64, y: i64) -> i64 effects(none) {
+  let most = 9223372036854775807
+  let least = -9223372036854775807 - 1
+  if kind == ocom::B_ADD {
+    if 0 < y {
+      return i64(most - y < x)
+    }
+    return i64(x < least - y)
+  }
+  if kind == ocom::B_SUB {
+    if 0 < y {
+      return i64(x < least + y)
+    }
+    return i64(most + y < x)
+  }
+  if kind != ocom::B_MUL || x == 0 || y == 0 {
+    return 0
+  }
+  if 0 < x {
+    if 0 < y {
+      return i64(most / y < x)
+    }
+    return i64(y < least / x)
+  }
+  if 0 < y {
+    return i64(x < least / y)
+  }
+  # both negative: the product is positive
+  if y == -1 {
+    return i64(x == least)
+  }
+  return i64(x < most / y)
+}
+
+# 1 when the constant fold of a checked operation must not happen
+fn kept(flags: i64, kind: i64, x: i64, y: i64) -> i64 {
+  if (flags & F_OVF) == 0 {
+    return 0
+  }
+  return wraps(kind, x, y)
+}
