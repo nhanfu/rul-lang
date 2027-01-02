@@ -2,7 +2,7 @@
 # Each function takes the regions of the program that it reads or writes as region parameters
 # (doc/design/module-state.md section 9); the program keeps its regions and gives them at each call.
 #
-# rul test [PATH ...] [--filter TEXT] [--bless] [--keep]
+# rul test [PATH ...] [--filter TEXT] [--bless] [--keep] [--cases N] [--seed N] [--sched N] [--replay TAPE]
 # A file that ends with a `# case` block is also a case of the compiler (cl/rcase.rux); --filter keeps a case when its
 # path contains the text, and --bless writes its expected texts again from the compiler of today.
 # A PATH that is a file is taken as it is. Under a PATH that is a directory (default: the current one) the files are the
@@ -12,6 +12,9 @@
 # starts with the byte 0x1F says `pass` or `fail LINE GOT WANT` (rux/rux/lib/ruxtest.rux); a process that ends
 # without such a line ended by itself (sys_exit, a trap, a failed contract). The tests marked @proved are built a
 # second time with `--test-proved`: the proof kernel must accept them, and they run again without index checks.
+# A test marked @sched runs instead as a program built with `x64 --sched`, many times: the second argument of the
+# process is the schedule tape (rux/rt/sys.S), the first run has an empty tape, and a failed one is shrunk and reported
+# with the `--replay` that runs that schedule again (section 10).
 # Exit code: 0 when every test passed, 1 when one failed, 2 for a wrong argument.
 
 use cl.defs
@@ -53,6 +56,10 @@ const T_RNG = 25
 const T_LEN = 26
 # the length of the stderr of the last run, which is in r_file while nothing else has been read
 const T_EN = 27
+# 1 while run_one runs the scheduled program with t_tape as its schedule; 1 when the file has a @sched test; --sched N
+const T_SCHED = 28
+const T_ANYS = 29
+const T_SCHEDN = 30
 const TAPE_N = 64
 
 arena t_files: [u8; 4194304]
@@ -71,6 +78,10 @@ K_T_T1 = "t1"
 K_T_QPIPE = "' | "
 K_T_AFTER = "        after "
 K_T_SHRUNK = " cases, shrunk in "
+K_T_SSHRUNK = " schedules, shrunk in "
+K_T_RUNS = " runs\x0a"
+K_T_SBLOCKED = " (under @sched a task that blocks in the kernel, as in sys_read or sys_epoll_wait, keeps the turn)"
+K_T_DEADLOCK = " (every task waits)"
 K_T_RUNSTO = " runs to:"
 K_T_GENP = "rux-test gen "
 K_T_GEN = " gen "
@@ -106,6 +117,10 @@ K_T_ASM = "asm"
 K_T_VFY = "vfy"
 K_T_X64 = "x64"
 K_T_CHECKS = " --checks"
+K_T_SCHEDB = " --sched"
+K_T_SEXE = "ts"
+K_T_SPEXE = "tps"
+K_T_SCHEDF = "--sched"
 K_T_OBLIG = "oblig"
 K_T_CD = "cd "
 K_T_SUBCD = "(cd "
@@ -155,7 +170,7 @@ K_T_FAILED = " failed, "
 K_T_SKIPPED = " skipped\x0a"
 K_T_KEPT = "the test programs are kept in "
 K_T_NOFILE = "rul test: no file with a `test` block under the given paths\x0a"
-K_T_BADARG = "rul test: unknown option, the options are --filter TEXT, --bless, --keep, --cases N, --seed N and --replay TAPE: "
+K_T_BADARG = "rul test: unknown option, the options are --filter TEXT, --bless, --keep, --cases N, --seed N, --sched N and --replay TAPE: "
 }
 
 # q(..): the regions that out::c_qr, c_tool and c_tmp take, in this order
@@ -246,13 +261,16 @@ fn c_err(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena 
 }
 
 # c_stage(tool, st): ` && 'D/tool' < tmp/IN > tmp/OUT 2>> tmp/err` with st 0: t.rul to t.rl, 1: t.rl to t.vrl, 2: t.vrl to t,
-# 3: t.vrl to tp
+# 3: t.vrl to tp, 4: t.vrl to ts (--checks --sched), 5: t.vrl to tps (--sched)
 fn c_stage(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, t: i64, tl: i64, st: i64) -> i64 {
   out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
   out::c_tool(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, t, tl)
   # the tests that are not @proved keep the run-time checks: what is not proved stops with a code (72 for an index)
-  if st == 2 {
+  if st == 2 || st == 4 {
     out::c_const(r_globals, r_cmd, "K_T_CHECKS.off", "K_T_CHECKS.len")
+  }
+  if st == 4 || st == 5 {
+    out::c_const(r_globals, r_cmd, "K_T_SCHEDB.off", "K_T_SCHEDB.len")
   }
   out::c_const(r_globals, r_cmd, "K_T_LT.off", "K_T_LT.len")
   if st == 0 {
@@ -265,6 +283,10 @@ fn c_stage(r_args: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: aren
     out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_VRL.off", "K_T_VRL.len")
     if st == 2 {
       c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EXE.off", "K_T_EXE.len")
+    } else if st == 4 {
+      c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_SEXE.off", "K_T_SEXE.len")
+    } else if st == 5 {
+      c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_SPEXE.off", "K_T_SPEXE.len")
     } else {
       c_to(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PEXE.off", "K_T_PEXE.len")
     }
@@ -480,13 +502,34 @@ fn run_one(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
     out::c_const(r_globals, r_cmd, "K_T_QPIPE.off", "K_T_QPIPE.len")
   }
   out::c_const(r_globals, r_cmd, "K_T_TIMEOUT.off", "K_T_TIMEOUT.len")
+  var eo = "K_T_EXE.off"
+  var el = "K_T_EXE.len"
   if prv == 1 {
-    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PEXE.off", "K_T_PEXE.len")
-  } else {
-    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EXE.off", "K_T_EXE.len")
+    eo = "K_T_PEXE.off"
+    el = "K_T_PEXE.len"
   }
+  if t_g[T_SCHED] == 1 {
+    eo = "K_T_SEXE.off"
+    el = "K_T_SEXE.len"
+    if prv == 1 {
+      eo = "K_T_SPEXE.off"
+      el = "K_T_SPEXE.len"
+    }
+  }
+  out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, eo, el)
   out::c_byte(r_globals, r_cmd, 32)
   num_cmd(r_globals, r_cmd, k)
+  if t_g[T_SCHED] == 1 {
+    out::c_byte(r_globals, r_cmd, 32)
+    out::c_const(r_globals, r_cmd, "K_T_T1.off", "K_T_T1.len")
+    var j = 0
+    loop {
+      break if !(j < t_g[T_LEN] && j < TAPE_N)
+      out::c_byte(r_globals, r_cmd, 46)
+      hex_cmd(r_globals, r_cmd, t_tape[j])
+      j = j + 1
+    }
+  }
   if t_g[T_TAPED] == 0 {
     out::c_const(r_globals, r_cmd, "K_T_LT.off", "K_T_LT.len")
     out::c_const(r_globals, r_cmd, "K_T_NULLDEV.off", "K_T_NULLDEV.len")
@@ -560,11 +603,17 @@ fn run_one(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
     out::dec(r_out, r_globals, ex)
   } else if code == 124 {
     out::puts(r_out, r_globals, "K_T_TIMEDOUT.off", "K_T_TIMEDOUT.len")
+    if t_g[T_SCHED] == 1 {
+      out::puts(r_out, r_globals, "K_T_SBLOCKED.off", "K_T_SBLOCKED.len")
+    }
   } else if code == 63 {
     out::puts(r_out, r_globals, "K_T_CONTRACT.off", "K_T_CONTRACT.len")
   } else if 70 <= code && code <= 78 {
     out::puts(r_out, r_globals, "K_T_TRAP.off", "K_T_TRAP.len")
     out::dec(r_out, r_globals, code)
+    if code == 75 && t_g[T_SCHED] == 1 {
+      out::puts(r_out, r_globals, "K_T_DEADLOCK.off", "K_T_DEADLOCK.len")
+    }
   } else if code != 0 {
     out::puts(r_out, r_globals, "K_T_EXITED.off", "K_T_EXITED.len")
     out::dec(r_out, r_globals, code)
@@ -787,6 +836,10 @@ fn gen_line(r_file: arena u8, i: i64, e: i64) -> i64 {
 # canon(): after a failed run, each number of the tape that was read is written as the value gen_int gave less its lower
 # bound: the same run, and a smaller number of the tape is then a smaller value
 fn canon(r_file: arena u8) -> i64 {
+  # a schedule tape has no values of gen_int to write back
+  if t_g[T_SCHED] == 1 {
+    return 0
+  }
   let n = t_g[T_EN]
   var i = 0
   var k = 0
@@ -937,15 +990,97 @@ fn shrink(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: are
   return runs
 }
 
+# put_replay(): the line that says how to run the test that failed again with the tape in t_tape
+fn put_replay(r_out: arena u8, r_globals: arena i64) -> i64 {
+  out::puts(r_out, r_globals, "K_T_AGAIN.off", "K_T_AGAIN.len")
+  put_files(r_out, r_globals, t_g[T_FO], t_g[T_FN])
+  out::puts(r_out, r_globals, "K_T_AGAINF.off", "K_T_AGAINF.len")
+  put_list(r_out, r_globals, t_g[11], t_g[12])
+  out::puts(r_out, r_globals, "K_T_AGAINR.off", "K_T_AGAINR.len")
+  out::puts(r_out, r_globals, "K_T_T1.off", "K_T_T1.len")
+  var j = 0
+  loop {
+    break if !(j < t_g[T_LEN] && j < TAPE_N)
+    out::putc(r_out, r_globals, 46)
+    put_hex(r_out, r_globals, t_tape[j])
+    j = j + 1
+  }
+  out::putc(r_out, r_globals, 10)
+  return 0
+}
+
+# bad_tape(): --replay was not a tape
+fn bad_tape(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8) -> i64 {
+  out::to(r_out, r_globals, 2)
+  out::puts(r_out, r_globals, "K_T_BADTAPE.off", "K_T_BADTAPE.len")
+  out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+  return 0
+}
+
+# run_sched(n, prv, k): the @sched test k under n schedules: the first tape is empty (no switch unless a task has to
+# wait), the others are random. A failed one is shrunk and reported with the --replay that runs it again; 1 when every
+# schedule passed
+fn run_sched(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, scheds: i64, prv: i64, k: i64) -> i64 {
+  t_g[T_SCHED] = 1
+  if 0 <= t_g[T_REPLAY] {
+    if tape_arg(r_args, r_argtab, t_g[T_REPLAY]) == 0 {
+      bad_tape(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
+    }
+    let r = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+    t_g[T_SCHED] = 0
+    return r
+  }
+  var n = scheds
+  if 0 < t_g[T_SCHEDN] {
+    n = t_g[T_SCHEDN]
+  }
+  var c = 0
+  loop {
+    break if !(c < n)
+    new_tape(k, c)
+    if c == 0 {
+      t_g[T_LEN] = 0
+    }
+    # choices are among a few tasks: numbers below 840 (every count up to 8 divides it) shrink quickly
+    var j = 0
+    loop {
+      break if !(j < TAPE_N)
+      t_tape[j] = t_tape[j] % 840
+      j = j + 1
+    }
+    t_g[T_QUIET] = 1
+    let ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+    if ok == 0 {
+      var runs = 0
+      # a run that timed out would take 20 seconds for each try of the shrinking
+      if !(t_g[T_SIGK] == 0 && t_g[T_SIGV] == 124) {
+        runs = shrink(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+      }
+      t_g[T_QUIET] = 0
+      run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
+      out::puts(r_out, r_globals, "K_T_AFTER.off", "K_T_AFTER.len")
+      out::dec(r_out, r_globals, c + 1)
+      out::puts(r_out, r_globals, "K_T_SSHRUNK.off", "K_T_SSHRUNK.len")
+      out::dec(r_out, r_globals, runs)
+      out::puts(r_out, r_globals, "K_T_RUNS.off", "K_T_RUNS.len")
+      put_replay(r_out, r_globals)
+      t_g[T_SCHED] = 0
+      return 0
+    }
+    t_g[T_QUIET] = 0
+    c = c + 1
+  }
+  t_g[T_SCHED] = 0
+  return 1
+}
+
 # run_prop(cases, prv, k): the test k of a property: `cases` tapes, and on a failure the shrunk one with what to type to run
 # it again; 1 when every case passed
 fn run_prop(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: arena i64, r_cmd: arena u8, r_file: arena u8, r_path: arena u8, r_drvdir: arena u8, r_scratch: arena u8, r_wbytes: arena u8, r_digits: arena u8, r_benchstr: arena u8, cases: i64, prv: i64, k: i64) -> i64 {
   t_g[T_TAPED] = 1
   if 0 <= t_g[T_REPLAY] {
     if tape_arg(r_args, r_argtab, t_g[T_REPLAY]) == 0 {
-      out::to(r_out, r_globals, 2)
-      out::puts(r_out, r_globals, "K_T_BADTAPE.off", "K_T_BADTAPE.len")
-      out::done(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 2)
+      bad_tape(r_args, r_out, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr)
     }
     let r = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, prv, k)
     t_g[T_TAPED] = 0
@@ -974,20 +1109,7 @@ fn run_prop(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: a
       out::puts(r_out, r_globals, "K_T_RUNSTO.off", "K_T_RUNSTO.len")
       put_gens(r_out, r_globals, r_file, en)
       out::putc(r_out, r_globals, 10)
-      out::puts(r_out, r_globals, "K_T_AGAIN.off", "K_T_AGAIN.len")
-      put_files(r_out, r_globals, t_g[T_FO], t_g[T_FN])
-      out::puts(r_out, r_globals, "K_T_AGAINF.off", "K_T_AGAINF.len")
-      put_list(r_out, r_globals, t_g[11], t_g[12])
-      out::puts(r_out, r_globals, "K_T_AGAINR.off", "K_T_AGAINR.len")
-      out::puts(r_out, r_globals, "K_T_T1.off", "K_T_T1.len")
-      var j = 0
-      loop {
-        break if !(j < t_g[T_LEN] && j < TAPE_N)
-        out::putc(r_out, r_globals, 46)
-        put_hex(r_out, r_globals, t_tape[j])
-        j = j + 1
-      }
-      out::putc(r_out, r_globals, 10)
+      put_replay(r_out, r_globals)
       t_g[T_TAPED] = 0
       return 0
     }
@@ -1010,6 +1132,12 @@ fn build(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: aren
   out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
   out::c_const(r_globals, r_cmd, "K_T_CHMOD.off", "K_T_CHMOD.len")
   out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_EXE.off", "K_T_EXE.len")
+  if t_g[T_ANYS] == 1 {
+    c_stage(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_X64.off", "K_T_X64.len", 4)
+    out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+    out::c_const(r_globals, r_cmd, "K_T_CHMOD.off", "K_T_CHMOD.len")
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_SEXE.off", "K_T_SEXE.len")
+  }
   if out::c_run(r_out, r_globals, r_cmd) != 0 {
     return 0
   }
@@ -1038,10 +1166,40 @@ fn build_proved(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argta
   out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
   out::c_const(r_globals, r_cmd, "K_T_CHMOD.off", "K_T_CHMOD.len")
   out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_PEXE.off", "K_T_PEXE.len")
+  if t_g[T_ANYS] == 1 {
+    c_stage(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_X64.off", "K_T_X64.len", 5)
+    out::c_const(r_globals, r_cmd, "K_T_AND.off", "K_T_AND.len")
+    out::c_const(r_globals, r_cmd, "K_T_CHMOD.off", "K_T_CHMOD.len")
+    out::c_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_SPEXE.off", "K_T_SPEXE.len")
+  }
   if out::c_run(r_out, r_globals, r_cmd) != 0 {
     return 0
   }
   return 1
+}
+
+# any_sched(): 1 when a line of the list of tests is a @sched test
+fn any_sched() -> i64 {
+  var p = 0
+  loop {
+    break if !(p < t_g[T_LL])
+    num(p, t_g[T_LL])
+    num(t_g[15], t_g[T_LL])
+    num(t_g[15], t_g[T_LL])
+    num(t_g[15], t_g[T_LL])
+    let pvc = num(t_g[15], t_g[T_LL])
+    if 4194304 <= pvc {
+      return 1
+    }
+    var nt = t_g[15]
+    loop {
+      break if !(nt < t_g[T_LL])
+      break if i64(t_list[nt]) == 10
+      nt = nt + 1
+    }
+    p = nt + 1
+  }
+  return 0
 }
 
 # do_file(): the tests of the file t_files[T_FO .. T_FO + T_FN)
@@ -1105,6 +1263,7 @@ fn do_file(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
   if i == 0 {
     return 0
   }
+  t_g[T_ANYS] = any_sched()
   if build(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr) == 0 {
     out::puts(r_out, r_globals, "K_T_BUILD.off", "K_T_BUILD.len")
     let ne = read_tmp(r_args, r_globals, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, "K_T_ERR.off", "K_T_ERR.len")
@@ -1121,10 +1280,16 @@ fn do_file(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
     let ln = num(t_g[15], t_g[T_LL])
     let ex = num(t_g[15], t_g[T_LL])
     let sk = num(t_g[15], t_g[T_LL])
-    # 1 for @proved, plus twice the cases of a test of a property
+    # 1 for @proved, plus twice the cases of a test of a property or the schedules of a @sched one, plus 4194304 for
+    # @sched
     let pvc = num(t_g[15], t_g[T_LL])
     let pv = pvc & 1
-    let cases = pvc >> 1
+    var cases = (pvc & 4194303) >> 1
+    var scheds = 0
+    if 4194304 <= pvc {
+      scheds = cases
+      cases = 0
+    }
     let nf = t_g[15]
     var nt = nf
     loop {
@@ -1152,7 +1317,9 @@ fn do_file(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
       t_g[12] = nt
       t_g[13] = ex
       var ok = 0
-      if 0 < cases {
+      if 0 < scheds {
+        ok = run_sched(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, scheds, 0, k)
+      } else if 0 < cases {
         ok = run_prop(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, cases, 0, k)
       } else {
         ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 0, k)
@@ -1169,7 +1336,9 @@ fn do_file(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: ar
           put_file(r_out, r_globals, r_file, ne, 1)
           ok = 0
         } else {
-          if 0 < cases {
+          if 0 < scheds {
+            ok = run_sched(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, scheds, 1, k)
+          } else if 0 < cases {
             ok = run_prop(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, cases, 1, k)
           } else {
             ok = run_one(r_args, r_out, r_globals, r_argtab, r_cmd, r_file, r_path, r_drvdir, r_scratch, r_wbytes, r_digits, r_benchstr, 1, k)
@@ -1205,6 +1374,8 @@ fn cmd_test(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: a
   t_g[T_FILT] = 0 - 1
   t_g[T_REPLAY] = 0 - 1
   t_g[T_CASESN] = 0 - 1
+  t_g[T_SCHEDN] = 0 - 1
+  t_g[T_SCHED] = 0
   t_g[T_SEED] = 1
   t_g[T_TAPED] = 0
   t_g[T_QUIET] = 0
@@ -1224,6 +1395,9 @@ fn cmd_test(r_args: arena u8, r_out: arena u8, r_globals: arena i64, r_argtab: a
       i = i + 2
     } else if out::aeq(r_args, r_argtab, i, "K_T_CASESF.off", "K_T_CASESF.len") + i64(i + 1 < n) == 2 && 0 < arg_num(r_args, r_argtab, i + 1) {
       t_g[T_CASESN] = arg_num(r_args, r_argtab, i + 1)
+      i = i + 2
+    } else if out::aeq(r_args, r_argtab, i, "K_T_SCHEDF.off", "K_T_SCHEDF.len") + i64(i + 1 < n) == 2 && 0 < arg_num(r_args, r_argtab, i + 1) {
+      t_g[T_SCHEDN] = arg_num(r_args, r_argtab, i + 1)
       i = i + 2
     } else if out::aeq(r_args, r_argtab, i, "K_T_SEEDF.off", "K_T_SEEDF.len") + i64(i + 1 < n) == 2 && 0 <= arg_num(r_args, r_argtab, i + 1) {
       t_g[T_SEED] = arg_num(r_args, r_argtab, i + 1)
