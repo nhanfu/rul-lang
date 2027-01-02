@@ -75,8 +75,8 @@ The owner asked to finish the plan without asking (decisions in `decisions-2027-
 | X3 beyond files, X4 deterministic scheduler | X3 is done for files as the library `rux.vio` (sockets and a virtual clock are not); X4 changes the channel and task part of `rux/rt/sys.S`, the riskiest part of `rux-test.md` | a step of its own |
 | N1 W6, W7, P2 to P6 (channels in wasm, compiler in the browser, more demos) | not started | W6 shares its design with X4 |
 | N1 publishing, editor publishing, licence (T8) | the owner's | |
-| N2 `rux-anything`, N4 rewriting zlib and sqlite | B2 (buffer parameters of `@c_export`) is a language change not yet made; N4 needs N2 and a new repository (the owner's) | N2 B2 |
-| N3 B3, B4 (the compiler proves itself) | partly; see `compiler-perf-safety.md` section 8 | `asm`: guards at about 85 places; the kernel's constant limit 2^24; the generator on `cap` in `x64` and others |
+| N2 `rux-anything`, N4 rewriting zlib and sqlite | B2 exists for read-only buffers (`@c_export` with `buf_ro(slot)` takes pointer and length; writable buffers stay refused, `memsafe-complete.md`); B1, B3 and the pipeline not started; N4 needs N2 and a new repository (the owner's) | N2 B1 |
+| N3 B3, B4 (the compiler proves itself) | partly: `asm`, `opt`, `vfy`, `wasm` are proved (2027-01-02); `x64`, `aarch64`, `tier0`, `tier2`, `cli` stop the proof generator ("does not support this expression"), `rux.rux` runs out of proof space | debugging the generator (`rx/obc.rux`); splitting the proof of `rux.rux` by module |
 | N6 Linux functions | future; needs a new repository (the owner's) | |
 | N7 lanes, `ArrowIPC` | `ArrowIPC` put off by the owner (2026-12-28); lanes not started | |
 | N8 GPU | the rest needs a real GPU (renting is the owner's) | |
