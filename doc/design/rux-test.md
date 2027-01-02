@@ -276,6 +276,9 @@ Vì khối `# case` nằm sau code, nó không đổi số dòng của code, nê
 | `.warn` | phần `warnings` | các dòng `warning:` của một lần chạy `rux` thành công; phần rỗng là không có cảnh báo (file đi kèm này đến từ learn-from-blood B, thêm vào khi gộp nhánh) |
 | `.conv` | `conv: PATH` | vẫn đọc `rux/golden/conv` |
 | `.skip` | `skip` | hôm nay không còn file nào |
+| (mới) | `checks` | chạy bản `x64 --checks`: cho case kỳ vọng một trap mà bản build không kiểm tra không có (`x64_and_trap`, `x64_flow_table_trap`) |
+
+Case được chạy khi có phần `stdout` hoặc khoá `exit`. Chỉ có `exit` thì so mã thoát, không so đầu ra. (Trước 02/01/2027 case chỉ có `exit` không được chạy.)
 
 Ánh xạ là một với một, nên bước chuyển các case (S4) là việc máy làm và kiểm được bằng máy: tách khối `# case` ra lại thành các file đi kèm phải cho đúng byte của file cũ.
 
