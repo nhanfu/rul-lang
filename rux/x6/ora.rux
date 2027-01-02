@@ -687,6 +687,126 @@ fn wanted(r_vi: arena i64, v: i64) -> i64 {
   return r_vi[v * 8 + ocom::V_REG]
 }
 
+# ---- copies in one register ----
+# The scan gives each vreg the first register that fits, so the two sides of a copy often end up apart and the
+# copy is a `mov`. After the scan each vreg of a copy tries the registers of its partners and takes the one that
+# joins the most copies (weighted by loop depth). A vreg moves only to a register that is free over all of its
+# range, so the allocation stays valid, and only when the weight joined grows, so this ends.
+
+# The copy graph is in r_vi from `at` on: the number of edges, the weight of the instruction being read, the
+# start of the edges, then one list head per vreg. An edge is three words: the next edge of u, the partner, the
+# weight.
+fn edge(r_vi: arena i64, at: i64, u: i64, v: i64) -> i64 {
+  let p = r_vi[at + 2] + r_vi[at] * 3
+  need(r_vi, p + 3)
+  r_vi[p] = r_vi[at + 3 + u]
+  r_vi[p + 1] = v
+  r_vi[p + 2] = r_vi[at + 1]
+  r_vi[at + 3 + u] = p
+  r_vi[at] = r_vi[at] + 1
+  return 0
+}
+
+# an edge each way between two integer vregs that have a register
+fn link(r_vi: arena i64, at: i64, d: i64, a: i64) -> i64 {
+  if d < 0 || a < 0 || d == a {
+    return 0
+  }
+  if r_vi[d * 8 + ocom::V_REG] < 0 || r_vi[a * 8 + ocom::V_REG] < 0 || r_vi[d * 8 + ocom::V_FLAG] != 0 || r_vi[a * 8 + ocom::V_FLAG] != 0 {
+    return 0
+  }
+  edge(r_vi, at, d, a)
+  return edge(r_vi, at, a, d)
+}
+
+# the weight of the copies of v that register k joins
+fn joined(r_vi: arena i64, at: i64, v: i64, k: i64) -> i64 {
+  var sum = 0
+  var p = r_vi[at + 3 + v]
+  while -1 < p {
+    if r_vi[r_vi[p + 1] * 8 + ocom::V_REG] == k {
+      sum = sum + r_vi[p + 2]
+    }
+    p = r_vi[p]
+  }
+  return sum
+}
+
+# move v to the register of a partner when that joins more; 1 when it moved. `sets` is where the busy sets
+# start, w words each
+fn recolor(r_vi: arena i64, r_log: arena i64, sets: i64, w: i64) -> i64 {
+  let at = sets + (NREG + NXMM) * w
+  let nv = r_vi[at + 2] - at - 3
+  var moved = 0
+  var v = 0
+  while v < nv {
+    var p = r_vi[at + 3 + v]
+    if -1 < p {
+      var best = joined(r_vi, at, v, r_vi[v * 8 + ocom::V_REG])
+      while -1 < p {
+        let from = r_vi[v * 8 + ocom::V_REG]
+        let k = r_vi[r_vi[p + 1] * 8 + ocom::V_REG]
+        if k != from && best < joined(r_vi, at, v, k) {
+          if take(r_vi, r_log, sets, w, k, v) == 1 {
+            flip(r_vi, r_log, sets + from * w, v)
+            best = joined(r_vi, at, v, k)
+            moved = 1
+          }
+        }
+        p = r_vi[p]
+      }
+    }
+    v = v + 1
+  }
+  return moved
+}
+
+# The copies are the moves and the two-operand forms: `d = a`, `d = a op ..` (x64 writes its first operand into d
+# first) and, for the operations whose operands may be swapped, `d = b op a`.
+fn coalesce(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_log: arena i64, sets: i64, w: i64) -> i64 {
+  let n = r_globals[ocom::G_NIR]
+  let nv = r_globals[ocom::G_NVR]
+  let at = sets + (NREG + NXMM) * w
+  need(r_vi, at + 3 + nv)
+  r_vi[at] = 0
+  r_vi[at + 2] = at + 3 + nv
+  var v = 0
+  while v < nv {
+    r_vi[at + 3 + v] = -1
+    v = v + 1
+  }
+  # the loop depth changes of `ranges`
+  let diff = nv * 8 + r_globals[ocom::G_SAVE]
+  var depth = 0
+  var i = 0
+  while i < n {
+    depth = depth + r_vi[diff + i]
+    var d5 = depth
+    if 5 < d5 {
+      d5 = 5
+    }
+    r_vi[at + 1] = 1 << (d5 * 3)
+    let op = r_ir[i * 8]
+    if op == ocom::I_MOV || op == ocom::I_BIN || op == ocom::I_CAST {
+      let d = r_ir[i * 8 + 1]
+      link(r_vi, at, d, r_ir[i * 8 + 2])
+      let kind = r_ir[i * 8 + 4]
+      let swaps = kind == ocom::B_ADD || kind == ocom::B_AND || kind == ocom::B_OR || kind == ocom::B_XOR || kind == ocom::B_MUL
+      if op == ocom::I_BIN && (r_ir[i * 8 + 5] & ocom::F_IMM) == 0 && swaps {
+        link(r_vi, at, d, r_ir[i * 8 + 3])
+      }
+    }
+    i = i + 1
+  }
+  var pass = 0
+  var moved = 1
+  while pass < 4 && moved == 1 {
+    moved = recolor(r_vi, r_log, sets, w)
+    pass = pass + 1
+  }
+  return 0
+}
+
 # Give registers in the order of use per length: a value of one expression first, then the loop variables by how
 # often they are read. A register takes every vreg whose range does not meet those it has; the lowest free one
 # is taken, so short values share few registers and leave the others free for long ranges.
@@ -774,6 +894,15 @@ fn scan(r_globals: arena i64, r_ir: arena i64, r_vi: arena i64, r_log: arena i64
       v = r_vi[next + v]
     }
     b = b - 1
+  }
+  coalesce(r_globals, r_ir, r_vi, r_log, busy, w)
+  mask = 0
+  v = 0
+  while v < nv {
+    if -1 < r_vi[v * 8 + ocom::V_REG] && r_vi[v * 8 + ocom::V_START] < FAR {
+      mask = mask | (1 << r_vi[v * 8 + ocom::V_REG])
+    }
+    v = v + 1
   }
   r_globals[ocom::G_MASK] = mask
   return 0
