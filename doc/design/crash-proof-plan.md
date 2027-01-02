@@ -158,6 +158,7 @@ Mỗi dòng đã đối chiếu với code và chạy bằng một chương trì
 | 78 | Đệ quy không có `@depth` | **Không còn kiểm tra**, cần `DIVERGE` (`cap auto` tự thêm, không cảnh báo): đệ quy quá sâu làm tràn stack | — |
 | 78 | Tổng độ sâu > 4096 khung dù mỗi `@depth` đều đúng | **Đã chứng minh** (D-P113): không có `DIVERGE` thì `vfy` từ chối chương trình có thể mở quá 4096 khung | `c78_depth_chain`, `s78_depth_full` |
 | 78 | Tổng khung > 1048576 đơn vị (mỗi khung = số nút của hàm + 72) | **Đã chứng minh** (D-P113): `vfy` tính cả kích thước khung, vòng đệ quy tính theo `@depth(N)` | `c78_frame_units`, `c78_wide_ring`, `s78_wide_leaf` |
+| 79 | `+`, `-`, `*` trên `i64` tràn | Chỉ lúc chạy, và chỉ khi build với `x64 --overflow-trap` (mặc định tắt: D-N53, D-N55, `overflow.md`). Tắt thì số quấn vòng, không trap | — |
 <!-- end trap-codes -->
 
 `rux/tests/crash/run.sh` (chạy không có đối số) kiểm bảng này: mỗi mã trap trong `rux/x6/base.rux` phải có dòng, mỗi ca được nêu phải tồn tại, mỗi ca `o*` phải có trong bảng. Khi một lỗ hổng được vá, ca `o*` của nó thành đỏ: đổi nó thành `c*` và sửa dòng.
