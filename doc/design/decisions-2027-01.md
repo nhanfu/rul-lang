@@ -103,3 +103,4 @@ Những việc này vẫn chờ chủ dự án, dù đã cho phép quyết: chú
 | N3 B3: `aarch64` | bỏ khai báo `effects` của backend (bộ chứng minh không đổi); đầu vào quá lớn thì in thông báo và thoát 1; output tối đa 16 MiB | không phải sửa phần tin cậy | sửa `rx/ob5.rux` |
 | Tối ưu compiler: thứ tự | vá lỗ hổng an toàn trước; rồi đo `x64`, gộp hai bộ sinh mã x86_64, giảm spill và giữ thêm giá trị trong thanh ghi, builtin mặt nạ byte và `ctz`, cuối cùng vector và SHA | đúng trước nhanh sau; gộp trước để mỗi cải tiến viết một lần; bước lớn nhất để cuối | làm vector trước |
 | Chỉ số khối `data`, gather, `nul()` | kiểm lúc chạy (trap 71), giữ cả trong bản đã chứng minh; chưa thêm nghĩa vụ chứng minh | hàm đọc `d0[off+i]` sẽ không chứng minh được; kiểm lúc chạy đóng lỗ hổng ngay | bắt buộc chứng minh |
+| `rorx`, `andn` trong mã x64 | chưa dùng | cần CPU có BMI1/BMI2; CPU cũ chạy sẽ sập (SIGILL) | dùng sau khi có cờ chọn CPU |
