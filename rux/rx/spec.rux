@@ -448,6 +448,20 @@ fn pth_paths(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: aren
   return 0
 }
 
+# ob_bounds_again(tok, top, g, lv) (D-N51): the index of a store was proved against the length that region g had then,
+# and lv was its length symbol. The right side of the store runs before the write, and a call in it may have made the
+# region shorter: the length is then forgotten, and the store is proved again against the length the region has now.
+# top is one past the last cell the store reaches; tok names the place in the message.
+fn ob_bounds_again(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, tok: i64, top: i64, g: i64, lv: i64) -> i64 {
+  if r_ob[defs::OB_LV + g] == lv {
+    return 0
+  }
+  let len = ob5::ob_len_row(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, g)
+  ob4::ob_setp(r_ob, r_regs[(g << 3) + defs::R_TOK], -1)
+  obc::ob_emit(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, 1, tok, ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, len, top, -1), 0)
+  return 0
+}
+
 # ob_stmt(s): one statement (D-M5). Loops: the invariant is checked on entry and after the body, then assumed.
 fn ob_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena i64, r_toks: arena i64, r_ast: arena i64, r_funs: arena i64, r_regs: arena i64, r_consts: arena i64, r_text: arena u8, r_ob: arena i64, r_nm: arena u8, r_path: arena u8, r_mod: arena i64, s: i64) -> i64 {
   let k = r_ast[(s << 3) + defs::A_KIND]
@@ -496,7 +510,12 @@ fn ob_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena 
       return ob8::ob_pstore(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s)
     }
     if r_ast[(lhs << 3) + defs::A_KIND] == defs::E_RARR {
-      return parse3::ra_ob_store(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s)
+      parse3::ra_ob_store(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, s)
+      let g = r_ast[(lhs << 3) + defs::A_E] - 1
+      if (r_regs[(g << 3) + defs::R_FLAGS] & defs::RG_GEN) == 0 {
+        ob_bounds_again(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(lhs << 3) + defs::A_TOK], r_ob[defs::OB_TMP + 244], g, r_ob[defs::OB_TMP + 245])
+      }
+      return 0
     }
     if r_ast[(lhs << 3) + defs::A_KIND] == defs::E_RFLD {
       obc::ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, rhs, 0, 1)
@@ -515,7 +534,14 @@ fn ob_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena 
       if !(op == defs::T_ASSIGN) && 0 <= size::nar_find(r_ob, defs::NAR_STMT, s) {
         old = obc::ob_index(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, lhs, 0, 0)
       }
+      let srn = r_ast[(lhs << 3) + defs::A_A]
+      let sri = gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(srn << 3) + defs::A_TOK])
+      let lv = r_ob[defs::OB_LV + sri]
       let rv = obc::ob_expr(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, rhs, 0, 1)
+      # D-N51: the store comes after the right side, which may have made the region shorter
+      if r_ast[(lhs << 3) + defs::A_C] == 0 {
+        ob_bounds_again(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, r_ast[(srn << 3) + defs::A_TOK], ob1::ob_lin_sum(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, sidx, ob1::ob_lin_const(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_path, r_mod, 1), 1), sri, lv)
+      }
       obc::ob_div_chk(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_consts, r_text, r_ob, r_nm, r_path, r_mod, obc::div_ty(gen2::assign_op(op), r_ast[(lhs << 3) + defs::A_E]), old, rv, ob6::ob_site(t, 1))
       var nar = -1
       if 0 <= old {
@@ -528,8 +554,6 @@ fn ob_stmt(r_src: arena u8, r_hdr: arena u8, r_body: arena u8, r_globals: arena 
       if !(op == defs::T_ASSIGN) {
         sval = ob4::ob_opaque(r_src, r_hdr, r_body, r_globals, r_toks, r_text, r_ob, r_nm, r_path, r_mod)
       }
-      let srn = r_ast[(lhs << 3) + defs::A_A]
-      let sri = gen1::find_region(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_funs, r_regs, r_text, r_ob, r_path, r_mod, r_ast[(srn << 3) + defs::A_TOK])
       if rng::ranged(r_ob, sri) == 1 {
         if op != defs::T_ASSIGN {
           base::failt(r_src, r_hdr, r_body, r_globals, r_toks, r_ast, r_regs, r_text, r_ob, r_path, r_mod, t, "K_OB_E1.off", "K_OB_E1.len")
